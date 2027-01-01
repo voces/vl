@@ -1,0 +1,112 @@
+# Which functions can run as jobs (`core-jobs`)
+
+[Architecture](../README.md) › [`core`](README.md) › `core-jobs`
+
+**Status:** partial. Tests alone reach it: no program can ask for it, and no build runs it.
+
+A job is a function that may run on another thread, with a copy of its input, and that gives back a copy of its result. So it
+may only calculate: its result has to rest on its input alone, or it would depend on when and where the job ran.
+
+It is a part of [`core`](README.md): one question is answered in one place, `jobs.vl:findingsOf`. A function that it passes
+changes nothing and reads nothing that other code can change or see meanwhile. Code that has no rule here is refused.
+
+## How it works
+
+`jobs.vl:findingsOf` takes an instance, which is a function at the types of one call, once the program is walked. A
+generic function can so be a job for one caller and none for another. It gives what it finds first of each of three kinds,
+since a caller may one day allow one kind and not another:
+
+| Kind | What it is |
+|---|---|
+| `shares` | it reads or writes a module variable that can change, changes its input, or uses raw memory |
+| `outside` | it prints, reads a clock, files, random bytes or a variable of the host, or calls an `extern` |
+| `form` | a function crosses from one thread to the other, or something has no rule |
+
+Each finding has the functions that lead to it from the job, by the shortest way, and `jobWords` makes the sentence:
+"`moveUnit` can't be a job: it calls `log`, which prints". Where the way ends in functions of std, only the first of
+those is named.
+
+**What runs.** `job_reach.vl:reachedBy` follows the calls from the job. A call through a function type could go to each
+function that stands at the type anywhere in the program. A job gets no function, holds no variable around it and reads no
+constant with a function that could be written, so what it calls through a type is a function that its own code put there.
+Code that puts one at a type has the instance that stands for it there among its calls, and only those are followed.
+
+**What code does.** `deedsOf` goes through the statements of each function that runs. `isKnown` lists the statements that
+are allowed, and `doneBy` has an arm for each kind of operation and none for the rest, so a new kind doesn't compile until it
+has an answer. Each variable of a module is asked about. A print or a call of the host's that belongs to
+a stop of the program is allowed, as the job ends there.
+
+**What is changed.** `effects.vl` tells the objects that a function made from those that it was given, through calls, lists,
+closures and maps. It gives the objects that a function changes, and which call leads to each change
+(`changeOf`). `findingsOf` hands it the same functions for each call through a type, and sets `Effects.byField`, so that the
+fields of a parameter are told apart: a callback that counts in one variable and reads the input by another changes only
+the first. A change is told by the field, and the caller finds what is in it, so two fields that hold one list are no gap.
+
+**Constants.** `job_constants.vl:whyNotRead` says whether a job may read a module variable. It goes by the text and the top
+level of the module that declares it, so no importer changes the answer for a library:
+
+- It is a `const`. One that holds a number, a text, a boolean or `null` may be read.
+- Anything else has to be made by the module itself and be left nowhere else, by itself or in another object
+  (`effects.vl:keptAlone`). Where the top level gets functions out of a variable, each call through a type
+  may keep what it gets and give what others hold.
+- Then either its type lets nobody write it or anything in it, as `readonly i32[]` does, or nothing exports it and each
+  mention of it only reads. A mention reads that leads to a number or a text, is walked by a `for`, gives a name to a part
+  that is only read, or hands a part to a function that only reads that parameter. Names are all that is looked at, so
+  another variable of the same name counts as the constant. A method is the module's own only where the text shows that no
+  other can be meant (`isOwnMethod`): what stands before the dot is a parameter written to be of the type of its `self`.
+
+`READS` has the methods of lists, maps and sets that only read and give elements, keys or numbers. A name that is missing there
+refuses a constant and never lets one through.
+
+Five std modules (`isSilent`) keep buffers and tables that nobody outside can tell the state of, and each thread has its
+own. A module belongs there as long as no export gives such an object away or an answer that rests on an earlier call.
+
+**Outputs.** The caller of `findingsOf` names the parameters by which a job hands out results while it runs. Such a parameter
+is a function that gives nothing back and takes no function. What it is given counts as copied, so the job may change it
+afterwards. What the function does is its caller's. One of a written function type is told apart by what runs: the job didn't
+make it. Where the type of the parameter says which lambda it is, calls of that lambda are left out (`givenTo`), which
+is right as long as the job doesn't make it itself. A function with a name is refused there, since the job could call it by
+its name.
+
+## Interface
+
+| Question | Answered by | Asked by |
+|---|---|---|
+| why can't this instance be a job | `compiler/core/jobs.vl:findingsOf`, `compiler/core/jobs.vl:jobWords` | tests |
+| may a job read this variable | `compiler/core/job_constants.vl:whyNotRead` | `jobs.vl` |
+| what runs | `compiler/core/job_reach.vl:reachedBy` | `jobs.vl`, `job_constants.vl` |
+| what does it change, and what did the module keep to itself | `compiler/core/effects.vl:changeOf`, `compiler/core/effects.vl:keptAlone` | `jobs.vl`, `job_constants.vl` |
+
+## Prevents
+
+- A list, a closure, a method or a generic function that hides a print, a clock or a write from the check.
+- An importer that makes a library's function stop being a job.
+- A new kind of statement that is let through because nobody thought of it.
+
+## How it is checked
+
+`tests/vl/core/linked/jobs.vl` has each forbidden act by six ways: at once, through a function, a closure, a method, a
+generic function and a list of functions that the job makes. It has the honest jobs beside them, and twenty loops of `bench/`
+and of this compiler written as jobs (`tests/vl/support/job_loops.vl`). `tests/vl/support/job_programs.vl` makes random
+jobs and plants one act at a random place in what they run; the check has to find it, and to pass the program without it.
+
+## Gaps
+
+- Only tests can ask. `tests/vl/support/jobs.vl` shows how: it needs the run and the instance.
+- A function that a job returns is refused, and so is one that holds variables of the function that made it. To judge one, its
+  variables would have to count as the job's own, and what the maker kept of them would have to be known.
+- The input counts as a copy. `p === ORIGIN`, for a parameter and a constant, is false for a copy and may be true for a job
+  that ran in place. Who runs jobs in place has to settle that; nothing is said of it here.
+- The elements of a list are one to `effects.vl`. A job that puts a part of its input into a list and then writes another
+  element through the list is refused.
+- The fields of a parameter are told apart one level deep. A helper that counts in `m.s.at` while `m.s.o` is the input is
+  refused.
+- A map can't be filled at the top level and then be read. It has to be made by a function.
+- A constant that a function of the module gives away is refused, also where no caller writes to it. Its type has to be
+  `readonly` at each level.
+- A job that uses `std:regex` is refused: the fields of a `Regex` can be written, so its constants can change.
+- A part of a constant may be used by `[]`, `.` and the methods of `READS`. `T[x]?.n`, `T.find(…)`, a method of the element's own and
+  a constant list of functions are refused.
+- Functions that one job puts at the same type count as one where that type is called. A job that hands its input to one and its
+  own list to the other, which writes it, is refused.
+- A constant that is only `null` at a type with an object, such as `readonly i32[] | null`, is refused.

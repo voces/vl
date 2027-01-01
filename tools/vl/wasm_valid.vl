@@ -1,0 +1,1145 @@
+// Whether a wasm module is valid, so whether an engine loads it: `invalid` is the verdict that `vl build`, `vl check
+// --codegen` and `vl check --fix` ask for, where no engine is at hand. It knows what the compiler and `wasm-opt` write.
+// An instruction, a section or a type that it has no rule for is refused, never let through. The words and the offset of a
+// refusal are those of wasmtime, by which the compiler finds the function (`engine_msg.vl`).
+
+import { join } from "std:str"
+import { Utf8Error, decodeUtf8 } from "std:utf8"
+import {
+  WasmCursor,
+  wcByte,
+  wcConstExpr,
+  wcFail,
+  wcNew,
+  wcSkip,
+  wcTypeIdx,
+  wcU32,
+} from "../../compiler/wasm_read"
+import { WasmModule, readVal, wmRead } from "../../compiler/wasm_write"
+import {
+  ANY,
+  ATOMIC,
+  F32,
+  F64,
+  I16,
+  I32,
+  I64,
+  I8,
+  MISC,
+  V128,
+  VECTOR,
+  alignOf,
+  lanesOf,
+  sigOf,
+} from "./wasm_sigs"
+import {
+  ANY_REF,
+  FORM_ARRAY,
+  FORM_FUNC,
+  FORM_STRUCT,
+  HEAP_ARRAY,
+  HEAP_EQ,
+  Shape,
+  Types,
+  allFit,
+  fits,
+  isKind,
+  isRef,
+  legend,
+  nameOf,
+  nonNull,
+  nullable,
+  refOfKind,
+  refTo,
+  shapeText,
+  topOf,
+  typesOf,
+  unpacked,
+  valueType,
+} from "./wasm_types"
+
+const TOO_FAR = "type index out of bounds"
+const MOST_LOCALS = 50000
+const MOST_CODE = 7654321
+const MOST_PAGES = 65536
+
+// A block that is open: its instruction, 0 for the function itself.
+type Frame = {
+  op: i32,
+  height: i32, // of the stack below it
+  sets: i32,   // how many locals had been set before it
+  takes: i32[],
+  gives: i32[],
+  isDead: boolean,
+}
+const NONE: i32[] = []
+
+// The module, and where its check is.
+type Check = {
+  m: WasmModule,
+  types: Types,
+  funcs: i32[],  // the type of each function
+  globals: { holds: i32, mutable: boolean }[],
+  hasMemory: boolean,
+  segments: i32, // as the data count section says, or -1
+  why: string,
+  // In a function, or in the value of a global or the place of a segment (`isConstant`).
+  c: WasmCursor,
+  at: i32, // of the instruction
+  isConstant: boolean,
+  stack: i32[],
+  frames: Frame[],
+  top: Frame,
+  locals: i32[],
+  // The locals that can't be read until they are set, and those of them set by now, in order.
+  unset: boolean[],
+  sets: i32[],
+}
+
+// Why `module` isn't valid, or null.
+export function invalid(module: u8[]): string | null {
+  const m = wmRead(module)
+  if !m.ok { return "the module does not decode" }
+  const top: Frame = {
+    op: 0,
+    height: 0,
+    sets: 0,
+    takes: NONE,
+    gives: NONE,
+    isDead: false,
+  }
+  const v: Check = {
+    m,
+    types: typesOf(m),
+    funcs: [],
+    globals: [],
+    hasMemory: false,
+    segments: -1,
+    why: "",
+    c: wcNew(module, 0, 0),
+    at: 0,
+    isConstant: false,
+    stack: [],
+    frames: [],
+    top,
+    locals: [],
+    unset: [],
+    sets: [],
+  }
+  sections(v)
+  let i = 0
+  while v.why == "" && i < m.bodies.length {
+    body(v, i)
+    i += 1
+  }
+  return if v.why == "" { null } else { v.why }
+}
+
+// Refuses the module for `msg`, unless it has been. Nothing more of the function is read then.
+function fail(v: Check, msg: string) {
+  if v.why == "" { v.why = "\{msg} (at offset 0x\{hex(v.at)})" }
+  wcFail(v.c)
+}
+
+function hex(n: i32): string {
+  const digits = "0123456789abcdef"
+  let out = ""
+  let rest = n
+  while rest > 0 || out == "" {
+    out = digits.slice(rest & 15, (rest & 15) + 1) + out
+    rest = rest >> 4
+  }
+  return out
+}
+
+// ── sections ─────────────────────────────────────────────────────────────────
+
+// Where section `id` stands among the others, 0 for one that there is no rule for.
+function placeOf(id: i32): i32 {
+  return match id {
+    1 | 2 | 3 => id
+    5 | 6 | 7 | 8 => id
+    12 => 9
+    10 => 10
+    11 => 11
+    _ => 0
+  }
+}
+
+// A cursor on what section number `k` of the module holds.
+function within(m: WasmModule, k: i32): WasmCursor {
+  const c = wcNew(m.b, m.secStart[k] + 1, m.secEnd[k])
+  wcU32(c)
+  return c
+}
+
+// What an engine has room for.
+function atMost(v: Check, n: i32, most: i32, what: string) {
+  if n > most { fail(v, "\{what} count exceeds limit of \{most}") }
+}
+
+function sections(v: Check) {
+  const m = v.m
+  atMost(v, m.types.length, 1000000, "types")
+  atMost(v, m.funcTypes.length, 1000000, "functions")
+  atMost(v, m.imports.length, 1000000, "imports")
+  atMost(v, m.exports.length, 1000000, "exports")
+  atMost(v, m.globals.length, 1000000, "globals")
+  let last = 0
+  let bodies = 0
+  for id, k in m.secId {
+    v.at = m.secStart[k]
+    const c = within(m, k)
+    if id == 0 {
+      readName(v, c)
+      continue
+    }
+    const place = placeOf(id)
+    if place == 0 { fail(v, "section \{id} has no rule in this validator") }
+    else if place <= last { fail(v, "section out of order") }
+    last = place
+    match id {
+      1 => {
+        if v.types.why != "" { fail(v, v.types.why) }
+      }
+      2 => imports(v)
+      3 => {
+        for t in m.funcTypes {
+          functionType(v, t)
+          v.funcs.push(t)
+        }
+      }
+      5 => {
+        const n = wcU32(c)
+        if n > 1 { fail(v, "multiple memories have no rule in this validator") }
+        if n == 1 { memory(v, c) }
+      }
+      6 => globals(v)
+      7 => exports(v)
+      8 => {
+        const f = wcU32(c)
+        const s = if f >= 0 && f < v.funcs.length { functionType(v, v.funcs[f]) } else { null }
+        if s == null {
+          fail(v, "unknown function \{f}: function index out of bounds")
+        } else if s.takes.length + s.gives.length > 0 {
+          fail(v, "invalid start function type")
+        }
+      }
+      12 => v.segments = wcU32(c)
+      11 => segments(v, c)
+      _ => bodies = m.bodies.length
+    }
+    if v.why != "" { return }
+    const isRead = [5, 8, 11, 12].includes(id)
+    if c.failed || isRead && c.pos != c.end {
+      fail(v, "section \{id} does not decode")
+    }
+  }
+  v.at = m.b.length
+  if bodies != m.funcTypes.length {
+    fail(v, "function and code section have inconsistent lengths")
+  }
+  if v.segments > 0 && !m.secId.includes(11) {
+    fail(v, "data count and data section have inconsistent lengths")
+  }
+}
+
+// The function type with number `t`, or null, for which the module is refused.
+function functionType(v: Check, t: i32): Shape | null {
+  const s = ownType(v, t)
+  if s == null || s.form == FORM_FUNC { return s }
+  fail(v, "type index \{t} is not a function type")
+  return null
+}
+
+// What type number `t` of the module is, or null, for which the module is refused.
+function ownType(v: Check, t: i32): Shape | null {
+  if t >= 0 && t < v.types.shapes.length { return v.types.shapes[t] }
+  fail(v, "unknown type \{t}: \{TOO_FAR}")
+  return null
+}
+
+// A value type packed by `wasm_write.vl`.
+function typeOf(v: Check, packed: i32): i32 {
+  const t = valueType(v.types, packed)
+  if t >= 0 { return t }
+  fail(v, "unknown type: it is out of bounds or has no rule in this validator")
+  return ANY
+}
+
+function readName(v: Check, c: WasmCursor): string {
+  const size = wcU32(c)
+  const from = c.pos
+  wcSkip(c, size)
+  return if c.failed { malformed(v) } else { text(v, from, c.pos) }
+}
+
+function malformed(v: Check): string {
+  fail(v, "malformed name")
+  return ""
+}
+
+function text(v: Check, from: i32, end: i32): string {
+  if end - from > 100000 { fail(v, "string size out of bounds") }
+  const name = decodeUtf8(v.m.b.slice(from, end))
+  return if name is Utf8Error { malformed(v) } else { name }
+}
+
+function imports(v: Check) {
+  for im in v.m.imports {
+    text(v, im.modAt, im.modEnd)
+    text(v, im.fieldAt, im.fieldEnd)
+    if im.kind == 0 {
+      functionType(v, im.idx)
+      v.funcs.push(im.idx)
+    } else if im.kind == 2 {
+      memory(v, wcNew(v.m.b, im.fieldEnd + 1, v.m.b.length))
+    } else if im.kind == 3 {
+      const holds = typeOf(v, readVal(wcNew(v.m.b, im.valAt, im.valEnd)))
+      v.globals.push({ holds, mutable: im.mutable })
+    } else {
+      fail(v, "an import of kind \{im.kind} has no rule in this validator")
+    }
+  }
+}
+
+// The limits of a memory at the cursor, in pages.
+function memory(v: Check, c: WasmCursor) {
+  const flags = wcByte(c)
+  const least = wcU32(c)
+  const most = if (flags & 1) != 0 { wcU32(c) } else { MOST_PAGES }
+  if c.failed || flags > 3 { return fail(v, "malformed limits of a memory") }
+  if flags == 2 { return fail(v, "shared memory must have maximum size") }
+  if least < 0 || least > MOST_PAGES || most < 0 || most > MOST_PAGES {
+    return fail(v, "memory size must be at most 65536 pages (4GiB)")
+  }
+  if least > most {
+    return fail(v, "size minimum must not be greater than maximum")
+  }
+  if v.hasMemory {
+    return fail(v, "multiple memories have no rule in this validator")
+  }
+  v.hasMemory = true
+}
+
+function globals(v: Check) {
+  for g in v.m.globals {
+    v.at = g.valAt
+    const holds = typeOf(v, readVal(wcNew(v.m.b, g.valAt, g.valEnd)))
+    constant(v, g.initAt, g.initEnd, holds)
+    v.globals.push({ holds, mutable: g.mutable })
+    if v.why != "" { return }
+  }
+}
+
+function exports(v: Check) {
+  const seen = Set()
+  for e in v.m.exports {
+    v.at = e.nameAt
+    const name = text(v, e.nameAt, e.nameEnd)
+    if seen.has(name) {
+      fail(v, "duplicate export name `\{name}` already defined")
+    }
+    seen.add(name)
+    const most = match e.kind {
+      0 => v.funcs.length
+      2 => if v.hasMemory { 1 } else { 0 }
+      3 => v.globals.length
+      _ => 0
+    }
+    if e.idx < 0 || e.idx >= most {
+      const what = match e.kind {
+        0 => "function \{e.idx}: function"
+        2 => "memory \{e.idx}: memory"
+        3 => "global \{e.idx}: global"
+        _ => "export of kind \{e.kind}:"
+      }
+      fail(v, "unknown \{what} index out of bounds")
+    }
+    if v.why != "" { return }
+  }
+}
+
+function segments(v: Check, c: WasmCursor) {
+  const n = wcU32(c)
+  atMost(v, n, 100000, "data segments")
+  if v.segments >= 0 && v.segments != n {
+    fail(v, "data count and data section have inconsistent lengths")
+  }
+  for _ in 0 until n {
+    v.at = c.pos
+    const flags = wcU32(c)
+    if flags < 0 || flags > 1 {
+      fail(v, "a data segment of kind \{flags} has no rule in this validator")
+    }
+    if flags == 0 {
+      hasMemory(v)
+      const from = c.pos
+      wcConstExpr(c, [])
+      constant(v, from, c.pos, I32)
+    }
+    wcSkip(c, wcU32(c))
+    if c.failed { fail(v, "section 11 does not decode") }
+    if v.why != "" { return }
+  }
+}
+
+function hasMemory(v: Check) {
+  if !v.hasMemory { fail(v, "unknown memory 0") }
+}
+
+// ── functions ────────────────────────────────────────────────────────────────
+
+// Checks the code `from` to `end` as one that gives `gives`.
+function code(v: Check, from: i32, end: i32, gives: i32[]) {
+  v.c = wcNew(v.m.b, from, end)
+  v.stack = []
+  v.frames = []
+  v.sets = []
+  open(v, 0, NONE, gives)
+  while v.why == "" && v.frames.length > 0 {
+    v.at = v.c.pos
+    if v.c.pos >= end {
+      return fail(
+        v,
+        "control frames remain at end of function body or expression",
+      )
+    }
+    step(v)
+    if v.c.failed { fail(v, "an instruction does not decode") }
+  }
+  if v.why == "" && v.c.pos != end {
+    v.at = v.c.pos
+    fail(v, "operators remaining after end of function body or expression")
+  }
+}
+
+// A value known before the program runs.
+function constant(v: Check, from: i32, end: i32, t: i32) {
+  if v.why != "" { return }
+  v.isConstant = true
+  v.locals = []
+  code(v, from, end, [t])
+  v.isConstant = false
+}
+
+function body(v: Check, i: i32) {
+  const b = v.m.bodies[i]
+  v.at = b.from
+  const s = v.types.shapes[v.m.funcTypes[i]]
+  if b.to - b.from > MOST_CODE {
+    return fail(v, "function body size is out of bounds")
+  }
+  const locals = s.takes.slice(0, s.takes.length)
+  const unset = locals.map((_t) => false)
+  for n, k in b.localCount {
+    if n < 0 || n > MOST_LOCALS - locals.length {
+      return fail(v, "too many locals: locals exceed maximum")
+    }
+    const t = typeOf(v, b.localType[k])
+    const isUnset = isRef(t) && nullable(t) != t
+    for _ in 0 until n {
+      locals.push(t)
+      unset.push(isUnset)
+    }
+  }
+  v.locals = locals
+  v.unset = unset
+  code(v, b.from, b.to, s.gives)
+}
+
+// ── the stack ────────────────────────────────────────────────────────────────
+
+function push(v: Check, t: i32) { v.stack.push(t) }
+
+// Takes the value on top, which must fit `want`.
+function pop(v: Check, want: i32) {
+  const got = take(v, want)
+  if got == want || got == ANY || fits(v.types, got, want) { return }
+  mismatch(v, want, got)
+}
+
+function mismatch(v: Check, want: i32, got: i32) {
+  fail(
+    v,
+    "type mismatch: expected \{nameOf(want)}, found \{nameOf(got)}\{legend(v.types, [want, got])}",
+  )
+}
+
+// Takes whatever is on top: `want` is for the message alone, `ANY` for a value of any type.
+function take(v: Check, want: i32): i32 {
+  const got = if v.stack.length > v.top.height { v.stack.pop() } else { null }
+  if got != null { return got }
+  if !v.top.isDead {
+    const what = if want == ANY { "a type" } else { nameOf(want) }
+    fail(
+      v,
+      "type mismatch: expected \{what} but nothing on stack\{legend(v.types, [want])}",
+    )
+  }
+  return ANY
+}
+
+// Takes a reference of any kind.
+function takeRef(v: Check): i32 {
+  const got = take(v, ANY)
+  if got == ANY { return ANY_REF }
+  if !isRef(got) {
+    fail(v, "type mismatch: expected ref but found \{nameOf(got)}")
+  }
+  return got
+}
+
+// Takes a reference of kind `heap`.
+function popKind(v: Check, heap: i32) {
+  const got = takeRef(v)
+  const want = refOfKind(heap, true)
+  if !fits(v.types, got, want) {
+    fail(
+      v,
+      "type mismatch: expected subtype of \{nameOf(want)}, found \{nameOf(got)}\{legend(v.types, [got])}",
+    )
+  }
+}
+
+function popAll(v: Check, types: i32[]) {
+  let i = types.length - 1
+  while i >= 0 {
+    pop(v, types[i])
+    i -= 1
+  }
+}
+function pushAll(v: Check, types: i32[]) {
+  for t in types { v.stack.push(t) }
+}
+
+// The rest of the block can't be reached.
+function dead(v: Check) {
+  while v.stack.length > v.top.height { v.stack.pop() }
+  v.top.isDead = true
+}
+
+// ── blocks ───────────────────────────────────────────────────────────────────
+
+function open(v: Check, op: i32, takes: i32[], gives: i32[]) {
+  v.top = {
+    op,
+    height: v.stack.length,
+    sets: v.sets.length,
+    takes,
+    gives,
+    isDead: false,
+  }
+  v.frames.push(v.top)
+  pushAll(v, takes)
+}
+
+// Ends the block on top, which has left what it gives.
+function close(v: Check): Frame {
+  const f = v.top
+  popAll(v, f.gives)
+  if v.stack.length != f.height {
+    fail(v, "type mismatch: values remaining on stack at end of block")
+  }
+  while v.sets.length > f.sets { v.unset[v.sets.pop() ?? 0] = true }
+  v.frames.pop()
+  if v.frames.length > 0 { v.top = v.frames[v.frames.length - 1] }
+  return f
+}
+
+function block(v: Check, op: i32) {
+  const c = v.c
+  const lead = if c.pos < c.end { c.b[c.pos] as i32 } else { 0 }
+  let takes = NONE
+  let gives = NONE
+  if lead == 0x40 {
+    wcByte(c)
+  } else if (lead & 0xc0) == 0x40 {
+    gives = [typeOf(v, readVal(c))]
+  } else {
+    const s = functionType(v, wcTypeIdx(c))
+    if s != null {
+      takes = s.takes
+      gives = s.gives
+    }
+  }
+  if op == 0x04 { pop(v, I32) }
+  popAll(v, takes)
+  open(v, op, takes, gives)
+}
+
+// What a branch to label `depth` takes with it.
+function label(v: Check, depth: i32): i32[] {
+  const at = v.frames.length - 1 - depth
+  if depth < 0 || at < 0 {
+    fail(v, "unknown label: branch depth too large")
+    return NONE
+  }
+  const f = v.frames[at]
+  return if f.op == 0x03 { f.takes } else { f.gives }
+}
+
+// A branch that may not be taken leaves the values as the label has them.
+function passes(v: Check, types: i32[]) {
+  popAll(v, types)
+  pushAll(v, types)
+}
+
+function branchTable(v: Check) {
+  pop(v, I32)
+  const n = wcU32(v.c)
+  if n < 0 || n > v.c.end - v.c.pos {
+    return fail(v, "an instruction does not decode")
+  }
+  // A label that stands in many rows is checked once.
+  const seen = Set()
+  const all = []
+  for _ in 0 until n {
+    const depth = wcU32(v.c)
+    if !seen.has(depth) {
+      seen.add(depth)
+      all.push(depth)
+    }
+  }
+  const types = label(v, wcU32(v.c))
+  for depth in all {
+    const own = label(v, depth)
+    if own.length != types.length {
+      return fail(
+        v,
+        "type mismatch: br_table target labels have different number of types",
+      )
+    }
+    // They are taken by each label, so they come back as they were.
+    const had = v.stack.slice(v.top.height, v.stack.length)
+    popAll(v, own)
+    while v.stack.length > v.top.height { v.stack.pop() }
+    pushAll(v, had)
+  }
+  popAll(v, types)
+  dead(v)
+}
+
+// ── instructions ─────────────────────────────────────────────────────────────
+
+// A whole number of `bits` bits at the cursor: no more bytes than it can take, and the last one in order.
+function skipNumber(v: Check, bits: 32 | 64) {
+  const most = if bits == 32 { 5 } else { 10 }
+  for n in 1 to most {
+    const b = wcByte(v.c)
+    if (b & 0x80) != 0 { continue }
+    // The bits that a last byte has too many repeat the sign.
+    const over = if bits == 32 { 0x78 } else { 0x7f }
+    if n == most && (b & over) != 0 && (b & over) != over { break }
+    return
+  }
+  fail(v, "invalid leb128 encoding")
+}
+
+// A type that an instruction names by what it refers to, and whether it may be null.
+function heapType(v: Check, orNull: boolean): i32 {
+  const c = v.c
+  const lead = if c.pos < c.end { c.b[c.pos] as i32 } else { 0 }
+  if (lead & 0xc0) != 0x40 {
+    const own = wcTypeIdx(c)
+    return if ownType(v, own) == null { ANY_REF } else { refTo(v.types, own, orNull) }
+  }
+  wcByte(c)
+  if !isKind(lead) {
+    fail(v, "heap type \{lead} has no rule in this validator")
+  }
+  return refOfKind(lead, orNull)
+}
+
+// Type number `t` of the module, which an instruction takes for one of form `form`. Null where it is refused.
+function formed(v: Check, t: i32, form: i32): Shape | null {
+  const s = ownType(v, t)
+  if s == null || s.form == form { return s }
+  const what = if form == FORM_STRUCT { "struct" } else { "array" }
+  fail(v, "expected \{what} type at index \{t}, found \{shapeText(s)}")
+  return null
+}
+
+function memoryAt(v: Check, align: i32, exactly: boolean) {
+  const own = wcU32(v.c)
+  const offset = v.c.pos
+  // An offset is a number of 32 bits without a sign.
+  while (wcByte(v.c) & 0x80) != 0 {}
+  const size = v.c.pos - offset
+  if size > 5 || size == 5 && v.c.b[v.c.pos - 1] > 15 {
+    fail(v, "offset out of range: must be <= 2**32")
+  }
+  if own != align && exactly {
+    fail(v, "atomic instructions must always specify maximum alignment")
+  }
+  if own < 0 || own > align {
+    fail(
+      v,
+      "invalid memop alignment: alignment must not be larger than natural",
+    )
+  }
+  hasMemory(v)
+}
+
+// An instruction of numbers and vectors alone, by its place among `wasm_sigs.vl:sigOf`.
+function plain(v: Check, at: i32) {
+  const sig = sigOf(at)
+  if sig == 0 {
+    return fail(v, "instruction 0x\{hex(at)} has no rule in this validator")
+  }
+  if at >= VECTOR || at < 0x45 {
+    const align = alignOf(sig)
+    if align >= 0 { memoryAt(v, align, at >= ATOMIC) }
+    const lanes = lanesOf(sig)
+    if lanes > 0 && wcByte(v.c) >= lanes { fail(v, "SIMD index out of bounds") }
+  }
+  let takes = sig >> 4 & 0xfff
+  while takes != 0 {
+    pop(v, takes & 15)
+    takes = takes >> 4
+  }
+  const gives = sig & 15
+  if gives != 0 { v.stack.push(gives) }
+}
+
+function step(v: Check) {
+  const c = v.c
+  const op = wcByte(c)
+  if v.isConstant && !isConstant(v, op) {
+    return fail(v, "constant expression required: non-constant operator")
+  }
+  match op {
+    0x00 => dead(v)
+    0x01 => {}
+    0x02 | 0x03 | 0x04 => block(v, op)
+    0x05 => {
+      const f = close(v)
+      if f.op != 0x04 { return fail(v, "else found outside of an `if` block") }
+      open(v, 0x05, f.takes, f.gives)
+    }
+    0x0b => {
+      const f = close(v)
+      // An `if` without `else` hands on what it was given.
+      if f.op == 0x04 && !allFit(v.types, f.takes, f.gives) {
+        if f.takes.length == 0 {
+          return fail(
+            v,
+            "type mismatch: expected \{nameOf(f.gives[f.gives.length - 1])} but nothing on stack",
+          )
+        }
+        return fail(
+          v,
+          "type mismatch: an `if` without `else` changes its values",
+        )
+      }
+      pushAll(v, f.gives)
+    }
+    0x0c => {
+      popAll(v, label(v, wcU32(c)))
+      dead(v)
+    }
+    0x0d => {
+      pop(v, I32)
+      passes(v, label(v, wcU32(c)))
+    }
+    0x0e => branchTable(v)
+    0x0f => {
+      popAll(v, v.frames[0].gives)
+      dead(v)
+    }
+    0x10 | 0x12 => call(v, op == 0x12)
+    0x1a => take(v, ANY)
+    0x1b => select(v)
+    0x1c => {
+      if wcU32(c) != 1 { return fail(v, "invalid result arity") }
+      const t = typeOf(v, readVal(c))
+      pop(v, I32)
+      pop(v, t)
+      pop(v, t)
+      v.stack.push(t)
+    }
+    0x20 | 0x21 | 0x22 => local(v, op)
+    0x23 | 0x24 => global(v, op)
+    0x3f | 0x40 => {
+      if wcByte(c) != 0 {
+        return fail(v, "multiple memories have no rule in this validator")
+      }
+      hasMemory(v)
+      if op == 0x40 { pop(v, I32) }
+      v.stack.push(I32)
+    }
+    0x41 => {
+      skipNumber(v, 32)
+      v.stack.push(I32)
+    }
+    0x42 => {
+      skipNumber(v, 64)
+      v.stack.push(I64)
+    }
+    0x43 => {
+      wcSkip(c, 4)
+      v.stack.push(F32)
+    }
+    0x44 => {
+      wcSkip(c, 8)
+      v.stack.push(F64)
+    }
+    0xd0 => v.stack.push(heapType(v, true))
+    0xd1 => {
+      takeRef(v)
+      v.stack.push(I32)
+    }
+    0xd3 => {
+      popKind(v, HEAP_EQ)
+      popKind(v, HEAP_EQ)
+      v.stack.push(I32)
+    }
+    0xd4 => v.stack.push(nonNull(takeRef(v)))
+    0xd5 => {
+      const got = takeRef(v)
+      passes(v, label(v, wcU32(c)))
+      v.stack.push(nonNull(got))
+    }
+    0xd6 => {
+      const types = label(v, wcU32(c))
+      const last = if types.length == 0 { ANY } else { types[types.length - 1] }
+      if !isRef(last) {
+        return fail(
+          v,
+          "type mismatch: br_on_non_null target does not end with heap type",
+        )
+      }
+      pop(v, nullable(last))
+      passes(v, types.slice(0, types.length - 1))
+    }
+    0xfb => objects(v, wcU32(c))
+    0xfc => misc(v, wcU32(c))
+    0xfd => vector(v, wcU32(c))
+    0xfe => atomic(v, wcU32(c))
+    _ => plain(v, op)
+  }
+}
+
+// Whether instruction `op` at the cursor may stand in a value known before the program runs.
+function isConstant(v: Check, op: i32): boolean {
+  const next = (): i32 => wcU32(wcNew(v.c.b, v.c.pos, v.c.end))
+  return match op {
+    0x0b | 0x23 | 0x41 | 0x42 | 0x43 | 0x44 | 0xd0 => true
+    0x6a | 0x6b | 0x6c | 0x7c | 0x7d | 0x7e => true
+    0xfb => [0, 1, 6, 7, 8].includes(next())
+    0xfd => next() == 12
+    _ => false
+  }
+}
+
+function call(v: Check, isTail: boolean) {
+  const f = wcU32(v.c)
+  if f < 0 || f >= v.funcs.length {
+    return fail(v, "unknown function \{f}: function index out of bounds")
+  }
+  const s = v.types.shapes[v.funcs[f]]
+  if isTail && !allFit(v.types, s.gives, v.frames[0].gives) {
+    const names = (types: i32[]) => join(types.map(nameOf), " ")
+    return fail(
+      v,
+      "type mismatch: current function requires result type [\{names(v.frames[0].gives)}] but callee returns [\{names(s.gives)}]\{legend(v.types, [...v.frames[0].gives, ...s.gives])}",
+    )
+  }
+  popAll(v, s.takes)
+  if isTail { dead(v) } else { pushAll(v, s.gives) }
+}
+
+function select(v: Check) {
+  pop(v, I32)
+  const a = take(v, ANY)
+  const b = take(v, ANY)
+  if isRef(a) || isRef(b) {
+    return fail(v, "type mismatch: select only takes integral types")
+  }
+  if a != b && a != ANY && b != ANY {
+    return fail(v, "type mismatch: select operands have different types")
+  }
+  v.stack.push(if a == ANY { b } else { a })
+}
+
+function local(v: Check, op: i32) {
+  const i = wcU32(v.c)
+  if i < 0 || i >= v.locals.length {
+    return fail(v, "unknown local \{i}: local index out of bounds")
+  }
+  const t = v.locals[i]
+  if op == 0x20 {
+    if v.unset[i] { return fail(v, "uninitialized local: \{i}") }
+    v.stack.push(t)
+    return
+  }
+  pop(v, t)
+  if v.unset[i] {
+    v.unset[i] = false
+    v.sets.push(i)
+  }
+  if op == 0x22 { v.stack.push(t) }
+}
+
+function global(v: Check, op: i32) {
+  const i = wcU32(v.c)
+  if i < 0 || i >= v.globals.length {
+    return fail(v, "unknown global: global index out of bounds")
+  }
+  const g = v.globals[i]
+  if op == 0x23 {
+    if v.isConstant && g.mutable {
+      return fail(
+        v,
+        "constant expression required: global.get of mutable global",
+      )
+    }
+    v.stack.push(g.holds)
+    return
+  }
+  if !g.mutable {
+    return fail(v, "global is immutable: cannot modify it with `global.set`")
+  }
+  pop(v, g.holds)
+}
+
+// ── records and arrays ───────────────────────────────────────────────────────
+
+function objects(v: Check, sub: i32) {
+  if sub >= 0 && sub <= 5 { return records(v, sub) }
+  if sub == 15 {
+    popKind(v, HEAP_ARRAY)
+    v.stack.push(I32)
+    return
+  }
+  if sub >= 6 && sub <= 18 && sub != 10 { return arrays(v, sub) }
+  if sub >= 20 && sub <= 23 {
+    const t = heapType(v, (sub & 1) != 0)
+    sameTop(v, takeRef(v), t)
+    v.stack.push(if sub < 22 { I32 } else { t })
+    return
+  }
+  if sub == 24 || sub == 25 { return branchOnCast(v, sub == 25) }
+  fail(v, "instruction 0xfb\{hex(sub)} has no rule in this validator")
+}
+
+// A cast or a test goes from a type to one of the same kind at the top.
+function sameTop(v: Check, from: i32, to: i32) {
+  if from == ANY_REF || topOf(v.types, from) == topOf(v.types, to) { return }
+  const want = refOfKind(topOf(v.types, to), true)
+  mismatch(v, want, from)
+}
+
+function fieldPacked(v: Check, t: i32, isSigned: boolean, what: string) {
+  const isPacked = t == I8 || t == I16
+  if isSigned && !isPacked {
+    fail(v, "cannot use \{what} with non-packed storage types")
+  }
+  if !isSigned && isPacked {
+    fail(v, "cannot use \{what} with packed storage types")
+  }
+}
+
+function defaults(v: Check, t: i32) {
+  if isRef(t) && nullable(t) != t {
+    fail(v, "invalid default: \{nameOf(t)} is not defaultable")
+  }
+}
+
+function records(v: Check, sub: i32) {
+  const own = wcU32(v.c)
+  const s = formed(v, own, FORM_STRUCT)
+  if s == null { return }
+  if sub <= 1 {
+    if sub == 1 {
+      for t in s.takes { defaults(v, t) }
+    } else {
+      let i = s.takes.length - 1
+      while i >= 0 {
+        pop(v, unpacked(s.takes[i]))
+        i -= 1
+      }
+    }
+    v.stack.push(refTo(v.types, own, false))
+    return
+  }
+  const field = wcU32(v.c)
+  if field < 0 || field >= s.takes.length {
+    return fail(v, "unknown field: field index out of bounds")
+  }
+  const t = s.takes[field]
+  if sub == 5 {
+    if !s.mutable[field] {
+      return fail(v, "invalid struct modification: struct field is immutable")
+    }
+    pop(v, unpacked(t))
+    pop(v, refTo(v.types, own, true))
+    return
+  }
+  fieldPacked(v, t, sub != 2, "struct.get")
+  pop(v, refTo(v.types, own, true))
+  v.stack.push(unpacked(t))
+}
+
+function arrays(v: Check, sub: i32) {
+  const own = wcU32(v.c)
+  const s = formed(v, own, FORM_ARRAY)
+  if s == null { return }
+  const t = s.takes[0]
+  const element = unpacked(t)
+  const self = refTo(v.types, own, true)
+  if [14, 16, 17, 18].includes(sub) && !s.mutable[0] {
+    return fail(v, "invalid array modification: array is immutable")
+  }
+  match sub {
+    6 | 7 | 8 | 9 => {
+      if sub == 8 {
+        const n = wcU32(v.c)
+        if n < 0 || n > 10000 {
+          return fail(v, "array.new_fixed size is out of bounds")
+        }
+        for _ in 0 until n { pop(v, element) }
+      } else {
+        pop(v, I32)
+        if sub == 6 { pop(v, element) }
+        if sub == 7 { defaults(v, t) }
+        if sub == 9 {
+          segment(v, t)
+          pop(v, I32)
+        }
+      }
+      v.stack.push(refTo(v.types, own, false))
+    }
+    11 | 12 | 13 => {
+      fieldPacked(v, t, sub != 11, "array.get")
+      pop(v, I32)
+      pop(v, self)
+      v.stack.push(element)
+    }
+    14 => {
+      pop(v, element)
+      pop(v, I32)
+      pop(v, self)
+    }
+    16 => {
+      pop(v, I32)
+      pop(v, element)
+      pop(v, I32)
+      pop(v, self)
+    }
+    17 => {
+      const from = wcU32(v.c)
+      const f = formed(v, from, FORM_ARRAY)
+      if f == null { return }
+      const a = f.takes[0]
+      const isPacked = element != t || unpacked(a) != a
+      if a != t && (isPacked || !fits(v.types, a, t)) {
+        return fail(
+          v,
+          "array types do not match: expected \{nameOf(t)}, found \{nameOf(a)}",
+        )
+      }
+      pop(v, I32)
+      pop(v, I32)
+      pop(v, refTo(v.types, from, true))
+      pop(v, I32)
+      pop(v, self)
+    }
+    _ => {
+      segment(v, t)
+      pop(v, I32)
+      pop(v, I32)
+      pop(v, I32)
+      pop(v, self)
+    }
+  }
+}
+
+// The segment that an array with elements of type `t` is filled from.
+function segment(v: Check, t: i32) {
+  if isRef(t) {
+    fail(v, "type mismatch: a data segment holds numbers and vectors alone")
+  }
+  knownSegment(v, wcU32(v.c))
+}
+function knownSegment(v: Check, i: i32) {
+  if v.segments < 0 { fail(v, "data count section required") }
+  else if i < 0 || i >= v.segments { fail(v, "unknown data segment \{i}") }
+}
+
+function branchOnCast(v: Check, isFail: boolean) {
+  const flags = wcByte(v.c)
+  if flags > 3 { return fail(v, "invalid cast flags") }
+  const types = label(v, wcU32(v.c))
+  const from = heapType(v, (flags & 1) != 0)
+  const to = heapType(v, (flags & 2) != 0)
+  if v.why != "" { return }
+  if !fits(v.types, to, from) { return mismatch(v, from, to) }
+  // What is left of `from` where the cast fails: no null, if that passes it.
+  const rest = if nullable(to) == to { nonNull(from) } else { from }
+  const taken = if isFail { rest } else { to }
+  if types.length == 0 {
+    return fail(
+      v,
+      "type mismatch: br_on_cast to label with empty types, must have a reference type",
+    )
+  }
+  const last = types[types.length - 1]
+  if !fits(v.types, taken, last) { return mismatch(v, last, taken) }
+  pop(v, from)
+  passes(v, types.slice(0, types.length - 1))
+  v.stack.push(if isFail { to } else { rest })
+}
+
+// ── instructions behind the other prefixes ───────────────────────────────────
+
+function misc(v: Check, sub: i32) {
+  if sub >= 0 && sub < 8 { return plain(v, MISC + sub) }
+  if sub < 8 || sub > 11 {
+    return fail(v, "instruction 0xfc\{hex(sub)} has no rule in this validator")
+  }
+  if sub == 8 || sub == 9 { knownSegment(v, wcU32(v.c)) }
+  if sub == 9 { return }
+  const memories = if sub == 10 { 2 } else { 1 }
+  for _ in 0 until memories {
+    if wcByte(v.c) != 0 {
+      return fail(v, "multiple memories have no rule in this validator")
+    }
+  }
+  hasMemory(v)
+  pop(v, I32)
+  pop(v, I32)
+  pop(v, I32)
+}
+
+function vector(v: Check, sub: i32) {
+  if sub == 12 {
+    wcSkip(v.c, 16)
+    v.stack.push(V128)
+    return
+  }
+  if sub == 13 {
+    for _ in 0 until 16 {
+      if wcByte(v.c) > 31 { return fail(v, "SIMD index out of bounds") }
+    }
+    pop(v, V128)
+    pop(v, V128)
+    v.stack.push(V128)
+    return
+  }
+  if sub < 0 || sub > 255 {
+    return fail(v, "instruction 0xfd\{hex(sub)} has no rule in this validator")
+  }
+  plain(v, VECTOR + sub)
+}
+
+function atomic(v: Check, sub: i32) {
+  if sub == 3 {
+    if wcByte(v.c) != 0 { fail(v, "nonzero byte after atomic.fence") }
+    return
+  }
+  if sub < 0 || sub > 255 {
+    return fail(v, "instruction 0xfe\{hex(sub)} has no rule in this validator")
+  }
+  plain(v, ATOMIC + sub)
+}

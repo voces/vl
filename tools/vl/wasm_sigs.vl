@@ -1,0 +1,214 @@
+// What each wasm instruction takes and gives, for those whose operands are numbers and vectors alone: written from the
+// WebAssembly specification, not from the tables that the compiler writes its code by, which would agree with their own
+// mistakes.
+
+// The types of values as the validator has them. A reference is above these (`wasm_types.vl`).
+export const ANY = 0 // what unreachable code leaves, which fits everywhere
+export const I32 = 1
+export const I64 = 2
+export const F32 = 3
+export const F64 = 4
+export const V128 = 5
+export const I8 = 6  // in a field or an array only
+export const I16 = 7
+
+// An instruction as one number: what it gives in the lowest 4 bits, 0 for nothing, then what it takes, the last first;
+// then 1 more than the exponent of its natural alignment, if it reads or writes memory; then the number of its lanes, if
+// it names one. 0 is an instruction with no rule here.
+const TAKES = 4
+const ALIGN = 16
+const LANES = 20
+
+// Where the numbers of each prefix begin.
+export const MISC = 256
+export const VECTOR = 512
+export const ATOMIC = 768
+
+// The signatures below `VECTOR`, and those from there on, which few modules have. Each is made at its first use.
+let plain: i32[] = []
+let wide: i32[] = []
+
+export function sigOf(at: i32): i32 {
+  if at < VECTOR {
+    if plain.length == 0 { plain = made(false) }
+    return plain[at]
+  }
+  if wide.length == 0 { wide = made(true) }
+  return wide[at - VECTOR]
+}
+export function alignOf(sig: i32): i32 { return (sig >> ALIGN & 15) - 1 }
+export function lanesOf(sig: i32): i32 { return sig >> LANES }
+
+// `text` is what it takes and gives, such as `iI:v`.
+function spelled(text: string): i32 {
+  let sig = 0
+  let at = 0
+  while text[at] != ':' {
+    sig = sig << 4 | typeNamed(text[at])
+    at += 1
+  }
+  return sig << TAKES
+    | (if at + 1 == text.length { 0 } else { typeNamed(text[at + 1]) })
+}
+
+function typeNamed(letter: i32): i32 {
+  if letter == 'i' { return I32 }
+  if letter == 'I' { return I64 }
+  if letter == 'f' { return F32 }
+  return if letter == 'F' { F64 } else { V128 }
+}
+
+// The signatures of one of the two lists.
+function made(isWide: boolean): i32[] {
+  const all = []
+  const first = if isWide { VECTOR } else { 0 }
+  for _ in 0 until VECTOR { all.push(0) }
+  // The instructions `from` to `to`, with `more` bits.
+  const put = (from: i32, to: i32, text: string, more: i32 = 0) => {
+    const sig = spelled(text) | more
+    for i in from to to { all[i - first] = sig }
+  }
+  const memory = (at: i32, text: string, align: i32, more: i32 = 0) => {
+    put(at, at, text, align + 1 << ALIGN | more)
+  }
+  if isWide {
+    vectors(put, memory)
+    atomics(memory)
+  } else {
+    numbers(put)
+    memories(memory)
+  }
+  return all
+}
+
+type Put = (from: i32, to: i32, text: string, more: i32) => void
+type PutMemory = (at: i32, text: string, align: i32, more: i32) => void
+
+function numbers(put: Put) {
+  const rows = [
+    { from: 0x45, to: 0x45, text: "i:i" },
+    { from: 0x46, to: 0x4f, text: "ii:i" },
+    { from: 0x50, to: 0x50, text: "I:i" },
+    { from: 0x51, to: 0x5a, text: "II:i" },
+    { from: 0x5b, to: 0x60, text: "ff:i" },
+    { from: 0x61, to: 0x66, text: "FF:i" },
+    { from: 0x67, to: 0x69, text: "i:i" },
+    { from: 0x6a, to: 0x78, text: "ii:i" },
+    { from: 0x79, to: 0x7b, text: "I:I" },
+    { from: 0x7c, to: 0x8a, text: "II:I" },
+    { from: 0x8b, to: 0x91, text: "f:f" },
+    { from: 0x92, to: 0x98, text: "ff:f" },
+    { from: 0x99, to: 0x9f, text: "F:F" },
+    { from: 0xa0, to: 0xa6, text: "FF:F" },
+    // Conversions.
+    { from: 0xa7, to: 0xa7, text: "I:i" },
+    { from: 0xa8, to: 0xa9, text: "f:i" },
+    { from: 0xaa, to: 0xab, text: "F:i" },
+    { from: 0xac, to: 0xad, text: "i:I" },
+    { from: 0xae, to: 0xaf, text: "f:I" },
+    { from: 0xb0, to: 0xb1, text: "F:I" },
+    { from: 0xb2, to: 0xb3, text: "i:f" },
+    { from: 0xb4, to: 0xb5, text: "I:f" },
+    { from: 0xb6, to: 0xb6, text: "F:f" },
+    { from: 0xb7, to: 0xb8, text: "i:F" },
+    { from: 0xb9, to: 0xba, text: "I:F" },
+    { from: 0xbb, to: 0xbb, text: "f:F" },
+    { from: 0xbc, to: 0xbc, text: "f:i" },
+    { from: 0xbd, to: 0xbd, text: "F:I" },
+    { from: 0xbe, to: 0xbe, text: "i:f" },
+    { from: 0xbf, to: 0xbf, text: "I:F" },
+    { from: 0xc0, to: 0xc1, text: "i:i" },
+    { from: 0xc2, to: 0xc4, text: "I:I" },
+    // Those that don't trap.
+    { from: MISC, to: MISC + 1, text: "f:i" },
+    { from: MISC + 2, to: MISC + 3, text: "F:i" },
+    { from: MISC + 4, to: MISC + 5, text: "f:I" },
+    { from: MISC + 6, to: MISC + 7, text: "F:I" },
+  ]
+  for r in rows { put(r.from, r.to, r.text, 0) }
+}
+
+// The loads and stores from 0x28 on.
+function memories(memory: PutMemory) {
+  const types = "iIfFiiiiIIIIII"
+  const aligns = [2, 3, 2, 3, 0, 0, 1, 1, 0, 0, 1, 1, 2, 2]
+  for a, i in aligns { memory(0x28 + i, "i:" + types.slice(i, i + 1), a, 0) }
+  const stored = "iIfFiiIII"
+  for a, i in [2, 3, 2, 3, 0, 1, 0, 1, 2] {
+    memory(0x36 + i, "i\{stored.slice(i, i + 1)}:", a, 0)
+  }
+}
+
+function vectors(put: Put, memory: PutMemory) {
+  // One letter for each instruction from 0x23 on, `.` for none: `b` takes two vectors, `u` one, `s` a vector and by how
+  // much to shift, `t` tests a vector, `c` chooses by a third. `m` has a rule of its own.
+  const kinds = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" // 0x23: comparisons of whole numbers
+    + "bbbbbbbbbbbb"                     // 0x41: of f32x4 and f64x2
+    + "ubbbbct"                          // 0x4d: bits
+    + "mmmmmmmmmmuu"                     // 0x54
+    + "uuuttbbuuuusssbbbbbbuubbbbubuuuu" // 0x60: i8x16, and some of f32x4 and f64x2
+    + "uubttbbuuuusssbbbbbbubbbbb.bbbbb" // 0x80: i16x8
+    + "uu.tt..uuuusssb..b...bbbbbb.bbbb" // 0xa0: i32x4
+    + "uu.tt..uuuusssb..b...bbbbbbbbbbb" // 0xc0: i64x2
+    + "uu.ubbbbbbbbuu.ubbbbbbbbuuuuuuuu" // 0xe0: f32x4, f64x2 and conversions
+  for i in 0 until kinds.length {
+    const at = VECTOR + 0x23 + i
+    match kinds.slice(i, i + 1) {
+      "b" => put(at, at, "vv:v", 0)
+      "u" => put(at, at, "v:v", 0)
+      "s" => put(at, at, "vi:v", 0)
+      "t" => put(at, at, "v:i", 0)
+      "c" => put(at, at, "vvv:v", 0)
+      _ => {}
+    }
+  }
+  memory(VECTOR, "i:v", 4, 0)
+  for a, i in [3, 3, 3, 3, 3, 3, 0, 1, 2, 3] {
+    memory(VECTOR + 1 + i, "i:v", a, 0)
+  }
+  memory(VECTOR + 11, "iv:", 4, 0)
+  memory(VECTOR + 0x5c, "i:v", 2, 0)
+  memory(VECTOR + 0x5d, "i:v", 3, 0)
+  for a in 0 until 4 {
+    memory(VECTOR + 0x54 + a, "iv:v", a, 16 >> a << LANES)
+    memory(VECTOR + 0x58 + a, "iv:", a, 16 >> a << LANES)
+  }
+  put(VECTOR + 14, VECTOR + 14, "vv:v", 0)
+  const shapes = ["i", "i", "i", "I", "f", "F"]
+  for s, i in shapes { put(VECTOR + 15 + i, VECTOR + 15 + i, s + ":v", 0) }
+  // Lanes read and written.
+  const lanes = [
+    { at: 21, text: "v:i", lanes: 16 },
+    { at: 22, text: "v:i", lanes: 16 },
+    { at: 23, text: "vi:v", lanes: 16 },
+    { at: 24, text: "v:i", lanes: 8 },
+    { at: 25, text: "v:i", lanes: 8 },
+    { at: 26, text: "vi:v", lanes: 8 },
+    { at: 27, text: "v:i", lanes: 4 },
+    { at: 28, text: "vi:v", lanes: 4 },
+    { at: 29, text: "v:I", lanes: 2 },
+    { at: 30, text: "vI:v", lanes: 2 },
+    { at: 31, text: "v:f", lanes: 4 },
+    { at: 32, text: "vf:v", lanes: 4 },
+    { at: 33, text: "v:F", lanes: 2 },
+    { at: 34, text: "vF:v", lanes: 2 },
+  ]
+  for l in lanes { put(VECTOR + l.at, VECTOR + l.at, l.text, l.lanes << LANES) }
+}
+
+function atomics(memory: PutMemory) {
+  memory(ATOMIC, "ii:i", 2, 0)
+  memory(ATOMIC + 1, "iiI:i", 2, 0)
+  memory(ATOMIC + 2, "iII:i", 3, 0)
+  // Each operation comes in 7 widths.
+  const types = "iIiiIII"
+  for a, i in [2, 3, 0, 1, 0, 1, 2] {
+    const t = types.slice(i, i + 1)
+    memory(ATOMIC + 0x10 + i, "i:" + t, a, 0)
+    memory(ATOMIC + 0x17 + i, "i\{t}:", a, 0)
+    for op in 0 until 6 {
+      memory(ATOMIC + 0x1e + op * 7 + i, "i\{t}:\{t}", a, 0)
+    }
+    memory(ATOMIC + 0x48 + i, "i\{t}\{t}:\{t}", a, 0)
+  }
+}
