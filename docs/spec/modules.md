@@ -164,7 +164,9 @@ program uses of the host.
 > would keep code that nobody calls. A number crosses to the host as it is, a `u32` or a `u64` as
 > its bits, which JavaScript reads as signed. A string, a list, a record or a number or `boolean` that may be `null` crosses
 > as a reference that the host cannot read or build itself. The module has helper functions, with which the
-> JavaScript loader copies a string or a `u8[]` and turns such a number or `boolean` into a JavaScript one.
+> JavaScript loader copies a string or a `u8[]`, turns such a number or `boolean` into a JavaScript one, and shows a
+> record or a list that a function returns as an object that reads it in place. JavaScript cannot change one: a write
+> there could break what the checker knows of the record, so a program exports a function that makes the change.
 
 ## <a id="m3"></a>M3. Imports
 
