@@ -23,10 +23,12 @@ import { writeArrays } from "./arrays"
 import { mostRoom } from "./chains"
 import { setPipes, writeStartProgram } from "./system"
 import {
+  BACK_AT,
   CODE_AT,
   CONSTANTS_END_AT,
   FIRST_LIMIT,
   FRESH_AT,
+  LEFT,
   LIMIT_AT,
   LISTS_AT,
   LIVE_AT,
@@ -44,6 +46,7 @@ import {
   TOP_AT,
   TYPES_AT,
   WALKED_END_AT,
+  WATCH_AT,
   constantsFrom,
   leastRoom,
 } from "./collect"
@@ -58,6 +61,7 @@ import {
   F0,
   FRAME,
   HEAP_START,
+  RegKind,
   S0,
   S1,
   S2,
@@ -85,6 +89,8 @@ import {
   when,
   whenIs,
 } from "./asm"
+import { FLOAT_RESULTS, RESULTS } from "./homes"
+import { Mem } from "./machine"
 import { IO_WINDOW_BYTES } from "../host_memory"
 import { TRAP_FLUSH } from "../trap_flush"
 import { TRAP_FRAMES, trapNoteOf } from "../trap_report"
@@ -145,6 +151,7 @@ export function newRuntime(a: Asm): Runtime {
     note: newLabel(a),
     shade: newLabel(a),
     shadeOne: newLabel(a),
+    left: newLabel(a),
     arrays: [0, 1, 2, 3, 4].map((_) => newLabel(a)),
     fills: [0, 1, 2, 3, 4].map((_) => newLabel(a)),
   }
@@ -163,6 +170,7 @@ export function writeRuntime(g: Gen) {
   writeDigits(g)
   writePrints(g)
   writeMore(g)
+  writeLeft(g)
   writeIndex(g)
   writeArrays(g)
   writeMemory(g)
@@ -207,6 +215,31 @@ function writeMore(g: Gen) {
     }
     for k in [0, 1, 2, 3, 4, 5, 6, 7, 15] { mov(a, F0 + k, T1) }
   }
+  a.m.giveBack(a)
+}
+
+// Moves the watch on and goes on where the frame that had it returns to, with what it gives.
+function writeLeft(g: Gen) {
+  const a = g.a
+  enter(a, g.runtime.left, "__left__", false)
+  a.m.push(a, T0)
+  const ints = RESULTS.length
+  const room = 8 * ints + 16 * FLOAT_RESULTS.length
+  changeBy(a, "sub", STACK, room)
+  const all = (move: (r: i32, at: Mem, kind: RegKind) => void) => {
+    for r, i in RESULTS { move(r, memAt(STACK, 8 * i), "i64") }
+    for r, i in FLOAT_RESULTS {
+      move(r, memAt(STACK, 8 * ints + 16 * i), "v128")
+    }
+  }
+  all((r, at, kind) => a.m.move(a, at, r, kind))
+  mov(a, A2, memAt(THREAD, BACK_AT))
+  mov(a, memAt(STACK, room), A2)
+  mov(a, A0, THREAD)
+  mov(a, A1, FRAME)
+  callOf(a, fnLabel(g, LEFT), 0)
+  all((r, at, kind) => a.m.move(a, r, at, kind))
+  changeBy(a, "add", STACK, room)
   a.m.giveBack(a)
 }
 
@@ -623,6 +656,7 @@ function makeHeap(g: Gen) {
     { at: SITES_END_AT, label: t.sitesEnd },
     { at: LISTS_AT, label: t.lists },
     { at: CODE_AT, label: t.code },
+    { at: WATCH_AT, label: g.runtime.left },
   ]
   for x in tables {
     a.m.labelAddress(a, T0, x.label)
@@ -734,6 +768,11 @@ function writeStopped(g: Gen) {
   for _i in 0 until 3 { a.m.push(a, FRAME) }
   callOf(a, g.runtime.text, 0)
   bind(a, top)
+  // Any return address may be the collector's watch, also that of a function without a frame.
+  const own = newLabel(a)
+  when(a, S0, "ne", memAt(THREAD, WATCH_AT), own)
+  mov(a, S0, memAt(THREAD, BACK_AT))
+  bind(a, own)
   whenIs(a, FRAME, "ge", MOST_FRAMES, done)
   changeBy(a, "add", FRAME, 1)
   // The last row that begins before the address, which stands behind a call.
