@@ -70,6 +70,7 @@ import {
   asideOf,
   beforeOf,
   beginsAs,
+  beginsNew,
   codeName,
   eitherKey,
   forget,
@@ -306,6 +307,8 @@ export function newRun(
     clears: false,
     wideArgs: Map(),
     shortArgs: Set(),
+    blamedArgs: Set(),
+    longArgs: Set(),
     asIfWide: false,
     doubted: Map(),
     doubting: Set(),
@@ -347,6 +350,7 @@ export function newRun(
     walkInstance(run, i)
   }
   run.solve.isBlamed = (by, wide, own) => isBlamed(newWalk(run, by), wide, own, Set())
+  run.solve.begins = (i) => beginsNew(ts, run.all, i)
   run.remake = (i) => { walkInstance(run, remadeOf(i)) }
   const now = () => run.now ?? newWalk(run, asideOf(run.modules.values()[0]))
   const answered = (count: i32) => {
@@ -643,6 +647,8 @@ function settleModule(
   run.doubted = Map()
   run.retried = Map()
   run.wideArgs = Map()
+  run.blamedArgs = Set()
+  run.longArgs = Set()
   run.filled = Map()
   run.bases = Map()
   m.start = start
@@ -767,6 +773,7 @@ function settleModule(
         run.retried = Map()
         run.solve.firm = Map()
         run.wideArgs = Map()
+        run.blamedArgs = Set()
         trial.goes = false
       }
       if tellsMore {
@@ -883,6 +890,9 @@ type Trial = {
   cleans: i32,
   // How often calls said anew which of their numbers stay `i32`s.
   recalls: i32,
+  // Whether it had a look at the arguments of `Run.blamedArgs`, and how much was wrong before that.
+  isLong: boolean,
+  short: i32,
 }
 
 function newTrial(): Trial {
@@ -904,6 +914,8 @@ function newTrial(): Trial {
     goes: false,
     cleans: 0,
     recalls: 0,
+    isLong: false,
+    short: 0,
   }
 }
 
@@ -925,7 +937,7 @@ function asksOwn(
     for f in i.faults { faults.push(f.at.node) }
   }
   const wrong = faults.length
-  if t.at == "before" {
+  if t.at == "before" || t.at == "final" {
     // A number may stay an `i32` in a call only for another one that hadn't grown yet, so the calls say it anew.
     if run.widened
       && t.recalls < MOST_DOUBTS
@@ -937,24 +949,36 @@ function asksOwn(
       return true
     }
     // What a place took from a number that grew since is no reason to have it short.
-    if wrong > 0 && run.grown && t.cleans < MOST_DOUBTS {
+    if wrong > t.wrong && run.grown && t.cleans < MOST_DOUBTS {
       t.cleans += 1
       run.clears = true
       return true
     }
+    if t.at == "final" { return closes(run, t, wrong) }
+    // A call only knows what is wrong in the function that it runs, where another number may be to blame.
+    if !t.isLong && run.blamedArgs.length > 0 {
+      t.isLong = true
+      t.short = wrong
+      t.cleans = 0
+      t.recalls = 0
+      run.longArgs = run.blamedArgs
+      t.goes = true
+      return true
+    }
     if wrong > 0 { suspects(run, t, own, reached, commons, home) }
-    t.at = if t.all.length == 0 { "over" } else { "all" }
     t.first = wrong
+    if t.all.length == 0 {
+      t.at = "over"
+      return t.isLong && wrong > t.short && givesUp(run, t)
+    }
+    t.at = "all"
     for node in faults { t.ones[node] = 0 }
-    return t.at == "all" && tries(run, t, [])
+    return tries(run, t, [])
   }
   if t.at == "all" {
     t.wrong = wrong
     for node in faults { t.ones.delete(node) }
-    if t.ones.length == 0 {
-      t.at = "over"
-      return tries(run, t, t.all)
-    }
+    if t.ones.length == 0 { return givesUp(run, t) }
     t.at = "zeros"
     return triesBit(run, t)
   }
@@ -986,7 +1010,7 @@ function asksOwn(
     }
     return gives(run, t, rest)
   }
-  if t.at == "last" || t.at == "final" { return ends(run, t, wrong) }
+  if t.at == "last" { return ends(run, t, wrong) }
   // A use may take one back itself in this round, which then shows nothing of it as an `i64`.
   const back = wentBack(
     run,
@@ -1000,10 +1024,7 @@ function asksOwn(
     // Some only make something wrong together: both halves are tried by themselves.
     const half = t.now.length ~/ 2
     t.halved += 1
-    if t.halved > MOST_HALVES {
-      t.at = "over"
-      return tries(run, t, t.all)
-    }
+    if t.halved > MOST_HALVES { return givesUp(run, t) }
     if half > 0 {
       t.left.push(t.now.slice(0, half))
       t.left.push(t.now.slice(half, t.now.length))
@@ -1024,14 +1045,48 @@ function asksOwn(
   return tries(run, t, t.good)
 }
 
-// Ends a search whose last round has `wrong` faults. Where that is no less than before it, all are `i64`s again. Else calls
-// with an `i32` give what they do with one from here on, in a "final" round.
+// Ends a search whose last round has `wrong` faults. Where that is less than before it, a "final" round has only the `i32`s said,
+// so that no other number is an `i64` for one that is none, and calls with an `i32` give what they do with one.
 function ends(run: Run, t: Trial, wrong: i32): boolean {
-  const isVain = wrong >= t.first
-  const isLast = isVain || t.at == "final" || run.shortArgs.length == 0
-  t.at = if isLast { "over" } else { "final" }
-  if isVain { return tries(run, t, t.all) }
-  return !isLast && tries(run, t, t.all.filter((k) => k.stays))
+  if wrong >= t.first { return givesUp(run, t) }
+  t.wrong = wrong
+  t.at = "final"
+  t.cleans = 0
+  t.recalls = 0
+  return tries(run, t, t.all.filter((k) => k.stays))
+}
+
+// Ends the "final" round with `wrong` faults. Where it has more than the search found, its `i64`s are said too.
+function closes(run: Run, t: Trial, wrong: i32): boolean {
+  if t.isLong && wrong > t.short { return givesUp(run, t) }
+  t.at = "over"
+  return wrong > t.wrong && tries(run, t, t.all.filter((k) => k.stays))
+}
+
+// Ends a search that found nothing to blame: all its numbers are `i64`s again. Where it had `Run.blamedArgs` be `i64`s and more
+// is wrong than without, it begins anew with those as the calls have them.
+function givesUp(run: Run, t: Trial): boolean {
+  t.at = "over"
+  if !t.isLong || t.first <= t.short { return tries(run, t, t.all) }
+  t.at = "before"
+  t.wrong = 0
+  t.all = []
+  t.back32 = []
+  t.good = []
+  t.now = []
+  t.left = []
+  t.back = []
+  t.halved = 0
+  t.again = false
+  t.ones = Map()
+  t.zeros = Map()
+  t.bit = 1
+  t.cleans = 0
+  t.recalls = 0
+  sizesGo(run)
+  run.longArgs = Set()
+  t.goes = true
+  return true
 }
 
 // Those of `tried` that a use took back in this round, in one of `all`.
@@ -1084,6 +1139,7 @@ function tries(run: Run, t: Trial, wide: Sized[]): boolean {
       }
       continue
     }
+    if k.stays && t.at == "final" { continue }
     const sizes = run.all.sizes[k.of] ?? Map()
     sizes[k.node] = if k.stays { I64 } else { I32 }
     run.all.sizes[k.of] = sizes
@@ -1212,7 +1268,7 @@ function freshen(i: Instance) {
 // again after it: the value stored may be an `i64` only for another that went back. So do those that a search has begin as
 // `i32`s.
 function staysBack(run: Run, i: Instance) {
-  if run.back.length == 0 { return }
+  if !run.shrank { return }
   for node, yes in i.narrow {
     if !yes && run.back.has(numberKey(run.ts, i, node)) {
       i.narrow[node] = true
@@ -1325,6 +1381,8 @@ function askStill(
   run.doubted = Map()
   run.retried = Map()
   run.wideArgs = Map()
+  run.blamedArgs = Set()
+  run.longArgs = Set()
   // What `m` has of them already counts for these too.
   if run.tags.home != m.key { run.tags = newTags(m.key, run.tags) }
   const most = () => 4 * (run.commons.length - commons + run.remade.length) + 4
@@ -1365,6 +1423,7 @@ function askStill(
         run.retried = Map()
         run.solve.firm = Map()
         run.wideArgs = Map()
+        run.blamedArgs = Set()
         trial.goes = false
       }
       rounds = 0

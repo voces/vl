@@ -2613,7 +2613,15 @@ function functionsWithin(ts: Types, t: i32): i32[] {
   return out
 }
 
-type Choice = { i: Instance | null, types: i32[], tried: Instance[] }
+// What a call runs, or null, at the types `types`, and every instance that the choice looked at. And the arguments whose literals
+// it asked for as `i64`s, with those of them that are `i32`s for what is wrong with that, where more than one may be to blame.
+type Choice = {
+  i: Instance | null,
+  types: i32[],
+  tried: Instance[],
+  asking: i32[],
+  blames: i32[],
+}
 
 // The instance that a call at `vs` runs. A parameter that is `loose` takes its argument's type,
 // except that the body has a say in what is written in the call (T9.5, T9.5a). Null where `ask` gives none.
@@ -2645,12 +2653,14 @@ function chosen(
   // Nothing that the choice rests on looked further, so the same walks as `near` ones would say the same.
   if near.tried.every((x) => x.at == SETTLED && !isBent(w, x))
     && isRight(w, i) {
+    notesAsked(w, [near], near.types, i, vs, node)
     return i
   }
   const first = searched(w, () => {
     const c = nearest(w, ask, types, told, vs, node)
     const from = c.i
     return {
+      c,
       types: c.types,
       places: if from == null || isRight(w, from) { [] } else { told.mapIndexed(
         (t, k) => if t && from.uses[k].first < 0 { useOf(w, from, k, Set(), (u) => u.first >= 0)?.first ?? -1 } else { -1 },
@@ -2669,7 +2679,9 @@ function chosen(
       w.i.bent = true
     }
   }
-  return ask(at)
+  const made = ask(at)
+  notesAsked(w, [near, first.c], at, made, vs, node)
+  return made
 }
 
 // Whether `v` is a whole number that is written out, or a constant that stands for one (T2.4).
@@ -2716,7 +2728,9 @@ function nearest(
     if i != null { tried.push(i) }
     return i
   }
-  const done = (i: Instance | null, types: i32[]): Choice => ({ i, types, tried })
+  let asking: i32[] = []
+  const blames: i32[] = []
+  const done = (i: Instance | null, types: i32[]): Choice => ({ i, types, tried, asking, blames })
   const own = at(types)
   if own == null { return done(own, types) }
   // By what a literal that stays an `i32` is noted. One call may run several functions, or one made at several types, and
@@ -2728,6 +2742,8 @@ function nearest(
   let wide: i32[] = []
   // Those that the search of the module has stay `i32`s.
   const kept: i32[] = []
+  // Those that it has be `i64`s whatever is wrong with that.
+  const long: i32[] = []
   for t, k in told {
     if !t { continue }
     const u = own.uses[k]
@@ -2742,9 +2758,9 @@ function nearest(
       && !w.i.shorts.has(noteOf(k))
       && firmOf(k) != false
       && need.wide {
-      const isKept = w.run.shortArgs.length > 0
-        && w.run.shortArgs.has(argKey(w, own, node, k))
-      if isKept { kept.push(k) } else { wide.push(k) }
+      const key = if w.run.shortArgs.length + w.run.longArgs.length == 0 { "" } else { argKey(w, own, node, k) }
+      if w.run.shortArgs.has(key) { kept.push(k) } else { wide.push(k) }
+      if w.run.longArgs.has(key) { long.push(k) }
     }
   }
   onlyTries = kept.length + wide.length > 0
@@ -2758,7 +2774,7 @@ function nearest(
   if wide.length == 0 || w.run.solve.crowded >= 0 {
     return done(at(types), types)
   }
-  const asking = wide
+  asking = wide
   // Notes that the try of `k` at an `i64` is dropped. What it gave the variables that functions share goes with it.
   const dropped = (k: i32) => {
     const by = w.i.key + " " + noteOf(k)
@@ -2783,7 +2799,7 @@ function nearest(
   for k in wide { types[k] = I64 }
   // Where something is wrong with that, each is asked for by itself, and what is to blame stays an `i32`. Those that are left
   // are asked for again after.
-  let rest = wide
+  let rest = wide.filter((k) => !long.includes(k))
   while rest.length > 0 {
     const most = at(types)
     if most == null
@@ -2817,25 +2833,39 @@ function nearest(
       types[k] = I32
       w.i.shorts.add(noteOf(k))
       dropped(k)
+      if hasGrown(w, most) { blames.push(k) }
     }
     rest = rest.filter((k) => !short.includes(k))
   }
-  const made = at(types)
-  if !w.i.near {
-    const hands: string[] = []
-    for v in vs {
-      for f in functionsWithin(w.ts, v.ty) { hands.push(typeAt(w.ts, f).name) }
-    }
-    for k in asking {
-      const key = argKey(w, own, node, k)
-      if types[k] == I64 && made != null {
-        w.run.wideArgs[key] = { by: w.i, runs: made, hands }
+  return done(at(types), types)
+}
+
+// Notes for `module.vl:asksOwn` which of the literals that the call at `node` asked for as `i64`s it has as such, at `types`,
+// where it runs `runs`. The literals are those of `all`.
+function notesAsked(
+  w: Walk,
+  all: Choice[],
+  types: i32[],
+  runs: Instance | null,
+  vs: Value[],
+  node: i32,
+) {
+  if w.i.near || runs == null || all.every((c) => c.asking.length == 0) { return }
+  const hands: string[] = []
+  for v in vs {
+    for f in functionsWithin(w.ts, v.ty) { hands.push(typeAt(w.ts, f).name) }
+  }
+  for c in all {
+    for k in c.asking {
+      const key = argKey(w, runs, node, k)
+      if types[k] == I64 {
+        w.run.wideArgs[key] = { by: w.i, runs, hands }
       } else {
         w.run.wideArgs.delete(key)
+        if c.blames.includes(k) { w.run.blamedArgs.add(key) }
       }
     }
   }
-  return done(made, types)
 }
 
 // Notes that the call at `node` gives what `i`, the function at `i64`s, does, though a search has it run another with `i32`s.
@@ -2891,6 +2921,27 @@ export function isBent(w: Walk, i: Instance): boolean {
     }
   }
   for x in reached { x.bends = false }
+  return false
+}
+
+// Whether a use made a number of a variable of the module an `i64` in `from`, or in what it runs, or would but for
+// another use. What is wrong there may come of that one.
+function hasGrown(w: Walk, from: Instance): boolean {
+  const seen: Set<string> = Set()
+  const todo = [from.key]
+  while todo.length > 0 {
+    const key = todo.pop()
+    const at = w.run.all.byKey[key]
+    if at == null || seen.has(key) { continue }
+    seen.add(key)
+    const i = w.run.all.list[at]
+    for node, t in i.raised {
+      const isGrown = t == I64 || i.narrow[node] == true
+      if node >= 0 && isGrown && i.home.key == w.run.open { return true }
+    }
+    for c in i.code.calls { todo.push(c.key) }
+    for c in i.code.checks { todo.push(c) }
+  }
   return false
 }
 
