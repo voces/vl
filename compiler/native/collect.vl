@@ -55,8 +55,9 @@ const MOST_IN_HOLE = 1024
 
 // The collector's part of the thread's block, as distances from its start: the place of the next new object and the end of
 // the room for them. Two words say the same of the room that old objects go to: from `MAIN_AT` on, and from `WIDE_AT` on for
-// those of more than `MOST_IN_HOLE`. Of the pages, `PAGES_AT` says how many there are, and `COUNT_AT` how many are in use by
-// old objects. `GREW_AT` is how many steps became old since the last marking, and `LIMIT_AT` how many do before the next.
+// arrays without references and what is larger than `MOST_IN_HOLE`. Of the pages, `PAGES_AT` says how many there are, and
+// `COUNT_AT` how many are in use by old objects. `GREW_AT` is how many steps became old since the last marking, and
+// `LIMIT_AT` how many do before the next.
 export const HEAP_AT = 24
 export const NEXT_AT = 32
 export const ROOM_END_AT = 40
@@ -496,14 +497,20 @@ export function collector(
       () => {
         // The first block with a hole that is wide enough, which counts as in use from then on.
         const b = let_(w, load(w, t, HOLEY_AT))
+        const least = let_(w, steps)
+        if_(
+          w,
+          asks(w, "lt", least, MOST_IN_HOLE),
+          () => set(w, least, MOST_IN_HOLE),
+        )
         while_(w, () => asks(w, "ne", b, 0), () => {
           const e = let_(w, entry(w, t, b))
-          if_(w, asks(w, "ge", load(w, e, WIDEST, LOAD_U32), steps), () => {
+          if_(w, asks(w, "ge", load(w, e, WIDEST, LOAD_U32), least), () => {
             const at = let_(w, times(w, b, PAGE))
             const end = let_(w, plus(w, at, BLOCK))
             const size = let_(w, 0)
             const from = let_(w, 0)
-            while_(w, () => asks(w, "lt", size, steps), () => {
+            while_(w, () => asks(w, "lt", size, least), () => {
               set(w, from, call(w, SEEK, [t, at, end, -1], true))
               set(w, at, call(w, SEEK, [t, from, end, 0], true))
               set(w, size, op(w, "sub", at, from))
@@ -632,6 +639,9 @@ export function collector(
       asks(w, "gt", steps, MOST_IN_HOLE),
       () => set(w, c, plus(w, t, WIDE_AT)),
     )
+    // Texts would stand in between the records that refer to them, which a program often reads without them.
+    const isPlain = asks(w, "eq", op(w, "and", word, 1 | WORD_REFS), 1)
+    if_(w, isPlain, () => set(w, c, plus(w, t, WIDE_AT)))
     const to = let_(w, 0)
     const become = () => {
       set(w, to, load(w, c, NEXT))

@@ -168,14 +168,15 @@ made, or that a call of one of those made, is still open.
   then the old objects in blocks of 32 pages of 32 KiB. A collection of new objects copies all of them that are reachable
   to the old ones, so the area is empty after each. It starts from the frames, the variables and the marks, and follows
   the first reference of a record first and then those of what it refers to, so what a program reads in that order lies in
-  it. What an array refers to is copied all at once and lies side by side.
+  it. What an array refers to is copied all at once and lies side by side. Texts and other arrays without references go to
+  blocks of their own, as records are often read without them.
 - **Old objects** never move. When those that came since the last time take half as many steps as it left, and 16 blocks at
   least, `collect.vl:MARK` runs right behind a collection of new objects, while there are none. From the frames, the
   variables and the constants it sets a live bit for each step (8 bytes) of what is reachable. Then it frees each block
   without such a bit and lists the others that are an eighth empty or more. Objects that become old fill the holes of those
-  from 128 bytes on, and fresh blocks when there are none. One of more than 8 KiB takes the first block whose widest hole has
-  room for it, so that it doesn't pass by the small ones. An object of more than an eighth of a block, which only an array
-  can be, has pages for itself, counts as old at once, and wastes less than one page; its first live bit speaks for it. Live
+  from 128 bytes on, and fresh blocks when there are none. The blocks for arrays without references and for
+  what is larger than 8 KiB take holes of 8 KiB or more only, each time the first block whose widest hole has the room. An
+  object of more than an eighth of a block, which only an array can be, has pages for itself, counts as old at once, and wastes less than one page; its first live bit speaks for it. Live
   bits are only read while nothing but the collector runs, so an object can't become reachable behind its back.
 - **The heap's end.** A collection can't stop halfway, so before the program goes on, as many blocks must be free as all that
   the area holds may need (`FITS`, asked in `ROOM`). Where they aren't, the area shrinks to its smallest, then old objects are
