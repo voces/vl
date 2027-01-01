@@ -16,7 +16,7 @@ An operand written as a different one: a register numbered past its kind, `ah` f
 to fewer bits than it has. A register or a slot read after it lost its value, and a call whose arguments cover what its
 caller keeps: the checker finds both, and a reference read behind a call that the collector isn't told of, or an address
 into an object. A new object lost because only an old one refers to it: a write of a reference that
-neither makes marks nor says that the object is new is a mistake (`putPart`). An old object lost because the last reference to it was overwritten unread: every such write goes through `putRef` or `severalOf`. A raw access that reaches an object. A part read from an object that an earlier turn of a loop made: `melt.vl`
+neither makes marks nor says that the object is new is a mistake (`putPart`). An old object lost because the last reference to it was overwritten unread: every such write is made by `putRef` or `writeSeveral`, though only a missing `putRef` is found (`putPart`). A raw access that reaches an object. A part read from an object that an earlier turn of a loop made: `melt.vl`
 holds only an object whose every use it knows and that is made above each. An element at an index or address worked out
 for another value of its variable: `indexes.vl` forgets a variable wherever a loop, an arm or a `tee` may write it, and
 `arrays.vl:isNear` answers for every kind of step in one exhaustive `match`. Code tied to one address: a `Mem` always has a base register, and a label is a distance. A program that
@@ -178,22 +178,22 @@ made, or that a call of one of those made, is still open.
 - **Old objects** never move. When those that came since the last time take half as many steps as it left, and 16 blocks at
   least, `collect.vl:MARK` runs right behind a collection of new objects, while there are none. From the frames, the
   variables and the constants it sets a live bit for each step (8 bytes) of what is reachable. Then it frees each block
-  without such a bit. In the others the holes of 8 KiB or more go on a list and have their bits set, and a block that is an
-  eighth empty beside them goes on another. Objects that become old fill the holes of such blocks from 128 bytes on, then the
-  first hole on the list that has the room, then fresh blocks. Arrays without references and what is larger than 8 KiB take
+  without such a bit. In the others the holes of 8 KiB or more go on one of 17 lists by size, four for each doubling, and have their bits set, and a block that is an
+  eighth empty beside them goes on another. Objects that become old fill the holes of such blocks from 128 bytes on, then a
+  hole with the room from the list for that size or the next ones, of which 64 each are looked at, then fresh blocks. Arrays without references and what is larger than 8 KiB take
   only the last two. An object of more than an eighth of a block, which only an array can be, has pages for itself, counts as old at once, and wastes less than one page; its first live bit speaks for it.
 - **Short pauses.** With `Shape.short` the marking is done in steps (`STEP_ON`), between which the program goes on, so that most
   pauses are as long as 512 KiB of new objects take to copy and one step to do. `vl build` doesn't set it. The steps clear the
   live bits, mark, and then free. One is due for each 16 KiB that became old, and an object for which `ROOM` finds room does as many of them as it is
   large by the same measure, one at least. A large array counts as old at once: it does its own too, but for eight that may wait. An object is kept by these rules:
   1. Marking begins right behind a collection of new objects, so there are none (`ROOTS`), with the frames and variables.
-  2. While it lasts, a write to an old object or a constant first puts what stood there on the list of objects to read
-     (`arrays.vl:writeShade`), whatever it writes, null too; a copy or a fill does so for all it overwrites.
+  2. While it lasts, a write to an old object or a constant first puts what stood there on the list of objects to read (`arrays.vl:writeShade`), whatever it writes, null too; a copy or a fill does so for all it overwrites (`writeSeveral`).
   3. What becomes old while others are marked or freed gets its live bits at once (`COPY`, `NEW_BLOCK`, `ROOM`), as
      does the room left of the block being filled, or it goes to a hole of a block that was already looked through.
   4. Holes come from blocks looked through since the last marking. Only the lists of those of 8 KiB and more, one for each size, which say where they
      are without live bits, last until the next freeing begins.
-  5. The next marking begins when all is freed, and first clears the bits of every block and large object.
+  5. The next marking begins when all is freed, and first clears the bits of every block, and the first word of every large object,
+     which has no others. Free pages have none: what is freed has no bit left, and only what is in use gets any.
   6. A mark for a place that refers to a new object is used up before an object can be freed, since the collection that
      marking begins behind reads them all, and the program writes only to what is reachable then.
 
@@ -208,7 +208,7 @@ made, or that a call of one of those made, is still open.
   there as references.
 - **Marks.** A collection of new objects doesn't read the old ones, so it has to know which refer to new ones. `putRef`
   asks behind each write whether the reference is one to a new object and the object written to an old one or a constant:
-  two compares with constants, since the area's place is fixed. `arrays.vl:noteSeveral` does so for a copy or a fill, first
+  two compares with constants, since the area's place is fixed. `arrays.vl:writeSeveral` does so for a copy or a fill, first
   of the array and then of each reference. Only then
   `arrays.vl:writeNote` sets a bit for that very place, and adds the bit's word to a list where it had none. So a place
   counts once however often it is written, the list can't overflow, and a large array costs what was written and not its
@@ -306,7 +306,7 @@ made, or that a call of one of those made, is still open.
   has it through `tools/vl/linux_target.vl`.
 - **Proof.** With `Shape.moves` every new object moves whenever another is made. Every sixteenth time they become old
   and a marking follows, or with `Shape.short` a step of changing length follows each object that is made, and when marking
-  has ended, everything reachable is looked for a second time and must have its bits (`CHECK`). The places that objects left and those of dead ones are overwritten with what no object begins
+  has ended, everything reachable is looked for a second time and must have its bits (`CHECK`). With `Shape.checked` that test comes at the pace that programs have, with a small area and a marking always due. Both find a freed page with a live bit. The places that objects left and those of dead ones are overwritten with what no object begins
   with, which a collection stops at, and so are the registers that a call may change. A forgotten reference to an old
   object shows only where nothing else refers to it.
   `layout.vl:layoutMistake` finds each part's place a second time, byte by byte. `tests/vl/native/x64.test.vl` reads
