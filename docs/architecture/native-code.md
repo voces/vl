@@ -73,6 +73,10 @@ a place that has two is not made (`Asm.torn`).
   `compiler/native/frames.vl:calls` alone says which statements change the other registers, and `helperOf` there which
   operation calls a shared helper. The homes, the space for arguments and the lists of references all ask them, and a
   call that they don't name is a mistake where it is written (`callFn`).
+- **Placement.** `compiler/native/x64.vl:toLine` alone fills up to a line of the processor's cache, 64 bytes.
+  `compiler/native/code.vl` asks it before each function and before the place where a loop's branch back goes, so that the
+  speed of both depends little on the code before them. The runtime's routines, the loops inside one operation and a
+  function that goes on in itself at its end stand where they fall.
 - **Operations.** Those of `compiler/native/numbers.vl` read their operands wherever they are, work in registers that
   hold no variable (rax, rcx, rdx, r11, xmm0, xmm1, xmm15), and write their target last. A signed
   division or remainder by a constant from 2 to 2^30 is a multiplication by its reciprocal, 32 and 64 bits wide.
