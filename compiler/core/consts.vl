@@ -59,8 +59,9 @@ import {
 // "float" is a whole tree as the float it equals, and "count" a shift's count, `at` of type `atTy`.
 // "computed" is a choice that no operator goes into: the program computes what is made of it.
 
-// `ways` counts the constants a tree chooses from, `open` says that it holds a count or a "computed", and `alone` is what
-// `aloneType` found, or -1. `chosen` says that a constant comes from a choice whose other ways all leave. `noted` is the `match` that made it, which has met its ways (`joints.vl:meetsAt`), or -1.
+// `ways` counts the constants a tree chooses from, `size` its literals and operators, `open` says that it holds a count or a
+// "computed", and `alone` is what `aloneType` found, or -1. `chosen` says that a constant comes from a choice whose other
+// ways all leave. `noted` is the `match` that made it, which has met its ways (`joints.vl:meetsAt`), or -1.
 export type Tree = {
   op: string,
   text: string,
@@ -74,6 +75,7 @@ export type Tree = {
   atTy: i32,
   by: Ways | null,
   ways: i32,
+  size: i32,
   open: boolean,
   chosen: boolean,
   alone: i32,
@@ -89,8 +91,8 @@ export type Tree = {
 // first of `kids[1]`. A way that is itself a choice by something else has one number.
 export type Ways = { first: i32, next: i32, last: i32 }
 
-// What a named tree comes to, since many trees may read it: its values by how they are
-// read, and what is wrong with its parts.
+// What a tree comes to that many trees may read, a named one or a large one: its values by how they are read, and what is
+// wrong with its parts.
 type Kept = {
   values: Map<i32, Cex>,
   read: Map<i32, Tree>,
@@ -100,6 +102,18 @@ type Kept = {
 
 function nothingKept(): Kept {
   return { values: Map(), read: Map(), bad: Map(), inexact: Map() }
+}
+
+// A tree of more parts than this keeps what it comes to: each part of a long sum is asked for its value, and would
+// work out all those before it again.
+const LARGE_TREE = 16
+
+// What `t` has kept, or null for one that is worked out each time.
+function keptOf(t: Tree): Kept | null {
+  if t.kept == null && t.size > LARGE_TREE && !isRun(t) {
+    t.kept = nothingKept()
+  }
+  return t.kept
 }
 
 const NOTHING_AT: Opnd = ovOf(-1)
@@ -124,6 +138,7 @@ export function literalTree(text: string): Tree {
     atTy: -1,
     by: null,
     ways: 1,
+    size: 1,
     open: false,
     chosen: false,
     alone: -1,
@@ -192,6 +207,7 @@ function pickOf(cond: Opnd, by: Ways | null, a: Tree, b: Tree): Tree {
     atTy: -1,
     by,
     ways: x.ways + y.ways,
+    size: min(x.size + y.size + 1, MOST),
     open: x.open || y.open,
     chosen: false,
     alone: -1,
@@ -235,6 +251,7 @@ export function countTree(count: Opnd, ty: i32): Tree {
     atTy: ty,
     by: null,
     ways: 1,
+    size: 1,
     open: true,
     chosen: false,
     alone: -1,
@@ -270,6 +287,7 @@ export function withParts(t: Tree, at: Opnd, kids: Tree[]): Tree {
     atTy: t.atTy,
     by: t.by,
     ways: t.ways,
+    size: t.size,
     open: t.open,
     chosen: t.chosen,
     alone: -1,
@@ -280,7 +298,7 @@ export function withParts(t: Tree, at: Opnd, kids: Tree[]): Tree {
   }
 }
 
-// More ways than this are counted as this many.
+// More ways or parts than this are counted as this many.
 const MOST = 10000
 
 // An operator over a choice is the choice between the operator's values.
@@ -326,6 +344,7 @@ export function opTree(op: string, kids: Tree[]): Tree {
     atTy: -1,
     by: null,
     ways: kids.reduce((n, k) => min(n * min(k.ways, MOST), MOST), 1),
+    size: kids.reduce((n, k) => min(n + k.size, MOST), 1),
     open: kids.some((k) => k.open),
     chosen: kids.some((k) => k.chosen),
     alone: -1,
@@ -389,10 +408,12 @@ export type ConstWhy = "none"
 export function readTree(t: Tree, ty: i32): Tree {
   if !t.bits { return t }
   if t.whole { return aloneOf(t) }
-  const k = t.kept
+  const k = keptOf(t)
   if k == null { return readFresh(t, ty) }
   const x = k.read[ty] ?? readFresh(t, ty)
   if x.kept == null { x.kept = nothingKept() }
+  // The `match` may have met its ways since.
+  x.noted = t.noted
   k.read[ty] = x
   return x
 }
@@ -563,7 +584,7 @@ function exact(t: Tree): Cex { return valueOf(t, 0) }
 // The tree's value. A `>>>` reads its operand at `at` bits, or at those of its own type where no type is asked for (`at` 0,
 // or `AS_F32` where floats round to 32 bits).
 function valueOf(t: Tree, at: i32): Cex {
-  const k = t.kept
+  const k = keptOf(t)
   if k == null { return valueFresh(t, at) }
   const v = k.values[at] ?? valueFresh(t, at)
   k.values[at] = v
@@ -698,7 +719,7 @@ function aloneFresh(t: Tree): i32 {
 // The first whole-number division by zero, `>>>` of no size beside a float, or shift count that `width` bits do not take,
 // or "none".
 function badPart(t: Tree, width: i32): ConstAt {
-  const k = t.kept
+  const k = keptOf(t)
   if k == null { return badFresh(t, width) }
   const b = k.bad[width] ?? badFresh(t, width)
   k.bad[width] = b
@@ -841,7 +862,7 @@ function isZero(t: Tree): boolean {
 
 // The first whole-number part of `t` that float type `ty` does not hold, spelled, or "".
 function inexactPart(t: Tree, ty: i32): string {
-  const k = t.kept
+  const k = keptOf(t)
   if k == null { return inexactFresh(t, ty) }
   const p = k.inexact[ty] ?? inexactFresh(t, ty)
   k.inexact[ty] = p
