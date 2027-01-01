@@ -50,10 +50,10 @@ export type Ask = "eq"
   | "ge"
   | "geu"
 export type TakeAsk = "eq" | "lt" | "ltu"
-// A question that code can branch on: how `x` and `y` of kind `kind` compare, whether the object of reference `object` has
+// A question that code can branch on: how `x` and `y` of kind `ofKind` compare, whether the object of reference `object` has
 // a type with a number from `first` to `last`, or whether the 64 bits at `isBelow0` are. A NaN differs from everything, and
 // is neither less nor greater.
-export type Compare = { asks: Ask, x: Source, y: Source, kind: RegKind }
+export type Compare = { asks: Ask, x: Source, y: Source, ofKind: RegKind }
 export type TypeIs = { object: Source, first: i32, last: i32 }
 export type Sign = { isBelow0: Place }
 export type Test = Compare | TypeIs | Sign
@@ -70,7 +70,23 @@ export type ChangeOp = "add"
   | "shru"
   | "min"
   | "max"
-export type WholeOp = ChangeOp | "rotl" | "rotr" | Division
+export type WholeOp = "add"
+  | "sub"
+  | "mul"
+  | "and"
+  | "or"
+  | "xor"
+  | "shl"
+  | "shr"
+  | "shru"
+  | "min"
+  | "max"
+  | "rotl"
+  | "rotr"
+  | "div"
+  | "divu"
+  | "rem"
+  | "remu"
 // `low8` to `low32` read that many low bits as a signed number.
 export type WholeOne = "neg"
   | "abs"
@@ -102,24 +118,20 @@ export type VectorRead = {
 export type Width = "i8" | "i16" | "i32" | "i64" | "f32" | "f64" | "v128"
 
 // A processor: its numbers for the system's calls, and one function for each operation, by what it means. Nothing that one
-// leaves behind, such as flags, is for another one.
-//
-// Those from `move` to `fence` read their operands wherever they are before they write their target, which may be the place
-// of one of them, and change scratch registers only. An operand may be in one of these for the operations up to `setIf`,
-// whose callers keep values there:
-// - `move`, `read` and `write` change at most `T0`, `T3` and `F1` beside their target, and none of them where one of the two
-//   places is a register of the value's kind.
-// - `goIf` and `setIf` change at most `T0`, `T1`, `F0` and `F1`, and not `T0` where an operand is there.
+// leaves behind, such as flags, is for another one. Those from `move` to `fence` read their operands wherever they are before
+// they write their target, which may be the place of one of them, and change scratch registers only.
 export type Machine = {
   calls: SystemCalls,
-  // Puts `from`, of kind `kind`, at `to`, with no meaning in the upper bytes where it has four.
+  // Puts `from`, of kind `kind`, at `to`, with no meaning in the upper bytes where it has four. Callers of this, `read` and `write` may
+  // keep values in scratch registers other than `T0`, `T3` and `F1`, and in those where one place is a register of the kind.
   move: (a: Asm, to: Place, from: Source, kind: RegKind) => void,
   // Reads the `as` at `from`, which for a whole number may be the low bits of a register. Above it the register gets its
   // sign, up to bit `sign`, and then zeros.
   read: (a: Asm, as_: Width, from: Place, sign: i32, to: Place) => void,
   // Writes the low bits of `x` to `to`. A whole number that is no register comes by way of `t`.
   write: (a: Asm, as_: Width, x: Source, to: Mem, t: i32) => void,
-  // Goes to label `to` where `t` answers `want`; and puts the answer at `to`, 0 or 1.
+  // Goes to label `to` where `t` answers `want`; and puts the answer at `to`, 0 or 1. `goIf` changes at most `T0`,
+  // `T1`, `F0` and `F1`, and not `T0` where an operand is there.
   goIf: (a: Asm, t: Test, want: boolean, to: i32) => void,
   setIf: (a: Asm, t: Test, to: Place) => void,
   // Whole numbers of kind `kind`. A shift counts modulo the kind's bits. A division by zero traps, and so does the least
@@ -153,7 +165,7 @@ export type Machine = {
   // `r` becomes what `op` gives for it and `by`, in place. A shift is by a constant or by `T1`.
   change: (a: Asm, op: ChangeOp, r: Place, by: Source, wide: boolean) => void,
   negate: (a: Asm, r: i32) => void,
-  // Takes `by` from `r`, and goes to `to` where `r` was `asks` than `by`, or equal to it.
+  // Takes `by` from `r`, and goes to `to` if it had less, or the same for `eq`.
   take: (a: Asm, r: i32, by: i32, asks: TakeAsk, to: i32) => void,
   // Goes to `above` where the 64 bits in `r` are above 0, and to `below` where they are below.
   goBySign: (a: Asm, r: i32, above: i32, below: i32) => void,
@@ -508,7 +520,7 @@ export function when(
   to: i32,
   kind: RegKind = "i64",
 ) {
-  a.m.goIf(a, { asks, x, y, kind }, true, to)
+  a.m.goIf(a, { asks, x, y, ofKind: kind }, true, to)
 }
 export function whenIs(
   a: Asm,
@@ -518,7 +530,7 @@ export function whenIs(
   to: i32,
   kind: RegKind = "i64",
 ) {
-  a.m.goIf(a, { asks, x, y: { bits: k }, kind }, true, to)
+  a.m.goIf(a, { asks, x, y: { bits: k }, ofKind: kind }, true, to)
 }
 // `r` after `op` with `by`, and with the constant `k`.
 export function change(
