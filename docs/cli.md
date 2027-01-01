@@ -55,13 +55,17 @@ builds, at each such call:
 
 Both refuse the same calls, also those that `-O` would remove. The module is the same as without the flag.
 
-## Native programs for Linux
+## Native programs
 
 `vl build app.vl --target=linux-x64 -o app` writes a program for Linux on x86-64 instead of a WebAssembly module, and
-`--target=linux-arm64` one for Linux on 64-bit ARM: one file that needs nothing else installed. It works from every system that runs `vl`. Copy the file to the Linux machine and run it;
+`--target=linux-arm64` one for Linux on 64-bit ARM: one file that needs nothing else installed. It works from every system that runs `vl`. Copy the file to the machine and run it;
 where it was written on Windows or copied without its rights, `chmod +x app` first.
 
-The file names its functions and source lines, so gdb, LLDB, `perf` and editors that use them can stop at a line, step and show
+`--target=macos-arm64` writes one for Macs with Apple silicon, macOS 11 or later. Such a program can calculate and `print`. It can't
+use files, arguments, processes, clocks, random numbers, `std:io`, timers or sockets yet, and the build names what is missing. The file carries an
+ad-hoc signature, which macOS needs to start it. One that a browser downloaded is held back until `xattr -d com.apple.quarantine app`.
+
+A file for Linux names its functions and source lines, so gdb, LLDB, `perf` and editors that use them can stop at a line, step and show
 callers, but not the values of variables. That is a quarter to a third of the file, with the path of your source folder in
 it, and the program never loads it. `strip app` takes it out.
 
