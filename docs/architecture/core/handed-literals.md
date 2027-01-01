@@ -6,7 +6,8 @@
 
 **Invariant.** The type of a literal that a function hands on follows from the text of the program alone: that of the
 first place it is put in ([T9.5b](../../spec/functions.md#t9-5b)), or for a whole number an `i64` that one of the
-functions needs, where nothing outside the call gets another type ([T9.5a](../../spec/functions.md#t9-5a)).
+functions needs, where nothing in them or at the place of the result needs an `i32`
+([T9.5a](../../spec/functions.md#t9-5a)).
 
 **Class prevented.** A literal, or a constant of one, handed on at a type that depends on which call, module or build
 reached the function first, but for what Gaps says of variables that functions share and of calls through a function type.
@@ -16,25 +17,49 @@ reached the function first, but for what Gaps says of variables that functions s
 | Asks | Of | Read by |
 |---|---|---|
 | which parameter an argument is, as it came in | `Called.hands` (`compiler/core/calls.vl:handedOn`) | `calls.vl:useOf`, `reuse.vl:usesText`, `solve.vl:saysOf` |
-| what a function, or one further down, does with a parameter: its first place, or an `i64` | `compiler/core/calls.vl:useOf` | `calls.vl:chosen` |
-| whether a call may give another type | `compiler/core/calls.vl:givesOn` | `calls.vl:chosen` |
-| whether a call would give something outside it another type | `compiler/core/calls.vl:isLeaking`, from `Instance.leaks` | `calls.vl:chosen`, `reuse.vl:answerAmong` |
+| what a function, or one further down, does with a parameter: its first place, or an `i64` | `compiler/core/calls.vl:useOf` | `calls.vl:chosen`, `calls.vl:nearest`, `calls.vl:run` |
+| whether a use needs an `i32` of what a call or a variable gives | `Instance.narrow` (`compiler/core/values.vl:narrowed`) | `calls.vl:nearest`, `exprs.vl:store` |
+| which numbers of a call stay `i32`s, since what runs refuses an `i64` | `Instance.shorts` | `calls.vl:nearest` |
+| which numbers of the calls in a ring are `i64`s, and which stay `i32`s | `Solve.firm` (`compiler/core/solve.vl:asksFirm`) | `calls.vl:nearest` |
 | the instances that calls ask for from here on | `compiler/core/values.vl:askAmong` | `calls.vl:searched`, `stmts.vl:walkInstance`, `module.vl:newRun`, `reuse.vl:answerNow` |
 
 ## How it works
 
 Where a function only hands a parameter on as it came in (`Called.hands`), the first place of the functions that it
 hands it to counts, in the order of its calls (`calls.vl:useOf`). A constant that stands for a literal takes that place
-too (`values.vl:takesType`), but not the `i64` below. That is looked up only for a call that is wrong
-otherwise, and never in the walks that the answer goes into, or it would rest on itself and on where a ring of calls was
-entered.
+too (`values.vl:takesType`). That is looked up only for a call that is wrong otherwise, and never in the walks that the
+answer goes into, or it would rest on itself and on where a ring of calls was entered.
 
-A whole number written in a call is an `i32` that the call may take, so the call also asks whether one of those
-functions puts it in an `i64`. It then tries the number as an `i64` (`calls.vl:nearest`), and keeps that where nothing
-is wrong in what runs, no other argument, but for a number written in the call, gets another type by a type parameter
-that they share, the result has the same type, or no reader, or a place that takes it (`calls.vl:givesOn`), and no walk
-below it would have told another walk of a type (`calls.vl:isLeaking`). So no use of the result has to be looked for,
-and none is refused for it.
+A whole number, written in the call or a constant that stands for one (`calls.vl:isNumberSaid`), is an `i32` that the
+call may take. So `calls.vl:nearest` asks of every such call whether the function called, or one that it hands the
+number on to, puts it in an `i64`, by the same `calls.vl:useOf`. It then tries the number as an `i64`, and keeps that
+where nothing is wrong in what runs. A try that is dropped may have given a variable that functions share a type, so the
+first one of each call has the module begin its rounds again without those types (`Run.dropped`,
+`module.vl:settleModule`). Where a use of the result needs an `i32`, the walk of the caller notes it for the call
+(`Instance.narrow`), and the number is an `i64` only if the result stays as it is. Of the uses of a function that is
+being walked in the same ring of calls nothing may be known yet: the walks go on until no answer changes, and each of
+them asks again.
+
+What is wrong at an `i64` may come from another number, of the same call or of another call in the ring: in a function
+that calls itself, both `f(1)`, whose result is refused as an `i64`, and `f(2147483647)` run the same body. If each
+stayed an `i32` for what is wrong there, the second would wrap for the mistake of the first. So each number is asked for
+by itself (`calls.vl:isBlamed`): one is to blame if something is wrong in the function with the `i64` that isn't wrong at
+the same place with the `i32`, and the others as they are. If none is, two may be to blame together, as for
+`xs[a + b]`, and each is asked for alone (`solve.vl:blamedOf`). Those to blame are `i32`s, and those that are left are
+asked for again.
+
+In a ring that is still walked nothing is certain. `calls.vl:nearest` takes its numbers as `i64`s there and notes them
+(`Solve.tries`). Once the ring has settled, `solve.vl:asksFirm` has it walked anew without those to blame, until none is
+(`Solve.firm`). What is wrong and no number's fault is refused as it is outside a ring.
+
+Each number asked for by itself is one more function to walk, whose calls ask the same, so their count multiplies with the
+numbers of each call. Where the rings being walked have more than `solve.vl:MOST_TRIES` at once, the program is refused
+with a message that asks for the types of the parameters (`Solve.crowded`), and nothing more is asked in that program. So
+no number stays an `i32` because the search ended early.
+
+The ring may let go of a function that it asked for on the way. If that function is asked for later, it begins without
+the numbers that it kept `i32`s, since it noted those before the ring had settled (`Instance.shorts`, cleared by
+`solve.vl:rounds`).
 
 The search goes through **near** instances (`Instance.near`): the same functions walked with calls that look no further
 than the function called, and that ask for near ones only (`Instances.near`). They stand in a list of their own, which
@@ -43,11 +68,13 @@ only that search reads: what goes through the program's instances never meets on
 `calls.vl:searched` runs a search and lets go of the calls that it wrote. A near walk leaves no type in what other walks
 read: a variable that functions share, or an open part of another instance (`values.vl:mayTell`, `opens.vl:mayTell`).
 Nor does it count there how often functions are made ([Functions made from what a place held](self-made.md),
-`self_made.vl:rise`). Where it would have, `Instance.leaks` says so. The names of shared variables, of functions inside
-others and of open parts tell of the walk that made them, so `chosen` takes only types without such names out of the
-search, but for those that the call's own arguments have (`opens.vl:isPlainBeside`). `Instance.bent` marks a function in
-which a call took such a type. Where nothing that a call reaches is bent, near walks would say what these say, so none
-are made.
+`self_made.vl:rise`). The names of shared variables, of functions inside others and of open parts tell of the walk that
+made them, so `chosen` takes only types without such names out of the search, but for those that the call's own
+arguments have (`opens.vl:isPlainBeside`). `Instance.bent` marks a function in which a call took such a type. Where
+nothing that a call reaches is bent, near walks would say what these say, so none are made.
+
+The annotation of a `const` keeps its number from being an `i64`, so it is never told redundant where a call would take
+the number as one (`redundant.vl:notesTyped`).
 
 A record of a build has the questions about near instances and not the instances, so `reuse.vl:nearStands` asks them again
 once the program's instances are filled.
@@ -59,15 +86,19 @@ once the program's instances are filled.
 
 ## Gaps
 
-- A call tries its literals at other types (`calls.vl:nearest`), and what a try that it drops stores in a variable
-  that functions share gives that variable a type. A store of another type is then refused. What it calls through a
-  function type counts as run in the check of what a start reads too early.
+- A whole number stays an `i32` where the function stores it in a list, a map or a field that began with an `i32`, and
+  where the result of the call goes to an unannotated one, which has the result of the walk at an `i32` first.
+- Where a use needs the result of a call as an `i32`, an unannotated variable that the function stored the
+  number in stays an `i64`.
+- What a try of a literal at another type calls through a function type counts as run in the check of what a start reads
+  too early.
 - A parameter that a function inside another captures before it is handed on to its place has the captured value's type
   as its first place, so `ap(() => { print(v[0]) })` before `deep(v)` refuses a literal that `deep` takes.
 - A literal that is handed on is not built at a type that needs the name of a function made inside another, or of one
   that shares a variable, where the literal's own type does not have it. A direct call builds some of these. It too
   refuses a literal whose only place is a variable, list or field that began with functions made there, while another
   field needs a conversion: `r = v` for `let r = { fs: [() => 1], n: 0.5 as f32 }`.
-- `Instance.leaks` also counts what would have told another walk nothing new, so a whole number may stay an `i32` where the
-  rule makes it an `i64`.
-- A long chain or ring of functions that hand a literal on takes more than linear time.
+- A long chain or ring of functions that hand a literal on takes more than linear time. A ring whose calls each give many
+  whole numbers, some of them refused as `i64`s, takes seconds: 6 functions with 8 numbers in each of 3 calls take 6.
+  Past `MOST_TRIES` it is refused, though the types can be found. Near that, the order of the functions can decide
+  whether it is. A ring that only functions that nothing calls reach may pass it without a message.

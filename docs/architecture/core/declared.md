@@ -41,9 +41,9 @@ goes through the call as an argument does. The signature says no type for it, so
 own. Each call asks for an instance at that, or binds the type parameter by it, and tells whether the default fits.
 `calls.vl:leftOut` notes whose default it is and where that is written, and the call
 keeps the note beside the value (`Given.left`). Whatever differs from an argument written in the call reads it there:
-- The text of the default says whether it is a literal, which takes the type that the body needs
-  ([T9.5a](../../spec/functions.md#t9-5a), `values.vl:literalKind`). The answer that a kept build compares says it too
-  (`reuse.vl:defaultText`).
+- The text of the default says whether it is a literal (`values.vl:literalKind`). One, and a constant that stands for
+  one, takes the type that the body needs ([T9.5a](../../spec/functions.md#t9-5a), `calls.vl:isNumberSaid`). The
+  answer that a kept build compares says it too (`reuse.vl:defaultText`).
 - It says too whether a nominal type takes the default, as it does a literal but no name of a constant
   ([T10.2](../../spec/functions.md#t10-2)): `values.vl:deliverFrom` asks for the literal, `tops.vl:defaultOf` for the name.
 - All calls share that text, so that it stays an `i32` in one of them is noted by the call, the parameter and what is
