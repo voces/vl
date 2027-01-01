@@ -248,5 +248,5 @@ can't be written, that ends the program and not the trap. A program that begins 
 in its place. A debugger shows no values of variables. Under `--profile`, a program that a
 signal ends gives 128 and the signal's number. A profile has the innermost 1,000 functions of a stack, so in a deeper
 recursion the outermost ones have too few samples under `incl%`. Memory that a collection
-freed is kept for the program and not given back to the system. A recursion goes deeper than under wasmtime before it traps. `vl build` has no flag for it. The
+freed is kept for the program and not given back to the system. A recursion goes deeper than under wasmtime before it traps. The
 stages are in [`native-backend-design.md`](../internals/native-backend-design.md).
