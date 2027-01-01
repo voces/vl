@@ -54,7 +54,7 @@ They can be used wherever a type can. In a list and in a `flat` record each numb
 Anywhere else it takes as much room as an `i32`.
 
 **A small integer can be used wherever an `i32` can.** An operator works on it as on an `i32`, and gives
-an `i32`:
+an `i32`. For one beside a `u32` or a `u64`, see [T1.8a](#t1-8a):
 
 ```vl
 function twice(b: u8): i32 { return b * 2 }
@@ -357,7 +357,8 @@ print(0 - a) // prints 4294967291
 print(-a) // refused: `-` is not defined for u32, which holds no number below zero
 ```
 
-**An index, the start and end of a range, and a `length`** are `i32`s. Cast a `u32` that you use as one:
+**An index, the start and end of a range, and a `length`** are `i32`s. Cast a `u32` that you use as one,
+unless a calculation shows that it fits ([T1.8a](#t1-8a)):
 
 ```vl
 const names = ["a", "b"]
@@ -405,10 +406,9 @@ print(a + 5000000000) // prints 9000000000
 print(a == 5000000000) // prints false
 ```
 
-**Beside a signed integer**, arithmetic, `&`, `|`, `^` and `<` work only if one of the two converts to the type of the other
-([T2.6](#t2-6)): a `u32` and an `i64` are computed as `i64`s. Any other such pair is refused, and a cast says what is
-meant. `==` compares numbers of one type only, as always ([expressions.md §E3.1](expressions.md#e3-1)). A `u8` or a
-`u16` beside a `u32` or a `u64` counts as one of these, also for `==`.
+**Beside another integer type**, arithmetic, `&`, `|`, `^` and `<` work only if one of the two converts to the type of the
+other ([T2.6](#t2-6)): a `u32` and an `i64` are computed as `i64`s, and a `u8` or a `u16` beside a `u32` as a `u32`. Any
+other such pair is refused, and a cast says what is meant:
 
 ```vl
 function f(u: u32, i: i32) {
@@ -425,8 +425,22 @@ function f(u: u32, i: i32) {
 f(1, -1)
 ```
 
-**A calculation that shows the number to fit**, such as a mask or a shift, needs no cast to the other sign. It is shown as for small integers ([T1.3a](#t1-3a)). For a `u64` and an `i64` this works too, but a 64-bit number never
-becomes a 32-bit one without a cast:
+**`==` and `!=`** compare numbers of one type only, as always ([expressions.md §E3.1](expressions.md#e3-1)). A small
+integer counts as an `i32` there, so a `u8` needs a cast to be compared with a `u32`:
+
+```vl
+function f(b: u8, u: u32) {
+  print(b + u) // prints 6
+  print(b as u32 == u) // prints false
+  print(b == u) // refused: `==` compares numbers of one type, and this compares i32 with u32
+}
+f(5, 1)
+```
+
+**A calculation that shows the number to fit**, such as a mask or a shift, needs no cast where a number of the other
+sign is asked for: where it is stored, passed or returned, or used as an index or as the start or end of a range. It is
+shown as for small integers ([T1.3a](#t1-3a)). For a `u64` and an `i64` this works too, but a 64-bit number never becomes
+a 32-bit one without a cast:
 
 ```vl
 const table = [10, 20]
@@ -434,10 +448,20 @@ function at(u: u32): i32 { return table[u & 1] }
 print(at(4000000001)) // prints 20
 ```
 
-> Why: Neither `i32` nor `u32` holds every number of the other, so a mix that converted by itself would change some of
-> them.
+Beside a number of the other sign in an operator, it keeps the type it has and needs the cast. This goes for `==`, for
+`+=`, and for `min` and `max` too. The cast cannot fail, so a plain `as` does:
 
-> Status: partial: the start or end of a range needs a cast for a calculation that shows the number to fit.
+```vl
+function f(u: u32, i: i32) {
+  print(u + ((i & 255) as u32)) // prints 10
+  print(u + (i & 255)) // refused: operator '+' mixes u32 and i32 — write `u + ((i & 255) as u32)`
+}
+f(5, 261)
+```
+
+> Why: Neither `i32` nor `u32` holds every number of the other, so a mix that converted by itself would change some of
+> them. What an operator computes follows from the types of its two sides and not from their values, so a number that fits
+> needs the cast there too.
 
 ## <a id="t2"></a>T2. Literals and inference
 

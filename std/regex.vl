@@ -20,9 +20,12 @@ import {
   join,
 } from "std:str"
 
-// A pattern, a value that others can be built from. Its fields are this module's own: read and
-// write neither.
-export type Regex = { steps: readonly Step[], names: readonly string[] }
+// A pattern, a value that others can be built from and that nothing changes. Its fields are
+// private: do not read them, or build a `Regex` from a literal.
+export type Regex = {
+  readonly steps: readonly Step[],
+  readonly names: readonly string[],
+}
 
 // Where a match lies, `[start, end)` in bytes, its text, and the text of each group that took part.
 // A group without a name is under its number, counting every group from 1. A misspelt name reads as
@@ -53,7 +56,13 @@ type Op = "set"
   | "lineEnd"
   | "edge"
   | "inside"
-type Step = { op: Op, ranges: readonly i32[], not: boolean, x: i32, y: i32 }
+type Step = {
+  readonly op: Op,
+  readonly ranges: readonly i32[],
+  readonly not: boolean,
+  readonly x: i32,
+  readonly y: i32,
+}
 
 // A pattern being built. A group without a name is `""` in `names`.
 type Draft = { steps: Step[], names: string[] }
@@ -87,6 +96,9 @@ function oneOf(ranges: readonly i32[], not: boolean): Regex {
 }
 
 function nothing(): Draft { return { steps: [], names: [] } }
+
+// The pattern of `p`, a record that no code can write.
+function built(p: Draft): Regex { return { steps: p.steps, names: p.names } }
 
 // `q`'s steps after `p`'s, in place. A name both have shares one slot.
 function append(p: Draft, q: Regex) {
@@ -172,7 +184,7 @@ export const wordEdge: Regex = one("edge")
 export function literal(s: string): Regex {
   const p = nothing()
   for c in s { append(p, oneOf([c, c], false)) }
-  return p
+  return built(p)
 }
 
 function pairs(chars: string): i32[] {
@@ -202,7 +214,7 @@ export function seq(parts: readonly Regex[]): Regex {
     if n != null { __trap__("std:regex.seq: the name '\{n}' is used twice") }
     append(p, q)
   }
-  return p
+  return built(p)
 }
 
 // `self`, or `other` where `self` leads to no match. Both may name the same group.
@@ -212,7 +224,7 @@ export function or(self: Regex, other: Regex): Regex {
   append(p, self)
   p.steps.push(step("jump", other.steps.length + 1, 0))
   append(p, other)
-  return p
+  return built(p)
 }
 
 // `self` any number of times, as many as fit: regex's `*`.
@@ -259,7 +271,7 @@ export function times(
       addSteps(p, body.steps)
     }
   }
-  return p
+  return built(p)
 }
 
 // `self`, with each ASCII letter in it also taking its other case: regex's `(?i:…)`. Letters past
@@ -290,7 +302,7 @@ function grouped(p: Regex, name: string): Regex {
   const out: Draft = { steps: [step("save", 0, 0)], names: [name] }
   append(out, p)
   out.steps.push(step("save", 1, 0))
-  return out
+  return built(out)
 }
 
 function isName(cs: i32[]): boolean {
@@ -422,10 +434,10 @@ function sequence(r: Reader): Regex {
     const q = repeated(r, atom(r), at)
     const n = sharedName(p, q)
     if n != null { fail(r, at, "the group name `\{n}` is used twice") }
-    if tooLarge(r, p.steps.length + q.steps.length) { return p }
+    if tooLarge(r, p.steps.length + q.steps.length) { return built(p) }
     append(p, q)
   }
-  return p
+  return built(p)
 }
 
 // `q`, which began at character `from`, under the repeat that follows it, if one does.
@@ -523,7 +535,7 @@ function group(r: Reader, at: i32): Regex {
   if flags != null {
     if !skip(r, ':') {
       fail(r, at, FLAGS_MSG)
-      return nothing()
+      return built(nothing())
     }
     isKept = false
     r.flags = flags
@@ -537,14 +549,14 @@ function group(r: Reader, at: i32): Regex {
         at,
         "a group begins `(`, `(?:`, `(?<name>` or `(?i:`; there is no lookaround",
       )
-      return nothing()
+      return built(nothing())
     }
     const from = r.at
     while isNameChar(peek(r)) { r.at = r.at + 1 }
     const cs = r.cs.slice(from, r.at)
     if !isName(cs) || !skip(r, '>') {
       fail(r, at, "a group's name is letters, digits and `_`, then `>`")
-      return nothing()
+      return built(nothing())
     }
     name = fromCodePoints(cs)
   }
@@ -555,12 +567,12 @@ function group(r: Reader, at: i32): Regex {
       at,
       "the pattern has over 100 groups; write `(?:…)` for one you don't read",
     )
-    return nothing()
+    return built(nothing())
   }
   r.depth = r.depth + 1
   if r.depth > MAX_DEPTH {
     fail(r, at, "groups are nested too deeply")
-    return nothing()
+    return built(nothing())
   }
   const p = alternatives(r)
   r.depth = r.depth - 1
@@ -585,7 +597,7 @@ function charClass(r: Reader, at: i32): Regex {
   while r.bad == null && peek(r) != ']' {
     if peek(r) == -1 {
       fail(r, at, "this `[` is never closed")
-      return nothing()
+      return built(nothing())
     }
     const from = r.at
     const low = classPart(r)
