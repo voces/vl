@@ -28,7 +28,7 @@ paths=$(cat); none=0
 old=$(printf '%s\n' "$paths" | grep -Ev "$new" || true)
 case "$job" in
   l2) paths=$old; own='^(scripts/self-compile|scripts/heap-headroom\.vl$|scripts/alloc-census\.vl$)' ;;
-  engine) paths=$old; own='^(tests/cases/|scripts/engine-parity|tests/vl/engine\.test\.vl$|tests/fixtures/engine/|tests/node/engine_shim_rmtree\.ts$)' ;;
+  engine) paths=$old; own='^(tests/cases/|scripts/engine-parity|tests/vl/(engine\.test\.vl$|support/)|tests/fixtures/engine/|tests/node/engine_shim_rmtree\.ts$)' ;;
   cost) paths=$old; own='^(scripts/plumb-shape|tests/vl-scaling/)' ;;
   corpus) paths=$old; own='^(tests/cases/|tests/vl-oracle/)' ;;
   core) own='^(tests/(cases|node|vl)/|bench/|docs/(spec|guide)/|lsp/src/|scripts/(other-builds|build-repeats|gate)|runtime/)' ;;

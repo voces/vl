@@ -726,9 +726,23 @@ function onlyOne(w: Walk, n: ObjLit, t: i32, ways: OneBy[]): i32 {
     said[init.fiName] = saidAt(w, init.fiValue)
     if !isEmptyNew(init.fiValue) { filled.push(init.fiName) }
   }
-  for by in ways {
-    const one = oneFor(w, t, said, filled, by)
-    if one != NEVER { return one }
+  // Where several have every field, those that take the lists and records written out here come first. If none does, the
+  // one that is left without them says what is wrong.
+  const all = allMembers(w.ts, t)
+  const parts = n.objFields.filter((at) => {
+    const f = nodeAt(at)
+    if !(f is FieldInit) || (said[f.fiName] ?? -1) >= 0 { return false }
+    const x = nodeAt(bare(f.fiValue))
+    return x is ArrayLit || x is ObjLit || waysOf(x).length > 0
+  })
+  const named = if parts.length == 0 { [] } else { all.filter((m) => said.keys().every((name) => fieldOf(w.ts, m, name) >= 0)) }
+  const kept: Map<i64, boolean> = Map()
+  const fit = if named.length < 2 { all } else { all.filter((m) => !named.includes(m) || takesParts(w, m, parts, kept)) }
+  for from in (if fit.length == all.length { [all] } else { [fit, all] }) {
+    for by in ways {
+      const one = oneFor(w, from, said, filled, by)
+      if one != NEVER { return one }
+    }
   }
   return NEVER
 }
@@ -753,23 +767,77 @@ function aloneIn(ts: Types, lit: i32): i32 {
   )
 }
 
-// The member of `t` that `onlyOne` finds for fields of types `said`, or -1, or `NEVER` where none has them.
-function oneFor(
+// Whether what `node` writes out may go to a place of type `t`, as far as its literals, lists and records say. `kept`
+// has the answers so far.
+function mayTake(w: Walk, t: i32, node: i32, kept: Map<i64, boolean>): boolean {
+  if node < 0 || isOpen(w.opens, t) { return true }
+  const key = (node as i64) * 4294967296 + (t as i64)
+  const had = kept[key]
+  if had != null { return had }
+  const n = nodeAt(bare(node))
+  const ways = waysOf(n)
+  const may = if ways.length > 0 { ways.every((at) => mayTake(w, t, at, kept)) } else if n is ArrayLit || n is ObjLit { membersOf(w.ts, t).some((m) => mayBuild(w, m, node, kept)) } else { mayLand(w, t, saidAt(w, node)) }
+  kept[key] = may
+  return may
+}
+
+// The same of a literal of type `lit`, or -1 where it is none.
+function mayLand(w: Walk, t: i32, lit: i32): boolean {
+  return lit < 0 || deliver(w.ts, lit, t, true).how != "refused"
+}
+
+// The same of the list or record at `node`, for one member of a type.
+function mayBuild(
+  w: Walk,
+  m: i32,
+  node: i32,
+  kept: Map<i64, boolean>,
+): boolean {
+  const n = nodeAt(bare(node))
+  const of = kindOf(w.ts, m)
+  if of.form == "new" {
+    return mayTake(w, rootOf(w.ts, knownAs(w.ts, m)), node, kept)
+  }
+  if n is ArrayLit {
+    return of.form == "list"
+      && n.arrElems.every((at) => mayTake(w, of.kids[0], at, kept))
+  }
+  return n is ObjLit
+    && of.form == "record"
+    && takesParts(w, m, n.objFields, kept)
+}
+
+// Whether record `t` has each field that `fields` give, and may take what they write out.
+function takesParts(
   w: Walk,
   t: i32,
+  fields: i32[],
+  kept: Map<i64, boolean>,
+): boolean {
+  return fields.every((at) => {
+    const f = nodeAt(at)
+    if !(f is FieldInit) { return true }
+    const own = fieldOf(w.ts, t, f.fiName)
+    return own >= 0 && mayTake(w, own, f.fiValue, kept)
+  })
+}
+
+// The one of `from` that `onlyOne` finds for fields of types `said`, or -1, or `NEVER` where none has them.
+function oneFor(
+  w: Walk,
+  from: i32[],
   said: Map<string, i32>,
   filled: string[],
   by: OneBy,
 ): i32 {
   const all: i32[] = []
-  for m in allMembers(w.ts, t) {
+  for m in from {
     const y = recordNode(w, m)
     if y == null { continue }
     const may = y.names.mapIndexed((name, i) => {
       const lit = said[name]
       const at = if by == "open" { asAny(w.opens, y.kids[i]) } else { y.kids[i] }
-      return if lit == null { isNullable(w.ts, at) } else { lit < 0
-        || (if by == "asIs" { stands(w.ts, aloneIn(w.ts, lit), at, "value") != NO } else if by == "wider" && holdsNumeral(w.ts, lit) { true } else { deliver(w.ts, lit, at, true).how != "refused" }) }
+      return if lit == null { isNullable(w.ts, at) } else if lit < 0 { true } else { if by == "asIs" { stands(w.ts, aloneIn(w.ts, lit), at, "value") != NO } else if by == "wider" && holdsNumeral(w.ts, lit) { true } else { deliver(w.ts, lit, at, true).how != "refused" } }
     })
     if !may.includes(false) { all.push(m) }
   }

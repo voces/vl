@@ -37,7 +37,7 @@ Read before changing `compiler/native/`, `tools/vl/` or `vl build --target`. How
 - Element writes and copies of references go through `putRef` or a sibling. Following starts from marks for exact places, not cards.
 - 4 MB for new objects, growing to 32 MB by stack depth or by what the last collection kept. Larger areas don't make the compiler faster. The longest pause is about 0.3 s with 400 MB in use, and shortening it needs another design.
 - Tests of the heap's end need a second collection that fills the last block again. A program without constants reaches cases that others don't. Small heaps need 128 blocks or a smaller area for new objects.
-- A wrong liveness set shows only if stale numbers lie on the stack; the tests built by hand in `objects.test.vl` put them there.
+- A wrong liveness set shows only if stale numbers lie on the stack; the tests built by hand in `tests/vl/native/objects.vl` put them there.
 - Following a list in ascending memory order is 2.5 times slower than descending, with any collector.
 
 ## Where its time goes
