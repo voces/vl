@@ -24,13 +24,15 @@ stack of its own, and no object is made before it comes back. `machine.vl:mistak
 - **The system's loader.** The first `https:` address maps it into the program and has it load a program of 1 KiB from
   memory, which needs the C library and has `dlopen`, `dlsym` and `dlerror` put where vl code finds them (`tls.vl:load`).
   The loader goes on at that program's first code, which is the program's own way back.
-- **Errors of loading.** A loader that finds something missing or wrong ends the program that it runs in. So a copy of the
-  program goes first (`tls.vl:tried`), and what the loader says there, or that it crashes, is an `IoError`. No failure is
-  kept: the next request tries again.
+- **Errors of loading.** A loader that finds something missing or wrong ends the program that it runs in, and a library can do
+  that too. So a copy of the program first loads and starts OpenSSL (`tls.vl:tried`), for 5 seconds at most, and what the
+  loader says there, or that the copy crashes or hangs, is an `IoError`. No failure is kept: each later request tries again,
+  in which time the program does nothing else.
 - **Calls.** `__call_c__` calls an address with five whole numbers and `__start_loader__` starts the loader; only system
   modules have them. C checks no stack limit and keeps other registers, so it runs on a stack of 1 MiB with a guard, and
   the registers of `homes.vl:SAVES` are put aside (`asm.vl:Machine.leaveTo`, `comeBack`). Where the program's own stack
-  stands is kept behind that guard, so neither the loader nor a library that it brings along gets to see it.
+  stands is kept behind that guard, so neither the loader nor a library that it brings along gets to see it. `system.vl:WAY_BACK` says
+  where, and `tls.vl:load` asks for it to lay out the stack.
 - **Addresses.** C gets no address of an object but of bytes for one call, and never calls the program, so the collector
   neither runs during a call nor leaves C an address that is out of date.
 - **Waiting.** OpenSSL reads and writes only in memory (`BIO_s_mem`), and `std/secure.vl` moves those bytes over
@@ -54,7 +56,8 @@ one where the loader has no C library, and where the loader is asked only to rep
 - A library that the loader brings along, as by `LD_PRELOAD`, may set a handler for a signal, which then runs on the
   program's stack, or start a thread.
 - Where the system lets the program make no copy of itself, as with a limit on processes, the loader isn't tried first, and ends the
-  program where it gives up. A library of `LD_PRELOAD` starts in the copy too, so twice.
+  program where it gives up. What goes well in the copy and wrong afterwards isn't caught. A library of `LD_PRELOAD` starts in
+  the copy too, so twice.
 - An OpenSSL built for a C library other than that of the system's shell isn't found.
 - While OpenSSL runs, a debugger and a profile see its functions without names and no callers, and an error in its code
   ends the program by a signal without a report.

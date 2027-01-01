@@ -13,14 +13,19 @@ import {
   CLONE,
   DUP3,
   EXIT_GROUP,
+  LSEEK,
   MMAP,
   PREAD,
   PROCESSOR,
   READ,
   WRITE,
   close,
+  endBeside,
+  endWithStarter,
+  endsWithin,
   fileInMemory,
   fs_read_range,
+  keepExitCodes,
   long,
   longAt,
   openFile,
@@ -51,11 +56,8 @@ const TOLD_LOADER = 7
 const TOLD_ENTRY = 9
 
 const PART_BYTES = 56
-// Below where C's stack begins are its bytes, a guard of the largest page that these systems have, and as much again for the way
-// back to the program (`system.vl:WAY_BACK` is the sum).
-const STACK_BYTES = 1048576
+// A guard of the largest page that these systems have.
 const GUARD_BYTES = 65536
-const BELOW = STACK_BYTES + 2 * GUARD_BYTES
 
 // Where C's stack begins, or 0 before there is one; the addresses of `dlopen`, `dlsym` and `dlerror` once the loader has run; where
 // the functions are that `names` lists; and what every connection shares.
@@ -283,13 +285,15 @@ function load(loader: u8[], isOld: boolean): i64[] | null {
   if l == null { return null }
   const room = 8 * (start.length + told.length + 12) as i64
   const past = (room + page - 1) & ~(page - 1)
-  const size = BELOW as i64 + past + PROGRAM_BYTES
+  // From below: the page for the way back to the program, the guard, C's stack, and what C is told at its start.
+  const below = __way_back__()
+  const size = below + past + PROGRAM_BYTES
   const whole = mapAt(0, size, 0, WRITE_ONLY_HERE, -1, 0)
   if whole < 0 { return null }
-  const top = whole + BELOW
+  const top = whole + below
   const program = top + past
   const own = WRITE_ONLY_HERE | AT_PLACE
-  const first = top - STACK_BYTES
+  const first = whole + 2 * GUARD_BYTES
   if mapAt(whole, GUARD_BYTES, 3, own, -1, 0) < 0
     || mapAt(first, whole + size - first, 3, own, -1, 0) < 0 {
     return null
@@ -317,13 +321,15 @@ function load(loader: u8[], isOld: boolean): i64[] | null {
   return if all.includes(0) { null } else { all }
 }
 
-// What a copy of this program ends with in which the loader has run as it should.
+// What a copy of this program ends with in which the loader has run as it should, and one in which only `dlopen` is missing.
 const DONE = 77
-// What the system sends where a copy ends.
+const BARE = 78
+// What the system sends where a copy ends, and how many milliseconds one may take.
 const SIGCHLD = 17
+const MOST_MILLIS = 5000
 
-// Starts the loader, and gives why that can't be, or null. A loader ends the program where something is missing or wrong, so a copy
-// of the program tries it first.
+// Starts the loader, and gives why that can't be, or null. A loader ends the program where something is missing or wrong, and so may
+// a library, so a copy of the program tries it all first.
 function start(): string | null {
   if loaded.length > 0 { return null }
   const loader = loaderPath()
@@ -332,46 +338,58 @@ function start(): string | null {
   }
   let why = ""
   for isOld in [false, true] {
+    if why != "" { break }
     const said = tried(loader, isOld)
     if said == null {
       loaded = load(loader, isOld) ?? []
       if loaded.length > 0 { return null }
-    } else if why == "" {
-      why = said
     }
+    why = said ?? ""
   }
   return "`https:` needs the system's C library and OpenSSL, which `\{decodeUtf8Lossy(loader)}` can't load: "
     + if why == "" { "there is no `dlopen`" } else { why }
 }
 
-// What the loader says where it fails in a copy of this program, nothing if only `dlopen` is missing, or null if all is well. Where
-// there can be no copy, nothing is tried.
+// What goes wrong in a copy of this program that loads and starts OpenSSL, nothing if only `dlopen` is missing, or null if the
+// loader runs as it should. Where there can be no copy, or nothing is known of its end, that counts as well.
 function tried(loader: u8[], isOld: boolean): string | null {
   const said = fileInMemory()
+  keepExitCodes()
   const copy = __system__(CLONE, SIGCHLD, 0, 0, 0, 0, 0)
   if copy == 0 {
+    endWithStarter()
     const streams: i64[] = [1, 2]
     for fd in streams {
       if said < 0 { close(fd) } else { sys(DUP3, said, fd) }
     }
     loaded = load(loader, isOld) ?? []
-    // OpenSSL is opened there too. What is wrong with it is told later.
-    if loaded.length > 0 { library() }
-    const code: i64 = if loaded.length == 0 { 1 } else { DONE }
+    // What is wrong with OpenSSL itself is told later.
+    if loaded.length > 0 { begin(true) }
+    const code: i64 = if loaded.length == 0 { BARE } else { DONE }
     __system__(EXIT_GROUP, code, 0, 0, 0, 0, 0)
   }
-  const how = if copy < 0 { DONE << 8 } else { stateOf(copy, true) }
-  const b = zeros(300)
-  const n = if said < 0 { 0 } else { sys(PREAD, said, __bytes_address__(b), 300) as% i32 }
+  const isLate = copy > 0 && endsWithin(copy, MOST_MILLIS) == 0
+  if isLate { endBeside(copy) }
+  const how = if copy < 0 || isLate { -1 } else { stateOf(copy, true) }
+  // Of much, the end tells why.
+  const b = zeros(4096)
+  const length = if said < 0 { 0 } else { sys(LSEEK, said, 0, 2) }
+  const from: i64 = if length > 4096 { length - 4096 } else { 0 }
+  const n = if length <= 0 { 0 } else { sys(PREAD, said, __bytes_address__(b), 4096, from) as% i32 }
   close(said)
-  if how == DONE << 8 { return null }
+  if isLate { return "it takes longer than \{MOST_MILLIS ~/ 1000} seconds" }
+  if how < 0 || how == DONE << 8 { return null }
+  if how == BARE << 8 { return "" }
   if (how & 127) != 0 { return "it crashes" }
   // It ends well where it is only asked to tell something.
   if how == 0 {
     return "it only reports, as the environment asks with `LD_TRACE_LOADED_OBJECTS` or `LD_DEBUG`"
   }
-  const text = decodeUtf8Lossy(b.slice(0, if n > 0 { n } else { 0 }))
-  return text.split("\n")[0]
+  let last = ""
+  for line in decodeUtf8Lossy(b.slice(0, if n > 0 { n } else { 0 })).split("\n") {
+    if line != "" { last = line }
+  }
+  return if last == "" { "it ends with code \{how >> 8 & 255}" } else { last }
 }
 
 // ── OpenSSL ──────────────────────────────────────────────────────────────────
@@ -481,8 +499,11 @@ function library(): i64 | string {
 // Opens the library and what its connections share. Null, or why that can't be.
 function open(): string | null {
   if context != 0 { return null }
-  const why = start()
-  if why != null { return why }
+  return start() ?? begin(false)
+}
+
+// The same once the loader has run. Where it is only tried, no issuers are read, which takes longest.
+function begin(isTrial: boolean): string | null {
   const ssl = library()
   if ssl is string { return ssl }
   const all: i64[] = []
@@ -503,7 +524,7 @@ function open(): string | null {
   // No server may begin to agree anew, which would hold up what is sent.
   at(found[SET_OPTIONS], c, 0x40000000)
   at(found[CHECK], c, 1)
-  at(found[USUAL_CERTIFICATES], c)
+  if !isTrial { at(found[USUAL_CERTIFICATES], c) }
   const http: u8[] = [8, ..."http/1.1".bytes()]
   at(found[SPEAK], c, __bytes_address__(http), 9)
   // What of it failed isn't the next connection's.

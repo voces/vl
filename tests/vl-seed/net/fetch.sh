@@ -31,10 +31,11 @@ cd "$1"
   for _ in $(seq 200); do [ -s ports ] || sleep 0.05; done
 } > log 2>&1
 read -r one two rest < ports
-SSL_CERT_FILE=ca.pem timeout 60 ./fetch $one $two $rest | tee native
+# As from a program that ignores the end of others, of which the system keeps no exit codes then.
+SSL_CERT_FILE=ca.pem timeout 60 sh -c 'trap "" CHLD; exec ./fetch "$@"' - $one $two $rest | tee native
 cd "$here"
 "$2" run --engine=node tests/vl-seed/net/fetch.vl --compiler "$3" -- $one $two > "$1/node" 2>&1
 echo "what differs under Node:"
 sed -E "/^secure, the first/,\$d; s/: (22|28|29|73) .*/: \1/" "$1/native" | diff - "$1/node"
 echo "where the loader only reports:"
-LD_TRACE_LOADED_OBJECTS=1 "$1/fetch" $one $two $rest | grep "^secure, the first"
+timeout 60 env LD_TRACE_LOADED_OBJECTS=1 "$1/fetch" $one $two $rest | grep "^secure, the first"
