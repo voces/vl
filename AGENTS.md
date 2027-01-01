@@ -15,7 +15,7 @@ Each role has one name and one procedure. The roles have opposing incentives on 
 | **Supervisor** | A cold, scheduled session at 8 AM and 8 PM Pacific, plus a monthly review on the 1st. Read-only on the repository. | [`.claude/agents/supervisor.md`](.claude/agents/supervisor.md) |
 
 - **Workers** never merge and never edit files outside their brief.
-- **The integrator executes the plan; it does not legislate.** It does not add process rules, CI workflows, `.d/` shard directories, ratchet exemptions, or spec changes, and it cannot overrule a `PER-ROW` or `UNSOUND` reviewer verdict.
+- **The integrator executes the plan; it does not legislate.** It does not add process rules, CI workflows, `.d/` shard directories, ratchet exemptions, or spec changes, and it cannot overrule a failing reviewer grade.
 - **The supervisor** edits no repository file. It posts an Owner Scorecard to the month's `supervisor-log` issue and can call **`STOP-THE-LINE`**, which freezes merges until the integrator clears the finding.
 - **State lives on GitHub, not in a conversation**: the `integrator-log` issue (lane table and handoff), the month's `supervisor-log` issue, and each PR's description. Any session on any account picks up from those.
 
@@ -23,7 +23,8 @@ On Claude Code, the integrator is a project's main chat, each worker is a thread
 
 ## Rulings
 
-- **Owner rulings** are final until the owner changes them. They are recorded where they apply (a spec rule's `Why:` line, an architecture page, a PR body) and summarized in the `supervisor-log` issue body.
+- **Owner rulings** are final until the owner changes them. They are recorded where they apply (a spec rule's `Why:` line, an architecture page, a PR body). The one list of them is in the body of the `integrator-log` issue, and a ruling leaves it once the spec or a page says it.
+- **Approval** is the owner's own message or comment. An idea that was announced and not answered is not approved.
 - **Integrator rulings** settle questions inside an approved work order. They are recorded in the PR body that applies them. An integrator ruling never replaces an owner ruling.
 
 ## Owner-locked surfaces (`.github/CODEOWNERS`)
@@ -38,7 +39,7 @@ No agent changes these without explicit owner approval on the PR:
 
 * **Downward-only ceilings**: `vl run scripts/check-health-caps.vl` caps `.d/` shard files, `.github/workflows/` files and lines, and `docs/architecture/` page lengths, and reports the lines of `compiler/`, which have no cap. New mechanism code still replaces the legacy code it supersedes.
 * **No exemption ledgers or micro-file shards**: `check-health-caps.vl` refuses ratchet-ledger exemption entries and new `.d/` shard families.
-* **Net size is the measure**: a chapter is judged by net `compiler/` lines, not by how much one file shrank. A PR that splits or moves code needs no `architecture-reviewer` pass, but it is labeled a move, never a deletion.
+* **Size is counted net**: in `compiler/` lines over the whole chapter, not by how much one file shrank. Growth alone stops no work; compile cost and silent wrong answers do (`.claude/agents/supervisor.md`, `STOP-THE-LINE`). A PR that splits or moves code needs no `architecture-reviewer` pass, but it is labeled a move, never a deletion.
 * **Families, not point fixes**: every compiler PR names the defect family and the one mechanism invariant (`docs/architecture/README.md` §1) it makes sound by construction, with `Spec:` and `Architecture:` lines in the PR body.
 * **Target-agnostic mid-end**: WasmGC physical choices (`rec`-group heap indices, `$uBox`, `funcref` tables, `stackify`) stay below Logical IR, so native codegen lowers directly from Logical IR (`docs/internals/native-backend-design.md`).
 * **All code that can be VL is VL**: scripts, harnesses, and tools are `.vl`. TypeScript is for Wasm, LSP, and playground host glue and the independent oracle (`scripts/oracle/`).
@@ -46,11 +47,17 @@ No agent changes these without explicit owner approval on the PR:
 
 ## Mandatory second-pass reviews
 
-Each reviewer is a subagent in `.claude/agents/` (on other platforms, run the file as the prompt of a fresh session with the diff). Quote the verdict in the PR body.
+Each reviewer is a subagent in `.claude/agents/` (on other platforms, run the file as the prompt of a fresh session with the diff). When a verdict counts:
+
+* **Before the merge**, the PR's description holds the last grade of every required reviewer, in the reviewer's exact words, with the commit it read.
+* **After a failing grade** (`PER-ROW`, `UNSOUND`, `INCONSISTENT`), the reviewer reads the new form.
+* **After a passing grade**, the integrator may read a small repair, one that adds no producer, mechanism, or arm, and says so in a comment on the PR. The reviewer reads any other.
+
+What needs which reviewer:
 
 * **`architecture-reviewer`**: any `docs/architecture/proposals/` change, and any compiler PR that adds a producer, mechanism, or arm. **`PER-ROW` blocks**: redesign so the invariant holds by construction. Not needed for pure deletions, moves, docs, or script cleanups.
 * **`spec-reviewer`**: any PR that adds or changes semantics in `docs/spec/`. **`UNSOUND` blocks**.
-* **`std-api-reviewer`** (rubric in `docs/internals/std-api-review.md`): any PR that adds or changes a `std/*.vl` export. Module header at most 10 lines; every `export` gets 1 to 4 lines of consumer-facing contract above it, with no defect ids, dates, or compiler internals.
+* **`std-api-reviewer`** (rubric in `docs/internals/std-api-review.md`): any PR that adds or changes a `std/*.vl` export. **`INCONSISTENT` blocks**. Module header at most 10 lines; every `export` gets 1 to 4 lines of consumer-facing contract above it, and what takes longer gets a `// ── title ──` section between the exports. No defect ids, dates, or compiler internals.
 
 ## Idiomatic VL and performance discipline
 

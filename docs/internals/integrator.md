@@ -10,7 +10,8 @@ The integrator keeps nothing that only its conversation knows. Everything anothe
   - `Active integrator`: the account label and the time it took over.
   - The **lane table**: one row per live worker, `worker thread, owned paths, work order, open PR, status`. A row is deleted once its PR merges and its handoff card is in the PR.
   - **Pending owner questions** and the **next chapters** in order.
-- **The month's `supervisor-log` issue**: the latest baseline, open watch items, and owner rulings. Read the body and the last comment, not the history.
+  - **Owner rulings**, the only list of them ([`AGENTS.md`](../../AGENTS.md#rulings)).
+- **The month's `supervisor-log` issue**: the latest baseline and open watch items. Read the body and the last comment, not the history.
 - **Each PR's description**: the chapter's proof, verdicts, and handoff card.
 - **The plan**: [`ROADMAP.md`](../../ROADMAP.md). Only the integrator and owner edit `ROADMAP.md`.
 
@@ -64,9 +65,9 @@ The work moves between several Claude accounts during a week. Each account has i
 2. Check, each as its own command:
    - The head is still `<sha>`, the PR is mergeable, and required CI on `<sha>` is green.
    - `vl run scripts/check-health-caps.vl` passes.
-   - Required verdicts are quoted in the PR body and passing (`AGENTS.md`, "Mandatory second-pass reviews"). `PER-ROW` and `UNSOUND` are refusals.
+   - The PR's description holds the last grade of every required reviewer, and it passes. It covers `<sha>`, or a commit from which only small repairs lead to `<sha>`, which you read and name in a comment on the PR (`AGENTS.md`, "Mandatory second-pass reviews").
    - Net size: growth in `compiler/` lines or file count is called out in the PR body, and a move is not labeled a deletion.
-3. Prove up to 6 `READY` PRs with one full run of CI, and read each check for `LAND-OK` or `LANDED` (grep for it, never `tail -1`):
+3. Prove up to 6 PRs with one full run of CI. A batch takes only a head that passed step 2, sent `READY` by its author. Run the scripts below, and read each check for `LAND-OK` or `LANDED` (grep for it, never `tail -1`):
    - A batch starts when 6 PRs are `READY`, or with those that are once the oldest has waited 2 hours. A risky change, and a fix for a wrong answer, lands alone and at once.
    - Merge master and the PRs' heads into one branch, push it, and dispatch `ci.yml` on it. A PR that doesn't merge without help merges master itself first.
    - When the run is green, `vl run scripts/land-batch.vl -- <batch sha> <pr>...` prints `LAND-OK`. When it is red, take out the PR that broke it and run the rest again; where the log doesn't show which one did, split the batch in half and run each half.
@@ -75,6 +76,10 @@ The work moves between several Claude accounts during a week. Each account has i
 4. Squash-merge each `<sha>` in a separate command, in the batch's order. When the merge deletes a large batch (more than 500 files), lower the matching ceiling in `scripts/health-caps.json`.
 5. **Revert discipline**: a merge that turns `master` red is reverted, not fixed forward, unless the fix is a verified one-line typo. Do not force catch-up merges on `READY` PRs unless GitHub reports a conflict.
 6. Owner-locked PRs (`AGENTS.md`, "Owner-locked surfaces") wait for the owner's approval on the PR.
+
+## Releases
+
+Binaries and seeds are released on a schedule. Start a release by hand only for a critical fix. No landing owes a seed: `fetch-seed.sh` takes one a few merges old, and `fetch-host.sh` builds the host where the published one does not match.
 
 ## Supervisor findings
 
