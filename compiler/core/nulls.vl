@@ -114,7 +114,16 @@ import {
   provedAs,
   unproved,
 } from "./types"
-import { Fact, isNewest, learn, newKnown, newestOf, unlearn } from "./known"
+import {
+  Asks,
+  Fact,
+  Told,
+  isNewest,
+  learn,
+  newKnown,
+  newestOf,
+  unlearn,
+} from "./known"
 import { isNull, narrowedTo, seenAsKnown } from "./unions"
 import { FindingQ } from "./asked"
 import {
@@ -183,7 +192,14 @@ import {
   unionOf,
 } from "./shapes"
 import { nameTokOf } from "./hear"
-import { bindInto, nodeAt, nodeChildren, readBack, readFrom } from "./tree"
+import {
+  annTsOf,
+  bindInto,
+  nodeAt,
+  nodeChildren,
+  readBack,
+  readFrom,
+} from "./tree"
 
 // The value of `null`.
 export function nullValue(): Value { return plain(NULL, imm(NULL, 0)) }
@@ -409,6 +425,7 @@ export function standingOf(w: Walk, b: Binding, s: Shown) {
       hops: 0,
       over: [],
       way: [],
+      told: null,
     },
   )
 }
@@ -481,6 +498,7 @@ function standing(w: Walk, f: Fact): Fact | null {
     hops: f.hops,
     over: f.over,
     way: f.way,
+    told: f.told,
     by: f.by,
   }
   return if stands(w, own) { own } else { null }
@@ -821,6 +839,7 @@ function widened(w: Walk, f: Fact): Fact | null {
     hops: f.hops,
     over: f.over,
     way: f.way,
+    told: f.told,
     by: f.by,
   }
 }
@@ -1733,7 +1752,48 @@ export function inEither(w: Walk, f: Fact, g: Fact): Fact | null {
     hops,
     over: bothCalls(overAs(w, f, steps), overAs(w, g, steps)),
     way: if isOne && isWay(f.way, g.way) { f.way } else { [] },
+    told: bothTold(f.told, g.told),
   }
+}
+
+// What is told where a path of `a` meets one of `b`.
+function bothTold(a: Told | null, b: Told | null): Told | null {
+  return if a == null || b == null { null } else if a === b { a } else { { from: [a, b], of: [], yes: true } }
+}
+
+// Says of the facts in `out` from the `from`th on that are about what test `node` reads, which looks for one of `of`,
+// that it gave `yes`.
+function tell(
+  w: Walk,
+  node: i32,
+  of: Asks[],
+  yes: boolean,
+  out: Fact[],
+  from: i32,
+) {
+  // Only what a cast in a function with type parameters hands back asks for it.
+  const p = if w.i.types.length == 0 || out.length == from { null } else { testedSpot(w, node) }
+  if p == null { return }
+  const had = factOf(w, p.b, p.path)
+  const before = had?.told
+  if had != null && before == null { return }
+  for f in out.slice(from, out.length) {
+    if f.slot == p.b.slot && f.path == p.path {
+      f.told = { from: if before == null { [] } else { [before] }, of, yes }
+    }
+  }
+}
+
+// The tests that showed what is known of what `node` reads, or null where something else did, or nothing.
+export function toldOf(w: Walk, node: i32): Told | null {
+  const s = if w.known.facts.length == 0 { null } else { spotOf(w, node) }
+  const f = if s == null { null } else { factOf(w, s.b, s.path) }
+  return f?.told
+}
+
+// The same of variable `b`.
+export function toldAt(w: Walk, b: Binding): Told | null {
+  return factOf(w, b, "")?.told
 }
 
 function isWay(a: i32[], b: i32[]): boolean {
@@ -1795,6 +1855,7 @@ export function again(w: Walk, f: Fact, over: string[]): Fact {
     own: f.own,
     hops: f.hops,
     way: f.way,
+    told: f.told,
   }
 }
 
@@ -1853,6 +1914,7 @@ export function beginsAs(w: Walk, b: Binding, ty: i32) {
       hops: 0,
       over: [],
       way: [],
+      told: null,
     },
   )
 }
@@ -1926,6 +1988,7 @@ export function nowHolds(w: Walk, b: Binding, ty: i32) {
       hops: 0,
       over: [],
       way: [],
+      told: null,
     },
   )
 }
@@ -2084,6 +2147,7 @@ function fieldsBegin(
           hops: way.length,
           over: [],
           way: alongs.concat([field]),
+          told: null,
         },
       )
     }
@@ -2147,8 +2211,8 @@ export function restsOnWrites(w: Walk, v: Value, since: i32, node: i32) {
   }
 }
 
-// Notes that parameter `b` came as a `ty`, by a test in the caller that a write or a call can undo.
-export function cameKnown(w: Walk, b: Binding, ty: i32) {
+// Notes that parameter `b` came as a `ty`, by a test in the caller that a write or a call can undo. `told` is as in `Fact`.
+export function cameKnown(w: Walk, b: Binding, ty: i32, told: Told | null) {
   const looked = looksIn(w.ts, ty)
   learn(
     w.known,
@@ -2169,6 +2233,7 @@ export function cameKnown(w: Walk, b: Binding, ty: i32) {
       hops: 0,
       over: [],
       way: [],
+      told,
     },
   )
 }
@@ -2273,6 +2338,7 @@ export function partHolds(
       hops: p.steps.length,
       over: overCalls(w, before.tick, []),
       way,
+      told: null,
     },
   )
 }
@@ -2321,7 +2387,7 @@ function show(w: Walk, node: i32, yes: boolean, out: Fact[]) {
       showEqual(w, n, (n.binOp == "==") == yes, out)
     }
   } else if n is IsExpr {
-    showSplit(w, n.isObj, testedAt(w, node), yes, out)
+    showSplit(w, n.isObj, testedAt(w, node), yes, out, annTsOf(node))
   } else if n is Call {
     const g = w.guards[node]
     if g != null && g.at >= 0 && (g.exact || g.some == yes) {
@@ -2354,14 +2420,21 @@ export function shownSome(w: Walk, node: i32): Fact[] {
 }
 
 // What test `node` for type `x` shows where it gives `yes`: of the part that it reads, and of the record that
-// has it, whose types a field may tell apart (N2.4).
+// has it, whose types a field may tell apart (N2.4). `text` is the type text that names `x`, or -1.
 export function showSplit(
   w: Walk,
   node: i32,
   x: i32,
   yes: boolean,
   out: Fact[],
+  text: i32 = -1,
 ) {
+  const had = out.length
+  splitInto(w, node, x, yes, out)
+  tell(w, node, [{ ty: x, text }], yes, out, had)
+}
+
+function splitInto(w: Walk, node: i32, x: i32, yes: boolean, out: Fact[]) {
   if lengthOf(w, node) != null {
     const passes = split(w.ts, intLit(w.ts, 0 as i64), x).yes != NEVER
     if !isGone(x) { showLength(w, node, passes != yes, out) }
@@ -2458,6 +2531,7 @@ function shownAs(w: Walk, of: Spot, ty: i32, node: i32, at: i32): Fact {
     hops: of.steps.length,
     over: if of.own && looked.length == 0 { [] } else { callsSince(w, at) },
     way: if of.path == "" { [] } else { saidAlong(w, of) },
+    told: null,
   }
 }
 
@@ -2716,6 +2790,7 @@ function filledAt(w: Walk, p: Spot, at: i32, node: i32): Fact {
     hops: 0,
     over: NO_CALLS,
     way: [],
+    told: null,
   }
 }
 

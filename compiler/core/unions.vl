@@ -28,6 +28,7 @@ import {
   holdsFunc,
   isAny,
   isKnown,
+  isOtherNumber,
   isRecord,
   kindOf,
   knownAs,
@@ -53,6 +54,7 @@ import {
   layoutsIn,
   literalBase,
   membersOf,
+  nameless,
   placesIn,
   rootOf,
   same,
@@ -105,6 +107,7 @@ import { nodeAt } from "./tree"
 import { given } from "./opens"
 import { readAs, testedAs } from "./storage"
 import {
+  Field,
   boolLit,
   heldAt,
   intLit,
@@ -627,7 +630,12 @@ export function viewed(w: Walk, v: Value, node: i32): Value {
     goesOn(w, v, node)
   }
   const to = viewOf(w.ts, v.ty)
-  return if to == NEVER { viewedApart(w, v, node) } else { viewedAs(w, v, to, node) }
+  // Who holds a member by its own type may write what a test didn't find.
+  const isOne = to != NEVER
+    && ms.every(
+    (m) => readAt(w.ts, m).every((k) => !takesMore(w.ts, plainOf(w.ts, m), k, "value", [])),
+  )
+  return if isOne { viewedAs(w, v, to, node) } else { viewedApart(w, v, node) }
 }
 
 // `v`, a record that a test found, as slots of record type `to` hold it.
@@ -796,21 +804,44 @@ function isHidden(ts: Types, m: i32): boolean {
     && ks.some((k) => !hasAll(ts, ownOf(ts, m), k))
 }
 
-// `v` with each member that `isHidden` as the one of its types that a test finds it to be.
+// Whether a test found member `m` to have a part of nominal type as what that is made of, without the name, where who
+// holds it as an `m` may write more.
+function isUnnamed(ts: Types, m: i32): boolean {
+  if ts.brands.length == 0 || sortOf(ts, m) != "proved" { return false }
+  return readAt(ts, m).some((k) => {
+    const y = typeAt(ts, structure(ts, k))
+    return takesMore(ts, plainOf(ts, m), k, "value", [])
+      && y.names
+      .mapIndexed((name, i) => {
+        const at = fieldIn(ts, ownOf(ts, m), name)
+        return at != NEVER && losesName(ts, at, y.kids[i])
+      })
+      .includes(true)
+  })
+}
+
+// Whether a nominal type is in `t`, and none in `found`, what a test found it to be.
+function losesName(ts: Types, t: i32, found: i32): boolean {
+  return !same(ts, nameless(ts, t), t) && same(ts, nameless(ts, found), found)
+}
+
+// `v` with each member that `isHidden` as the one of its types that a test finds it to be. Beside one, a part of nominal
+// type that is read at its own type is that without the name, since no test tells the two apart.
 function viewedApart(w: Walk, v: Value, node: i32): Value {
   const ts = w.ts
   const ms = membersOf(ts, v.ty)
   if !ms.some((m) => isHidden(ts, m)) { return v }
+  const isRemade = (m: i32) => isHidden(ts, m) || isUnnamed(ts, m)
   testedAs(ts, w.puts, v.ty, node)
   const all: i32[] = []
   for m in ms {
-    if !isHidden(ts, m) {
+    if !isRemade(m) {
       all.push(m)
       continue
     }
     for k in readAt(ts, m) {
-      const at = heldAt(ts, k)
-      puts(w, m, at, node)
+      const at = foundAs(ts, m, k)
+      puts(w, m, ownOf(ts, at), node)
       all.push(at)
     }
   }
@@ -824,11 +855,19 @@ function viewedApart(w: Walk, v: Value, node: i32): Value {
   // What a test finds in one record is several members, which are stored alike.
   const each = (x: Value) => {
     const xs = membersOf(ts, x.ty)
-    const found = xs.filter((m) => isHidden(ts, m))
+    const found = xs.filter(isRemade)
     if found.length == 0 { return w.run.restored(w, x.op, x.ty, to) }
-    const ks: i32[] = []
-    for m in found.concat(xs.filter((m) => !isHidden(ts, m))) {
-      ks.push(...readAt(ts, m))
+    const ks: Found[] = []
+    for m in found.concat(xs.filter((m) => !isRemade(m))) {
+      for k in readAt(ts, m) {
+        const at = foundAs(ts, m, k)
+        const had = ks.find((o) => same(ts, o.k, k))
+        if had == null {
+          ks.push({ k, at })
+        } else {
+          had.at = unionOf(ts, [had.at, at])
+        }
+      }
     }
     return oneOfThese(w, plain(x.ty, lasting(w, x.op)), ks, to)
   }
@@ -838,14 +877,81 @@ function viewedApart(w: Walk, v: Value, node: i32): Value {
   )
 }
 
+// What a test found a record to be, `k`, and the type that what reads it is given it at.
+type Found = { k: i32, at: i32 }
+
+// Whether who holds a value by type `own` may write more to it than a `known` holds. A name says nothing of what is there,
+// and a number of another type is read as what `known` says.
+function takesMore(
+  ts: Types,
+  own: i32,
+  known: i32,
+  place: "value" | "part" | "field",
+  open: i64[],
+): boolean {
+  const a = nameless(ts, own)
+  const b = nameless(ts, known)
+  const key = pairKey(shapeOf(ts, a), shapeOf(ts, b))
+  if open.includes(key)
+    || agrees(ts, a, b, place, [])
+    || isOtherNumber(ts, a, b, []) {
+    return false
+  }
+  if !isRecord(ts, a) || !isRecord(ts, b) { return true }
+  const inner = open.concat([key])
+  const y = typeAt(ts, structure(ts, b))
+  return y.names
+    .mapIndexed((name, i) => {
+      const at = fieldIn(ts, a, name)
+      return at != NEVER
+        && takesMore(
+        ts,
+        at,
+        y.kids[i],
+        if y.marks[i] { "part" } else { "field" },
+        inner,
+      )
+    })
+    .includes(true)
+}
+
+// The type of field `name` of record type `t`, or `NEVER` where it says none.
+function fieldIn(ts: Types, t: i32, name: string): i32 {
+  const n = typeAt(ts, structure(ts, slotType(ts, t)))
+  const at = n.names.indexOf(name)
+  return if at < 0 { NEVER } else { n.kids[at] }
+}
+
+// Record `m`, which a test found to be a `k`, as what reads it is given it. A field that `m` itself names is a `k`'s only
+// where no one who holds it as an `m` may write more there.
+function foundAs(ts: Types, m: i32, k: i32): i32 {
+  if !takesMore(ts, plainOf(ts, m), k, "value", []) { return heldAt(ts, k) }
+  const y = typeAt(ts, structure(ts, k))
+  const own = y.names.mapIndexed((name, i): Field => {
+    const known = y.kids[i]
+    const at = fieldIn(ts, ownOf(ts, m), name)
+    const isMore = at != NEVER
+      && takesMore(
+      ts,
+      at,
+      known,
+      if y.marks[i] { "part" } else { "field" },
+      [],
+    )
+    const ty = if !isMore { known } else if losesName(ts, at, known) { nameless(ts, at) } else { at }
+    return { name, ty, readonly_: y.marks[i] }
+  })
+  return provedAs(ts, heldAt(ts, recordOf(ts, own)), k)
+}
+
 // Record `x` in a value of type `to`, as the first of `ks` that it is. It is one of them.
-function oneOfThese(w: Walk, x: Value, ks: i32[], to: i32): Opnd {
-  const at = heldAt(w.ts, ks[0])
+function oneOfThese(w: Walk, x: Value, ks: Found[], to: i32): Opnd {
+  const { k, at } = ks[0]
   const own = unionOf(w.ts, membersOf(w.ts, x.ty).map((m) => ownOf(w.ts, m)))
-  const view = () => if same(w.ts, own, at) { x.op } else { step(w, at, BOX_VIEW, x.op, at) }
+  const view = () => if same(w.ts, own, at) { x.op } else if isBox(w.ts, at) { let_(w.b, at, { dvV: x.op, dvOp: "retag" }) } else { step(w, at, BOX_VIEW, x.op, at) }
   const first = () => w.run.restored(w, view(), at, to)
   if ks.length == 1 { return first() }
-  const has = lasting(w, w.run.isOne(w, x.op, own, ks[0]))
+  const has = lasting(w, w.run.isOne(w, x.op, own, k))
   const others = () => oneOfThese(w, x, ks.slice(1, ks.length), to)
   return choice(w, to, has, first, others)
 }

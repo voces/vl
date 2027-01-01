@@ -60,7 +60,9 @@ import { kindOf } from "./fits"
 import { methodsAsked } from "./lent"
 import { namedParts } from "./kinds"
 import { given, isOpen } from "./opens"
-import { testedTo } from "./nulls"
+import { split } from "./joins"
+import { Told } from "./known"
+import { testedTo, toldOf } from "./nulls"
 import { meaningsOf } from "./overloads"
 import { Answer, Holes, withTold } from "./record"
 import {
@@ -230,7 +232,9 @@ function addNames(
   }
   if n is FuncDecl && own.length > 0 { to.around[node] = own }
   if own.length > 0 {
-    if n is TypeRef || n is AsExpr { addTexts(to, annTsOf(node), inside) }
+    if n is TypeRef || n is AsExpr || n is IsExpr {
+      addTexts(to, annTsOf(node), inside)
+    }
     if n is FuncDecl {
       // The bounds are no children of it.
       for _p, k in n.fnTyParams {
@@ -1359,15 +1363,16 @@ export function handsBack(
   const isKnown = (a: i32) => a >= 0 && !isOpen(w.opens, a) && !hasMark(w, a)
   const isLess = args.some((a) => isKnown(a) && !isWithin(w, a, t))
   const isTested = isShownIn(w, node) || all.length > 1 && isLess
+  const left = if isTested { leftSays(w, node, all) } else { null }
+  if left != null { return if left.length > 1 { "value" } else { "null" } }
   // A parameter without a type is as one of a type parameter (T9.5), but for a lambda, whose place may give it one.
   const isBare = d.fnName != "" && isBareParam(w, node)
   if !isTested && (isBare || !same(w.ts, says, unsaid(w))) {
     return if all.length > 1 { "value" } else { "null" }
   }
   if isSeveral { return if mayComeOf(w, t) { "unclear" } else { "value" } }
-  // One type may be what a test left of two that this call makes the same, or that a call tells apart where the text doesn't.
-  const isLost = !all.some((m) => !hasMark(w, m) && same(w.ts, m, t))
-    && args
+  // One type may be what is left of two that this call makes the same, or that a call tells apart where the text doesn't.
+  const isLost = args
     .mapIndexed(
       (a, k) => hasMark(w, all[k])
         && isKnown(a)
@@ -1375,6 +1380,67 @@ export function handsBack(
     )
     .includes(true)
   return if isLost || args.filter((a) => isWithin(w, t, a)).length > 1 { "unclear" } else { "null" }
+}
+
+// What the tests above leave of a value of which the text says `all`, a type parameter that none of them names as it is,
+// or null where the text doesn't say it.
+function leftSays(w: Walk, node: i32, all: i32[]): i32[] | null {
+  const step = stepOf(node)
+  const told = toldOf(w, node)
+  const isOpenly = all.some(
+    (m) => [unsaid(w), ownMark(w)].some((x) => same(w.ts, x, m)),
+  )
+  if told == null || isOpenly || step != null && isShownIn(w, step.from) {
+    return null
+  }
+  const left = leftBy(w, told, all, IdentityMap())
+  return if left == null || left.length == 0 { null } else { left }
+}
+
+// The same by `told`. `met` has what is worked out already.
+function leftBy(
+  w: Walk,
+  told: Told,
+  all: i32[],
+  met: IdentityMap<Told, i32[] | null>,
+): i32[] | null {
+  if met.has(told) { return met.get(told) }
+  let left: i32[] | null = if told.from.length == 0 { all } else { [] }
+  for t in told.from {
+    const one = leftBy(w, t, all, met)
+    left = if left == null || one == null { null } else { membersOf(w.ts, unionOf(w.ts, left.concat(one))) }
+  }
+  if told.of.length > 0 && left != null { left = passes(w, left, told) }
+  met.set(told, left)
+  return left
+}
+
+// What is left of the types `left` of the text past the one test of `told`, or null where the text doesn't say it.
+function passes(w: Walk, left: i32[], told: Told): i32[] | null {
+  const asked: i32[] = []
+  for a in told.of {
+    asked.push(
+      ...membersOf(w.ts, if a.text < 0 { a.ty } else { textSays(w, a.text) }),
+    )
+  }
+  const marked = asked.filter((m) => hasMark(w, m))
+  if marked.some((m) => same(w.ts, m, unsaid(w))) { return null }
+  if told.yes && left.some((m) => hasMark(w, m)) { return asked }
+  if told.yes && marked.length > 0 { return null }
+  const plainly = asked.filter((m) => !hasMark(w, m))
+  const out: i32[] = []
+  for m in left {
+    if hasMark(w, m) {
+      if !marked.some((x) => same(w.ts, x, m)) { out.push(m) }
+    } else if plainly.length == 0 {
+      out.push(m)
+    } else {
+      const s = split(w.ts, m, unionOf(w.ts, plainly))
+      const rest = if told.yes { s.yes } else { s.no }
+      if rest != NEVER { out.push(...membersOf(w.ts, rest)) }
+    }
+  }
+  return out
 }
 
 // Whether expression `node` reads a parameter without a type of the function that `w` walks.
