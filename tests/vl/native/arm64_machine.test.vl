@@ -1,0 +1,227 @@
+// Preflight: yes
+// The operations of `asm.vl:Machine` for 64-bit ARM, without running them: what they tell the checker of the machine form,
+// how far their branches reach, and their numbers for the system. `numbers.test.vl` and the others beside it run programs
+// of them where `VL_ARM64_RUN` says by what (`support/native_ir.vl`).
+
+import { expect, fail, it, toEqual } from "std:test"
+import { readTextFile } from "std:fs"
+import { join } from "std:str"
+import {
+  NONE,
+  Place,
+  Saves,
+  mistakeIn,
+  tagPlace,
+  tagged,
+} from "../../../compiler/native/machine"
+import {
+  A0,
+  A1,
+  Asm,
+  BY_FRAME,
+  FRAME,
+  HEAP_START,
+  S0,
+  S1,
+  STACK,
+  T0,
+  bind,
+  changeBy,
+  does,
+  enter,
+  link,
+  memAt,
+  mov,
+  newAsm,
+  newLabel,
+  whenIs,
+} from "../../../compiler/native/asm"
+import { forProcessor } from "../../../compiler/native/system"
+import { ARM64 } from "../../../compiler/native/arm64_machine"
+
+const SAVES: Saves = {
+  saved: [S0, S1, FRAME],
+  always: [STACK, HEAP_START],
+  stack: STACK,
+  frame: FRAME,
+  heap: HEAP_START,
+}
+
+// Register `r` or place `p`, read for variable `v` or written with a new value of it.
+function old(r: i32, v: i32): i32 { return tagged(r, 2 * v) }
+function new_(r: i32, v: i32): i32 { return tagged(r, 2 * v + 1) }
+function oldAt(p: Place, v: i32): Place { return tagPlace(p, 2 * v) }
+function newAt(p: Place, v: i32): Place { return tagPlace(p, 2 * v + 1) }
+function settle(a: Asm, v: i32) { does(a, "settle", NONE, NONE, v) }
+
+const SLOT = memAt(FRAME, -24)
+const SIZE = { bytes: 24, room: 0, saved: [S0, S1], isPlain: false }
+
+// Variable 0 comes in `A0` and lives in `S0`, variable 1 comes in `A1` and lives in the frame. In a loop, 0 is lowered by 1
+// after a call that is handed both, and variable 2, in `S1`, adds up what the calls give. It returns 2.
+function right(): Asm {
+  const a = newAsm(ARM64)
+  const again = newLabel(a)
+  enter(a, newLabel(a), "f")
+  a.m.openFrame(a, SIZE)
+  for v, r in [A0, A1] {
+    does(a, "name", new_(v, r), NONE, 0)
+    settle(a, r)
+  }
+  mov(a, new_(S0, 0), old(A0, 0))
+  settle(a, 0)
+  mov(a, newAt(SLOT, 1), old(A1, 1))
+  settle(a, 1)
+  mov(a, new_(S1, 2), old(S0, 0))
+  settle(a, 2)
+  bind(a, again)
+  mov(a, A0, old(S0, 0))
+  mov(a, A1, oldAt(SLOT, 1))
+  does(a, "ask", old(A0, 0), old(A1, 1), 0)
+  a.m.call(a, newLabel(a), 0, null)
+  a.m.whole(a, "add", T0, old(S1, 2), "i64", new_(S1, 2))
+  settle(a, 2)
+  a.m.whole(a, "sub", old(S0, 0), { bits: 1 }, "i64", new_(S0, 0))
+  settle(a, 0)
+  whenIs(a, old(S0, 0), "ne", 0, again)
+  mov(a, T0, old(S1, 2))
+  a.m.closeFrame(a, SIZE)
+  does(a, "ask", NONE, old(T0, 2), 0)
+  a.m.giveBack(a)
+  return a
+}
+
+function check(a: Asm): string {
+  const none = [false, false, false]
+  return mistakeIn(a.steps, SAVES, [A0, A1], 8, none, none) ?? "right"
+}
+
+// Two can't be missed: the variables stay where they came too.
+it("the checker finds each step that is left out", () => {
+  const a = right()
+  expect(check(a)).toEqual("right")
+  const steps = a.steps
+  const missed: string[] = []
+  for x, i in steps {
+    if ["ask", "branch", "change", "bind"].includes(x.doing) { continue }
+    a.steps = steps.filter((y) => y !== x)
+    if check(a) == "right" { missed.push("\{i} \{x.doing}") }
+  }
+  expect(join(missed, ", ")).toEqual("12 settle, 14 settle")
+})
+
+it("the checker finds what an operation loses", () => {
+  const short = (planted: (a: Asm) => void): string => {
+    const a = newAsm(ARM64)
+    for v, r in [A0, A1] {
+      does(a, "name", new_(v, r), NONE, 0)
+      settle(a, r)
+    }
+    planted(a)
+    a.m.giveBack(a)
+    return check(a)
+  }
+  const found = [
+    short((a) => {
+      a.m.call(a, newLabel(a), 0, null)
+      whenIs(a, old(A0, 0), "eq", 0, newLabel(a))
+    }),
+    short((a) => {
+      a.m.whole(a, "add", old(A0, 0), { bits: 1 }, "i64", A0)
+      whenIs(a, old(A0, 0), "eq", 0, newLabel(a))
+    }),
+    short((a) => mov(a, S0, A0)),
+    short((a) => a.m.push(a, A0)),
+    short((a) => mov(a, HEAP_START, A0)),
+    short((a) => mov(a, memAt(STACK, -8), A0)),
+  ]
+  expect(found).toEqual(
+    [
+      "step 5, ask: register 7 does not hold v0",
+      "step 6, ask: register 7 does not hold v0",
+      "step 5, leave: register 3 is not given back",
+      "step 6, leave: the stack is not as it was",
+      "step 4, copy: register 14 is written",
+      "step 4, copy: a write below the stack",
+    ],
+  )
+})
+
+it("a branch too far for its instruction is made of two", () => {
+  // How many bytes the code has that branches over 2 MB and back.
+  const made = (isFar: boolean): string => {
+    const a = newAsm(ARM64, isFar)
+    const top = newLabel(a)
+    const end = newLabel(a)
+    bind(a, top)
+    whenIs(a, T0, "eq", 0, end)
+    whenIs(a, T0, "ltu", 9, end)
+    const near = a.code.length
+    for _i in 0 until 1 << 19 { a.m.never(a) }
+    whenIs(a, T0, "ne", 0, top)
+    bind(a, end)
+    return "\{link(a)} \{near} \{a.code.length - near - (1 << 21)}"
+  }
+  expect([made(false), made(true)]).toEqual(["false 12 4", "true 20 8"])
+})
+
+it("what goes on in a function gives it the way back where a call does", () => {
+  const a = newAsm(ARM64)
+  enter(a, newLabel(a), "f")
+  changeBy(a, "add", T0, 1)
+  // Runs into the next one, which puts the way back where it was.
+  enter(a, newLabel(a), "g")
+  a.m.giveBack(a)
+  const words: i64[] = []
+  for i in 0 until a.code.length step 4 {
+    let w: i64 = 0
+    for k in 0 until 4 { w = w | a.code[i + k] as i64 << (8 * k) }
+    words.push(w)
+  }
+  expect(a.torn).toEqual("")
+  expect(words).toEqual(
+    [
+      0xf81f8f5e, // str x30, [x26, -8]!
+      0x91000508, // add x8, x8, 1
+      0xf840875e, // ldr x30, [x26], 8
+      0xf81f8f5e,
+      0xf840875e,
+      0xd65f03c0, // ret
+    ],
+  )
+})
+
+it(
+  "how to leave a function is known behind each instruction that changes it",
+  () => {
+    const a = newAsm(ARM64)
+    enter(a, newLabel(a), "f")
+    const size = { bytes: 16, room: 16, saved: [], isPlain: false }
+    a.m.openFrame(a, size)
+    a.m.closeFrame(a, size)
+    a.m.giveBack(a)
+    expect(a.torn).toEqual("")
+    // str x30; str x29; mov x29, x26; sub; mov x26, x29; ldr x29; ldr x30; ret
+    expect(a.rules.map((r) => "\{r.from}: \{r.at}").join(", ")).toEqual(
+      "0: 0, 4: 8, 8: 16, 12: \{BY_FRAME}, 24: 8, 28: 0",
+    )
+  },
+)
+
+it("each number of the system that depends on the processor is ARM's", () => {
+  const text = readTextFile("compiler/native/linux.vl")
+  if !(text is string) { fail(text.msg) }
+  const own = ARM64.linux.map((c) => c.name)
+  const from = text.indexOf("\nconst READ = ")
+  const calls = text.slice(from, text.indexOf("\n\n", from)).trim().split("\n")
+  for l in calls {
+    const name = l.slice("const ".length, l.indexOf(" = "))
+    // The newest calls have one number everywhere.
+    if name != "PIDFD_OPEN" && !own.includes(name) {
+      fail("\{name} has no number for ARM")
+    }
+  }
+  const made = forProcessor(ARM64, text)
+  expect(made.includes("\nconst READ = 63\n")).toEqual(true)
+  expect(made.split("\n").length).toEqual(text.split("\n").length)
+})
