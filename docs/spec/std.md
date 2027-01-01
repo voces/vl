@@ -1681,10 +1681,10 @@ const _ = serve({ port: 8080, request: app })
 | --- | --- | --- |
 | `messageBytes` | 1048576 for one message | the client gets code 1009 |
 | `unsentBytes` | 16777216 that still wait when another message is sent | the connection ends at once, with 1006 |
-| `pingSeconds` | 30 from one ping to the next | if nothing came from the client in this time, or, while bytes wait for it, it took none of them, the connection ends, with 1006 |
+| `pingSeconds` | 30 from one ping to the next | if nothing came from the client in this time, the connection ends, with 1006. While bytes wait for it, what counts instead is whether it took any |
 
-The system itself keeps some megabytes on their way to a client, and tells of them only in large steps. So a slow client that
-gets much at once may need more than 30 seconds.
+The system itself keeps some megabytes on their way to a client, and tells of them only in large steps. So for slow
+clients that get much at once, set `pingSeconds` higher.
 
 An app with sockets is tested as any other, on any host: `app` gives the response, and `start` isn't called:
 
