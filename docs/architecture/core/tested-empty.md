@@ -61,9 +61,10 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
 4. **What a look gets.** Another container, as empty, of the tested type or else of what the code asks for (`lookedAt`),
    whose parts go by the parts they stand for (`opens.vl:apartFrom`). In a record that stands beside another with the
    field, `lookedField` asks the test again: what passes as the open one gives that other container, and the rest gives
-   its own, or the same again where another of them is open. `lookOf` says before, for all of them, what the read gives. A container of others that are open may hand one out, so code that takes its elements uses the record. The
-   record itself keeps its type (`unions.vl:seenAsKnown`). One that holds functions stays the container it is, since
-   what is read of it may be given another function.
+   its own, or the same again where another of them is open. `lookOf` says before, for all of them, what the read gives.
+   A container of others that are open may hand one out, so code that takes its elements uses the record. The record
+   itself keeps its type (`unions.vl:seenAsKnown`). One that holds functions stays the container it is, since what is
+   read of it may be given another function.
 5. **Uses elsewhere come first.** `OpenType.arm` says that only arms decided, and `OpenType.outside` that a use
    elsewhere does, which drops what the arms gave (`opens.vl:usedOutside`). A write by a key, `m[k] = e` or `m.set(k, e)`,
    notes itself before `e` is read at the type of the entries (`values.vl:fills`).
@@ -196,9 +197,10 @@ in records, are compared with outputs worked out from the rule.
 - `b!.v.length` and `b?.v?.length` use `b`. The step that removes it: `free_names.vl:lookedAtBy` goes through both.
 - For a std function that only reads, `xs.includes(3)` is a look and `includes(xs, 3)` a use.
 - A pattern counts as a use of the whole record, also where it takes other fields: `const { n } = r`.
-- In one of several records, a use of a field that holds functions, or a container of others that nothing said the type of,
-  gives every open field that the test named its type: `const c = b.w` past `b is { v: i32[], w: string[][] }` for
-  `w: [[]]` decides `b.v`. The step that removes it: `lookOf` reads such a field as it reads the others.
+- In one of several records, a use of a field that holds functions, or records with open parts in a list or a map, gives
+  every open field that the test named its type: `const c = b.w` past `b is { v: i32[], w: { x: string[] }[] }` for a
+  `w: [{ x: [] }]` decides `b.v`. The step that removes it: `opens.vl:tellIn` tells the parts of a record in a list what a
+  test showed of them.
 - Of records that meet where one of them is open and two others have the field, one of them typed, the join counts as a
   use outside every arm and gives no type, so what an arm says is lost: for
   `b = if k == 0 { { v: [], n: 1 } } else { x }` and an `x: { v: i32[], t: boolean } | { z: string }`,
