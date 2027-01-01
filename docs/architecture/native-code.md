@@ -31,6 +31,8 @@ a place that has two is not made (`Asm.torn`).
   displacement have one writer. The shapes with a constant, a digit or a label are functions beside it.
 - **Labels.** A branch, a call, a jump table and the address of a constant (`leaLabel`) name labels.
   `compiler/native/x64.vl:link` fills in each as a distance at the end and refuses a label with no place.
+- **ARM.** `compiler/native/arm64.vl` has the instructions of 64-bit ARM as numbers, each operand held to its bits.
+  No program is made of them. `tests/vl/native/arm64.test.vl` compares them with GNU's assembler.
 - **The file.** `compiler/native/elf.vl:elfFile` takes the parts of memory, with their bytes and rights, and writes a
   static file that Linux loads at any address. It knows no instruction. A program has one part, which nothing writes to:
   the code, then what the module's variables begin with, then the texts. Those could run as code, which nothing jumps
