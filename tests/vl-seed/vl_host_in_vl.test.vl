@@ -141,6 +141,7 @@ it(
     runsPrograms(vl)
     keepsResults(vl)
     failsToWrite(vl)
+    seesAllCalls(vl)
   },
 )
 
@@ -174,6 +175,61 @@ function failsToWrite(vl: string) {
   expect(want.includes("File too large")).toEqual(true)
   expect(want.includes("No space left")).toEqual(true)
   expect(says(vl)).toEqual(want)
+}
+
+// A function that takes the place of its caller's frame, and has none itself, returns to whatever stood there: here, in one
+// call of 64, to the collector's watch. A trap in it lists its callers all the same, and a profile counts them.
+function seesAllCalls(vl: string) {
+  const dir = scratchDir("vl-native-calls")
+  const program = (rounds: i32, by: string, last: string) => "import { programArgs } from \"std:args\"\nimport { parseI32 } from \"std:fmt\"\n"
+    + "type Node = { id: i32, next: Node | null }\n"
+    + "function leaf(rounds: i32, by: i32): i32 {\n  let sum = 10\n  for k in 0 until rounds { sum = (sum * 31 + k) % 1009 }\n  return sum ~/ by\n}\n"
+    + "function down(n: i32, here: i32): i32 {\n  const x: Node = { id: n, next: null }\n"
+    + "  if n == 0 {\n    for i in 0 until 40000 { x.next = { id: i, next: null } }\n    return 0\n  }\n"
+    + "  const below = down(n - 1, here)\n  const isHere = n == here\n"
+    + "  return leaf(if isHere { \{rounds} } else { (below + x.id) % 2 }, if isHere { \{by} } else { 1 })\n}\n"
+    + last
+  writeIn(
+    dir,
+    "stops.vl",
+    program(
+      1,
+      "0",
+      "const a = programArgs()\nif a is string[] { print(down(200, parseI32(a[0] ?? \"\") ?? 0)) }\n",
+    ),
+  )
+  const made = runIn(dir, [vl, "build", "stops.vl", "--target=linux-x64"])
+  if made.code != 0 { fail(decodeUtf8Lossy(made.stderr)) }
+  const counts: i32[] = []
+  for here in 60 until 124 {
+    const r = runIn(dir, ["./stops", "\{here}"])
+    counts.push(split(decodeUtf8Lossy(r.stderr), "    at stops.vl:").length - 1)
+  }
+  expect(counts.filter((n) => n != 20)).toEqual([])
+  writeIn(
+    dir,
+    "slow.vl",
+    program(
+      300000,
+      "1",
+      "let sum = 0\nfor _i in 0 until 300 { sum += down(300, 63) }\nprint(sum)\n",
+    ),
+  )
+  const r = runIn(dir, [vl, "run", "--profile=p.json", "slow.vl"])
+  const shown = decodeUtf8Lossy(r.stderr)
+  const start = split(shown, "\n").find((l) => l.endsWith("  __start__"))
+  // The line has the share of the samples in it, then the share in what it calls.
+  const share = split(trim(start ?? ""), " ").filter((s) => s != "")[1] ?? "0"
+  if (parseI32(split(share, ".")[0]) ?? 0) < 90 { fail(shown) }
+  // A profile of a deep recursion costs little: without one this takes a quarter of a second.
+  writeIn(
+    dir,
+    "deep.vl",
+    "type Node = { id: i32, next: Node | null }\nfunction down(n: i32): i32 {\n  const x: Node = { id: n, next: null }\n  if n == 0 { return 0 }\n  const r = down(n - 1)\n  return (r + x.id) % 1000\n}\n"
+      + "let s = 0\nfor _i in 0 until 3000 { s = (s + down(9000)) % 1000 }\nprint(s)\n",
+  )
+  const deep = ["timeout", "30", vl, "run", "--profile=p.json", "deep.vl"]
+  expect(runIn(dir, deep).code).toEqual(0)
 }
 
 // The compile cache of the driver `vl`, by its trace: a second run hits and shows the same, an edit of a module misses,
