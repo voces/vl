@@ -352,6 +352,7 @@ std calls once the top-level code has ended, one call at a time ([STD3.11](#std3
 | `std:simd` | vectors of 128 bits: four f32, or 16 u8, 8 u16, 8 i16 or 4 i32; its methods depend on the fields of the value |
 | `std:stats` | median, percentiles and the like for a list of `f64` |
 | `std:str` | string operations that are not built in |
+| `std:task` | `Task`, work that runs already and gives its answer later; what gives one needs no import of it ([statements.md §S1.2a](statements.md#s1-2a)) |
 | `std:test` | writing tests in VL, run by `vl test` |
 | `std:time` | the host's clock, and one that never goes back |
 | `std:timer` | functions that are called later ([STD3.11](#std3-11)) |

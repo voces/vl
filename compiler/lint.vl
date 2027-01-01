@@ -117,6 +117,8 @@ export type LintSites = {
   strIdx: Map<i32, i32>,
   // The reads under a discarded operator statement: 1 when the read is an unbranded scalar.
   scalar: Map<i32, i32>,
+  // The variables that hold a task: 1.
+  task: Map<i32, i32>,
 }
 
 // What one `lint` knows and has found.
@@ -3571,8 +3573,10 @@ function unusedBindings(run: LintRun) {
       continue
     }
     const name = declNameOf(ix, kind)
-    // A binding some occurrence resolved to (read OR written) is used — not dead.
-    if run.declUsed[i] == 0 && !declMinted(ix, kind) {
+    const isTask = kind == 0 && run.sites?.task[tokStart(nodeTokOf(ix))] == 1
+    // A binding some occurrence resolved to (read OR written) is used — not dead. A task has to be read.
+    if (run.declUsed[i] == 0 || isTask && run.declRead[i] == 0)
+      && !declMinted(ix, kind) {
       // An exported top-level binding is public surface (the native parser drops
       // the `export` keyword; recovered from the token stream). An `extern let` is an
       // import declaration, which is no more dead unused than an `extern function` is.
@@ -3586,11 +3590,7 @@ function unusedBindings(run: LintRun) {
           lintEmitAtTok(
             run,
             "unused-variable",
-            "Unused "
-              + noun
-              + " `"
-              + name
-              + "` (prefix with `_` to suppress, or remove it)",
+            if isTask { "`\{name}` is a task that nobody waits for: use its answer, or write `.detach()` (prefix with `_` to suppress)" } else { "Unused " + noun + " `" + name + "` (prefix with `_` to suppress, or remove it)" },
             "warning",
             nameTok,
           )
@@ -3882,7 +3882,9 @@ function nuNoteUserFns(run: LintRun, root: i32) {
 // builtin mutator this module does not redefine.
 function nuNoteCallee(run: LintRun, calleeIx: i32, fn: Member) {
   run.nuCallee[calleeIx] = true
-  if nuIsMutator(fn.memProp) && !run.nuUserFns.has(fn.memProp) {
+  // What `onEnd` adds to a task doesn't say that anybody waits for it.
+  if (nuIsMutator(fn.memProp) || fn.memProp == "onEnd")
+    && !run.nuUserFns.has(fn.memProp) {
     run.nuSink[unwrapParen(fn.memObj)] = true
   }
 }

@@ -1,0 +1,93 @@
+// `std:work` — work that runs and gives an answer once. Only std imports it: `std:task` has the part for programs, and the
+// modules that begin work, such as one that asks a server, make and finish their tasks here.
+
+import { callSoon } from "std:loop"
+
+// Work that runs already and gives a `T` once. It ends once: with its answer, or cancelled. Only std makes and finishes
+// tasks; there is no public way yet. The fields of a `Task` are private: do not read them, write them, or build one
+// from a literal. One whose result nobody uses is an error: keep it, or write `.detach()`.
+export type Task<T> = new {
+  state: "running" | "answered" | "cancelled",
+  given: { value: T } | null,
+  // Whether `cancel` was called, after which no function of `onDone` runs.
+  isMuted: boolean,
+  hears: ((T) => void)[],
+  ends: (() => void)[],
+  stop: (() => void) | null,
+}
+
+// A task that runs until `finish` or `cancel`. `stop` ends the work itself, and is called in `cancel` alone.
+export function newTask<T>(stop: () => void): Task<T> {
+  return {
+    state: "running",
+    given: null,
+    isMuted: false,
+    hears: [],
+    ends: [],
+    stop,
+  }
+}
+
+// Ends `task` with its answer. It does nothing for one that has ended.
+export function finish<T>(task: Task<T>, value: T) {
+  if task.state != "running" { return }
+  task.state = "answered"
+  task.given = { value }
+  const hears = task.hears
+  // They come before those that a function of `onEnd` adds.
+  for f in hears { tellSoon(task, value, f) }
+  close(task)
+}
+
+function tellSoon<T>(task: Task<T>, value: T, f: (T) => void) {
+  callSoon(() => {
+    if !task.isMuted { f(value) }
+  })
+}
+
+// Calls what is to run at the end, and lets go of all that the task held for it.
+function close<T>(task: Task<T>) {
+  const ends = task.ends
+  task.hears = []
+  task.ends = []
+  task.stop = null
+  for f in ends { f() }
+}
+
+// For the answer: calls `f` with it, once other code has ended, also if the answer is there already. Several are called in
+// the order in which they were added, and none after `cancel`.
+export function onDone<T>(self: Task<T>, f: (T) => void) {
+  const given = self.given
+  if self.state == "running" { self.hears.push(f) }
+  else if given != null { tellSoon(self, given.value, f) }
+}
+
+// For cleaning up: calls `f` at the moment the task ends, by its answer or inside `cancel`, and before any function of
+// `onDone`. Several run in the order in which they were added. If the task has ended, `f` runs at once.
+export function onEnd<T>(self: Task<T>, f: () => void) {
+  if self.state == "running" { self.ends.push(f) } else { f() }
+}
+
+// Ends the work, and no function of `onDone` runs any more, also if the answer had just come. On a task that has ended it
+// changes nothing else.
+export function cancel<T>(self: Task<T>) {
+  self.isMuted = true
+  if self.state != "running" { return }
+  self.state = "cancelled"
+  const stop = self.stop
+  if stop != null { stop() }
+  close(self)
+}
+
+// The answer as `{ value }`, or how it stands with a task that has none. It is a record because a `T` may itself be one
+// of these words.
+export function answer<T>(
+  self: Task<T>,
+): { value: T } | "running" | "cancelled" {
+  const given = self.given
+  if given != null { return { value: given.value } }
+  return if self.state == "running" { "running" } else { "cancelled" }
+}
+
+// Lets the work run on with nobody waiting for its answer. `cancel` from elsewhere still ends it.
+export function detach<T>(self: Task<T>) { const _ = self }

@@ -678,7 +678,7 @@ function member(ts: Types, q: Asking, a: i32, b: i32, place: Place): i32 {
     return if place != "field" && widens(base, b) { YES } else { NO }
   }
   if x.form == "known" && y.form == "func" {
-    if !ts.knownFits(a, b) { return NO }
+    if !ts.knownFits(a, b) || dropsTask(ts, a, b) { return NO }
     // Of what it hands on, only a `void` where any type of a value goes can still refuse it.
     const own = if q.table === ts.standAtSome { ts.knownUsed(a, b) } else { -1 }
     return if own < 0 || stands(ts, own, b, "value") == NO { YES } else { ask(ts, q, own, b, "value") }
@@ -829,7 +829,9 @@ function funcs(ts: Types, q: Asking, x: TypeNode, y: TypeNode): i32 {
     if r == NO { return NO }
   }
   const result = y.kids[n]
-  if result == VOID { return r }
+  if result == VOID {
+    return if mayBeTask(ts, x.kids[x.marks.length]) { NO } else { r }
+  }
   const gives = x.kids[x.marks.length]
   // It gives that back as what the call handed over.
   const back = if isSlotAny(ts, gives) { x.kids.indexOf(gives) } else { -1 }
@@ -843,6 +845,39 @@ function funcs(ts: Types, q: Asking, x: TypeNode, y: TypeNode): i32 {
       "value",
     ),
   )
+}
+
+// ── tasks ───────────────────────────────────────────────────────────────────
+
+// The module that makes tasks, which only std imports.
+export const TASK_MODULE = "std:work"
+// The name of their type, without what says how it is made (`module.vl:noteDigests`).
+export const TASK = "std:work#Task"
+
+// Whether a value of type `t` may be a task (T1.4), also one of a type that is made of a task's.
+export function mayBeTask(ts: Types, t: i32): boolean {
+  return membersOf(ts, t).some((m) => {
+    const own = plainOf(ts, m)
+    return isNew(ts, own)
+      && (typeAt(ts, structure(ts, own)).name.split("@")[0] == TASK
+      || mayBeTask(ts, baseOf(ts, own)))
+  })
+}
+
+// Whether function type `to`, or one that it has beside others, gives nothing, and a function of type `from` may give a task
+// there, which then nobody hears.
+export function dropsTask(ts: Types, from: i32, to: i32): boolean {
+  const y = funcAt(ts, to)
+  if y == null {
+    return membersOf(ts, to).some((m) => m != to && dropsTask(ts, from, m))
+  }
+  if y.kids[y.kids.length - 1] != VOID { return false }
+  return membersOf(ts, from).some((m) => {
+    const own = structure(ts, ownOf(ts, m))
+    const as_ = if sortOf(ts, own) == "known" { ts.knownUsed(own, to) } else { m }
+    const f = if as_ < 0 { null } else { funcAt(ts, as_) }
+    return f != null && mayBeTask(ts, f.kids[f.kids.length - 1])
+  })
 }
 
 // Whether a value of written type `a` can be an `x` only with fields that `a` does not name, at any

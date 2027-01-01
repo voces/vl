@@ -30,6 +30,42 @@ be a statement. Its value is then dropped.
 const a = 1; const b = 2; print(a + b) // prints 3
 ```
 
+### <a id="s1-2a"></a>**S1.2a** A task that nobody waits for
+
+A `Task` is work that runs already and gives an answer later ([std.md](std.md#std3)). A value that is or may be a
+task cannot be dropped. Keep it, use it, or end the line with `.detach()` to let the work run on.
+
+```vl
+import { Task } from "std:task"
+
+export function f(load: (string) => Task<i32>) {
+  load("/a") // refused: nobody waits for this task
+}
+```
+
+```vl
+import { Task } from "std:task"
+
+export function f(load: (string) => Task<i32>) {
+  load("/a").onDone((n) => { print(n) })
+  load("/b").detach()
+  const t = load("/c")
+  t.cancel()
+}
+```
+
+- **`const _ = load("/a")`** drops it too ([S2.7](#s2-7)), and so do a branch of an `if` or a `match` that is a statement,
+  and a value that may be a task, as `user?.load()`.
+- **`load("/a").onEnd(f)`** is refused as well: `f` hears that the work has ended, but nobody hears its answer.
+- **Reading one** from a variable, a field or an element drops nothing, since it is still there.
+- **A function that gives a task** does not go where a function with no result is expected
+  ([types.md §T1.4](types.md#t1-4)).
+- **A variable that holds a task and is never read** gives a warning, like any unused variable
+  ([diagnostics.md §D3.2](diagnostics.md#d3-2)), also if only `onEnd` is called on it.
+
+> Why: Work whose end nobody hears of fails in silence. In a language where a forgotten wait is no error, people find it
+> by its effects.
+
 ### <a id="s1-3"></a>**S1.3** `return` only in a function
 
 You cannot use `return` at the top level, not even inside an `if`, loop or `match` there. To end the
@@ -389,7 +425,8 @@ const _ = fib(20)
 print("done") // prints done
 ```
 
-Dropping a value like this is never reported ([diagnostics.md §D3.1a](diagnostics.md#d3-1a)). `e`
+Dropping a value like this is never reported ([diagnostics.md §D3.1a](diagnostics.md#d3-1a)), but a task cannot be
+dropped ([S1.2a](#s1-2a)). `e`
 must have a value:
 
 ```vl
