@@ -2096,30 +2096,35 @@ function isShortBeside(w: Walk, v: Value, other: Value): boolean {
 function equal(
   w: Walk,
   op: string,
-  left_: Value,
-  right_: Value,
+  left: Value,
+  right: Value,
   node: i32,
   n: BinExpr,
 ): Value {
-  if left_.also != null || right_.also != null {
-    const each = equalByName(
-      w,
-      left_,
-      right_,
-      node,
-      (v, other) => equal(w, "==", v, other, node, n),
-    )
-      ?? equalByName(
-      w,
-      right_,
-      left_,
-      node,
-      (v, other) => equal(w, "==", other, v, node, n),
-    )
-    if each != null {
-      return if op == "==" || each.ty != BOOL { each } else { plain(BOOL, let_(w.b, BOOL, { poOp: "not", poArgs: [each.op] })) }
-    }
-  }
+  return equalPair(w, op, { l: left, r: right }, node, n)
+}
+
+// The sides of an `==`.
+type Pair = { l: Value, r: Value }
+
+// `equal`, where a side may have several names.
+function equalPair(w: Walk, op: string, p: Pair, node: i32, n: BinExpr): Value {
+  const met = equalByName(w, p, false, node, n)
+    ?? equalByName(w, { l: p.r, r: p.l }, true, node, n)
+  if met == null { return equalSides(w, op, p, node, n) }
+  return if op == "==" || met.ty != BOOL { met } else { plain(BOOL, let_(w.b, BOOL, { poOp: "not", poArgs: [met.op] })) }
+}
+
+// `equal` of two sides that have one name each.
+function equalSides(
+  w: Walk,
+  op: string,
+  p: Pair,
+  node: i32,
+  n: BinExpr,
+): Value {
+  const left_ = p.l
+  const right_ = p.r
   // A `T | null` whose `T` nothing says is a null here.
   const bareNull = (v: Value) => if untyped(w.ts, v.ty).length > 0 && shapeOf(w.ts, v.ty) == NULL { plain(NULL, v.op) } else { v }
   const left = readBeside(
@@ -2204,7 +2209,7 @@ function isBased(w: Walk, v: Value): boolean {
 
 // Whether `other` asks what a value known as a `seen` is by its name, a `ty`: it may be one of a type that only `ty` has, or
 // a test took it at the base of another one. So such a value is equal to one of its base and to one of its name, but never to
-// one that was of another nominal type.
+// one of another nominal type.
 function asksName(w: Walk, seen: i32, ty: i32, other: Value): boolean {
   if other.tree != null { return false }
   const own = membersOf(w.ts, seen)
@@ -2233,15 +2238,24 @@ function byNames(w: Walk, v: Value): i32 {
   return if isBased(w, v) { v.named } else { v.ty }
 }
 
-// Whether `v` equals `other`, by the name that it has in each of the records that it may have been read of, or null where
-// no name is asked for.
+// Whether `p.l` equals `p.r`, by the name that it has in each of the records that it may have been read of, or null where
+// no name is asked for. `isRight` says that it is the right side.
 function equalByName(
   w: Walk,
-  v: Value,
-  other: Value,
+  p: Pair,
+  isRight: boolean,
   node: i32,
-  equals: (v: Value, other: Value) => Value,
+  n: BinExpr,
 ): Value | null {
+  const v = p.l
+  const other = p.r
+  const equals = (a: Value, b: Value) => equalPair(
+    w,
+    "==",
+    if isRight { { l: b, r: a } } else { { l: a, r: b } },
+    node,
+    n,
+  )
   const also = v.also
   if also == null || other.tree != null { return null }
   const of = also.of
@@ -2749,7 +2763,7 @@ function refusedByNames(
     (m) => kindOf(w.ts, m).kids.length > 0,
   )
   if !hasParts { return false }
-  // The types of their places decide (E3.1a): a null that a test took away was of both.
+  // The types of their places decide (E3.1a): a null that a test took away is in both.
   if mayBeNull(w.ts, givenAt(w, n.binLeft, l.ty))
     && mayBeNull(w.ts, givenAt(w, n.binRight, r.ty)) {
     return false
