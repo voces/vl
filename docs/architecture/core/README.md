@@ -50,6 +50,7 @@ module does. Unless a program is loose, a text at a fixed type is the program's 
 | `use_advice.vl` | the same for how a value is used: a name that hides a function, a branch or call that gives nothing, a method that gives nothing used as a value | `compiler/core/use_advice.vl:hidesNote`, `compiler/core/use_advice.vl:nameFirst` |
 | `around.vl` | what holds a node, and how a value is written | `compiler/core/around.vl:aroundAll` |
 | `literal_flow.vl` | whether texts are compared by reference | `compiler/core/literal_flow.vl:settleFlows`, `compiler/core/literal_flow.vl:isFixedType` |
+| `tasks.vl` | a task that nothing keeps, and why ([findings.md](findings.md)) | `compiler/core/tasks.vl:refuseDropped`, `compiler/core/fits.vl:dropsTask` |
 | `jobs.vl`, `job_constants.vl`, `job_reach.vl` | whether a function can run on another thread, and why not ([jobs.md](jobs.md)) | `compiler/core/jobs.vl:findingsOf`, `compiler/core/job_constants.vl:whyNotRead` |
 | `storage.vl` | how a type is stored, and what its slots hold | `compiler/core/storage.vl:putInto`, `compiler/core/storage.vl:layoutsOf`, `compiler/core/storage.vl:storageOf`, `compiler/core/storage.vl:armAt`, `compiler/core/storage.vl:brokenBy` |
 

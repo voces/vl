@@ -146,6 +146,14 @@ number type. A function whose types a caller chooses is judged once, with nothin
 
 An error that `vl check --fix` or an editor repairs carries its `Repair`: the code of the repair, the token it starts at and
 the facts that they read (`repairs.vl:repairOf`). `driver.vl:reportWrong` writes them beside the text.
+**A task that nothing keeps** is a fault, not a finding, and it is told where the value is lost. `tasks.vl:refuseDropped`
+asks at a statement and `stmts.vl:keepsTask` at `const _ =`. At a place that wants a function with no result,
+`fits.vl:dropsTask` says that one whose result may be a task doesn't fit. So `void` stays the one type for "no result",
+and a function type that passes through several places needs no mark of its own. `fits.vl:mayBeTask` is the one question of
+what a task is, asked by the name of `std:work`'s type, also below a `new` type and in a union. A variable that holds one is noted
+as a site (`tasks.vl:findsTask`), since only the linter knows that nothing reads it. Not seen: a task in a record or list
+that is dropped, as the list that `urls.map(load)` gives.
+
 A repair is given only where the text says the same thing to do: an import where one module has the name and
 nothing in the file is called so, and a variable's type where what it begins with can be held at it.
 

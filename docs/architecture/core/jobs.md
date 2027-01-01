@@ -88,6 +88,9 @@ make it. Where the type of the parameter says which lambda it is, calls of that 
 is right as long as the job doesn't make it itself. A function with a name is refused there, since the job could call it by
 its name.
 
+**Tasks.** A parameter or a result that holds a `Task` at any depth is refused before its functions are asked about, with a reason
+of its own: what ends a task runs on the thread that made it.
+
 ## Interface
 
 | Question | Answered by | Asked by |
