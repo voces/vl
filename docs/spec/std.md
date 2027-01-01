@@ -451,7 +451,10 @@ import { Buffer, loadI32, loadRows, rowSize, storeRows } from "std:buffer"
 
 type Unit = { name: string, x: f32, y: f32, hp: i32 }
 type Shown = { x: f32, y: f32, hp: i32 }
-const units: Unit[] = [{ name: "a", x: 1.5, y: 2.0, hp: 90 }, { name: "b", x: 3.5, y: 4.0, hp: 80 }]
+const units: Unit[] = [
+  { name: "a", x: 1.5, y: 2.0, hp: 90 },
+  { name: "b", x: 3.5, y: 4.0, hp: 80 },
+]
 
 const b = Buffer(units.length * rowSize<Shown>())
 storeRows<Shown>(b, 0, units)
