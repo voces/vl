@@ -76,9 +76,10 @@ refused. Each fault is told at the program's own call.
 
 **Copies that nobody sees.** The same place answers two questions about a job, for all calls that share one compiled function:
 
-- `__job__`: could it tell its input from a copy (`readsAlike`)? It could by `==` on records, since one may have more fields than its type and its copy
-  has not; by an object as a key; by a union of which one object may be two members; and by `===` where the job also reads a
-  constant with records, or the input can have one object at two types, which `clone` copies once for each.
+- `__job__`: could it tell its input from a copy (`readsAlike`)? It could by `==` on records, where the program makes one with more fields than the
+  type, since its copy has not; by an object as a key; by a union of which one object may be two members; and by `===` where the job also reads a
+  constant with records, or the program makes a record
+  that two types of the input can both have, which `clone` copies once for each.
 - `__job_keeps__`: may its result hold an object that it didn't make in that call (`givesNew`, over
   `effects.vl:givesOwn`), or a record with more fields than its type names?
 

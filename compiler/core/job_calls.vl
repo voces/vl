@@ -48,6 +48,7 @@ export function jobFaults(run: Run, seen: Instance[]): Fault[] {
   if !asksForJobs(run) { return out }
   const j = newJobs(run)
   const told: Set<i32> = Set()
+  const made = madeBy(run.ts, seen)
   const fx = newEffects(run.ts, run.all)
   for by in seen {
     if by.home.key != THREAD { continue }
@@ -70,7 +71,7 @@ export function jobFaults(run: Run, seen: Instance[]): Fault[] {
           out.push(faultAt(a.node, { q: "job", name: words }))
         }
         told.add(a.node)
-      } else if !(if isOnInput { readsAlike(run, by, job) } else { givesNew(run, fx, job) }) {
+      } else if !(if isOnInput { readsAlike(run, by, job, made) } else { givesNew(run, fx, job) }) {
         isSame = false
       }
     }
@@ -91,15 +92,13 @@ function givesNew(run: Run, fx: Effects, job: Instance): boolean {
   return reachedBy(run, job, []).order.every((k) => {
     const code = run.all.list[k].code
     const said = open(ts, code)
-    const isWider = code.stmts.some((s) => {
+    const isMore = code.stmts.some((s) => {
       if !(s is SLet && s.lRhs is RMakeRec) { return false }
       const has = typeAt(ts, structure(ts, rootOf(ts, code.vars[s.lDst].ty))).names
-      return given.some(
-        (g) => g.length < has.length && g.every((n) => has.includes(n)),
-      )
+      return given.some((g) => isWider(has, g))
     })
     close(ts, code, said)
-    return !isWider
+    return !isMore
   })
 }
 
@@ -259,7 +258,12 @@ function handedAt(run: Run, a: Asking): Instance | null {
 // Whether `job`, called by `by`, gives the same with its input in place as with a copy. A copy has other objects than the
 // original, one for each type that it stands there at, and only the fields that its type names. That shows by `===`, by a
 // key that is an object, by the `==` of records, and in a union of which one object may be two members.
-function readsAlike(run: Run, by: Instance, job: Instance): boolean {
+function readsAlike(
+  run: Run,
+  by: Instance,
+  job: Instance,
+  made: string[][],
+): boolean {
   const ts = run.ts
   const told: Map<i32, boolean> = Map()
   const shows = (t: i32): boolean => {
@@ -278,7 +282,7 @@ function readsAlike(run: Run, by: Instance, job: Instance): boolean {
     let isSeen = code.vars.some((v) => shows(v.ty))
     for n in code.stmts {
       const h = irRhsOf(n)
-      const how = if h == null { "" } else { comparedBy(ts, code, h) }
+      const how = if h == null { "" } else { comparedBy(ts, code, h, made) }
       if how == "==" { isSeen = true }
       if how == "===" { isCompared = true }
     }
@@ -287,17 +291,42 @@ function readsAlike(run: Run, by: Instance, job: Instance): boolean {
     if isSeen { return false }
   }
   // Two objects of the input are one in a copy as they are here, but for one that two types have.
-  return !isCompared || !isBeside && !by.params.some((t) => hasTwoTypes(ts, t))
+  return !isCompared
+    || !isBeside && !by.params.some((t) => hasTwoTypes(ts, t, made))
 }
 
-// What the operation `h` finds of objects: "===" whether two are one, "==" what two records hold, or "".
-function comparedBy(ts: Types, code: Code, h: Rhs): string {
+// The names of the fields of each record that the code of `seen` makes.
+function madeBy(ts: Types, seen: Instance[]): string[][] {
+  const out: string[][] = []
+  const had: Set<i32> = Set()
+  for i in seen {
+    const said = open(ts, i.code)
+    for s in i.code.stmts {
+      if !(s is SLet && s.lRhs is RMakeRec) { continue }
+      const t = structure(ts, rootOf(ts, i.code.vars[s.lDst].ty))
+      if !had.has(t) { out.push(typeAt(ts, t).names) }
+      had.add(t)
+    }
+    close(ts, i.code, said)
+  }
+  return out
+}
+
+// Whether `has` has all of `names`, and more.
+function isWider(has: readonly string[], names: readonly string[]): boolean {
+  return names.length < has.length && names.every((n) => has.includes(n))
+}
+
+// What the operation `h` finds of objects: "===" whether two are one, "==" what two records hold of which one may have more
+// fields than its type, or "". `made` has the records of the program.
+function comparedBy(ts: Types, code: Code, h: Rhs, made: string[][]): string {
   if h is RRawOp { return if h.rwOp == "ref.eq" { "===" } else { "" } }
   if !(h is RValEq) { return "" }
-  const isOn = [h.veL, h.veR].some(
-    (o) => o is OVar && holdsRecord(ts, code.vars[o.ov].ty),
-  )
-  return if isOn { "==" } else { "" }
+  const found: string[][] = []
+  for o in [h.veL, h.veR] {
+    if o is OVar { recordsIn(ts, code.vars[o.ov].ty, Set(), found) }
+  }
+  return if found.some((r) => made.some((m) => isWider(m, r))) { "==" } else { "" }
 }
 
 // Whether what `globals` name holds records, which are those of no input.
@@ -310,13 +339,19 @@ function holdRecords(ts: Types, globals: readonly Global[]): boolean {
   })
 }
 
-// Whether one object in a value of type `t` may stand there at two types, for each of which its copy is another.
-function hasTwoTypes(ts: Types, t: i32): boolean {
+// Whether one object in a value of type `t` may stand there at two types, for each of which its copy is another. `made` has
+// the records of the program.
+function hasTwoTypes(ts: Types, t: i32, made: string[][]): boolean {
   const all: i32[] = []
   objectsIn(ts, t, Set(), all)
-  return all.some(
-    (a, i) => all.slice(i + 1).some((b) => mayBeOne(ts, a, b, Map())),
-  )
+  const names = (x: i32): string[] => typeAt(ts, structure(ts, x)).names
+  const isBoth = (a: i32, b: i32): boolean => {
+    if !mayBeOne(ts, a, b, Map()) { return false }
+    const both = names(a).concat(names(b))
+    return both.length == 0
+      || made.some((m) => both.every((n) => m.includes(n)))
+  }
+  return all.some((a) => all.some((b) => a < b && isBoth(a, b)))
 }
 
 // Adds the type of each object that a value of type `t` can be, or hold.
