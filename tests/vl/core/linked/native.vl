@@ -4,15 +4,21 @@
 
 import { IoError, readTextFile } from "std:fs"
 import { expect, fail, it } from "std:test"
+import { runProgram } from "std:process"
 import { decodeUtf8Lossy } from "std:utf8"
 import { RCall, irPushBodies, irRhsOf } from "../../../../compiler/ir"
 import { compileCore } from "../../../../compiler/core/program"
 import { nodeTokOf, tokLine } from "../../../../compiler/core/tree"
 import { PLAIN, Shape, shapeOf } from "../../../../compiler/native/collect"
-import { Native, nativeFile } from "../../../../compiler/native/program"
+import {
+  CODE_PAGE,
+  Native,
+  nativeFile,
+} from "../../../../compiler/native/program"
 import { parseCaseDirectives } from "../../../../scripts/lib/directives"
 import { forgetTexts, sourcesOf } from "../../support/core_program"
 import { ranNative } from "../../support/native_ir"
+import { scratchDir, writeProgram } from "../../support/harness"
 
 function read(path: string): string {
   const text = readTextFile(path)
@@ -123,30 +129,107 @@ it(
 
 // What the program of `src`, file `m.vl`, says when it stops, with 5 for every column.
 function stopOf(src: string): string {
-  const all: string[] = []
-  for shape in SHAPES {
-    // `nativeFile` spells the functions out in place, so each file starts from the source.
-    forgetTexts()
-    const a = compileCore(
-      sourcesOf([{ key: "m", src, uses: [] }]),
-      null,
-      false,
-      true,
-      true,
-      native: true,
-    )
-    const p = (a.closed ?? __trap__())()
-    p.placesOf = (nodes) => nodes.map((n) => {
-      const t = nodeTokOf(n)
-      return if t < 0 { { file: "", line: 0, col: 0 } } else { { file: "m.vl", line: tokLine(t), col: 5 } }
-    })
-    const n = nativeFile(p, true, shape)
-    if n.wrong.length > 0 { fail(n.wrong.join("\n")) }
-    all.push(decodeUtf8Lossy(ranNative("stop", n.file).stderr))
-  }
+  const all = SHAPES.map(
+    (shape) => decodeUtf8Lossy(ranNative("stop", placed(src, shape, null).file).stderr),
+  )
   for x in all { expect(x).toEqual(all[0]) }
   return all[0]
 }
+
+// The program of file `m.vl`, for tools too where it says a folder.
+function placed(src: string, shape: Shape, folder: string | null): Native {
+  // `nativeFile` spells the functions out in place, so each file starts from the source.
+  forgetTexts()
+  const a = compileCore(
+    sourcesOf([{ key: "m", src, uses: [] }]),
+    null,
+    false,
+    true,
+    true,
+    native: true,
+  )
+  const p = (a.closed ?? __trap__())()
+  p.placesOf = (nodes) => nodes.map((n) => {
+    const t = nodeTokOf(n)
+    return if t < 0 { { file: "", line: 0, col: 0 } } else { { file: "m.vl", line: tokLine(t), col: 5 } }
+  })
+  const n = nativeFile(p, true, shape, false, folder)
+  if n.wrong.length > 0 { fail(n.wrong.join("\n")) }
+  return n
+}
+
+// What `tool`, one of GNU binutils, says of the file at `path`. What it finds wrong there goes to stderr.
+function readBy(tool: string, argv: string[]): string {
+  const r = runProgram(tool, argv)
+  if r is IoError { fail("no \{tool}: " + r.msg) }
+  expect(decodeUtf8Lossy(r.stderr)).toEqual("")
+  return decodeUtf8Lossy(r.stdout)
+}
+
+function hexOf(n: i32): string {
+  const low = "0123456789abcdef".slice(n % 16, n % 16 + 1)
+  return "\{if n < 16 { "" } else { hexOf(n ~/ 16) }}\{low}"
+}
+
+// Functions copied into others, some twice and some inside a copy, one that calls itself, a loop that is written out, and a map.
+const COPIES = "type P = { n: i32 }\nfunction add(p: P, by: i32) {\n  p.n = p.n + by\n}\nfunction both(p: P) {\n  add(p, 2)\n  add(p, p.n)\n}\n"
+  + "function deep(n: i32, p: P): i32 {\n  if n == 0 {\n    both(p)\n    return p.n\n  }\n  return deep(n - 1, p) + 1\n}\n"
+  + "const m: Map<string, i32> = Map()\nfor i in 0 until 4 {\n  const p = { n: i }\n  both(p)\n  m[\"a\"] = (m[\"a\"] ?? 0) + deep(i, p)\n}\nprint(m[\"a\"] ?? 0)\n"
+
+it("tools read from the file which function and line each byte is of", () => {
+  const n = placed(COPIES, PLAIN, "/src")
+  expect(decodeUtf8Lossy(ranNative("lines", n.file).stdout)).toEqual("78\n")
+  const path = writeProgram(scratchDir("native_lines") + "/program", n.file)
+  readBy(
+    "readelf",
+    ["-SsW", "--debug-dump=info,Ranges,decodedline,frames-interp", path],
+  )
+  const m = n.map()
+  const hex: string[] = []
+  const want: string[] = []
+  let copied = 0
+  for s in m.stretches {
+    if s.place == 0 { continue }
+    for r in m.runs {
+      if r.from < s.from || r.from >= s.to || r.at == 0 { continue }
+      const frames: string[] = []
+      let p = r.at
+      while p > 0 {
+        frames.push(m.spots[p].name, "/src/m.vl:\{m.spots[p].line}")
+        p = m.spots[p].up
+      }
+      if frames.length > 4 { copied += 1 }
+      hex.push(hexOf(CODE_PAGE as! i32 + r.from))
+      want.push(frames.join("\n"))
+    }
+  }
+  if copied < 2 { fail("no copy in a copy") }
+  // Each answer begins with the address.
+  const said = readBy("addr2line", ["-f", "-i", "-a", "-e", path, ...hex])
+  const got = said
+    .split("\n0x")
+    .map((x) => x.split("\n").slice(1, 1000).filter((l) => l != "").join("\n"))
+  expect(got.length).toEqual(want.length)
+  for x, i in got {
+    if x != want[i] { fail("0x\{hex[i]}: `\{x}`, not `\{want[i]}`") }
+  }
+})
+
+it(
+  "a file for tools has the same code, and `strip` takes the rest away",
+  () => {
+    const plain = placed(COPIES, PLAIN, null).file
+    const full = placed(COPIES, PLAIN, "/src").file
+    const path = writeProgram(scratchDir("native_strip") + "/program", full)
+    readBy("strip", [path])
+    const r = runProgram(path, [])
+    if r is IoError { fail(r.msg) }
+    expect(decodeUtf8Lossy(r.stdout)).toEqual("78\n")
+    for i in 4096 until plain.length {
+      if full[i] != plain[i] { fail("byte \{i} differs") }
+    }
+  },
+)
 
 const FRAMES = "\nvl source frames (innermost first):\n"
 
