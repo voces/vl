@@ -1104,9 +1104,10 @@ function g(a: A | null): C | null {
 > Why: Errors are ordinary values in VL, and there are no exceptions. A failed number cast returns `null`
 > from the same place, so one form covers both.
 
-> Status: partial: a cast to a set of integer literals is refused if no member of the union has the type of the literals (`u as? (1 | 2)` with `u: i64 | null`). If a call gives a
-> type parameter a union, a plain `as` is refused as not built after a test of the value, and where nothing
-> written says its type.
+> Status: partial: a cast to a set of integer literals is refused if no member of the union has the type of the literals (`u as? (1 | 2)` with `u: i64 | null`). If the value
+> may be of a type parameter, a plain `as` is refused as not built after an assignment to the value, for a new name
+> of a tested value, in a lambda below the test and past a test of the record that has the value, if the types of the
+> call leave it open, and where a call gives the parameter a union and nothing written says the value's type. Of a choice by a type test (`(if x is A { … } else { … }) as B`) it gives `null`.
 
 ### <a id="e8-6a"></a>**E8.6a** Casting to a type that is narrower inside
 
@@ -2001,7 +2002,8 @@ print(count(7)) // prints null
 **If the function returns no value**, a pure expression at the end only warns
 (`discarded-tail-value`), with the same fix. If the function is declared to return nothing, as with
 `: void`, the warning offers no `return`. A call there warns only if it does nothing else
-(`unused-pure-expression`, [diagnostics.md §D3.1a](diagnostics.md#d3-1a)).
+(`unused-pure-expression`, [diagnostics.md §D3.1a](diagnostics.md#d3-1a)), and one that gives a task is refused
+([statements.md §S1.2a](statements.md#s1-2a)).
 
 ```vl
 function f(x: i32) {
