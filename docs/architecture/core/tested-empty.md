@@ -21,9 +21,9 @@ test whose arm has no use decides nothing.
 - `opens.vl:untold`: what a test on one of two paths leaves known where they meet.
 - `build_lists.vl:lookedAt`: another container, as empty, for code that only looks into one. `lookedField`
   reads one in a field of a record, or of one of several records, and `asUsed` makes the record ready for any other read.
-- `values.vl:isWriter`: whether a built-in method of a list, a map or a set writes. The methods themselves, `onlyLooks` and
+- `values.vl:isWriter`: whether a built-in method of a list, a map or a set writes. The methods themselves, `methodOf` and
   the checks of a write through a type parameter ask it.
-- `calls.vl:onlyLooks`: whether the method that a call means only looks at its receiver.
+- `calls.vl:methodOf`: which function a method call means, and with it whether the receiver is used (`isReader`, `isWriter`).
 - `generics.vl:toldByBounds`: what the bounds of a function say of the open parts of its arguments.
 
 ## The problem
@@ -49,9 +49,9 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
    (`calls.vl:callTo`). A built-in method that writes (`isWriter`) is a use as well. For `push` the value that goes in
    decides. To stand beside null or a value made of another kind is no use (`values.vl:used`): they say no type. The
    object of a field that is itself only looked at is a look too, at any depth: `b.p.v.length` uses neither `b` nor
-   `b.p`. The receiver of a method is walked as a look. Once its type says which method is called, `onlyLooks` tells
-   whether that one writes or is the program's own, and then the receiver is walked again as a use. A std method is a
-   look. Where the method's body only reads it (`bodies.vl:looksIn`), or takes it as a `readonly` list, map or set
+   `b.p`. The receiver of a method is walked as a look. Each way in which `methodOf` finds what the call means then says
+   whether that is one, and where it isn't the receiver is walked again as a use. A record is always used. A std method
+   is a look. Where the method's body only reads it (`bodies.vl:looksIn`), or takes it as a `readonly` list, map or set
    (`calls.vl:onlyRead`), it gets another container. Else what the call's types meet decides.
 4. **What a look gets.** Another container, as empty, of the tested type or else of what the code asks for (`lookedAt`),
    whose parts go by the parts they stand for (`opens.vl:apartFrom`). In a record that stands beside another with the
@@ -76,7 +76,7 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
    nothing decided. Its tests ask what it is stored as, which has no names in it (`shapes.vl:nameless`): it passes one
    for an `N` with another argument there if some value of that does (`fits.vl:isUndecidedOf`), and in the arm it is
    of the tested type, also as a field of a record (`joins.vl:filledAs`). An argument at a union, `N<T | null>`, keeps
-   its open member in the shape (`shapes.vl:partShape`), so it isn't taken for an `N<null>`. It passes none for another
+   its open member in the shape (`shapes.vl:partShape`), so once a use decides `T` it is no `N<null>`. It passes none for another
    declaration or another decided argument. An argument that the stored form lacks, as in `type Id<T> = new i32`, is
    told by no use, so there `mk() is Id<string>` is false, as a place for an `Id<string>` refuses it. Where another
    part says it, as in `new { v: T[], next: Id<T> }`, it goes by that part.
@@ -169,6 +169,10 @@ in records, are compared with outputs worked out from the rule.
 - In one of several records a list that holds null and an open type takes no write: `b.v.push("s")` past
   `b is { v: (string | null)[] }` for a `v: (T | null)[]` that holds a null. The step that removes it: `asUsed` reads the
   two lists as the tested one.
+- A list of open lists that stands alone hands them out through `filter`, `slice`, `map` and `values` at no type:
+  `if c is i32[][] { c.filter((e) => true)[0] } else { y }` for `const c = [[]]` and a `y: string[]` of two gives 2. So
+  does `d.kids[0].v` for a `new { kids: { v: T[] }[], v: T[] }`. The step that removes it: `lookedAt` counts code that
+  takes elements of such a list as a use, as `lookedField` does.
 - `b!.v.length` and `b?.v?.length` use `b`. The step that removes it: `free_names.vl:lookedAtBy` goes through both.
 - For a std function that only reads, `xs.includes(3)` is a look and `includes(xs, 3)` a use.
 - A pattern counts as a use of the whole record, also where it takes other fields: `const { n } = r`.

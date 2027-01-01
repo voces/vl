@@ -26,6 +26,7 @@ import {
   isOpen,
   isOwnOpen,
   isPlainBeside,
+  isShown,
   leaves,
   namedAs,
   openSets,
@@ -509,23 +510,6 @@ function takesTypes(w: Walk, n: Call, f: Value, node: i32): boolean {
   return true
 }
 
-// Whether method `name` of `x`, a function of `all` where one takes it, only looks at it: each of a list, a map or a set but
-// those that write, and one of std that only reads it.
-function onlyLooks(w: Walk, all: Answer[], x: Value, name: string): boolean {
-  const found = [all, byTypeName(w, x.ty, name)]
-    .map((some_) => takersOf(w, some_, x))
-    .find((fit) => fit.length > 0)
-  if found != null { return found.every((a) => isReader(w, a)) }
-  const isKeyed_ = isKeyed(w, x.ty) || isMaps(w, x.ty)
-  const isBuiltIn = isKeyed_
-    || (listNode(w, x.ty) != null || isAlikeLists(w, x.ty))
-    && (isListCall(name) || isListMethod(name))
-  if isBuiltIn { return !isWriter(name) }
-  const home = homeOf(w, x.ty)
-  const std = if home == "" { null } else { publicsOf(w, home, name).find((a) => takesSelf(w, a, x)) }
-  return std != null && isReader(w, std)
-}
-
 // Whether function `a` is one of std that only reads its first argument.
 function isReader(w: Walk, a: Answer): boolean {
   const { sig } = a
@@ -555,16 +539,25 @@ function methodOf(
   const own = bindingOf(w, name)
   const inner = if own == null || own.func == null || own.ahead { null } else { calledLocal(w, own, node) }
   const all = if inner != null { [inner] } else if own == null || own.ahead { meaningsOf(w, name) } else { [] }
-  const { passed } = w
+  // The receiver is walked as one that is only looked at. What the call means tells whether it is, and it is walked as
+  // a value that is used otherwise. A record has no method that only looks.
   w.looks = bare(of)
   w.drawn = w.looks
   w.lent = -1
   let x = w.run.expr(w, of, selfFor(w, all, of))
-  if w.lent == bare(of) && !onlyLooks(w, all, x, name) {
-    // Which method it is takes the type of `of`. One that uses the value gets it, and not what a look does.
-    w.passed = passed
+  let isLent = w.lent == bare(of)
+  const uses = () => {
+    if !isLent { return }
+    isLent = false
+    w.passed = -1
     w.looks = -1
     x = w.run.expr(w, of, selfFor(w, all, of))
+  }
+  if elementOf(w.ts, x.ty) < 0 {
+    // One of several records goes to a method as the one that the test showed.
+    isLent = isLent
+      || membersOf(w.ts, x.ty).length > 1 && isShown(w.opens, x.ty)
+    uses()
   }
   if x.open >= 0 { fault(w, of, { q: "unknown" }) }
   const g = if isGone(x.ty) { goneBy([x.ty]) } else { grantOf(w, x.ty, name, n.callFn) }
@@ -597,6 +590,7 @@ function methodOf(
     && !lent.unsure
     && !isGone(x.ty)
     && membersOf(w.ts, x.ty).every(has) {
+    uses()
     const held = asKnown(w, readField(w, x, name, n.callFn), n.callFn)
     const told = heard(w)
     if told != null { told.types[n.callFn] = held.ty }
@@ -619,6 +613,7 @@ function methodOf(
     return unbuilt(w, node, "a method that a bound asks for")
   }
   if lent.f != null {
+    uses()
     const v = callTo(
       w,
       lent.f,
@@ -634,6 +629,7 @@ function methodOf(
     return v
   }
   if keeper != null && holdsMethod(keeper) {
+    uses()
     const f = asKnown(w, readOf(w, keeper, n.callFn), n.callFn)
     const selfIn = (one: i32) => {
       const takes = funcAt(w.ts, one)
@@ -694,6 +690,7 @@ function methodOf(
         && missesField(w, () => selfAt(w, fit[0], x.ty), x.ty, name, n.callFn) {
         return noValue()
       }
+      if !isReader(w, fit[0]) { uses() }
       const on = if whole.length > 0 { asNamed(w, x) } else { x }
       const by = methodThrough(w, fit[0], x, name, of)
       const v = callTo(w, fit[0], n, on, of, node, null, want, by)
@@ -721,10 +718,12 @@ function methodOf(
   }
   if (listNode(w, x.ty) != null || isAlikeLists(w, x.ty))
     && isListMethod(name) {
+    if isWriter(name) { uses() }
     mayWrite(w, elementOf(w.ts, x.ty))
     noteBuilt(w, node, of, name, -1)
     return listMethod(w, x, of, name, n, node)
   }
+  if (isKeyed(w, x.ty) || isMaps(w, x.ty)) && isWriter(name) { uses() }
   if isKeyed(w, x.ty) {
     // An entry that is taken out reads as null. A map is never another type's, so only entries of this type change.
     const held = elementOf(w.ts, x.ty)
@@ -753,6 +752,7 @@ function methodOf(
   const home = homeOf(w, x.ty)
   for std in if home == "" { [] } else { publicsOf(w, home, name) } {
     if takesSelf(w, std, x) {
+      if !isReader(w, std) { uses() }
       return callTo(w, std, n, x, of, node, null, want)
     }
     if std.means == "function" && std.sig == null {
