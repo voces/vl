@@ -156,6 +156,8 @@ the caller's for a value of its own, and a function value that does what another
 - A function with `self` that the calling function declares inside itself doesn't meet a bound.
 - Refused: a part of a list, a map or a set without a written type after a call of a method of the language for which a
   module below has a public name, whatever that takes.
+- A plain `as` of a field of a union of records asks the types of the call, past a test too, since `says.vl:stepSays`
+  reads the text of one record alone: one call gives null where another gives the value.
 - A plain `as` in a function with type parameters, or with a parameter without a type, is refused where the tests aren't
   known and the types of the call leave more than one answer (`handsBack`): after an assignment of the value, for a new
   name of a tested one or a lambda that reads it below the test, and past a test of the record that has it, if the value

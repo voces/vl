@@ -25,6 +25,8 @@ storage, on the order of functions (but see Gaps), on their number or on who ask
 4. `compiler/core/glance.vl` reads all the code once for what the whole file depends on, such as which types
    are compared. `compiler/core/unit.vl:buildProgram` gives each type its rep and each function its number, and
    hands every function to the IR's passes and lowering, one at a time.
+   No two exports of a file have one name: `buildProgram` finds a function named as the program's memory is, which is the
+   compiler's one export without `__` around its name, and `program.vl:memoryTaken` reports it.
    `compiler/core/places.vl` says which function and which statement built each run of the file's bytes, for
    the names and lines of a trap. A read of an element has a run of its own, but not where a pass wrote its loop
    out: a copy goes with its statement.
