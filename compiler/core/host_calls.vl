@@ -1,0 +1,89 @@
+// Which code of the program needs a function that the host lacks: `runtime/loader.js`, which loads the module in a page and in
+// Node.
+
+import { Instance, isStd } from "./record"
+import { floorSlot } from "./hosts"
+import {
+  fsIntrinsicNameAt,
+  fsIsNative,
+  fsLoaderServes,
+} from "../check_intrinsics"
+import { nameOf } from "./solve"
+
+// What needs the host floor's function at `slot`: a call, at `node`, of function `name` of std's module `from`. Or, with -1
+// and "", code that no such call leads to. `by` has the code that calls it: a module of std, or "" for the program.
+export type HostCall = {
+  name: string,
+  from: string,
+  by: string,
+  slot: i32,
+  node: i32,
+}
+
+type Lead = { by: string, slot: i32 }
+
+// The calls of std in the program's own code that need one, by the order of `all`, the instances that run, and of the text
+// in each; if there are none, the first code that needs one.
+export function lackingCalls(all: Instance[]): HostCall[] {
+  // By key, what an instance leads to.
+  const leads: Map<string, Lead> = Map()
+  const callers: Map<string, Instance[]> = Map()
+  const byKey: Map<string, Instance> = Map()
+  const found: Instance[] = []
+  for i in all {
+    byKey[i.key] = i
+    for f in i.code.calls {
+      const slot = floorSlot(f)
+      if slot >= 0 && !fsLoaderServes(slot) && !leads.has(i.key) {
+        leads[i.key] = { by: if isStd(i.home) { i.home.key } else { "" }, slot }
+        found.push(i)
+      }
+      if f.host { continue }
+      const had = callers[f.key]
+      if had == null { callers[f.key] = [i] } else { had.push(i) }
+    }
+  }
+  if found.length == 0 { return [] }
+  const first = leads[found[0].key]
+  for i in found {
+    const lead = leads[i.key]
+    // A function of std that calls one of the program's needs nothing by itself.
+    if lead == null || !isStd(i.home) { continue }
+    for by in callers[i.key] ?? [] {
+      if leads.has(by.key) { continue }
+      leads[by.key] = lead
+      found.push(by)
+    }
+  }
+  const out: HostCall[] = []
+  // A function may run as several instances, each with the same calls.
+  const seen = Set<i32>()
+  for i in all {
+    if isStd(i.home) { continue }
+    for c in i.calls {
+      const lead = leads[c.key]
+      const to = byKey[c.key]
+      if lead == null || to == null || !isStd(to.home) || seen.has(c.node) {
+        continue
+      }
+      seen.add(c.node)
+      const { by, slot } = lead
+      out.push(
+        { name: nameOf(to.decl), from: to.home.key, by, slot, node: c.node },
+      )
+    }
+  }
+  if out.length > 0 || first == null { return out }
+  return [{ name: "", from: "", by: first.by, slot: first.slot, node: -1 }]
+}
+
+// Why a build for host `host`, `browser` or `node`, stops at `c`.
+export function lackingWords(c: HostCall, host: string): string {
+  const { name, from, by, slot } = c
+  const what = if name == "" { "the program" } else if from == by { "`" + name + "`" } else { "`" + name + "` of `" + from + "`" }
+  const needs = if by == "" { fsIntrinsicNameAt(slot) } else { by }
+  const isPage = host == "browser"
+  const where = if isPage { "a web page doesn't have" } else { "the JavaScript loader doesn't have in Node" }
+  const instead = if fsIsNative(slot) { "only a native program has it (`vl build --target=linux-x64`)" } else if isPage { "declare an `extern function` and have the page provide it" } else { "`vl run` provides it, or declare an `extern function` and pass it in `externs`" }
+  return what + " needs `" + needs + "`, which " + where + ": " + instead
+}
