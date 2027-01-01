@@ -77,9 +77,10 @@ module that is refused with one of those in it is walked again with none before 
 - Where a mistake is gone without either of two fields, the first alone is taken back. A mistake also counts as gone where
   another one hides it, so where each field brings others, one that nothing writes may be taken back.
 - A place that was wrong without the literals too and needs two fields taken back keeps its mistake.
-- The walks that leave out fields stop once they went over 100,000 statements of code (`tags.vl:MOST_SPENT`), since an
+- The walks that leave out fields stop once they went over 100,000 statements of the module's own code (`tags.vl:MOST_SPENT`), since an
   editor checks at every pause. From there on each field in the types of a mistake is taken back, so a large module with
-  several writes of whole records that have several such fields may be refused though it is right.
+  several writes of whole records that have several such fields may be refused though it is right, and one mistake in it may
+  bring others, at each test of these fields.
 - A field is known by its name and the names of all the fields of its record, so what takes it back in one counts for every
   new record of the module with the same names.
 - Records keep what the module that makes them gave them: an import with no written result has the bases, and so has a
