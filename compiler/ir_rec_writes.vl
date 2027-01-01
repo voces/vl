@@ -16,7 +16,7 @@ import {
   irRhsOpnds,
 } from "./ir"
 import { irRhsEffect } from "./ir_effect"
-import { Module } from "./gen_state"
+import { BoxedWhy, IrPlace, Module } from "./gen_state"
 
 // What a function writes: record heaps, each by its root (`rootOf`), or any heap some function writes.
 type Wr = { wrHeaps: Map<i32, boolean>, wrAny: boolean, wrCalls: i32[] }
@@ -49,15 +49,16 @@ export function noRecFacts(): RecFacts {
   }
 }
 
+const ANY = -1
+
 // What a module's plan knows of its records (`unitsPlan`): the facts; what each body writes, by position, and the
-// heaps some body writes or compares, each by its root; and what travels as its fields.
+// heaps some body writes or compares, each by its root with the first place of each cause, those of any
+// heap under `ANY`; and what travels as its fields.
 export type Recs = {
   gen: Module,
   facts: RecFacts,
   writes: Map<i32, Wr>,
-  touched: Map<i32, boolean>,
-  // Whether any record may be written or compared.
-  anyTouched: boolean,
+  touched: Map<i32, BoxedWhy[]>,
   roots: Map<i32, i32>,
   // The rep of a record passed as its fields, by parameter (`RECV_PARAMS * position + parameter`); of one
   // returned as them, by function position; how many more parameters than declared a function has, by
@@ -87,33 +88,44 @@ function heapOf(reps: Reps, r: i32): i32 {
   return recHeapOf(reps, if n is RNullable { n.rnInner } else { r })
 }
 
-function touch(rs: Recs, w: Wr, h: i32) {
-  rs.touched[rootOf(rs, h)] = true
-  w.wrHeaps[rootOf(rs, h)] = true
+// Notes that records at heap `h`, or at any for `ANY`, are written, compared, or in a host's hands, at `at`.
+function touch(
+  rs: Recs,
+  h: i32,
+  why: "written" | "compared" | "host",
+  at: IrPlace | null,
+) {
+  const root = if h < 0 { ANY } else { rootOf(rs, h) }
+  const had = rs.touched[root]
+  if had == null {
+    rs.touched[root] = [{ bwWhy: why, bwAt: at }]
+  } else if !had.some((w) => w.bwWhy == why) {
+    had.push({ bwWhy: why, bwAt: at })
+  }
 }
 
 function noteFn(rs: Recs, f: IrFn): Wr {
   const w: Wr = { wrHeaps: Map(), wrAny: false, wrCalls: [] }
-  for n in f.irNodes {
+  for n, id in f.irNodes {
+    const at: IrPlace = { ipFn: f, ipNode: id }
     if n is SSetField {
       const r = irOpndRep(f, n.sfV)
       const h = heapOf(f.reps, r)
-      if h >= 0 {
-        touch(rs, w, h)
-      } else {
-        rs.anyTouched = true
-        w.wrAny = true
-      }
+      touch(rs, h, "written", at)
+      if h >= 0 { w.wrHeaps[rootOf(rs, h)] = true } else { w.wrAny = true }
     }
-    if n is SRawOp && n.srOp == "struct.set" { touch(rs, w, n.srHeap) }
+    if n is SRawOp && n.srOp == "struct.set" {
+      touch(rs, n.srHeap, "written", at)
+      w.wrHeaps[rootOf(rs, n.srHeap)] = true
+    }
     const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
     if r == null { continue }
     if r is RCall && r.caCallee < rs.facts.rfImports {
-      for o in irRhsOpnds(r) { crosses(rs, irOpndRep(f, o), Map()) }
-      if n is SLet { crosses(rs, f.irVars[n.lDst].vRep, Map()) }
+      for o in irRhsOpnds(r) { crosses(rs, irOpndRep(f, o), Map(), at) }
+      if n is SLet { crosses(rs, f.irVars[n.lDst].vRep, Map(), at) }
     }
     if r is RRawOp && r.rwOp == "ref.eq" {
-      for o in r.rwArgs { named(rs, irOpndRep(f, o)) }
+      for o in r.rwArgs { named(rs, irOpndRep(f, o), "compared", at) }
     }
     if r is RCall { w.wrCalls.push(r.caCallee) }
     else if irRhsEffect(r).rxRuns { w.wrAny = true }
@@ -121,25 +133,30 @@ function noteFn(rs: Recs, f: IrFn): Wr {
   return w
 }
 
-// Marks every record reachable from rep `r`, which the module's boundary hands over, as compared: a
-// host may.
-function crosses(rs: Recs, r: i32, seen: Map<i32, boolean>) {
+// Marks every record reachable from rep `r`, which the module's boundary hands over at `at`: a host may
+// compare it.
+function crosses(
+  rs: Recs,
+  r: i32,
+  seen: Map<i32, boolean>,
+  at: IrPlace | null,
+) {
   if r < 0 || (seen[r] ?? false) { return }
   seen[r] = true
-  named(rs, r)
+  named(rs, r, "host", at)
   const n = repNodeAt(rs.gen.reps, r)
-  if n is RMap { crosses(rs, n.rmKey, seen) }
-  for k in repNodeKids(rs.gen.reps, r) { crosses(rs, k, seen) }
+  if n is RMap { crosses(rs, n.rmKey, seen, at) }
+  for k in repNodeKids(rs.gen.reps, r) { crosses(rs, k, seen, at) }
 }
 
-// Notes that a value of rep `r` may be told from a copy of it: a record's heap, or the one a raw
+// Notes that a value of rep `r` may be told from a copy of it at `at`: a record's heap, or the one a raw
 // reference names, which may be any where it is abstract (`struct`, `eq` or `any`).
-function named(rs: Recs, r: i32) {
+function named(rs: Recs, r: i32, why: "compared" | "host", at: IrPlace | null) {
   const n = repNodeAt(rs.gen.reps, r)
   const inner = if n is RNullable { repNodeAt(rs.gen.reps, n.rnInner) } else { n }
   if inner is RRecord | RRaw {
     const h = if inner is RRaw { inner.rwHeap } else { heapOf(rs.gen.reps, r) }
-    if h >= 0 { rs.touched[rootOf(rs, h)] = true } else { rs.anyTouched = true }
+    touch(rs, h, why, at)
   }
 }
 
@@ -154,7 +171,6 @@ export function recsNew(
     facts,
     writes: Map(),
     touched: Map(),
-    anyTouched: false,
     roots: Map(),
     paramRep: Map(),
     resultRep: Map(),
@@ -167,13 +183,13 @@ export function recsNew(
   for p in rs.facts.rfExports {
     const f = kept[p]
     if f == null {
-      rs.anyTouched = true
+      touch(rs, ANY, "host", null)
       continue
     }
-    for v in f.irParams { crosses(rs, f.irVars[v].vRep, seen) }
-    crosses(rs, f.irRetRep, seen)
+    for v in f.irParams { crosses(rs, f.irVars[v].vRep, seen, null) }
+    crosses(rs, f.irRetRep, seen, null)
   }
-  for r in rs.facts.rfHostReps { crosses(rs, r, seen) }
+  for r in rs.facts.rfHostReps { crosses(rs, r, seen, null) }
   for p, f in kept { rs.writes[p] = noteFn(rs, f) }
   let more = true
   while more {
@@ -200,7 +216,12 @@ export function recsNew(
 
 // Whether some body writes or compares a record at heap `h`, or a host may compare one.
 export function recTouched(rs: Recs, h: i32): boolean {
-  return h < 0 || rs.anyTouched || (rs.touched[rootOf(rs, h)] ?? false)
+  return h < 0 || rs.touched.has(ANY) || rs.touched.has(rootOf(rs, h))
+}
+
+// How: each cause with the first place of it, none for a heap that is not touched.
+export function recTouches(rs: Recs, h: i32): BoxedWhy[] {
+  return [...(rs.touched[ANY] ?? []), ...(rs.touched[rootOf(rs, h)] ?? [])]
 }
 
 // Whether the body at `pos` can write a record at heap `h` while it runs.

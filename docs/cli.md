@@ -215,6 +215,38 @@ was built with `vl build --names`. `--profile=perf` writes `/tmp/perf-<pid>.map`
 `jit-<pid>.dump` for `perf record -k mono` and `perf inject --jit`. `--profile` runs on wasmtime
 only, so `--engine=node` and the other JS engines refuse it: use that engine's own profiler.
 
+`--profile=lines` writes no file. It prints one text report by source line, meant to be read as it
+is, by a person or a language model:
+
+```
+$ vl run -O main.vl --profile=lines
+vl: profile: 2,700,017 objects, 131.7 MB; 102 samples of the time
+vl: profile: time is sampled where a loop or a function begins, so a loop's line has the time of the lines in it
+  time  bytes  line
+   96%      -  main.vl:12  for i in 0 until ps.length {
+     -    91%  main.vl:14  if i % 8 == r % 8 { ps[i] = { a: p.a + 1.0, b: p.b, c: p.c, d: p.d + 1 } }
+               - 2,500,000 objects of 48 bytes (120.0 MB), 8 bytes of each lost between its fields
+    4%     9%  main.vl:8  for i in 0 until 200000 { ps.push({ a: i as f64, b: i, c: 2.0, d: 3 }) }
+               - 200,000 objects of 48 bytes (9.6 MB), 8 bytes of each lost between its fields
+               - 17 arrays of list elements, 123,376 bytes on average (2.1 MB)
+               - the list filled here is not stored flat: its fields are not all of one number type; in the order of their names they are f64, i32, f64, i32
+```
+
+- `time` is the line's share of the samples: the innermost line of your own files on the stack, so
+  the time of a std function counts for the line that calls it.
+- `bytes` is its share of all bytes that the program put in new objects, those that the collector
+  has freed since included. What std makes counts for the line that called it. Where `-O` copied code
+  of std into your function, its row is that function, as ``in `main` (main.vl:8)``, or
+  `in the top-level code` where `-O` copied the function there as well; run without
+  `-O` to see the line. The sizes are
+  those of wasmtime's default collector.
+- With `-O`, a list of records of numbers and booleans that is not stored flat has its reasons (none yet
+  where the record type is also a member of a union; the others come once the fields fit), with the
+  line that causes it where one does. A flat list keeps the numbers side by side in one array.
+
+Counting makes the program somewhat slower, so compare run times without it. It needs the source: a
+prebuilt `.wasm` counts nothing.
+
 ## Environment variables
 
 | variable | effect |

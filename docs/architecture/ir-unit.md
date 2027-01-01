@@ -219,7 +219,9 @@ then has, for its entry in the type and function sections. Then it decides which
 ([`flat-lists`](flat-lists.md)); `unitLinkRest` gives their arrays the type that holds numbers. `unitMake` refuses a unit the plan has not
 seen, or one whose needs changed since. `unitKept` answers nothing, since an edit to any function may
 change what another hands over. A key then only shows that the needs are the same in both calls, so the producer gives
-no digest of a body.
+no digest of a body. A build of machine code keeps no unit, so `unitsPlan` makes no key. It
+therefore doesn't refuse two reps with one graph, or a heap type with no name or readable entry; its objects are laid out
+by heap type, and the verifier still reads each function.
 
 **What the lowering reads beside the unit.** Each setting is in the key, has a name that is looked up in
 each module, or is fixed:
