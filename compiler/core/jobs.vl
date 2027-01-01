@@ -1,0 +1,349 @@
+// Whether a function can run as a job: on another thread, with a copy of its input, giving back a copy of its result.
+// The answer is read off the code of the function and of all that it runs, once the program is walked. A statement or an
+// operation that has no rule here is refused.
+//
+// A function value in a job is either one that the job's own code made, or one of its `outputs`: a parameter by which the
+// job hands values to whoever started it. So a call through a function type runs, of all functions of the
+// program that stand at the type, those that the job makes (`routes.vl`), and what other code stores there doesn't count.
+
+import {
+  IrNode,
+  RAtomic,
+  RCall,
+  RCopy,
+  RDeliver,
+  RGetField,
+  RGlobalGet,
+  RListCopy,
+  RListCut,
+  RListElem,
+  RListGet,
+  RListJoin,
+  RListLen,
+  RListNew,
+  RListPush,
+  RListPushMany,
+  RListSlice,
+  RMakeList,
+  RMakeRec,
+  RMapEntryRead,
+  RMapHelperOp,
+  RMapNew,
+  RMapOp,
+  RMapSet,
+  RMemAccess,
+  RMemOp,
+  RNumIntr,
+  RPrimOp,
+  RPrint,
+  RRawOp,
+  RRecMember,
+  RRel,
+  RSimd,
+  RStrOp,
+  RValEq,
+  Rhs,
+  SAssign,
+  SBlock,
+  SBoundsCheck,
+  SBr,
+  SDrop,
+  SGlobalSet,
+  SIf,
+  SListSet,
+  SLoop,
+  SRawOp,
+  SReturn,
+  SSetField,
+  STrap,
+  irRhsOf,
+} from "../ir"
+import { TRAP_FLUSH } from "../trap_flush"
+import { hasNoName } from "./closures"
+import {
+  ALIKE,
+  Global,
+  TRAP_END,
+  isFunctionObject,
+  isTypedStep,
+  isWalkStep,
+} from "./code"
+import { shownName } from "./early"
+import { changeOf, ensure, leaveOut, newEffects } from "./effects"
+import { asWritten, holdsFunc, ownOf } from "./fits"
+import { hostKey } from "./hosts"
+import { Constants, isSilent, newConstants, whyNotRead } from "./job_constants"
+import { Reached, reachedBy } from "./job_reach"
+import { FACTS } from "./machine_sigs"
+import { Instance, isStd } from "./record"
+import { THROUGH } from "./routes"
+import { close, open } from "./saved_code"
+import { structure } from "./shapes"
+import { VOID, typeAt } from "./table"
+import { nodeChildren } from "./tree"
+import { Run } from "./values"
+
+// What keeps a function from being a job. "shares": it reads or writes what other code may write meanwhile, or changes
+// its input. "outside": what it does can be told outside the program, or rests on it. "form": a function crosses
+// from one thread to the other, or something has no rule here.
+export type Trouble = "shares" | "outside" | "form"
+
+// `why` is what the last function of `way` does, as a part of a sentence, and `way` has the functions that lead
+// there from the job, which is not among them.
+export type Finding = { trouble: Trouble, why: string, way: string[] }
+
+export type Jobs = { run: Run, constants: Constants }
+
+export function newJobs(run: Run): Jobs {
+  return { run, constants: newConstants(run) }
+}
+
+// What is found first of each kind, by the shortest way, when `i` is asked to be a job. `outputs` are its
+// parameters by which it hands out results, by number.
+export function findingsOf(
+  j: Jobs,
+  i: Instance,
+  outputs: readonly i32[],
+): Finding[] {
+  const found: Finding[] = []
+  const form = formOf(j, i, outputs)
+  if form != "" { note(found, "form", form, []) }
+  const given = givenTo(j, i, outputs)
+  const r = reachedBy(j.run, i, given)
+  const all = j.run.all.list
+  for at in r.order {
+    // Then a call of it need not be one of the output.
+    if given.some((g) => makesInside(all[at].decl, g.decl)) {
+      note(found, "form", "makes the function that it hands out results by", [])
+    }
+  }
+  for at in r.order {
+    const said = open(j.run.ts, all[at].code)
+    for d in deedsOf(j, all[at]) {
+      note(found, d.trouble, d.why, wayTo(j, r, at))
+    }
+    close(j.run.ts, all[at].code, said)
+  }
+  const fx = newEffects(j.run.ts, j.run.all)
+  fx.byField = true
+  // Only what the job makes runs.
+  fx.through = r.runs
+  for g in given { leaveOut(fx, g.key) }
+  ensure(fx, [i.key])
+  const input = changeOf(fx, i.key)
+  if input != null {
+    note(
+      found,
+      "shares",
+      if input.isParam && i.around.length == 0 { "changes the input" } else { "changes what other code may hold" },
+      named(j, input.way.map((key) => j.run.all.byKey[key] ?? -1)),
+    )
+  }
+  return found
+}
+
+function note(found: Finding[], trouble: Trouble, why: string, way: string[]) {
+  if !found.some((f) => f.trouble == trouble) {
+    found.push({ trouble, why, way })
+  }
+}
+
+// The sentence for finding `f` of function `i`.
+export function jobWords(i: Instance, f: Finding): string {
+  const name = shownName(i)
+  let out = (if name == "" { "this function" } else { "`" + name + "`" })
+    + " can't be a job: it "
+  for x in f.way {
+    out = out
+      + "calls "
+      + (if x == "" { "a lambda" } else { "`" + x + "`" })
+      + ", which "
+  }
+  return out + f.why
+}
+
+// ── what crosses ────────────────────────────────────────────────────────────
+
+// Why the parameters and the result of `i` can't be a job's, or "".
+function formOf(j: Jobs, i: Instance, outputs: readonly i32[]): string {
+  const ts = j.run.ts
+  if i.stands != null { return "is known only by its type" }
+  if i.around.length > 0 {
+    return "uses `" + i.around[0].name + "` of the function around it"
+  }
+  for p, k in i.params {
+    if !outputs.includes(k) {
+      if holdsFunc(ts, p) { return "takes a function" }
+      continue
+    }
+    const f = asWritten(ts, p)
+    const own = givenTo(j, i, [k])
+    const last = f.kids.length - 1
+    if f.form != "func" && own.length == 0 {
+      return "hands out results by what is no lambda and not of a written function type"
+    }
+    const gets = if own.length > 0 { own.map((g) => g.result) } else { [f.kids[last]] }
+    const sends = own.some((g) => g.params.some((t) => holdsFunc(ts, t)))
+      || own.length == 0
+      && f.kids.slice(0, last).some((t) => holdsFunc(ts, t))
+    if gets.some((t) => t != VOID) {
+      return "gets an answer for a result that it hands out"
+    }
+    if sends { return "hands out a function" }
+  }
+  return if holdsFunc(ts, i.result) { "gives a function" } else { "" }
+}
+
+// The instances of the lambdas that the `outputs` of `i` are known to be. Code that doesn't make such a lambda has no other
+// way to it, so each call of one in the job hands out a result.
+function givenTo(j: Jobs, i: Instance, outputs: readonly i32[]): Instance[] {
+  const out: Instance[] = []
+  for k in outputs {
+    const ts = j.run.ts
+    const f = typeAt(ts, structure(ts, ownOf(ts, i.params[k])))
+    const a = if f.form == "known" { j.run.funcs[f.name] } else { null }
+    if a != null && hasNoName(a) && !a.home.tops.has(a.name) {
+      for x in j.run.all.list {
+        if x.decl == a.node && x.stands == null { out.push(x) }
+      }
+    }
+  }
+  return out
+}
+
+// Whether `node` is inside the code at `around`.
+function makesInside(around: i32, node: i32): boolean {
+  return around >= 0
+    && nodeChildren(around).some((k) => k == node || makesInside(k, node))
+}
+
+// ── the way there ───────────────────────────────────────────────────────────
+
+// The names of the functions from the job to function `at`, without the job.
+function wayTo(j: Jobs, r: Reached, at: i32): string[] {
+  const way: i32[] = []
+  let k = at
+  while (r.by[k] ?? -1) >= 0 {
+    way.push(k)
+    k = r.by[k] ?? -1
+  }
+  return named(j, way.reversed())
+}
+
+// Their names as a message has them, without those that only pass a call on. Where the last are std's, only the first of
+// them is named: how std does its work is not the program's.
+function named(j: Jobs, way: i32[]): string[] {
+  const all = way.map((k) => j.run.all.list[k]).filter((i) => i.stands == null)
+  while all.length > 1
+    && all.slice(all.length - 2, all.length).every((i) => isStd(i.home)) {
+    all.pop()
+  }
+  return all.map(shownName)
+}
+
+type Deed = { trouble: Trouble, why: string }
+
+// ── what code does ──────────────────────────────────────────────────────────
+
+// What the open code of `i` itself does that no job may.
+function deedsOf(j: Jobs, i: Instance): Deed[] {
+  const out: Deed[] = []
+  const add = (trouble: Trouble, why: string) => {
+    if why != "" && !out.some((d) => d.trouble == trouble) {
+      out.push({ trouble, why })
+    }
+  }
+  if i.wrong { add("form", "has a mistake in it") }
+  for c in i.code.calls {
+    if c.key == TRAP_FLUSH && c.host { continue }
+    if c.host && c.key.startsWith("__print_") {
+      add("outside", "prints")
+    } else if c.host {
+      add(
+        "outside",
+        if isStd(i.home) { "asks the host for something" } else { "calls the host's `" + bareName(c.key) + "`" },
+      )
+    } else if !c.key.startsWith(THROUGH) && !j.run.all.byKey.has(c.key) {
+      add("form", "calls a function that is not known here")
+    }
+  }
+  for n in i.code.stmts {
+    const h = irRhsOf(n)
+    if h != null {
+      const d = doneBy(j, i, h)
+      add(d.trouble, d.why)
+    } else if n is SGlobalSet {
+      const key = i.code.globals[n.gsSym].key
+      if !isSilent(key) { add("shares", "writes `" + bareName(key) + "`") }
+    } else if !isKnown(n) {
+      add("form", "does something that has no rule for jobs")
+    }
+  }
+  return out
+}
+
+// Whether statement `n` only moves values, goes elsewhere in the code or stops the program. What it changes of an
+// object is asked of `effects.vl`.
+function isKnown(n: IrNode): boolean {
+  return n is SAssign | SBlock | SBoundsCheck | SBr | SDrop | SIf | SListSet | SLoop | SReturn | SSetField | STrap
+    // The text of a failed cast, before a stop.
+    || n is SRawOp && n.srOp == "call" && n.srHeap == -1
+}
+
+const NOTHING: Deed = { trouble: "form", why: "" }
+
+const NO_RULE: Deed = {
+  trouble: "form",
+  why: "does something that has no rule for jobs",
+}
+const RAW: Deed = { trouble: "shares", why: "uses raw memory" }
+
+// What the right-hand side `h` in the code of `i` does. There is no arm for the rest, so that a new kind gets an answer.
+function doneBy(j: Jobs, i: Instance, h: Rhs): Deed {
+  return match h {
+    // `deedsOf` asks about what a call runs.
+    RCall => NOTHING
+    RPrint => if h.pnFlush == TRAP_END { NOTHING } else { { trouble: "outside", why: "prints" } }
+    RMemAccess | RMemOp | RAtomic => RAW
+    RGlobalGet => readBy(j, i.code.globals[h.ggSym])
+    // A helper of the runtime is known by its number alone.
+    RRawOp => if h.rwOp == "call"
+      && !isWalkStep(h.rwOp, h.rwHeap)
+      && !isTypedStep(h.rwOp, h.rwHeap) { NO_RULE } else { NOTHING }
+    RRecMember => NO_RULE
+    // These read their operands, make an object or change one that `effects.vl` follows.
+    RCopy | RDeliver | RGetField | RListCopy | RListCut | RListElem | RListGet | RListJoin | RListLen | RListNew | RListPush | RListPushMany | RListSlice | RMakeList | RMakeRec | RMapEntryRead | RMapHelperOp | RMapNew | RMapOp | RMapSet | RNumIntr | RPrimOp | RRel | RSimd | RStrOp | RValEq => NOTHING
+  }
+}
+
+// What a read of variable `g` does.
+function readBy(j: Jobs, g: Global): Deed {
+  const about: string[] = [
+    FACTS.base,
+    FACTS.limit,
+    FACTS.shared,
+    FACTS.window,
+    FACTS.windowBytes,
+  ]
+  if about.includes(g.key) { return RAW }
+  if g.key.startsWith(hostKey("")) {
+    return {
+      trouble: "outside",
+      why: "reads the host's `" + bareName(g.key) + "`",
+    }
+  }
+  // How a list is stored is settled before the program runs.
+  if isFunctionObject(j.run.ts, g)
+    || isSilent(g.key)
+    || g.key.startsWith(ALIKE) {
+    return NOTHING
+  }
+  const why = whyNotRead(j.constants, g.key, g.ty)
+  return if why == "" { NOTHING } else { { trouble: "shares", why: "reads `" + bareName(g.key) + "`, " + why } }
+}
+
+// The name in the key of a variable or a host's function.
+function bareName(key: string): string {
+  const from = hostKey("")
+  return if key.startsWith(from) { key.slice(from.length, key.length) } else { key.slice(key.indexOf("#") + 1, key.length) }
+}
