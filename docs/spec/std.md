@@ -510,9 +510,8 @@ code 1. A read never traps, and never gives you an error.
 
 ### <a id="std3-15"></a>**STD3.15** Changes to a record
 
-`clone`, `with` and `assign` of `std:copy` take changes for a value `x`, which only these three functions check like this:
-
-**Changes.** In a record, the changes give some of its fields:
+`clone`, `with` and `assign` of `std:copy` take changes for a value `x`. No other function checks an argument like this.
+In a record, the changes give some of its fields:
 - A record that leaves out a field of the one that is there is merged into it: what it leaves out keeps its value,
   also a field that can be `null`. The same goes for one whose inner record leaves out a field.
 - Any other value replaces the old one and goes in as it is. So `world.clone({ player: world.units[1] })` has that very
@@ -522,20 +521,22 @@ code 1. A read never traps, and never gives you an error.
 - A record of a `new` type is never merged into one of another type, and replaces one only with `as`
   ([functions.md §T10.2](functions.md#t10-2)).
 - A list, a map, a set, a union and a record that may be `null` are never merged, so the changes give them whole. If `x` itself is
-  no record, the changes are its new value.
+  no record, the changes are its new value for `clone` and `with`, and `assign` refuses it.
+- Changes for `x` itself are merged also if they give every field: `clone` and `with` make a new record, and `assign` writes `x`.
+- `assign` refuses a change that would replace a `readonly` field.
 
 Each value has to fit its field, and an error is at the field, or at the
 argument where the changes are a variable. Changes cannot name a field that the record does not have, also not in a
 variable. Only a whole record that replaces a field may have more fields ([records.md §T4.6](records.md#t4-6)).
 
 ```vl
-import { clone } from "std:copy"
+import { clone, with } from "std:copy"
 
 type Unit = { hp: i32, pos: { x: f64, y: f64 } | null }
 const base: Unit = { hp: 10, pos: null }
 const a = base.clone({ hq: 0 }) // refused: this object literal sets `hq`, which Unit does not declare
 const b = base.clone({ hp: "x" }) // refused: field `hp`: expected i32, got "x"
-const c = base.clone({ pos: { x: 5 } }) // refused: this object literal leaves out `y`
+const c = base.with({ pos: { x: 5 } }) // refused: this object literal leaves out `y`
 ```
 
 ```vl
