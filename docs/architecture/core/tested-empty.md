@@ -26,7 +26,7 @@ test whose arm has no use decides nothing.
 - `free_names.vl:takenByCall`: what a call of a built-in method uses of its receiver. `methodOf` and `takenUnder` both
   ask it, and `takenUnder` asks `calls.vl:methodKind` what a method means for the type that is there.
   `calls.vl:takenByReader` is the same for a function of std that only reads.
-- `opens.vl:handsOut`: whether such a way leads out of a container to something with an open part.
+- `opens.vl:usesOpen`: whether such a way leads to something with an open part, or that had one before a use gave it a type.
 - `opens.vl:usedIn`: notes a use, with the arm that it stands in or as one outside every arm.
 - `opens.vl:untold`: what a test on one of two paths leaves known where they meet.
 - `receivers.vl:receiverAt`, `receivers.vl:usesOut`: the walk of what a method is called on, a loop goes over or a field is
@@ -88,7 +88,7 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
    field, `lookedField` asks the test again: what passes as the open one gives that other container, and the rest gives
    its own, or the same again where another of them is open. `lookOf` says before, for all of them, what the read gives.
    A container of others that are open may hand one out. Where the code only looks at those too, it gets a container of
-   others (`twinOf`). What the code does with it decides (`handsOut`):
+   others (`twinOf`). What the code does with it decides (`usesOpen`):
    `b.v[0].length` and `for r in b.v { print(r.length) }` only look, and `b.v[0].push(1)` and `const c = b.v[0]` use it.
    An element of a container that nothing is ever put in has no value, whatever the test says of it: no read gets past
    the bounds check (`lists.vl:elementAt`).
@@ -143,7 +143,8 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
 - A call of a built-in method that counts otherwise in a loop or in what another method takes: one table says what it uses
   (`values.vl:yieldOf`, `isWriter`, `free_names.vl:takenByCall`). In a function two methods of Gaps do.
 - A walk that goes by what a dropped one learnt: what a receiver is used for is known before the walk that counts begins.
-- Two arms that disagree and aren't refused, where the value is one of several: `usedIn` takes each member by its own type.
+- Two arms that disagree and aren't refused, also where the value is one of several or an arm is in a function that is
+  called: `usedIn` and `apartIn` both compare by `usedInArm`. A module's own value is a gap.
 - Two arms that agree and are refused, since their tests name the part through different holders.
 
 ## How it is checked
@@ -186,9 +187,6 @@ in records, are compared with outputs worked out from the rule.
   third has none: `b.v.push("q")` in an arm for `{ v: string[] }`, for a `b` that is `{ v: [], n: 1 }`,
   `{ v: ["p"], s: "s" }` or `{ z: "z" }`. Neither is a read of an undecided map or set in a record in a list, in one of
   several records. The step that removes both: `unions.vl:eachWay` takes each such part by its own type for every method.
-- Where a record is also tested as an alias with a function that takes the open argument,
-  `type N<T> = { v: T[], f: ((x: T) => i32) | null }`, an arm that only looks into it gives the type. The step that removes
-  it: `lookedField` tells such records apart without their functions in every read.
 - Of two nominal values in one function, each written in an arm and then outside it, the first may take the type of its
   arm. The step that removes it: `opens.vl:usedOutside` of one part keeps what it found of the others.
 - Of two records that differ in one field, an open container in one and null or a text in the other, a test decides
@@ -208,6 +206,7 @@ in records, are compared with outputs worked out from the rule.
   answer a name holds (`const c = xs is i32[]`), a whole record after a test of one of its fields (`r.v is i32[]`), and
   a module's container in a lambda.
 - What a use in a module's lambda gives a container of the module stays, also where a use outside every arm disagrees.
+  Neither is an arm in a function of the module compared with one outside it: the second isn't entered.
 - A map that passed a test for whole numbers is still made again at `f64` for a place that wants it.
 - Records with an open container in a field follow lists in what is refused: another empty one that joins such a value
   is of the tested type too, and a record with more fields can't be put in after an arm said fewer.

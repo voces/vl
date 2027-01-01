@@ -16,7 +16,6 @@ import {
 } from "std:array"
 import {
   Apart,
-  CALLED,
   Instance,
   OpenBy,
   OpenOf,
@@ -607,9 +606,15 @@ export function isOpen(x: Opens, t: i32): boolean {
   return false
 }
 
+// Whether code that uses `way` of a value of type `t` uses something open there, by the type that it began with or by what
+// uses gave it so far: each arm that uses it says its type, also once another said it.
+export function usesOpen(x: Opens, t: i32, way: Path): boolean {
+  return handsOut(x, t, way) || handsOut(x, given(x, t), way)
+}
+
 // Whether `way` leads out of a container in type `t` to a container or a record with an open part, so that code which uses
 // it may write to that.
-export function handsOut(x: Opens, t: i32, way: Path): boolean {
+function handsOut(x: Opens, t: i32, way: Path): boolean {
   if way.length == 0 || ["(is)", "(on)"].includes(way[way.length - 1]) {
     return false
   }
@@ -1023,7 +1028,6 @@ export function toldBy(
     if o.arm != -1 && !o.outside && had != null {
       const to = rootOf(x, had)
       if to.outside || !mayTell(x, to) { continue }
-      if to.arm == -1 { to.arm = CALLED }
     }
     const t = given(x, o.ty)
     // A list that the instance puts in it, still open, is a part of this one's too.
@@ -1320,21 +1324,35 @@ export function usedIn(
     if !mayTell(x, o) { continue }
     if at < 0 {
       usedOutside(x, o)
-    } else if o.arm < 0 {
-      o.arm = at
-      o.armSays = says
-      o.armTy = needs
-    } else if o.apart == null
-      && !same(x.ts, o.armSays, says)
-      && !fitEither(x, o.armTy, needs) {
-      o.apart = {
-        first: o.arm,
-        second: at,
-        at: node,
-        has: o.armTy,
-        needs,
-        param: "",
-      }
+    } else {
+      usedInArm(x, o, at, says, needs, node)
+    }
+  }
+}
+
+// Notes that arm `at` uses `o`, at `node`: its test says the part is `says`, and what holds it there is `needs`.
+function usedInArm(
+  x: Opens,
+  o: OpenType,
+  at: i32,
+  says: i32,
+  needs: i32,
+  node: i32,
+) {
+  if o.arm == -1 {
+    o.arm = at
+    o.armSays = says
+    o.armTy = needs
+  } else if o.apart == null
+    && !same(x.ts, o.armSays, says)
+    && !fitEither(x, o.armTy, needs) {
+    o.apart = {
+      first: o.arm,
+      second: at,
+      at: node,
+      has: o.armTy,
+      needs,
+      param: "",
     }
   }
 }
@@ -1394,6 +1412,8 @@ export function apartIn(
       }
     } else if from.outside || from.ty >= 0 && from.arm == -1 {
       usedOutside(x, o)
+    } else if from.ty >= 0 && !o.outside {
+      usedInArm(x, o, from.arm, from.armSays, from.armTy, node)
     }
   }
 }
@@ -1901,7 +1921,7 @@ export function rise(x: Opens, name: i32, of: i32, how: OpenBy) {
     if was == "functions" && into.by != "place" { into.by = was }
     into.outside = into.outside || part.outside
     into.apart = into.apart ?? part.apart
-    if into.arm < 0 && part.arm != -1 {
+    if into.arm == -1 && part.arm != -1 {
       into.arm = part.arm
       into.armSays = part.armSays
       into.armTy = part.armTy
