@@ -69,10 +69,14 @@ variable of its own, whose uses say nothing of the first.
 
 **Needs of functions inside.** A function that is handed a number from around it says what it needs the number as, and
 the function that hands it over takes that as a use of its own. The needs stand under the name of the one that has them
-and the types that it is handed (`values.vl:needsName`), which both sides know. `saysNeeds` writes them at the end of its
-walk: the `i64` that it, or a function that it hands the number on to, puts the number in, and the first place of another
-number type. `widen` and `narrowed` write there too where a `let` is used inside. The one that made or called it takes
-them at the end of its own walk (`hearsNeeds`), and is walked again if that is over. `handsNumbers` notes which functions
+and the types that it is handed (`values.vl:needsName`), which both sides know. What
+counts is what counts there. A `let` is made larger by a place that says a type
+([T2.5](../../spec/types.md#t2-5)): `widen` writes that, and `narrowed` that it has to stay. A parameter also by what it
+is handed on to ([T9.5a](../../spec/functions.md#t9-5a)): `saysNeeds` writes the `i64` that the function, or one
+that it hands the number on to, puts it in, and the first place of another number type, at the end of its walk. Each has a
+place of its own (`values.vl:wideAt`, `firstAt`). The one that made or called the function takes them at the end of its
+own walk (`hearsNeeds`), and is walked again if that is over. One that nothing in its block calls is asked too
+(`uncalled.vl:walkAlone`). `handsNumbers` notes which functions
 it handed numbers to. So needs go outwards one function at a time, and no function's name tells of who made it, but that
 a number was widened and may go back. Where functions share the variable itself (`commonHolder`), its record keeps them.
 
@@ -94,7 +98,7 @@ operand; no literal type is one past an `i64`.
 
 - A `let` whose width depends on what else its place takes, or on the names in other functions.
 - A `let` that keeps its width because the type of the place of a choice is known only after the choice.
-- A `let` or a parameter that wraps because the use that needs an `i64` is in a function inside, or below a test of it: `values.vl:variableOf` alone says which variable a value is.
+- A `let` or a parameter that wraps because the use that needs an `i64` is in a function inside that is called or handed over, or below a test of it: a use reads which variable a value is from `values.vl:variableOf` alone.
 - A constant read one way by the estimate of a result and another by the code, but for the `>>>` in the gaps below: both
   take the one `Reading`.
 - An operator on a `u32` or a `u64` that works with a sign where its type is known: the type picks the instruction.
@@ -122,6 +126,8 @@ inside and below tests.
 
 ## Gaps
 
+- What a function value that nothing calls does with a number says nothing of it: `{ add, save: () => to64(total) }` leaves
+  `total` an `i32` where only `add` is called. `uncalled.vl:walkStored` walks such a function once all types stand.
 - Nested functions that each widen a number of the one around them take about three times as long with each level: 12
   levels take 8 seconds.
 - A pattern past the largest `i64` is refused beside a `u64`, since no literal type holds it.

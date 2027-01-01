@@ -38,9 +38,9 @@ first one of each call has the module begin its rounds again without those types
 `module.vl:settleModule`). Where a use of the result needs an `i32`, the walk of the caller notes it for the call
 (`Instance.narrow`), and the number is an `i64` only if the result stays as it is. Nothing is noted in a round that
 another follows (`Walk.again`, `Run.stale`), since a place that began empty or as `null` has no type before its uses say
-one, and would refuse the `i64` for that alone. A function written in the call has no type of its own beside the number: that of its
-parameter says nothing (`calls.vl:boundAt`). But what it runs may need an `i32`, so `nearest` asks of each function that the
-call hands over whether anything is wrong in it with the `i64` that isn't with the `i32`. Of the uses of a function that is
+one, and would refuse the `i64` for that alone. A function written in the call has no type of its own beside the number: that
+of its parameter says nothing (`calls.vl:boundAt`). But what it runs may need an `i32`, so `nearest` asks of each function
+that the call hands over whether anything is wrong in it with the `i64` that isn't with the `i32`. Of the uses of a function that is
 being walked in the same ring of calls nothing may be known yet: the walks go on until no answer changes, and each of
 them asks again.
 
@@ -90,6 +90,8 @@ once the program's instances are filled.
 
 ## Gaps
 
+- Of functions handed over within a record, a list or a union nothing is asked: `ap(1, { f: (v) => xs[v] })` is refused
+  where `ap` puts the number in an `i64`, and `ap(1, (v) => xs[v])` is not.
 - A whole number stays an `i32` where the function stores it, or its caller the result, in an unannotated list, map or
   field that began with an `i32`: that refuses an `i64`, as a declared one does.
 - Where a use needs the result of a call as an `i32`, an unannotated variable that the function stored the
