@@ -147,7 +147,9 @@ number type. A function whose types a caller chooses is judged once, with nothin
 An error that `vl check --fix` or an editor repairs carries its `Repair`: the code of the repair, the token it starts at and
 the facts that they read (`repairs.vl:repairOf`). `driver.vl:reportWrong` writes them beside the text.
 A repair is given only where the text says the same thing to do: an import where one module has the name and
-nothing in the file is called so, and a variable's type where what it begins with can be held at it.
+nothing in the file is called so, a variable's type where what it begins with can be held at it, and `~/` for `/` where
+the result, or a variable that holds it, goes to a place that takes integers alone (`repairs.vl:goesWhole`).
+An import of what std had stops the check before the walk, so its repair is made from the tokens (`std_respell.vl`).
 
 **A task that nothing keeps** is a fault, told where the value is lost. Invariant: a value whose type may be a task, and that
 no variable, field or element holds, never reaches a place that drops it, and the core alone decides both halves. The first is

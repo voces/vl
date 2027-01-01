@@ -1,0 +1,352 @@
+// The edits that write what std calls something in place of a name that it had, for `vl check --fix` (spec D4.5).
+// Each means the same as before. Of the names in std_removed.vl, those that aren't here leave something to decide.
+
+import { Tok } from "./lexer"
+import { CliClause } from "./import_clauses"
+import { codeToks } from "./map_respell"
+
+// What became of `name`, which `from` exported.
+type Respelling = {
+  from: string,
+  name: string,
+  // The name to write, and the module that has it.
+  to: string,
+  home: string,
+  // "name": another name for the same thing. "call": one whose calls write the label in `labels`, or "" for none, before
+  // each argument. In "options" the last argument is a record, whose fields are arguments by name. "method" and "field" are
+  // parts of the one argument, which need no import.
+  form: "name" | "call" | "options" | "method" | "field",
+  labels: string[],
+}
+
+// pre-v1 migration: the table goes at v1, with that of std_removed.vl.
+const RESPELLED: Respelling[] = [
+  {
+    from: "std:fmt",
+    name: "padLeft",
+    to: "padStart",
+    home: "std:str",
+    form: "name",
+    labels: [],
+  },
+  {
+    from: "std:regex",
+    name: "Pattern",
+    to: "Regex",
+    home: "std:regex",
+    form: "name",
+    labels: [],
+  },
+  {
+    from: "std:regex",
+    name: "PatternError",
+    to: "RegexError",
+    home: "std:regex",
+    form: "name",
+    labels: [],
+  },
+  {
+    from: "std:regex",
+    name: "readFields",
+    to: "findFields",
+    home: "std:regex",
+    form: "name",
+    labels: [],
+  },
+  {
+    from: "std:regex",
+    name: "findFrom",
+    to: "find",
+    home: "std:regex",
+    form: "call",
+    labels: ["", "", "from"],
+  },
+  {
+    from: "std:str",
+    name: "startsWithAt",
+    to: "startsWith",
+    home: "std:str",
+    form: "call",
+    labels: ["", "", "at"],
+  },
+  {
+    from: "std:str",
+    name: "indexOfFrom",
+    to: "indexOf",
+    home: "std:str",
+    form: "call",
+    labels: ["", "", "from"],
+  },
+  {
+    from: "std:fs",
+    name: "readFileRange",
+    to: "readFile",
+    home: "std:fs",
+    form: "call",
+    labels: ["", "offset", "length"],
+  },
+  {
+    from: "std:fs",
+    name: "readFileRangeInto",
+    to: "readFileInto",
+    home: "std:fs",
+    form: "call",
+    labels: ["", "offset", "dst", "dstOff"],
+  },
+  {
+    from: "std:process",
+    name: "runProgramWith",
+    to: "runProgram",
+    home: "std:process",
+    form: "options",
+    labels: ["", "", ""],
+  },
+  {
+    from: "std:utf8",
+    name: "encodeUtf8",
+    to: "bytes",
+    home: "",
+    form: "method",
+    labels: [""],
+  },
+  {
+    from: "std:utf8",
+    name: "utf8Length",
+    to: "length",
+    home: "",
+    form: "field",
+    labels: [""],
+  },
+]
+
+// The modules that std has under another name.
+const MOVED = Map<string, string>()
+MOVED["std:pattern"] = "std:regex"
+
+export type Respelt = {
+  edits: RespellEdit[],
+  // The start of each import that goes.
+  gone: i32[],
+}
+type RespellEdit = { pos: i32, len: i32, txt: string }
+
+// The edits over `src`, whose import clauses are `clauses`. All uses of a name change or none does: none where one is more than
+// a call that the table can write, or where the file has the new name for something else.
+export function stdRespellings(src: string, clauses: CliClause[]): Respelt {
+  const out: Respelt = { edits: [], gone: [] }
+  const toks = codeToks(src)
+  const inLists = nameLists(toks)
+  for c in clauses {
+    const moved = MOVED[c.spec]
+    if moved != null {
+      out.edits.push({ pos: c.at, len: c.spec.length, txt: moved })
+    }
+    for n in c.names {
+      const words = src.slice(n.at, n.end).split(" ").filter((w) => w != "")
+      const r = RESPELLED.find((x) => x.from == c.spec && x.name == words[0])
+      if r == null || words.length != 1 && words.length != 3 { continue }
+      const alias = if words.length == 3 { words[2] } else { "" }
+      const local = if alias == "" { r.name } else { alias }
+      const needsName = r.form != "method" && r.form != "field" && alias == ""
+      const has = if needsName { newName(src, toks, inLists, clauses, r) } else { "no" }
+      const edits = if has == "other" { null } else { usesOf(src, toks, inLists, r, local, if alias == "" { r.to } else { alias }) }
+      if edits == null { continue }
+      for e in edits { out.edits.push(e) }
+      if r.home == "" || has == "yes" {
+        out.gone.push(n.at)
+      } else {
+        out.edits.push({ pos: n.at, len: r.name.length, txt: r.to })
+      }
+    }
+  }
+  return out
+}
+
+// For each of `toks`, whether it stands in the braces of an `import` or an `export` list.
+function nameLists(toks: Tok[]): boolean[] {
+  let inside = false
+  return toks.mapIndexed((t, i) => {
+    if t.kind == "LBRACE" && i > 0 {
+      const k = toks[i - 1].kind
+      if k == "IMPORT" || k == "EXPORT" { inside = true }
+    }
+    const was = inside
+    if t.kind == "RBRACE" { inside = false }
+    return was
+  })
+}
+
+// Whether the file imports what `r` became ("yes"), has its name for something else ("other"), or neither.
+function newName(
+  src: string,
+  toks: Tok[],
+  inLists: boolean[],
+  clauses: CliClause[],
+  r: Respelling,
+): "yes" | "no" | "other" {
+  const homes: i32[] = []
+  for c in clauses {
+    if c.spec != r.home && c.spec != r.from { continue }
+    for n in c.names {
+      if src.slice(n.at, n.end) == r.to { homes.push(n.at) }
+    }
+  }
+  if homes.length > 0 { return "yes" }
+  for t, i in toks {
+    if t.text != r.to { continue }
+    if inLists[i] || !isPart(toks, i) { return "other" }
+  }
+  return "no"
+}
+
+// Whether the name at `i` is a field's, a method's or a label.
+function isPart(toks: Tok[], i: i32): boolean {
+  const before = if i == 0 { "EOF" } else { toks[i - 1].kind }
+  return before == "DOT"
+    || before == "QUESTION_DOT"
+    || toks[i + 1].kind == "COLON" && before != "LET" && before != "CONST"
+}
+
+// The edits for the uses of `local`, which is what `r` was, where all of them can be written with `to`; else null.
+function usesOf(
+  src: string,
+  toks: Tok[],
+  inLists: boolean[],
+  r: Respelling,
+  local: string,
+  to: string,
+): RespellEdit[] | null {
+  const out: RespellEdit[] = []
+  let imports = 0
+  for t, i in toks {
+    if t.text != local || t.kind != "IDENT" { continue }
+    const before = if i == 0 { "EOF" } else { toks[i - 1].kind }
+    const after = toks[i + 1].kind
+    if inLists[i] {
+      // Its own import, once.
+      imports += 1
+      if imports > 1 { return null }
+      continue
+    }
+    const asMethod = before == "DOT" || before == "QUESTION_DOT"
+    if ["LET", "CONST", "FUNCTION", "TYPE"].includes(before)
+      || after == "COLON"
+      || asMethod && after != "LPAREN" {
+      return null
+    }
+    if r.form == "name" {
+      if local != to { out.push({ pos: t.start, len: t.text.length, txt: to }) }
+      continue
+    }
+    const args = if after == "LPAREN" { argsAt(toks, i + 1) } else { null }
+    const from = if asMethod { 1 } else { 0 }
+    if args == null || args.at.length != r.labels.length - from { return null }
+    const close = toks[args.close]
+    if r.form == "method" || r.form == "field" {
+      const call = if r.form == "method" { "()" } else { "" }
+      if asMethod {
+        out.push(
+          { pos: t.start, len: tokEnd(close) - t.start, txt: r.to + call },
+        )
+        continue
+      }
+      const a = args.at[0]
+      const isBare = isOnePart(toks, a.first, a.last)
+      const open = toks[i + 1]
+      out.push(
+        {
+          pos: t.start,
+          len: (if isBare { tokEnd(open) } else { open.start }) - t.start,
+          txt: "",
+        },
+      )
+      const end = if isBare { close.start } else { tokEnd(close) }
+      out.push({ pos: end, len: tokEnd(close) - end, txt: "." + r.to + call })
+      continue
+    }
+    if local != to { out.push({ pos: t.start, len: t.text.length, txt: to }) }
+    for a, k in args.at {
+      const label = r.labels[k + from]
+      if r.form == "options" && k == args.at.length - 1 {
+        const fields = asArguments(src, toks, a)
+        if fields == null { return null }
+        for e in fields { out.push(e) }
+      } else if label != "" && toks[a.first + 1].kind != "COLON" {
+        out.push({ pos: toks[a.first].start, len: 0, txt: label + ": " })
+      }
+    }
+  }
+  return out
+}
+
+// The first and the last token of something.
+type Span = { first: i32, last: i32 }
+
+// The arguments of the call whose `(` is token `open`, and the token that ends it; null where nothing does.
+function argsAt(toks: Tok[], open: i32): { at: Span[], close: i32 } | null {
+  const at: Span[] = []
+  let depth = 0
+  let first = open + 1
+  for i in open until toks.length {
+    match toks[i].kind {
+      "LPAREN" | "LBRACK" | "LBRACE" => {
+        depth += 1
+      }
+      "RPAREN" | "RBRACK" | "RBRACE" => {
+        depth -= 1
+      }
+      _ => {}
+    }
+    if depth == 0 || depth == 1 && toks[i].kind == "COMMA" {
+      if i > first { at.push({ first, last: i - 1 }) }
+      first = i + 1
+    }
+    if depth == 0 { return { at, close: i } }
+  }
+  return null
+}
+
+// Whether tokens `first` to `last` are a name or a string and what hangs on it, which a `.` may follow.
+function isOnePart(toks: Tok[], first: i32, last: i32): boolean {
+  if toks[first].kind != "IDENT" && toks[first].kind != "STRING" {
+    return false
+  }
+  let depth = 0
+  for i in first + 1 to last {
+    const k = toks[i].kind
+    if k == "LPAREN" || k == "LBRACK" {
+      depth += 1
+    } else if k == "RPAREN" || k == "RBRACK" {
+      depth -= 1
+    } else if depth == 0 && k != "DOT" && toks[i - 1].kind != "DOT" {
+      return false
+    }
+  }
+  return true
+}
+
+// The edits that take the braces away from the record written at `a`, so that its fields are arguments by name; null where it
+// is no such record, or has a comment beside a brace.
+function asArguments(src: string, toks: Tok[], a: Span): RespellEdit[] | null {
+  const of = if toks[a.first].kind == "LBRACE" { argsAt(toks, a.first) } else { null }
+  if of == null || of.close != a.last || of.at.length == 0 { return null }
+  for f in of.at {
+    if toks[f.first].kind != "IDENT" || toks[f.first + 1].kind != "COLON" {
+      return null
+    }
+  }
+  const from = toks[a.first].start
+  const to = toks[a.first + 1].start
+  // A comma behind the last field goes with the brace.
+  const end = tokEnd(toks[of.at[of.at.length - 1].last])
+  const past = tokEnd(toks[a.last])
+  if src.slice(from, to).includes("//") || src.slice(end, past).includes("//") {
+    return null
+  }
+  return [
+    { pos: from, len: to - from, txt: "" },
+    { pos: end, len: past - end, txt: "" },
+  ]
+}
+
+function tokEnd(t: Tok): i32 { return t.start + t.text.length }

@@ -12,7 +12,9 @@ import { repeated } from "./fmt_util"
 import { findingSeverity } from "./finding_sev"
 import { engineFailOffset } from "./engine_msg"
 import { tokenize } from "./lexer"
+import { CliClause, cliClauses } from "./import_clauses"
 import { mapTypeEdits } from "./map_respell"
+import { stdRespellings } from "./std_respell"
 import { sortStable, u8ListLoadStaged, u8ListStoreStaged } from "./listutil"
 import { helpCommand, helpIsCommand, helpStyled, helpSuggest } from "./cli_help"
 import {
@@ -603,6 +605,8 @@ const FIX_NAME_ARG = "name the argument"
 const FIX_AWAIT = "no `await` here"
 const FIX_TASK = "write the result"
 const FIX_STALE = "wait on the line before"
+const FIX_DIVIDE = "whole-number division"
+const FIX_RESPELL = "renamed in std"
 // The imports this file's own errors ask for, one exporter each (`cliAskImport`): the
 // specifier text to add, the module to add it to ("" for none), and whether a method call asks.
 type CliImpAsk = { item: string, spec: string, method: boolean }
@@ -3278,6 +3282,9 @@ function cliCollectFixes(cli: Cli, src: string) {
   // Every unused-import finding's offset.
   const impOff: i32[] = []
   const clauses = cliClauses(src)
+  if cli.fix.rc != 0 && cliRespellEdits(cli.fix, src, clauses, starts) {
+    return 0
+  }
   for k in 0 until n {
     const code = cliLintCodeAt(cli, k)
     const off = cliOffOf(starts, cliLintLineAt(cli, k), cliLintColAt(cli, k))
@@ -3343,6 +3350,7 @@ function cliCollectFixes(cli: Cli, src: string) {
     FIX_AWAIT,
     FIX_TASK,
     FIX_STALE,
+    FIX_DIVIDE,
   ] {
     cliAskedEdits(cli.fix, src, starts, w)
   }
@@ -3383,6 +3391,27 @@ function cliCollectFixes(cli: Cli, src: string) {
   // can splice in one forward pass and an edit's index stays stable across the verify trials.
   sortStable(cli.fix.edits, (a, b) => a.pos < b.pos)
   return 0
+}
+
+// The edits for the names that std had (std_respell.vl), which go in a round of their own.
+// Answers whether there are any.
+function cliRespellEdits(
+  fix: CliFixes,
+  src: string,
+  clauses: CliClause[],
+  starts: i32[],
+): boolean {
+  const all = stdRespellings(src, clauses)
+  for e in all.edits {
+    cliPushFixRepl(fix, e.pos, e.len, e.txt, FIX_RESPELL, starts)
+  }
+  for c in clauses {
+    if cliAnyIn(all.gone, c.lb, c.rb) {
+      cliImportFixEdits(fix, c, all.gone, starts, FIX_RESPELL)
+    }
+  }
+  sortStable(fix.edits, (a, b) => a.pos < b.pos)
+  return fix.edits.length > 0
 }
 
 // The edits that write the missing braces of the bodies in `bodies`.
@@ -3459,57 +3488,6 @@ function cliLineOfOff(starts: i32[], off: i32) {
   let i = 0
   while i + 1 < starts.length && starts[i + 1] <= off { i = i + 1 }
   return i + 1
-}
-
-// An `import { … } from "<spec>"` that opens its line, up to `end`, just past that line (-1 when a
-// comment ends it): its braces at `lb` and `rb`, its path at `at`, and its specifiers. One with a
-// comment in the clause or more code on its line is left out, so no edit guesses at it.
-type CliSpan = { at: i32, end: i32 }
-type CliClause = {
-  lb: i32,
-  rb: i32,
-  at: i32,
-  spec: string,
-  end: i32,
-  names: CliSpan[],
-}
-function cliClauses(src: string): CliClause[] {
-  const out: CliClause[] = []
-  const toks = tokenize(src).tokens
-  for t, i in toks {
-    if t.kind != "IMPORT" || t.col != 0 || toks[i + 1].kind != "LBRACE" {
-      continue
-    }
-    const names: CliSpan[] = []
-    let j = i + 2
-    let from = j
-    while toks[j].kind != "RBRACE" && toks[j].kind != "EOF" {
-      const k = toks[j].kind
-      if k == "COMMA" || k == "NEWLINE" {
-        from = j + 1
-      } else if from == j {
-        names.push({ at: toks[j].start, end: toks[j].start })
-      }
-      if from <= j {
-        names[names.length - 1].end = toks[j].start + toks[j].text.length
-      }
-      j = j + 1
-    }
-    const lb = toks[i + 1].start
-    const rb = toks[j].start
-    if j + 3 >= toks.length || src.slice(lb, rb).includes("/") { continue }
-    const path = toks[j + 2]
-    let e = j + 3
-    if toks[e].text == ";" { e = e + 1 }
-    if path.kind != "STRING" || path.line != toks[j].line { continue }
-    if toks[e].kind != "NEWLINE" && e + 1 < toks.length { continue }
-    const past = if e + 1 < toks.length { toks[e].start } else { src.length }
-    const kept = src.slice(path.start + path.text.length, past).includes("/")
-    const end = if kept { -1 } else { past + toks[e].text.length }
-    const spec = path.text.slice(1, path.text.length - 1)
-    out.push({ lb, rb, at: path.start + 1, spec, end, names })
-  }
-  return out
 }
 
 // Whether an offset in `offs` falls in `lo` to `hi`.
@@ -3626,6 +3604,8 @@ function cliAskFix(cli: Cli, i: i32) {
     cliAskEdits(cli.fix, FIX_AWAIT, data)
   } else if code == "task-exported" {
     cliAskEdits(cli.fix, FIX_TASK, data)
+  } else if code == "whole-division" {
+    cliAskEdits(cli.fix, FIX_DIVIDE, data)
   } else if code == "stale-read" {
     // One in a round, since two would take one name.
     if !cli.fix.asks.some((a) => a.what == FIX_STALE) {
