@@ -1,39 +1,68 @@
 // A task that nothing keeps (S1.2a): where its value is dropped, and where a variable holds it.
+//
+// Whether something still holds a task is asked of the code that made the value, not of how the source is written: a getter
+// is a call there, and both sides of a `??` lead to what gave them.
 
-import { AsExpr, Ident, Index, Member, Unary } from "../ast"
+import { Call, Unary } from "../ast"
+import {
+  OVar,
+  Opnd,
+  RCopy,
+  RDeliver,
+  RGetField,
+  RGlobalGet,
+  RListElem,
+  RListGet,
+  RMakeList,
+  RMakeRec,
+  RMapEntryRead,
+  RRawOp,
+  Rhs,
+  SAssign,
+  SLet,
+  irRhsOpnds,
+} from "../ir"
 import { plainly } from "./costs"
-import { TASK_MODULE, mayBeTask } from "./fits"
+import { TASK_MODULE, holdsTask, mayBeTask } from "./fits"
 import { Answer } from "./record"
 import { VOID } from "./table"
 import { nodeAt } from "./tree"
 import { Value, Walk, bare, fault, finds, isGone } from "./values"
 
-// Refuses value `v` of `node`, which nothing uses, where it may be a task. One that a variable, a field or an element
-// gives is still held there.
-export function refuseDropped(w: Walk, node: i32, v: Value) {
-  const ty = v.maybe?.ty ?? v.ty
-  if ty == VOID || isGone(ty) || readsPlace(node) || !mayBeTask(w.ts, ty) {
+// Refuses value `v` of `node`, which nothing uses, with what `q` says, where it may be a task that only this value is.
+export function refuseDropped(
+  w: Walk,
+  node: i32,
+  v: Value,
+  q: "dropped task" | "discarded task" = "dropped task",
+) {
+  if !isTask(w, v) || !(nodeAt(bare(node)) is Call) && isHeld(w, v, false) {
     return
   }
-  fault(w, node, { q: "dropped task" })
+  fault(w, node, { q })
 }
 
-// Refuses a call `node` of `a` that is `onEnd` of a task straight out of a call, at `self`: it tells that the task has ended
-// to nobody who knows the task, and its answer is lost.
-export function refuseUnheard(w: Walk, a: Answer, self: i32, node: i32) {
-  if a.home.key == TASK_MODULE && a.name == "onEnd" && !readsPlace(self) {
-    fault(w, node, { q: "dropped task" })
+// Judges a call `node` of `a` that is `onEnd` of the task `v` at `self`: where nothing else holds the task, nobody hears its
+// answer. And the linter is told that reading the variable at `self` doesn't wait for it.
+export function refuseUnheard(
+  w: Walk,
+  a: Answer,
+  self: i32,
+  v: Value,
+  node: i32,
+) {
+  if a.home.key != TASK_MODULE || a.name != "onEnd" { return }
+  if isHeld(w, v, true) {
+    let at = self
+    let n = nodeAt(bare(at))
+    while n is Unary {
+      at = n.unArg
+      n = nodeAt(bare(at))
+    }
+    findsTask(w, bare(at), v.ty)
+  } else {
+    fault(w, node, { q: "unheard task" })
   }
-}
-
-// Whether `node` is a variable, a field or an element, maybe past a `!` or a cast.
-function readsPlace(node: i32): boolean {
-  const n = nodeAt(bare(node))
-  return n is Ident
-    || n is Member
-    || n is Index
-    || n is Unary && readsPlace(n.unArg)
-    || n is AsExpr && readsPlace(n.asObj)
 }
 
 // Notes that variable `node` holds a task, for what the linter says where nothing reads it.
@@ -41,4 +70,64 @@ export function findsTask(w: Walk, node: i32, ty: i32) {
   if ty != VOID && !isGone(ty) && mayBeTask(w.ts, ty) {
     finds(w, node, true, plainly("holds task", VOID, node, ""))
   }
+}
+
+function isTask(w: Walk, v: Value): boolean {
+  const ty = v.maybe?.ty ?? v.ty
+  return ty != VOID && !isGone(ty) && mayBeTask(w.ts, ty)
+}
+
+// Whether a variable, a field or an element holds `v`. With `passed`, a call gives one that is held where it takes a value with
+// a task in it, as `all.get(id)` does.
+function isHeld(w: Walk, v: Value, passed: boolean): boolean {
+  return v.read != null || v.maybe != null || isOld(w, v.op, passed)
+}
+
+function isOld(w: Walk, o: Opnd, passed: boolean): boolean {
+  if !(o is OVar) { return true }
+  const made = w.b.code.vars[o.ov]
+  if made.slot >= 0 || made.role == "param" { return true }
+  const all = w.b.code.stmts
+  const first = all.find((s) => s is SLet && s.lDst == o.ov)
+  if first is SLet { return comesOld(w, first.lRhs, passed) }
+  const puts = all.filter((s) => s is SAssign && s.asDst == o.ov)
+  return puts.length > 0
+    && puts.every((s) => s is SAssign && isOld(w, s.asSrc, passed))
+}
+
+// Whether what `r` gives is older than the expression, as what it reads out of a record or a list is that it doesn't write itself.
+function comesOld(w: Walk, r: Rhs, passed: boolean): boolean {
+  const from = readOf(r)
+  if from != null { return !isWritten(w, from) }
+  if r is RGlobalGet { return true }
+  if r is RDeliver { return isOld(w, r.dvV, passed) }
+  if r is RCopy { return isOld(w, r.cpV, passed) }
+  if r is RRawOp && ["ref.cast", "ref.as_non_null"].includes(r.rwOp) {
+    return isOld(w, r.rwArgs[0], passed)
+  }
+  return passed
+    && irRhsOpnds(r).some(
+    (o) => o is OVar && holdsTask(w.ts, w.b.code.vars[o.ov].ty),
+  )
+}
+
+// What `r` reads a field or an element of, or null.
+function readOf(r: Rhs): Opnd | null {
+  const isRead = r is RGetField
+    || r is RListGet
+    || r is RListElem
+    || r is RMapEntryRead
+  return if isRead { irRhsOpnds(r)[0] } else { null }
+}
+
+// Whether `o` is a record or a list that the expression itself writes out, or a part of one.
+function isWritten(w: Walk, o: Opnd): boolean {
+  if !(o is OVar) || w.b.code.vars[o.ov].slot >= 0 { return false }
+  return w.b.code.stmts.some((s) => {
+    if s is SAssign { return s.asDst == o.ov && isWritten(w, s.asSrc) }
+    if !(s is SLet) || s.lDst != o.ov { return false }
+    const r = s.lRhs
+    const from = if r is RDeliver { r.dvV } else { readOf(r) }
+    return r is RMakeRec || r is RMakeList || from != null && isWritten(w, from)
+  })
 }

@@ -79,6 +79,10 @@ If `vl check` finds no error, the program builds and runs. If the build refuses 
 that is a defect in the compiler and not a rule: either the program is legal and must build, or
 `vl check` should have reported the error.
 
+What only the host lacks is no such defect: a check doesn't know whether a file is the entry module or imported, nor the host. So a
+build alone refuses what `--target` names ([std.md §STD2.7](std.md#std2-7)) and an export that gives a task
+([modules.md §M2.5](modules.md#m2-5)).
+
 > Why: A check promises two things: no value ever has the wrong type when the program runs, and nothing is
 > refused because the compiler cannot do it yet.
 
@@ -196,7 +200,7 @@ A warning, an info or a hint is called a finding. Each has a `code`, a name that
 
 | code | severity | reported for |
 | --- | --- | --- |
-| `unused-variable` | warning | a variable or parameter that is never read or named by `typeof` ([D3.5](#d3-5)), other than `self` |
+| `unused-variable` | warning | a variable or parameter that is never read or named by `typeof` ([D3.5](#d3-5)), other than `self`, and one that holds a task and is only used for `onEnd` ([statements.md §S1.2a](statements.md#s1-2a)) |
 | `unused-function` | warning | a function that is not exported and never called, used or named by `typeof` ([D3.5](#d3-5)) |
 | `unused-field` | warning | a record field that is never read or named by `typeof` ([D3.5](#d3-5)) |
 | `unused-container` | warning | a list, map or set that is written but never read or named by `typeof` ([D3.5](#d3-5)) |

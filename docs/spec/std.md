@@ -274,9 +274,9 @@ Some std modules need something from the host, such as files.
 
 | host | provides |
 | --- | --- |
-| `vl run`, `vl test` | every std module but `std:net` ([STD3.12](#std3-12)), `std:timer` ([STD3.11](#std3-11)) and `serve` of `std:http` ([STD3.13](#std3-13)) |
-| `vl run --engine=node`, `bun`, `deno` or `js` | those of `vl run` and `std:timer`, but not `std:wasm` ([STD3.8](#std3-8)) |
-| the JavaScript loader | `std:io`, `std:time`, `std:random` and `std:timer`, but not `std:fs`, `std:process`, `std:env`, `std:args`, `std:wasm`, `std:net` or `serve` of `std:http` |
+| `vl run`, `vl test` | every std module but `std:net` ([STD3.12](#std3-12)), `std:timer` ([STD3.11](#std3-11)), `onDone` of `std:task` and `serve` of `std:http` ([STD3.13](#std3-13)) |
+| `vl run --engine=node`, `bun`, `deno` or `js` | those of `vl run`, `std:timer` and `onDone` of `std:task`, but not `std:wasm` ([STD3.8](#std3-8)) |
+| the JavaScript loader | `std:io`, `std:time`, `std:random`, `std:timer` and `std:task`, but not `std:fs`, `std:process`, `std:env`, `std:args`, `std:wasm`, `std:net` or `serve` of `std:http` |
 | a program from `vl build --target=linux-x64` | every one but `std:wasm` |
 
 Every other std module works on any host.
@@ -353,7 +353,7 @@ std calls once the top-level code has ended, one call at a time ([STD3.11](#std3
 | `std:simd` | vectors of 128 bits: four f32, or 16 u8, 8 u16, 8 i16 or 4 i32; its methods depend on the fields of the value |
 | `std:stats` | median, percentiles and the like for a list of `f64` |
 | `std:str` | string operations that are not built in |
-| `std:task` | `Task`, work that runs already and gives its answer later; what gives one needs no import of it ([statements.md §S1.2a](statements.md#s1-2a)) |
+| `std:task` | `Task`, work that runs already and gives its answer later; you import it only to write the type ([statements.md §S1.2a](statements.md#s1-2a)) |
 | `std:test` | writing tests in VL, run by `vl test` |
 | `std:thread` | loops whose calls may run on several threads at once ([STD3.16](#std3-16) to [STD3.16b](#std3-16b)) |
 | `std:time` | the host's clock, and one that never goes back |
@@ -1286,7 +1286,7 @@ print("first")
 ```
 
 **When the calls come.** Nothing that is called later runs while the top-level code does. Once that has
-ended, std makes the calls, of `std:timer` and `std:net` alike:
+ended, std makes the calls, of `std:timer`, `std:net` and `std:task` alike:
 - one at a time, each to its end, so no call comes while another one waits;
 - a timer never before its time, and timers that are due in the order of their times, and of their
   making where these are equal;

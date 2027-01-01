@@ -146,13 +146,14 @@ number type. A function whose types a caller chooses is judged once, with nothin
 
 An error that `vl check --fix` or an editor repairs carries its `Repair`: the code of the repair, the token it starts at and
 the facts that they read (`repairs.vl:repairOf`). `driver.vl:reportWrong` writes them beside the text.
-**A task that nothing keeps** is a fault, not a finding, and it is told where the value is lost. `tasks.vl:refuseDropped`
-asks at a statement and `stmts.vl:keepsTask` at `const _ =`. At a place that wants a function with no result,
-`fits.vl:dropsTask` says that one whose result may be a task doesn't fit. So `void` stays the one type for "no result",
-and a function type that passes through several places needs no mark of its own. `fits.vl:mayBeTask` is the one question of
-what a task is, asked by the name of `std:work`'s type, also below a `new` type and in a union. A variable that holds one is noted
-as a site (`tasks.vl:findsTask`), since only the linter knows that nothing reads it. Not seen: a task in a record or list
-that is dropped, as the list that `urls.map(load)` gives.
+**A task that nothing keeps** is a fault, told where the value is lost. Invariant: a value whose type may be a task, and that
+no variable, field or element holds, never reaches a place that drops it, and the core alone decides both halves. The first is
+a question about the type (`fits.vl:mayBeTask`), and the second one about the code that made the value (`tasks.vl:isOld`): a
+getter is a call there and both sides of a `??` lead to what gave them, so a task isn't lost because the expression that gave it is
+spelled like a read. It is asked at a statement and at `const _ =` (`tasks.vl:refuseDropped`) and at `onEnd` (`refuseUnheard`).
+At a place that wants a function with no result, `fits.vl:dropsTask` says that one whose result may be a task doesn't fit, so
+`void` needs no second kind. A call of one of several functions asks it of what each gives (`sets.vl:callOneOf`). A variable that holds
+one is noted as a site, and so is a read of it for `onEnd` alone, since only the linter knows that nothing else reads it.
 
 A repair is given only where the text says the same thing to do: an import where one module has the name and
 nothing in the file is called so, and a variable's type where what it begins with can be held at it.
@@ -298,3 +299,6 @@ The cases of `tests/cases/` name theirs with `@hint`, `@info` and `@warning`.
 - An empty map given a value of a second type gets no edit in an editor, since the type of its keys isn't at hand, nor
   does a list whose text would name a declared type, which may be unknown where the list begins.
 - `test-cannot-tell` is not found where the tested place is a field.
+- A dropped task is not seen in a list or a record, as `urls.map(load)` gives one, where a parameter, a pattern or a loop
+  ignores it, nor where a variable that holds one gets another. A function that gives one is refused for a field or a bound that
+  wants one without a result, but inside a type of its own the message only names the two types.

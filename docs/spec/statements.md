@@ -40,6 +40,7 @@ import { Task } from "std:task"
 
 export function f(load: (string) => Task<i32>) {
   load("/a") // refused: nobody waits for this task
+  load("/b").onEnd(() => { print("end") }) // refused: nobody waits for this task
 }
 ```
 
@@ -54,17 +55,26 @@ export function f(load: (string) => Task<i32>) {
 }
 ```
 
-- **`const _ = load("/a")`** drops it too ([S2.7](#s2-7)), and so do a branch of an `if` or a `match` that is a statement,
-  and a value that may be a task, as `user?.load()`.
-- **`load("/a").onEnd(f)`** is refused as well: `f` hears that the work has ended, but nobody hears its answer.
-- **Reading one** from a variable, a field or an element drops nothing, since it is still there.
-- **A function that gives a task** does not go where a function with no result is expected
-  ([types.md §T1.4](types.md#t1-4)).
-- **A variable that holds a task and is never read** gives a warning, like any unused variable
-  ([diagnostics.md §D3.2](diagnostics.md#d3-2)), also if only `onEnd` is called on it.
+**What drops a task:**
+- A statement whose value it is, also in a branch of an `if` or a `match`, and one that only may be a task, as `user?.load()`.
+- `const _ = load("/a")` ([S2.7](#s2-7)).
+- `load("/a").onEnd(f)`: `f` hears that the work has ended, but nobody hears its answer.
+- A function that gives a task, at a place for a function with no result ([types.md §T1.4](types.md#t1-4)), and a call of one
+  that stands in a variable beside a function with no result ([functions.md §T9.14](functions.md#t9-14)).
 
-> Why: Work whose end nobody hears of fails in silence. In a language where a forgotten wait is no error, people find it
-> by its effects.
+**What doesn't:** reading one from a variable, a field or an element, as in `const _ = t`, since it is still there. For `onEnd`,
+a call that is given a value with a task in it counts as such a read: `all.get(id)?.onEnd(f)`.
+
+**A variable that holds a task and is never read** gives the warning `unused-variable` ([diagnostics.md §D3.1](diagnostics.md#d3-1)),
+also if it is only used for `onEnd`. A name that starts with `_` silences it ([D3.2](diagnostics.md#d3-2)).
+
+`std:task` describes what a program can call on a task (`vl std --dump` writes its text out).
+
+> Why: Work whose end nobody hears of fails in silence.
+
+> Status: partial: no error yet where a list or a record with a task in it is dropped, as by `urls.map(load)` on a line of its own,
+> where another `_` takes a task (a parameter, a part of a pattern, a loop variable), and where a variable that holds one gets
+> another.
 
 ### <a id="s1-3"></a>**S1.3** `return` only in a function
 
@@ -424,8 +434,8 @@ const _ = fib(20)
 print("done") // prints done
 ```
 
-Dropping a value like this is never reported ([diagnostics.md §D3.1a](diagnostics.md#d3-1a)), but a task cannot be
-dropped ([S1.2a](#s1-2a)). `e`
+Dropping a value like this is never reported ([diagnostics.md §D3.1a](diagnostics.md#d3-1a)), but `_` cannot
+drop a task ([S1.2a](#s1-2a)). `e`
 must have a value:
 
 ```vl
