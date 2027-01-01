@@ -31,10 +31,13 @@ type Step = { x: f64, team: "red" | "blue" }
 type Told = { at: i32, text: string, far: boolean | null }
 const LONG = "a text that is longer than what the code of a function holds"
 const units: Unit[] = []
+// Each helper makes these for itself.
+const TABLE: readonly i32[] = [3, 5, 9].map((x) => x * x)
+const NAMED: readonly { readonly n: i32, readonly of: readonly i32[] }[] = TABLE.map((n) => ({ n, of: [n, TABLE[1]] }))
 
 function reach(w: World, i: i32): i32 {
   const u = w.units[i % w.units.length]
-  let h = w.seen["k\\{i % 7}"] ?? 3
+  let h = (w.seen["k\\{i % 7}"] ?? 3) + TABLE[i % 3] + NAMED[i % 2].of[1]
   if w.out.has(i) { h += 11 }
   const o = u.order
   if o.kind == "stay" { h += 1 }
@@ -217,6 +220,8 @@ test("std:thread: which jobs may go to a helper", { skip: SKIP }, async () => {
   for (const [isSent, top, input, body] of [
     [true, "const G = 9.8", "2.0", "q * G"],
     [true, 'import { sin } from "std:math"', "2.0", "sin(q)"],
+    // A record that the program makes may hold the list itself, and a test for a type may let code write it there.
+    [false, "const T: readonly i32[] = [1, 2].map((x) => x + 1)\nconst R: readonly { readonly of: readonly i32[] }[] = T.map((_n) => ({ of: T }))", "0", "T[q] + R[i % 2].of[0]"],
     [true, P, "[p, p]", "q[i % 2].x"],
     // The bytes make two records of one.
     [false, P, "[p, p]", "q[0] === q[1]"],
@@ -226,8 +231,9 @@ test("std:thread: which jobs may go to a helper", { skip: SKIP }, async () => {
     [false, P, "p", "({ a: { x: q.x }, b: { x: q.x } })"],
     // A clone finds the one list that stands in two places.
     [false, 'import { clone } from "std:copy"\ntype T = { a: i32[], b: i32[] }\nconst l: i32[] = [1]\nconst t: T = { a: l, b: l }', "t", "{ const c = q.clone()\nc.a[0] = 9\nreturn c.b[0] }"],
-    // A list is a variable of the module, which a helper doesn't have.
-    [false, "const T: readonly i32[] = [1, 2]", "1", "T[(q + i) % 2]"],
+    // A helper makes the constants for itself, but not one that rests on a variable.
+    [true, "const T: readonly i32[] = [1, 2]", "1", "T[(q + i) % 2]"],
+    [false, "let n = 1\nconst T: readonly i32[] = [1, n]\nn = 2", "1", "T[(q + i) % 2]"],
   ] as [boolean, string, string, string][]) {
     const module = new WebAssembly.Module(await build(program(top, input, body)) as BufferSource);
     assertEq(WebAssembly.Module.exports(module).some((e) => e.name === "__vl_job0__"), isSent, `${input}: ${body}`);
