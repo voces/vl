@@ -313,7 +313,7 @@ program's exports, on every host, also on one that you write.
 | `std:buffer` | byte buffers ([STD3.3](#std3-3)) |
 | `std:bytes` | a `u8[]` of zeros, reading integers from one, hex text, and bytes as text |
 | `std:compress` | compressing bytes and back: gzip, zlib and bare DEFLATE |
-| `std:copy` | copies of a value, as it is or with changes ([STD3.11](#std3-11), [STD3.11a](#std3-11a)) |
+| `std:copy` | copies of a value, as it is or with changes ([STD3.11](#std3-11) to [STD3.11b](#std3-11b)) |
 | `std:date` | points in time, durations and calendar dates, conversion to and from UTC, and ISO 8601 text |
 | `std:debug` | any value as text, for whoever writes the program ([STD3.6c](#std3-6c)) |
 | `std:env` | the environment that the program started with |
@@ -1194,11 +1194,16 @@ const b = base.clone({ hp: 0, pos: { x: 5 }, target: null })
 print("\{b.hp} \{b.pos.x} \{b.pos.y} \{b.target == null}") // prints 0 5 2 true
 ```
 
-**Changes.** They are a value of one record type. Where a field of `x` has one record type too, a record with only some of
-its fields is merged into the one that is there: a field that it does not name keeps its value. Any other value replaces
-the old one and goes in as it is, also a whole record, so `world.clone({ player: world.units[1] })` has that very unit as
-its player. A list, a map, a union and a record that may be `null` are always given whole. Each value has to fit its field,
-and an error is at the field, or at the argument where the changes are a variable:
+**Changes.** In a record, the changes give some of its fields:
+- A record that leaves out a field of the one that is there is merged into it: what it leaves out keeps its value. The
+  same goes for one whose inner record leaves out a field.
+- Any other value replaces the old one and goes in as it is. So `world.clone({ player: world.units[1] })` has that very
+  unit as its player.
+- A list, a map, a union and a record that may be `null` are never merged, so the changes give them whole. If `x` itself is
+  no record, the changes are its new value.
+
+The result itself is always a new record. Each value has to fit its field, and an error is at the field, or at the
+argument where the changes are a variable:
 
 ```vl
 import { clone } from "std:copy"
@@ -1221,10 +1226,10 @@ print(unit({ hp: 3 }).hp) // prints 3
 ```
 
 **What `clone` copies.** Every record, list, map and set that `x` holds, and the keys of maps, however far away: a unit
-that refers to another is copied with that one. A value in the changes is not copied, and what it replaces is not copied in
-that place, so the changes can say where the copy ends. A function is shared, with the variables that it uses, and a `Buf` is an
-address, so its bytes are shared. A record has the fields that its type names: one that only the value has is left out,
-as in `toJson` ([STD3.10a](#std3-10a)), and then the copy is not `==` to `x`.
+that refers to another is copied with that one. A value in the changes is not copied, so they can say where the copy ends.
+A function is shared, with the variables that it uses, and a `Buf` is an address, so its bytes are shared. A record has the
+fields that its type names: one that only the value has is left out, as in `toJson` ([STD3.10a](#std3-10a)), and then the
+copy is not `==` to `x`.
 
 ```vl
 import { clone } from "std:copy"
@@ -1236,8 +1241,17 @@ print(unit.clone().target === enemy) // prints false
 print(unit.clone({ target: unit.target }).target === enemy) // prints true
 ```
 
-**A record, list, map or set that `x` holds in two places** is one value in the copy too, and a value may contain itself. So
-in a copied world, a unit's target is still one of its units:
+> Why: Records are shared and can be written, so a copy of one level would still share what is inside it. Merging stops at a
+> union and at `null`, because there may be no record to merge into. No type says "any of these fields", so the compiler
+> looks at which fields a call names.
+
+> Status: partial: `clone(changes: c, self: x)`, with the changes first, is refused for some changes that fit. So is a field
+> whose type is a union of a list and a `readonly` list of the same elements.
+
+### <a id="std3-11b"></a>**STD3.11b** What a value holds in two places, copied
+
+A record, list, map or set that `x` holds in two places is one value in the copy by `clone` ([STD3.11](#std3-11)) too, and a
+value may contain itself. So in a copied world, a unit's target is still one of its units:
 
 ```vl
 import { clone } from "std:copy"
@@ -1252,18 +1266,25 @@ print(copy.units[0].target === copy.units[1]) // prints true
 print(copy.units[1] === b) // prints false
 ```
 
-- A change to a record that is in two places shows in both. If the changes give one field of it two values, either may
-  count.
-- A value that two places give different types is copied once for each type. `i32[]` and `readonly i32[]` are two types here.
+A change that is merged into such a record shows in both places. A whole record replaces it only in the place that the
+changes name:
+
+```vl
+import { clone } from "std:copy"
+
+const p = { x: 1, y: 2 }
+const t = { a: p, b: p }
+print(t.clone({ a: { x: 5 } }).b.x) // prints 5
+print(t.clone({ a: { x: 5, y: 2 } }).b.x) // prints 1
+```
+
+- If the changes merge two values into one field of such a record, either may count.
 - An `IdentityMap` or `IdentitySet` finds the copies of its keys, and not the keys of the original.
 - A chain of many thousand records, each in the one before, stops the program, as other functions that call themselves do.
 
-> Why: Records are shared and can be written, so a copy of one level would still share what is inside it. Merging stops at a
-> union and at `null`, because there may be no record to merge into. A whole record is not merged, so that a place can be
-> made to refer to another record. No type says "any of these fields", so the compiler looks at which fields a call names.
-
-> Status: partial: a union of a list and a `readonly` list of the same elements is refused. A record that is two members of a union of records, neither of which has all
-> fields of the other, is copied as the first.
+> Status: partial: a value that two places give different types is copied once for each type, such as a list that one place
+> has as `i32[]` and another as `readonly i32[]`. A record that is two members of a union of records, neither of which has
+> all fields of the other, is copied as the first.
 
 ### <a id="std3-11a"></a>**STD3.11a** A value with changes, sharing the rest
 

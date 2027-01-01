@@ -37,11 +37,13 @@ import {
   partMade,
   partsIn,
   rightSide,
+  setsTake,
   writtenPart,
 } from "./lists"
 import {
   allMembers,
   baseIn,
+  blind,
   erased,
   isBox,
   leftOut,
@@ -69,6 +71,7 @@ import { textOf } from "./place_words"
 import { deliver } from "./deliver"
 import {
   NO,
+  holdsFunc,
   isOtherNumber,
   kindOf,
   knownAs,
@@ -96,6 +99,7 @@ import { tokOf } from "./record"
 import { partKey, repeatedParts } from "./repeats"
 import { listOf, mapOf, recordOf, slotType } from "./types"
 import {
+  BY_NAME,
   Value,
   Walk,
   asDeclared,
@@ -298,20 +302,20 @@ export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
 
 // The changes `node` that a call of `std:copy` has for a value of type `t`.
 export function changesFor(w: Walk, node: i32, t: i32): Value {
-  const v = changesAt(w, node, t)
+  const v = changesAt(w, node, t, "")
   if isPartly(w, t) || !saysType(w, v.ty) || v.ty == VOID { return v }
   return plain(t, intoSlot(w, v, t, node))
 }
 
-// The same, or a part of them. A record written out for one
-// record type sets some of its fields, each at that field's type (STD2.16). Any other value goes to a whole `t`.
-function changesAt(w: Walk, node: i32, t: i32): Value {
+// The same, or a part of them, for field `name`, "" for the whole value. A record written out for one record type sets some
+// of its fields, each at that field's type (STD2.16). Any other value goes to a whole `t`.
+function changesAt(w: Walk, node: i32, t: i32, name: string): Value {
   const n = nodeAt(bare(node))
   const own = if isPartly(w, t) { recordNode(w, rootOf(w.ts, t)) } else { null }
   if own == null { return w.run.expr(w, node, t) }
   if !(n is ObjLit) {
     const v = w.run.expr(w, node, -1)
-    return if saysType(w, v.ty) && !areChanges(w, node, v.ty, t, "") { noValue() } else { v }
+    return if saysType(w, v.ty) && !areChanges(w, node, v.ty, t, name) { noValue() } else { v }
   }
   const names: string[] = []
   const nodes: i32[] = []
@@ -325,7 +329,7 @@ function changesAt(w: Walk, node: i32, t: i32): Value {
     const name = init.fiName
     const at = own.names.indexOf(name)
     if at < 0 { fault(w, f, { q: "extra", on: t, name }) }
-    const v = if at < 0 { w.run.expr(w, init.fiValue, -1) } else { changesAt(w, init.fiValue, own.kids[at]) }
+    const v = if at < 0 { w.run.expr(w, init.fiValue, -1) } else { changesAt(w, init.fiValue, own.kids[at], name) }
     if v.ty == VOID { fault(w, init.fiValue, { q: "novalue" }) }
     if at < 0 || isGone(v.ty) || v.ty == VOID || names.includes(name) {
       known = false
@@ -368,10 +372,18 @@ function areChanges(
   t: i32,
   name: string,
 ): boolean {
+  const isIn = deliver(w.ts, got, t, false).how != "refused"
+  if name != "" && isIn { return true }
   const own = if isPartly(w, t) { recordNode(w, rootOf(w.ts, t)) } else { null }
   const n = if isPartly(w, got) { recordNode(w, rootOf(w.ts, got)) } else { null }
   if own == null || n == null {
-    if deliver(w.ts, got, t, false).how != "refused" { return true }
+    if isIn { return true }
+    // A field whose own functions are known by their names takes one more, from the next round on.
+    if holdsFunc(w.ts, t) && blind(w.ts, got) == blind(w.ts, t) {
+      unbuilt(w, node, BY_NAME)
+      setsTake(w, t, got)
+      return false
+    }
     fault(
       w,
       node,
@@ -963,8 +975,8 @@ export function writeField(
     return wrote
   }
   const known = recordNode(w, o.ty)
-  // `r.[f] = v` on a finished record is only in `std:copy`, which made the record of this very type, and nobody else
-  // has it yet.
+  // `r.[f] = v` on a finished record is only in `std:copy`, which made the record of this very type, so no other
+  // place stores a field of it narrower, and the program has read nothing of it yet.
   const isNew = nodeAt(n.binLeft) is ShapeForm
   if known != null && known.marks[known.names.indexOf(to.memProp)] && !isNew {
     fault(w, n.binLeft, { q: "read-only", on: o.ty, name: to.memProp })

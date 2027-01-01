@@ -113,7 +113,10 @@ and sets are in an `IdentityMap`, whose key is a record with every field `readon
 number, so `std:copy` writes one over its room (`__set_room__`), where nothing else runs, and gives it back. The number is
 negative, so a list whose clone was stopped grows at its next push, and no clone gives one twice, so a later clone does not take it
 for its own. The copy is noted before its parts are copied, so `std:copy` alone may write `r.[f]` on a finished record, also a
-`readonly` field: `records.vl:writeField` asks nothing of such a write, and `kind_forms.vl:Look.mayWrite` refuses it elsewhere.
+`readonly` field: `records.vl:writeField` asks nothing of such a write: the record was made at the very type that it is written at, so no other
+place stores a field of it narrower, and the program has read nothing of it yet. `kind_forms.vl:Look.mayWrite` refuses it in
+any other program, and lets a module of std that is checked by its path pass. So `clone` gives two places one copy exactly
+where they hold one value at one type.
 
 **What may be read as the record walked** (`walkedField`): in `x.[f]`, each member of the type of `x` is that record by
 `fits.vl:tests`, or `x` is a variable that passed a test for it (`hasPassed`, [nulls](nulls.md)). The field is read at the type
@@ -136,7 +139,8 @@ write through a value of a type parameter that its function looks at is refused 
 - A holder of functions, or a way into one, that the check of T9.11g forgot: it reads the type of what is kept.
 - `x.[f]` of a value that no test showed to be the record walked, or that no longer is it: `hasPassed` reads a fact, which
   ends as any other.
-- A wrong change of a call of `std:copy` told inside std: `changesFor` checks each at its field, literal or not.
+- A wrong change of a call of `std:copy` told inside std, where `self` is written first: `changesFor` checks each at
+  its field, literal or not.
 - A type that the record of copies has a field for and `std:copy` looks up under another: `repeatedParts` and `copiesOf` ask
   the same `partKey`.
 - One field's or member's facts read for another: a table keyed by a syntax node takes `factAt`'s number.
@@ -149,6 +153,9 @@ refusal, as do the cases `tests/cases/generics/shape-*.vl` and `member-walk-*.vl
 ## Gaps
 
 - `clone` copies a record that is two members of a union of records, neither with all fields of the other, as the first.
+- `clone(changes: c, self: x)` reads `c` before the type of `x` is known, so std tells what is wrong, and may refuse a change
+  that needs the type of its field. A user's own function around `clone` has its changes read at the call of `clone`.
+- Changes in a variable with a function that the field's own names don't know may be refused as not built yet.
 - `Map<infer Map, V>` is refused: `binds` reads the whole pattern again, where the new name hides `Map`.
 - A declared type named `Map` or `Set` isn't seen in a pattern with `infer`, which goes by the name's text.
 - `((infer U) | null)` is refused for its outer parentheses.
