@@ -1203,8 +1203,8 @@ connect({ port: 9000 }, (c) => {
 **Errors** are of the type `IoError`. `listen` returns one. `connect` always returns the connection, and
 `close` receives the reason if the other side can't be reached.
 
-**`l.close()`** ends a listener, and removes the file of a Unix socket. Its connections stay. `start` also
-receives the listener, as `(c, l) => …`.
+**`l.close()`** ends a listener, and removes the file of a Unix socket, unless another program listens there
+by now. Its connections stay. `start` also receives the listener, as `(c, l) => …`.
 
 Clients can connect as soon as `listen` has returned. They wait until the top-level code has ended.
 
