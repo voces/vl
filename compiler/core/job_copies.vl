@@ -109,9 +109,7 @@ export function readsAlike(
   const isCut = canBeOther(ts, input, made)
   const isParted = hasTwoTypes(ts, input, made)
   if !isCut && !isParted { return true }
-  return !reachedBy(run, job, []).order.some((k) => {
-    return run.all.list[k].code.vars.some((v) => isKeyedByObject(ts, v.ty))
-  })
+  return !findsObjects(run, job)
     && !doesAny(run, job, (code, _h, a) => {
     return a.what == "any"
       || a.what == "identity" && isParted
@@ -162,20 +160,33 @@ export function canBeSent(
   return !doesAny(run, job, (_code, _h, a) => a.what == "any")
 }
 
-// Whether the bytes of an input of type `input` have to say which objects are one: `job` may ask, or its type holds itself. Without
-// that they take less time.
-export function asksWhichAreOne(run: Run, input: i32, job: Instance): boolean {
+// Whether the bytes of an input of type `input` have to say which objects are one: `job` may ask, its result, a `to`, may have
+// parts of the input in it, or the type of the input holds itself. Without that they take less time.
+export function asksWhichAreOne(
+  run: Run,
+  fx: Effects,
+  input: i32,
+  to: i32,
+  job: Instance,
+): boolean {
   const ts = run.ts
-  return !hasBytes(ts, input, [], false)
-    || reachedBy(run, job, []).order.some((k) => {
-    const code = run.all.list[k].code
-    return code.vars.some((v) => isKeyedByObject(ts, v.ty))
-  })
-    // A mark finds what stands in two places, as `clone` does with lists.
-    || doesAny(
+  if !hasBytes(ts, input, [], false) { return true }
+  if findsObjects(run, job) { return true }
+  // A mark finds what stands in two places, as `clone` does with lists.
+  if doesAny(run, job, (_code, h, a) => h is RHidden || a.what == "identity") {
+    return true
+  }
+  if isPlain(ts, to) { return false }
+  ensure(fx, [job.key])
+  return !givesOwn(fx, job.key)
+}
+
+// Whether `job`, or what it runs, has a map or set that finds objects.
+function findsObjects(run: Run, job: Instance): boolean {
+  return anyCode(
     run,
     job,
-    (_code, h, a) => h is RHidden || a.what == "identity",
+    (code) => code.vars.some((v) => isKeyedByObject(run.ts, v.ty)),
   )
 }
 
@@ -185,13 +196,26 @@ function doesAny(
   job: Instance,
   isOne: (code: Code, h: Rhs, a: Ask) => boolean,
 ): boolean {
+  return anyCode(
+    run,
+    job,
+    (code) => code.stmts.some((n) => {
+      const h = irRhsOf(n)
+      return h != null && isOne(code, h, askedBy(run, code, h))
+    }),
+  )
+}
+
+// Whether the code of `job`, or of a function that it runs, is one that `isOne`, which may ask about the types in it.
+function anyCode(
+  run: Run,
+  job: Instance,
+  isOne: (code: Code) => boolean,
+): boolean {
   return reachedBy(run, job, []).order.some((k) => {
     const code = run.all.list[k].code
     const said = open(run.ts, code)
-    const does = code.stmts.some((n) => {
-      const h = irRhsOf(n)
-      return h != null && isOne(code, h, askedBy(run, code, h))
-    })
+    const does = isOne(code)
     close(run.ts, code, said)
     return does
   })

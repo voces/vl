@@ -185,14 +185,19 @@ function hasMore(at: i32, most: i32 = MOST): boolean {
 }
 
 // Whether the bytes of the input have to say which of its objects are one.
-function asksLinks<I, R>(
-  _n: i32,
-  input: I,
-  job: (input: I, i: i32) => R,
-  _out: R[],
-): boolean {
+function asksLinks<J, I, R>(job: J, _input: I, _out: R[]): boolean {
   if __job_linked__(job) { return true }
   return false
+}
+
+// Writes `x`, and before it whether the bytes say which objects are one.
+function putEither<T>(x: T, isLinked: boolean) {
+  putParcel<boolean>(isLinked)
+  if isLinked { putLinked<T>(x) } else { putParcel<T>(x) }
+}
+
+function getEither<T>(): T {
+  return if getParcel<boolean>() { getLinked<T>() } else { getParcel<T>() }
 }
 
 // Tells the host of the call, and gives the number of its parts.
@@ -200,10 +205,7 @@ function begin<I>(entry: i32, n: i32, input: I, isLinked: boolean): i32 {
   return asBytes(
     input,
     MOST,
-    (x) => {
-      putParcel<boolean>(isLinked)
-      if isLinked { putLinked<I>(x) } else { putParcel<I>(x) }
-    },
+    (x) => putEither<I>(x, isLinked),
     (at, size) => __thread_jobs__(BEGIN, entry, at, size, n),
   )
 }
@@ -217,7 +219,7 @@ function sent<I, R>(
 ): R[] {
   const entry = __job_entry__(job)
   const how = if n < 2 { 0 } else { __thread_jobs__(ASK, entry, n, 0, 0) }
-  const parts = if how == 1 { begin(entry, n, input, asksLinks(n, input, job, out)) } else { 0 }
+  const parts = if how == 1 { begin(entry, n, input, asksLinks(job, input, out)) } else { 0 }
   for p in 0 until parts {
     const size = __thread_jobs__(DONE, p, 0, 0, 0) - 1
     const at = if size < 0 { -1 } else { scratch(size) }
@@ -256,7 +258,7 @@ function sentInto<T, I, R>(
     storeAll(self, out)
     return
   }
-  const shared = if how == 1 { begin(entry, n, input, asksLinks(n, input, job, out)) } else { 0 }
+  const shared = if how == 1 { begin(entry, n, input, asksLinks(job, input, out)) } else { 0 }
   const parts = if shared > 0 { shared } else { min(n, PARTS) }
   for p in 0 until parts {
     const size = if shared > 0 { __thread_jobs__(DONE, p, 0, 0, 0) - 1 } else { -1 }
@@ -323,7 +325,7 @@ function serve<I, R>(job: (input: I, i: i32) => R) {
   if at < 0 { return }
   __thread_jobs__(INPUT, at, 0, 0, 0)
   openParcel(at, at + size)
-  const input = if getParcel<boolean>() { getLinked<I>() } else { getParcel<I>() }
+  const input = getEither<I>()
   at = scratch(room)
   while at >= 0 && __thread_jobs__(NEXT, at, 0, 0, 0) >= 0 {
     const first = __load_i32__(at)
@@ -538,7 +540,7 @@ function sentAlone<I, R>(job: (input: I) => R, input: I, out: R[]): Task<R> {
   const entry = __job_entry__(job)
   // No call comes here: it has the compiler keep what the entry calls.
   if entry < 0 { serveAlone<I, R>(job) }
-  return given(job, input, out, entry)
+  return given(job, input, out, entry, asksLinks(job, input, out))
 }
 
 // Gives the job to a helper. Where the host has none, and where the helper doesn't bring a result, this thread runs it: then
@@ -548,11 +550,12 @@ function given<I, R>(
   input: I,
   out: R[],
   entry: i32,
+  isLinked: boolean,
 ): Task<R> {
   const id = asBytes(
     input,
     MOST_ALONE,
-    (x) => putLinked<I>(x),
+    (x) => putEither<I>(x, isLinked),
     (at, size) => __thread_jobs__(START, entry, at, size, 0),
   )
     - 1
@@ -594,7 +597,7 @@ function brought<T>(size: i32): T {
   if at < 0 { panic("std:thread has no memory for what a job brought") }
   __thread_jobs__(INPUT, at, 0, 0, 0)
   openParcel(at, at + size)
-  const x = getLinked<T>()
+  const x = getEither<T>()
   wipe(at, size)
   return x
 }
@@ -632,7 +635,7 @@ function serveAlone<I, R>(job: (input: I) => R) {
   asBytes(
     r,
     MOST_ALONE,
-    (x) => putLinked<R>(x),
+    (x) => putEither<R>(x, true),
     (at, size) => __thread_jobs__(GIVE, 0, at, size, 0),
   )
 }
