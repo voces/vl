@@ -390,8 +390,8 @@ print(Odd.size) // prints 13
 - A `flat` field inside another is laid out in place, at its own size. When you read it as a value,
   it is a shared record ([T4.2](#t4-2)).
 
-**Reading and writing a buffer** is done one field at a time. No operation moves a whole record in
-or out.
+**Reading and writing a buffer** is done one field at a time, or a whole record at a time with
+`storeRow` and `loadRow` ([std.md §STD3.3a](std.md#std3-3a)).
 
 ```vl
 import { Buffer, loadI32, storeI32 } from "std:buffer"
