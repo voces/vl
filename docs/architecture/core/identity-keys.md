@@ -16,7 +16,7 @@ says so, for every reader of the map. What a key holds is never asked.
 
 ## How it works
 
-1. **The type.** The node of such a map has the name `BY_IDENTITY`. Its keys' rep is wrapped
+1. **The type.** Each member of a key's type has to be an object, those of a `new` union too (`fits.vl:isObjectType`). The node of such a map has the name `BY_IDENTITY`. Its keys' rep is wrapped
    (`compiler/ir_eq.vl:identityKeyRep`), so the runtime's helpers for it are its own.
 2. **One key.** `tests.vl:sameObject` decides in the map's own compare, in a `==` of two maps and in a read of a view
    (`equals.vl:entryOf`). The hash of a map that is itself a key counts its keys and not what they hold.

@@ -8,8 +8,8 @@ writes, walks, `==`, `===` and the methods of each. Every other operation is ref
 **Invariant.** Every element or field that a program puts a value in is logged with the value's type: a value by
 `intoSlot`, and a list copied whole by one write of its element type. The walk never sees how anything is stored, and
 no refusal but one under Gaps depends on it. A place of a small integer type holds only numbers of that type, and a
-place without a written type that may be written later never has one. `==` tells empty
-ones of one union apart alike for places, tests and keys.
+place without a written type that may be written later never has one. `==` tells empty ones of one union apart alike for
+places, tests and keys. A key is hashed, compared and looked up as what its type is made of, each `new` union in it opened.
 
 ## Interface
 
@@ -219,8 +219,7 @@ follow another rule ([T7.3](../../spec/records.md#t7-3)). They read neither the 
 are or hold one, a `readonly` list or records of several layouts, or for keys whose type holds itself
 (`compiler/core/equals.vl:ownKeyAt`), the program has two functions of its own: `equals.vl:wholeHash`, and the compare
 of two values as keys (`Mode.keys`), where a `NaN` is itself. `withEquals` adds both for each map type that the program
-names, and `unit.vl:mintedMap` tells the helpers their numbers (`compiler/ir_eq.vl:keyFnsAre`). Both take a `new` type
-made of a union as that union (`equals.vl:storedKey`), and so does a look-up (`entryOf`). Two keys that are one
+names, and `unit.vl:mintedMap` tells the helpers their numbers (`compiler/ir_eq.vl:keyFnsAre`). Two keys that are one
 have one hash: a sum over the parts, each mixed with a code of its place (`equals.vl:hashOf`). The code comes from a
 field's place in the order of the names, an element's index, or a map's key, so the order in which the parts are done
 doesn't matter. Numbers in a list, map or set are hashed as `f64`, since a `readonly` one may hold narrower ones than
