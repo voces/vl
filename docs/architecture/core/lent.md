@@ -23,8 +23,11 @@ is as one of a type parameter. So a fact keeps the tests that showed it as the t
 and `says.vl:leftSays` takes them off the text in order, and off what has the value first: a test of a field also takes
 the records of a union off that can't pass it (`Asks.field`). They don't go with the value to another name: a variable
 without a written type keeps what they left of the text (`record.vl:Binding.left`), apart from what is said for its
-methods, or that it isn't known, as for a new list that holds the value. One of a function around knows its tests only
-if it holds all that the text says of it (`isWhole`).
+methods. What is made of such values by a call, a literal or an operator is read out of the text twice, by one code: as
+written, and with `Walk.lefts.on`, where `saysIn` gives of a name or a step what `leftSays` has of it. One value inside
+of which that isn't known makes it unknown of the whole. So it is of a new list or record that gets a name, as something
+else may be put into it. One of a function around knows its tests only if it holds all that the text says of it
+(`isWhole`).
 
 **Class prevented.** A failed cast whose result changes because a call made a type parameter a union, or because a test
 took the type of a type argument off the value. A bound met by one function and a body that calls another, or that calls
@@ -43,6 +46,7 @@ the caller's for a value of its own, and a function value that does what another
 | the type that a small integer has where no type is written ([numbers](numbers.md)) | `compiler/core/says.vl:wideAt` | `unions.vl:asTaken`, `lists.vl:intoSlot`, `stands.vl`, `generics.vl:smallOrWide` |
 | whether a failed plain `as` hands back its value or null (E8.6) | `compiler/core/says.vl:handsBack` | `stmts.vl:missed` |
 | the tests that showed what is known of a value, or null where they aren't known | `compiler/core/known.vl:Fact.told`, which `nulls.vl:tell` and `matches.vl:askArm` add to for each test and pattern, also one that says nothing new in this call | `nulls.vl:toldOf`, for `says.vl:leftSays` |
+| what the text says of what a call or an operator gives, by what tests left of its operands | `compiler/core/says.vl:noteMade`, in `Walk.lefts` | `says.vl:notedAt` |
 | whether a test or an assignment showed something of what a cast reads | `compiler/core/nulls.vl:testedTo` | `says.vl:handsBack` |
 | whether a method can only be the one that every list or map has | `compiler/core/says.vl:isBuiltIn`, asked before `calls.vl:methodOf` finds what runs | `says.vl:partSays`, `aheadSays` |
 | whether a module below has a public name | `compiler/core/tops.vl:isBelow`, which `reuse.vl:answerNow` answers again in a later build | `says.vl:isBuiltIn` |
@@ -161,7 +165,7 @@ the caller's for a value of its own, and a function value that does what another
 - A plain `as` in a function with type parameters, or with a parameter without a type, is refused where the tests aren't
   known and the types of the call leave more than one answer (`handsBack`): after an assignment of the value, or a write
   to a field of its name that the tests still hold for by the types of the call (`nulls.vl:stillTold`), for a lambda
-  that reads a tested one, a new name of it that is assigned, or a new list or record that holds it, and past a test of
+  that reads a tested one, a new name of it that is assigned, or a named new list or record that holds it, and past a test of
   the record that has it, if the value can no longer be what the call gave a type parameter, or if two types of the text
   are one in the call; and, where a type argument is a union, if nothing is said of the value. So is one of a value of
   which nothing is said in a lambda inside a function or lambda that has a parameter without a type.
