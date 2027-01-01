@@ -164,6 +164,9 @@ program uses of the host.
 `number`, and a `u32` or a `u64` has no sign. An export of the module that is called without the loader gives the bits
 of a `u32` or a `u64`, which JavaScript reads as signed: 4294967295 is -1 there.
 
+**An export whose result may be a `Task`** is refused by `vl build`, since no host can wait for one: hand the answer to an
+`extern function` in `onDone`. Other modules may import such a function, so `vl check` accepts it.
+
 > Why: Every function that the host can call must be kept in the output, so exporting those of all modules
 > would keep code that nobody calls. A string, a list, a record or a number or `boolean` that may be `null` crosses
 > as a reference that the host cannot read or build itself. The module has helper functions, with which the
