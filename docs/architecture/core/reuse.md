@@ -15,6 +15,11 @@ when two things hold:
 1. Its **face** is the same: its syntax tree, its imports and exports, and the types it imports.
 2. Every question it asked of another declaration has the answer it had.
 
+A record doesn't say which of the host's functions the program has itself (`served.vl:isServed`), so builds share
+records only where all have the same host modules (`driver.vl:setHostModules`). A copy of the native `vl` serves one
+command, so its builds do. A compiler that may be given the records of wasm builds turns them off
+(`core_build.vl:keepClosed`).
+
 `record.vl:noteAsk` logs each question on the instance that asks, before the answer is known, so an
 "absent" is a question like any other. `savedWalks` writes the answers as text once a build is done.
 Text is compared, never a type's number, and a declared type is told by its module and a digest of its
@@ -252,6 +257,9 @@ its lambda), and the code of a function, whose key holds how the program stores 
 
 ## Gaps
 
+- That builds which share records have the same host modules rests on their caller. With the keys of the host modules
+  that a module's text asks for and the build serves in its face (`reuse.vl:faceOf`), nothing would need to turn
+  records off.
 - A file of a module holds the instances and the code of the last program that walked or generated any, so programs
   that use different functions of `std` in turn each make theirs again. In a parallel batch the last to write wins.
 - A function that another module asks for first, and that makes or takes a function inside another, is walked by each
