@@ -249,8 +249,8 @@ by name of a lambda in the slot opens the `T` of its signature (`calls.vl:atCall
 
 A call through such a slot (`Run.lent`) may run a function that this module never sees, so it counts as one that writes
 anything ([N5.1a](../../spec/narrowing.md#n5-1a), `calls.vl:callValue`), whichever functions the program puts there.
-So does a call of a parameter of an exported function, where its type is written (`calls.vl:isHanded`). That ends facts in
-the exported function alone (`nulls.vl:endHere`): who calls it knows what the function handed in writes.
+So does one of a function that came into the module by what its exports take or hand out, for the function that calls it alone
+([core-calls](calls.md)).
 
 **A call through a variable** names no arguments ([T8.1](../../spec/functions.md#t8-1)), and gives a rest parameter as
 one list. A default that the call leaves out is filled in as in a call by name, but for `__callsite__`, and a rest
