@@ -230,7 +230,7 @@ A warning, an info or a hint is called a finding. Each has a `code`, a name that
 | `test-cannot-tell` | warning | `x is T` or an arm `T`, where another member of the union is the same type as `T`, so that the test cannot tell them apart ([records.md §T4.1](records.md#t4-1)) |
 | `deep-record-compare` | warning | `==` or `!=` between records that hold a list, which can take long. See below the table |
 | `filled-shares-value` | warning | `filled(n, v)` or `xs.fill(v)` from `std:array` with a list, map, set or record `v` that can be changed: every slot holds the same one |
-| `debug-call` | warning | a call of `debug` from `std:debug`, which is for trying something out ([std.md §STD3.6c](std.md#std3-6c)) |
+| `debug-call` | warning | a call of `debug` from `std:debug`, which is for trying something out |
 | `non-home-to-string` | warning | a `toString(self: T)` outside the module that declares `T`, in a file that puts a `T` into a string, where the one of that module is used |
 | `prefer-const` | info | a `let` that is never assigned again |
 | `prefer-interpolation` | info | a string built with `+` that has three or more string literals among its pieces |
@@ -732,7 +732,7 @@ use what it exports.
 | command | 0 | 1 | 2 | other |
 | --- | --- | --- | --- | --- |
 | `vl check` | nothing it fails for ([D4.1](#d4-1)) | something it fails for | wrong use of the command, or a file it cannot read | |
-| `vl run` | the program ran to its end | a compile error, a program that stopped on an error, a file it cannot read, output it cannot write ([std.md §STD3.6b](std.md#std3-6b)) or input it cannot read ([std.md §STD3.7](std.md#std3-7)) | wrong use of the command | the code that the program gave to `exit`; 141 if whatever reads its output has gone ([std.md §STD3.6b](std.md#std3-6b)), which a program can also give to `exit` |
+| `vl run` | the program ran to its end | a compile error, a program that stopped on an error, a file it cannot read, output it cannot write ([std.md §STD3.6b](std.md#std3-6b)) or input it cannot read ([std.md §STD3.6b](std.md#std3-6b)) | wrong use of the command | the code that the program gave to `exit`; 141 if whatever reads its output has gone ([std.md §STD3.6b](std.md#std3-6b)), which a program can also give to `exit` |
 | `vl build` | wrote a valid module | it failed to compile or optimise, or could not read a file | wrong use of the command | |
 | `vl test` | every selected test passed | a test failed | wrong use of the command | |
 | `vl fmt` | the file is formatted, or already was | `--check` found a file to format | a syntax error other than a missing `;` between statements ([lexical.md §L4.1](lexical.md#l4-1)), input it cannot read, or wrong use of the command | 3: what the formatter wrote could not be parsed |
@@ -807,7 +807,7 @@ If it can fail for a reason, the result is a union with an error.
 | `as!` of a value that does not fit | [expressions.md §E8](expressions.md#e8) |
 | `x!` when `x` is `null` | [expressions.md §E8.8](expressions.md#e8-8) |
 | `panic(msg)` and `__trap__(msg)`; another `never` function may also end the program with `exit`, or run for ever | [statements.md §S8.2](statements.md#s8-2) |
-| a check in a std function, such as `Buffer(n)` with more than the memory holds, or `storeBytes` past the end of a buffer | [std.md §STD2.4](std.md#std2-4), [std.md §STD3.3](std.md#std3-3) |
+| a check in a std function, such as `Buffer(n)` with more than the memory holds, or `storeBytes` past the end of a buffer | [std.md §STD2.4](std.md#std2-4) |
 | calls that are nested too deep, or more memory than the host gives | [D6.6](#d6-6) |
 
 ### <a id="d6-3"></a>**D6.3** Dividing a float by zero

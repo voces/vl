@@ -21,6 +21,7 @@ import { nativeFile } from "../../../../compiler/native/program"
 import { forProcessor } from "../../../../compiler/native/system"
 import { Text, forgetTexts, sourcesOf, use } from "../../support/core_program"
 import { hostLines } from "../../support/host_use"
+import { scratchDir, writeProgram } from "../../support/harness"
 import { HERE, ranNative } from "../../support/native_ir"
 
 function read(path: string): string {
@@ -97,7 +98,11 @@ function programOf(src: string): Text[] {
     {
       key: "m",
       src,
-      uses: [use("nowMillis", "std:time"), use("monotonicNanos", "std:time")],
+      uses: [
+        use("nowMillis", "std:time"),
+        use("monotonicNanos", "std:time"),
+        use("setLength", SYSTEM_MODULE),
+      ],
     },
   ]
 }
@@ -173,6 +178,15 @@ it("files, programs, trees and clocks are the host's", () => {
   for moves in [false, true] { expect(ran(src, moves, [])).toEqual(want) }
 })
 
+it("a file that is there is cut to a length", () => {
+  const path = writeProgram(
+    scratchDir("native_host_cut") + "/file",
+    "abcdef".bytes(),
+  )
+  const src = "const p = __args_get__(0)\nprint(setLength(p, 2)); print(__fs_size__(p)); print(setLength([], 2) < 0)\n"
+  expect(ran(src, false, [path])).toEqual("0\n2\ntrue\n0")
+})
+
 it(
   "a program has its arguments, and ends as it says with all it printed",
   () => {
@@ -220,6 +234,43 @@ it(
       expect(n.file.length).toEqual(0)
       expect(n.refused.includes("the host's " + name)).toEqual(true)
     }
+  },
+)
+
+it(
+  "a program has the values it is given, and stops where it calls a function that no host has",
+  () => {
+    const src = "extern const a: i32\nextern let b: f64\nextern function gone(): i32\n"
+      + "b += 1.0\nprint(a); print(b); print(gone())\n"
+    forgetTexts()
+    const r = compileCore(
+      sourcesOf(programOf(src)),
+      null,
+      false,
+      true,
+      true,
+      host: "native",
+    )
+    const closed = (r.closed ?? __trap__())()
+    expect(closed.externs.map((x) => "\{x.name}: \{x.type}").join("; ")).toEqual(
+      "gone: () -> (i32); a: i32; b: f64",
+    )
+    const made = (variables: i64[], isTold: boolean) => nativeFile(
+      closed,
+      true,
+      machine: HERE,
+      given: { variables, absent: (name) => if isTold { "no \{name}" } else { null } },
+    )
+    const n = made([-7, 0x3ff8000000000000], true)
+    expect(n.refused).toEqual([])
+    const told = ranNative("given", n.file)
+    expect(decodeUtf8Lossy(told.stdout)).toEqual("-7\n2.5\n")
+    expect(decodeUtf8Lossy(told.stderr).startsWith("Error: no gone\n")).toEqual(
+      true,
+    )
+    expect(made([-7], false).refused).toEqual(
+      ["the host's b", "the host's gone"],
+    )
   },
 )
 
