@@ -64,4 +64,7 @@ Everything after that, from storage to both targets, sees an ordinary function w
 - Tasks in a list are others' from the start, so the end of the function that made the list cancels none of them.
 - A function that uses its own task in a function given to its `onEnd` no longer has it to itself.
 - A stale read through two statements is not seen: `const before = total` on an earlier line (E18.4).
+- A read of what a call has just made, as in `text.split(",").length + await t`, or of a module's constant through some calls, is
+  refused though nothing else can change it (E18.4).
+- A method of a task isn't found on another name for its type: with `type Page = Task<string>`, `page.cancel()` is refused.
 - A helper that calls `bufferRelease` for a function that waits is not refused (E18.6).

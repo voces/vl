@@ -409,7 +409,7 @@ function awaited(w: Walk, n: Call, arg: i32, node: i32, want: i32): Value {
   const v = w.run.expr(w, arg, -1)
   if isGone(v.ty) { return v }
   if !isTask(w.ts, v.ty) {
-    // Where a function with an `await` has another result written, `begun` has refused that.
+    // Where a function with an `await` has another result written, `begun` has refused that: both ask `isTask`.
     const by = nodeAt(arg)
     const f = if by is Call { nodeOr(by.callFn) } else { null }
     const own = if f is Ident { bindingOf(w, f.identName) } else { null }
@@ -421,17 +421,13 @@ function awaited(w: Walk, n: Call, arg: i32, node: i32, want: i32): Value {
     fault(w, node, { q: "await here" })
     return noValue()
   }
-  const own = plainOf(w.ts, v.ty)
-  const of = structure(w.ts, own)
-  if !isTaskItself(w.ts, of) {
+  const of = unaliased(w, v.ty)
+  if !isTaskItself(w.ts, structure(w.ts, plainOf(w.ts, of))) {
     fault(w, node, { q: "other task", on: v.ty })
     return noValue()
   }
-  // It is read again behind the wait. The functions that take a task don't see through another name for its type.
-  const t = inVariable(
-    w,
-    if typeAt(w.ts, own).form == "alias" { plain(of, v.op) } else { v },
-  )
+  // It is read again behind the wait.
+  const t = inVariable(w, if of == v.ty { v } else { plain(of, v.op) })
   ofTasks(w, "pauses", n, t, arg, node, -1)
   const got = ofTasks(w, "gives", n, t, arg, node, want)
   // Other code runs until the answer is there, and may write anything that it can reach (N5.1).
@@ -457,6 +453,14 @@ function ofTasks(
   return callTo(w, a, n, first, firstAt, node, null, want)
 }
 
+// The task type that `t` is another name for, or `t`: the functions that take and give tasks don't see through a name.
+function unaliased(w: Walk, t: i32): i32 {
+  if t < 0 { return t }
+  const own = plainOf(w.ts, t)
+  const of = structure(w.ts, own)
+  return if typeAt(w.ts, own).form == "alias" && isTaskItself(w.ts, of) { of } else { t }
+}
+
 // The task that a function with an `await` gives: call `n` of `node` is its whole body.
 function begun(w: Walk, n: Call, node: i32): Value {
   const t = ofTasks(
@@ -466,7 +470,10 @@ function begun(w: Walk, n: Call, node: i32): Value {
     null,
     -1,
     node,
-    if w.i.bound >= 0 { w.i.bound } else if w.i.open { -1 } else { w.result },
+    unaliased(
+      w,
+      if w.i.bound >= 0 { w.i.bound } else if w.i.open { -1 } else { w.result },
+    ),
   )
   const d = nodeAt(w.i.decl)
   if isGone(t.ty) || !(d is FuncDecl) { return t }

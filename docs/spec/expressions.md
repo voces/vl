@@ -2492,7 +2492,7 @@ the `await`.
 The rule looks at one statement. Of an `if`, a loop or a `match`, its condition is one, and each statement inside is its own. An
 old value that is kept on a line before, as in `const before = total`, is not refused.
 
-> Status: partial: a read of a list that the function made itself, or of a record of the module that nothing writes, is refused in some
+> Status: partial: a read of a list that the function made itself or that a call has just made, or of a record of the module that nothing writes, is refused in some
 > places where it is fine.
 
 > Why: `total += await price` in two functions at the same time loses one of the two prices. That shows only now and then,
