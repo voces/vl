@@ -1,9 +1,9 @@
 // The records that a module keeps to itself: no other value holds one, and no function writes its fields, so no
-// function that the module can't see changes what a test of a field showed (N5.1a).
+// function that the module can't see changes what a test of a field showed (N5.1a). And the functions that its text
+// gives its constants, which no other module hands in.
 
 import {
   BinExpr,
-  Call,
   FieldInit,
   FuncDecl,
   Ident,
@@ -17,28 +17,86 @@ import {
 } from "../ast"
 import { Module } from "./record"
 import { nodeAt, nodeChildren } from "./tree"
-import { bare } from "./values"
+import { bare, lambdaAt } from "./values"
 
-// How code mentions each name: the fields it reads or writes of it, and the names it uses in any other way.
-type Uses = { fields: Map<string, string[]>, whole: Set<string> }
+// How code mentions each name: the fields it reads or writes of it, those it writes as "r.f", and the names it uses in
+// any other way.
+type Uses = {
+  fields: Map<string, string[]>,
+  set: Set<string>,
+  whole: Set<string>,
+}
 
 // The names of `m`'s constants that hold such a record.
 export function ownRecords(m: Module): string[] {
   const had = m.keeps
   if had != null { return had }
-  const p = if m.root < 0 { null } else { nodeAt(m.root) }
-  const all = if p is Program { p.progStmts } else { [] }
+  const all = statementsOf(m)
   const shown: Set<string> = Set()
   for x in m.exports.values() {
     if x.key == m.key { shown.add(x.name) }
   }
-  const out = recordsIn(all).filter((name) => !shown.has(name))
+  const u: Uses = { fields: Map(), set: Set(), whole: Set() }
+  const out = recordsIn(all, u).filter((name) => !shown.has(name))
   m.keeps = out
+  m.ours = functionsIn(m, all, out, u.set)
   return out
 }
 
-// The names of the constants declared in the block `nodes` that hold such a record, as far as the block says.
-function recordsIn(nodes: i32[]): string[] {
+// The names of `m`'s constants that hold a function which its text gives them, and "r.f" for each such field of a
+// record of `ownRecords` that nothing writes. What a call gives isn't known by the text: another module may have handed
+// it to the one that is called.
+export function ownFunctions(m: Module): Set<string> {
+  if m.ours == null { ownRecords(m) }
+  return m.ours ?? Set()
+}
+
+function statementsOf(m: Module): i32[] {
+  const p = if m.root < 0 { null } else { nodeAt(m.root) }
+  return if p is Program { p.progStmts } else { [] }
+}
+
+function functionsIn(
+  m: Module,
+  nodes: i32[],
+  records: string[],
+  written: Set<string>,
+): Set<string> {
+  const out: Set<string> = Set()
+  for s in nodes {
+    const n = nodeAt(s)
+    if !(n is LetDecl) || n.letKw != "const" || n.letInit < 0 { continue }
+    if isFunction(m, n.letInit, []) { out.add(n.letName) }
+    const x = nodeAt(bare(n.letInit))
+    if !(x is ObjLit) || !records.includes(n.letName) { continue }
+    for f in x.objFields {
+      const y = nodeAt(f)
+      if !(y is FieldInit) { continue }
+      const name = n.letName + "." + y.fiName
+      if !written.has(name) && isFunction(m, y.fiValue, []) { out.add(name) }
+    }
+  }
+  return out
+}
+
+// Whether `node`, in a statement of `m` outside every function, is a lambda or a name of a function of `m`. `seen` are
+// the constants that lead there.
+function isFunction(m: Module, node: i32, seen: i32[]): boolean {
+  if lambdaAt(node) >= 0 { return true }
+  const n = nodeAt(bare(node))
+  const at = if n is Ident { m.tops[n.identName] ?? -1 } else { -1 }
+  if at < 0 || seen.includes(at) { return false }
+  const d = nodeAt(at)
+  return d is FuncDecl
+    || d is LetDecl
+    && d.letKw == "const"
+    && d.letInit >= 0
+    && isFunction(m, d.letInit, seen.concat([at]))
+}
+
+// The names of the constants declared in the block `nodes` that hold such a record, as far as the block says. `u` comes
+// to have how the block uses each name.
+function recordsIn(nodes: i32[], u: Uses): string[] {
   const out: string[] = []
   const made: Map<string, string[]> = Map()
   for s in nodes {
@@ -59,11 +117,11 @@ function recordsIn(nodes: i32[]): string[] {
     made[n.letName] = fields
   }
   if made.length == 0 { return out }
-  const u: Uses = { fields: Map(), whole: Set() }
   for s in nodes { noteUses(s, u, false) }
   for name, fields in made {
     if u.whole.has(name) { continue }
-    // A field that the literal lacks is a getter, which takes the record.
+    // A field that the literal lacks is a getter or a method, which takes the record. A call of one that it has calls
+    // what the field holds (E11.6).
     let own = true
     for f in u.fields[name] ?? [] {
       if !fields.includes(f) { own = false }
@@ -89,10 +147,14 @@ function noteUses(node: i32, u: Uses, inner: boolean) {
     else if !had.includes(field) { had.push(field) }
     return
   }
-  // A function writes the field, or a method takes the record.
-  const taken = if n is BinExpr && n.binOp == "=" && inner { n.binLeft } else if n is Call { n.callFn } else { -1 }
-  const of = if taken < 0 { "" } else { ownerNamed(bare(taken)) }
-  if of != "" { u.whole.add(of) }
+  const to = if n is BinExpr && n.binOp == "=" { bare(n.binLeft) } else { -1 }
+  const of = if to < 0 { "" } else { ownerNamed(to) }
+  if of != "" {
+    const field = nodeAt(to)
+    if field is Member { u.set.add(of + "." + field.memProp) }
+    // One that a function writes.
+    if inner { u.whole.add(of) }
+  }
   const within = inner || n is FuncDecl || n is ShapeForm
   for k in nodeChildren(node) { noteUses(k, u, within) }
 }

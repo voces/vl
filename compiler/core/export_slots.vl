@@ -3,7 +3,10 @@
 
 import { every, find, includes, mapIndexed, some } from "std:array"
 import { Asked } from "./asked"
-import { Instance, Module, OpenType, Signature } from "./record"
+import { LetDecl } from "../ast"
+import { Answer, Instance, Module, OpenType, Signature } from "./record"
+import { publicsOf } from "./overloads"
+import { nodeOr } from "./around"
 import { given, isOpen, withPart } from "./opens"
 import {
   anyOf,
@@ -26,14 +29,25 @@ import {
 } from "./shapes"
 import { lackedAt, resultAt, standingAt, standsAt } from "./stands"
 import { Layouts, allBroken, valuesOf } from "./storage"
-import { NEVER, VOID, sortOf, typeAt } from "./table"
-import { answerOf, functionOf } from "./tops"
+import { NEVER, TypeNode, VOID, sortOf, typeAt } from "./table"
+import { functionOf } from "./tops"
 import { funcOf, slotType } from "./types"
 import { KEPT_ANY, Run, Walk, hidesGiven, isLent, newWalk } from "./values"
 
 // What the walk over the exports of a module has met: the types, the functions, and the types of the slots that
-// can be written, and the types of the functions that are values.
-type Shown = { w: Walk, types: i32[], funcs: i32[], slots: i32[], known: i32[] }
+// can be written and the types of the functions that are values. `gives`: the types of its variables, and of the
+// results of its functions where neither that nor a call says it. `lets`: those of its `let`s.
+type Shown = {
+  w: Walk,
+  isOfCalls: boolean,
+  types: i32[],
+  nodes: Set<i32>,
+  answers: Answer[],
+  slots: i32[],
+  known: i32[],
+  gives: i32[],
+  lets: i32[],
+}
 
 // Lets each slot for functions that an export of `m` hands out take others of their type. `start` is the top
 // level of `m`, whose variables have their types by now but for this: where one takes more, the module is
@@ -42,7 +56,7 @@ export function openSlots(run: Run, m: Module, start: Instance) {
   const all = [start].concat(m.cells)
   if !all.some((i) => i.opens.length > 0) { return }
   const w = newWalk(run, start)
-  const s = shownBy(w, m)
+  const s = shownBy(w, m, true)
   for slot in s.slots {
     const any = anyAt(w, functionsIn(w.ts, slot))
     const f = if any < 0 || isCaptured(s, slot) { writtenAs(w, slot) } else { any }
@@ -64,13 +78,32 @@ function isCaptured(s: Shown, slot: i32): boolean {
   )
 }
 
-function shownBy(w: Walk, m: Module): Shown {
-  const s: Shown = { w, types: [], funcs: [], slots: [], known: [] }
+// What the exports of `m` hand out. Without `isOfCalls`, what a function gives counts only where neither its
+// signature nor a call of it says the type: a module above would say else what this one hands out.
+export function shownBy(w: Walk, m: Module, isOfCalls: boolean): Shown {
+  const s: Shown = {
+    w,
+    isOfCalls,
+    types: [],
+    nodes: Set(),
+    answers: [],
+    slots: [],
+    known: [],
+    gives: [],
+    lets: [],
+  }
   for name, _x in m.exports {
-    const a = answerOf(w, m, name)
-    const cell = a.cell
-    if a.means == "function" { showFunction(s, a.node) }
-    else if cell != null { showType(s, cell.result) }
+    for a in publicsOf(w, m.key, name) {
+      const cell = a.cell
+      if a.means == "function" {
+        showFunction(s, a)
+      } else if cell != null {
+        showType(s, cell.result)
+        s.gives.push(cell.result)
+        const d = nodeOr(a.node)
+        if d is LetDecl && d.letKw == "let" { s.lets.push(cell.result) }
+      }
+    }
   }
   return s
 }
@@ -94,7 +127,7 @@ export function fillShown(run: Run, m: Module, start: Instance): Instance[] {
   if !gives { return out }
   const w = newWalk(run, start)
   if !isLeft && !hasSets(w) { return out }
-  for t in shownBy(w, m).known {
+  for t in shownBy(w, m, true).known {
     const a = functionOf(w, t)
     const s = if a == null || a.within == null { null } else { a.sig }
     if s == null || s.holes != null || s.rest || s.params.some((p) => p < 0) {
@@ -218,12 +251,26 @@ function widen(w: Walk, all: Instance[], slot: i32, to: i32) {
 }
 
 // What the function declared at `node` gives, in each instance of it, a module above can have.
-function showFunction(s: Shown, node: i32) {
-  if s.funcs.includes(node) { return }
-  s.funcs.push(node)
+function showFunction(s: Shown, a: Answer) {
+  if s.nodes.has(a.node) { return }
+  s.nodes.add(a.node)
+  s.answers.push(a)
+  const sig = a.sig
+  const isOwn = sig != null
+    && sig.result < 0
+    && sig.holes == null
+    && !sig.params.some((p) => p < 0)
+  if !isOwn && !s.isOfCalls { return }
   for i in s.w.run.all.list {
-    if i.decl == node && i.stands == null { showType(s, i.result) }
+    if i.decl != a.node || i.stands != null { continue }
+    showType(s, i.result)
+    if isOwn { s.gives.push(i.result) }
   }
+}
+
+// Whether part `i` of `n`, a record, list, map or set, can't be written through it.
+export function isFixed(n: TypeNode, i: i32): boolean {
+  return if n.form == "record" { n.marks[i] } else { n.marks.length > 0 && n.marks[0] }
 }
 
 function showType(s: Shown, ty: i32) {
@@ -235,15 +282,14 @@ function showType(s: Shown, ty: i32) {
   if n.form == "known" {
     const a = functionOf(s.w, t)
     s.known.push(t)
-    if a != null { showFunction(s, a.node) }
+    if a != null { showFunction(s, a) }
     return
   }
   for k, i in n.kids {
     const at = given(s.w.opens, k)
-    const fixed = if n.form == "record" { n.marks[i] } else { n.marks.length > 0 && n.marks[0] }
     const holds = n.form == "record" || n.form == "list" || n.form == "map"
     if holds
-      && !fixed
+      && !isFixed(n, i)
       && membersOf(ts, at).some((x) => isKnown(ts, x))
       && !s.slots.includes(at) {
       s.slots.push(at)
