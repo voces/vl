@@ -1,0 +1,17 @@
+# Lessons: empty lists, open parts and results without values
+
+Read before changing what an empty `[]`, `Map()` or `Set()` is, open parts of types, or what an `is` test says of them. Pages: [`empty-lists.md`](../../architecture/core/empty-lists.md), [`tested-empty.md`](../../architecture/core/tested-empty.md).
+
+- An open part is known by its alias name alone. `structure()` and `shapeOf()` strip it, so build types with `fits.vl:asWritten`. Whether a union's part is null asks `shapeOf(ts, ty) == NULL`.
+- What decides an open part and what tells it (`tellIn`) both read `opens.vl:toldMembers`. When they disagree, ordinary generic types break: try option, result, list and tree types at written places first.
+- After a change to how unions keep open members, test nulls first: `if z != null { z.x }`, `match z { null => …, _ => z.x }`, `let a = id(null)` and then `a = 3`. Code behind a null test is checked at a `T` that has no value (`opens.vl:hasNoValue`).
+- A record with a field of no type yet has no value (`shapes.vl:isVacant`). A union's shape leaves it out and its name keeps it. Ask `untyped`, `leftOut` or `allMembers`; don't decide emptiness again. Every place where types meet keeps what one side leaves out (`joins.vl:withLeft`).
+- A record in a union is told apart by what `deliver.vl:land` does, not by field names.
+- `shapes.vl:hasPart` doesn't look through a type that holds itself; `fits.vl:holdsAny` does.
+- **Uses.** Every expression's value is a use (`exprs.vl:expr` calls `goesOn`), and looks are a closed list (`lookedAtBy`). Listing the ways out of an arm misses some. Passing a value to a function is a use, whatever the function does with it. Standing beside null or a value of another kind is none (`values.vl:used`).
+- A local function's use stands in the arm where the function is written, not where it is called (`functions.vl:takesAlong`).
+- A bound tells an argument nothing. Four designs for telling it failed: later uses don't reach filled copies, and records in a list were cut down to the bound. Only a bound that accepts exactly one type could be told, where no other use decides.
+- An arm that only looks (`unions.vl:viewed`) and a record beside a record (T6.1a) need one repair together. Repairing either alone turns a refusal into a silent wrong answer.
+- `opens.vl:untold` says what stays past an arm. Random programs need unions of an open and a closed record, containers of records, types that hold themselves, two tests in a row, and a field read afterwards.
+- **Empty lists beside small integers** (`f() ?? [1]` as a `u8[]`, T3.6). Each numeral can say which types hold it. The hard half is a list that began empty and becomes a `u8[]` by meeting one: later writes are cut to 8 bits without a word. A flag on the walking function, or the list keeping the types of its writes, misses `e.push(e[0] + 299)`. What is left to try: such a list stays open to its writers, and two that meet keep both records.
+- State set in one round is undone by the next. A counter that makes everyone forget rises only for lists that several functions know, or nothing settles.
