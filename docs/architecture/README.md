@@ -119,7 +119,7 @@ line says how much.
 | [`loop-chunk`](loop-chunk.md) | every loop of run-once code runs in a chunk its driver re-enters, counted for its first calls | partial |
 | [`record-fields`](record-fields.md) | under `-O`, a record crosses a call, a return or a module variable as its fields only where no function that can run while it is held writes or compares a record of its heap | partial |
 | [`std-resolve`](std-resolve.md) | `std:` resolves from one root per compilation; each source file has one module key and one root; one resolver decides every specifier | partial |
-| [`cli-pump`](cli-pump.md) | the seed alone parses a command line and decides compile policy; the host serves its commands | partial |
+| [`cli-pump`](cli-pump.md) | the seed alone parses a command line and decides compile policy; the host serves its commands; a kept result stands for a compile only where every fact it was told is the same | partial |
 | [`line-profile`](line-profile.md) | `vl run --profile=lines` counts every object once, for the line or the function of the program that made it | partial |
 | [`host-floor`](host-floor.md) | every host-floor import is one `FS_FLOOR` row; each host provides a subset of the rows' names, with their signatures, and nothing else | partial |
 | [`fmt`](fmt.md) | `vl fmt` changes layout only: the output keeps the input's tokens and every comment's anchor, and is its own fixed point | partial |

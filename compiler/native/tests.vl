@@ -4,10 +4,36 @@
 
 import { decodeUtf8Unchecked } from "std:bytes"
 import { includes } from "std:str"
-import { vltCount, vltNameAt, vltNameLen, vltRun } from "std:test"
+import { belong, left, runFor } from "std:loop"
+import {
+  fail,
+  vltAfter,
+  vltBefore,
+  vltBody,
+  vltCount,
+  vltNameAt,
+  vltNameLen,
+  vltSkipped,
+} from "std:test"
 import { addToReport, askedTests, printedBy, proc_exit } from "std:native/linux"
 
 function textOf(b: u8[]): string { return decodeUtf8Unchecked(b, 0, b.length) }
+
+// How long what a test leaves open is waited for, in seconds.
+const PATIENCE = 10
+
+// Who a timer or connection belongs to, for `std:loop`: a test's hooks or its body. What the top level made is the file's.
+const HOOKS = 1
+const BODY = 2
+
+// Makes the calls that are still to come of the timers and connections of `from` and those above it, until none is left.
+function settle(from: i32) {
+  if runFor(from, PATIENCE * 1000) { return }
+  const n = left(from)
+  fail(
+    "still open \{PATIENCE} seconds after the test: timers \{n.timers}, listeners and connections \{n.sockets}",
+  )
+}
 
 // Runs the tests that the program has registered, as its name asks (`tools/vl/native.vl:startTests`), and ends it. A test
 // that fails ends the program, so the report gets a line for all that is done as soon as it is, each ending with how much
@@ -33,7 +59,17 @@ export function vltServe() {
     if i < t.first || !name.includes(filter) { continue }
     if t.tells { print("=== RUN  \{textOf(t.path)}: \{name}") }
     say("run \{i} \{printedBy(t)}\n")
-    const gave = vltRun(i)
+    const gave = vltSkipped(i)
+    if gave == 0 {
+      belong(HOOKS)
+      vltBefore(i)
+      belong(BODY)
+      vltBody(i)
+      settle(BODY)
+      belong(HOOKS)
+      vltAfter(i)
+      settle(HOOKS)
+    }
     say("done \{i} \{gave} \{printedBy(t)}\n")
   }
   proc_exit(0)

@@ -65,8 +65,8 @@ that are not UTF-8, never another name; Node and Bun open such a path as its byt
 
 ## Gaps
 
-- A test file that the native driver runs ends in `vltServe`, which ends the program before `std:loop`'s `run`, so
-  the timers and connections that its tests start are never called.
+- `std/http.vl:admit` has the loop pause a listener by the private `source` of `std:net`, as `net.vl:rest` does. Exports
+  of `std:net` that pause and resume a listener would give this one place.
 - The host agreement test checks names only; a row's permission entry in `NEEDS`, `deno_permissions` and `denoAllows` is
   hand-listed, so a new row can miss one. A host test that runs every row's std export on each
   engine would close it.

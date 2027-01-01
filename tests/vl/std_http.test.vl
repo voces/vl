@@ -1,0 +1,393 @@
+// `std:http` without a port: what `readRequest` takes and refuses, and what handlers use. `tests/vl-seed/net/http.vl` has
+// the server.
+
+import {
+  JsonError,
+  RequestError,
+  Utf8Error,
+  json,
+  readRequest,
+  testRequest,
+  text,
+} from "std:http"
+import { decodeUtf8Lossy } from "std:utf8"
+import { join, repeat, replaceAll, split } from "std:str"
+import { describe, expect, fail, it, toBeTrue, toEqual } from "std:test"
+import { Rng, nextBelow } from "std:random"
+import { insert, removeAt } from "std:array"
+
+// `|` stands for the two characters that end a line.
+function bytesOf(s: string): u8[] { return s.replaceAll("|", "\r\n").bytes() }
+
+// What `readRequest` makes of `b`, in one line.
+function shown(b: readonly u8[]): string {
+  const r = readRequest(b)
+  if r == null { return "more" }
+  if r is RequestError { return "\{r.status} \{r.msg}" }
+  const q = r.request
+  const parts = [q.method, q.path]
+  for k, v in q.query { parts.push("?\{k}=\{v}") }
+  for k, v in q.headers {
+    if k != "host" { parts.push("\{k}:\{v}") }
+  }
+  if q.body.length > 0 { parts.push("[\{decodeUtf8Lossy(q.body)}]") }
+  const left = b.length - r.used
+  return join(parts, " ") + if left > 0 { " +\{left}" } else { "" }
+}
+
+function reads(from: string, want: string) {
+  expect(shown(bytesOf(from))).toEqual(want)
+}
+
+// A request with these headers, all of whose lines are right otherwise.
+function post(headers: string, body: string): string {
+  return "POST / HTTP/1.1|host: a|\{headers}||\{body}"
+}
+
+describe("a whole request", () => {
+  it("has its parts decoded", () => {
+    reads("GET / HTTP/1.1|host: a||", "GET /")
+    reads(
+      "GET /a%20b/%C3%A9%2f+?x=1&y=a+b%26&x=2&flag&=e&&z=%3D= HTTP/1.1|Host: a||",
+      "GET /a b/é/+ ?x=1 ?y=a b& ?flag= ?=e ?z===",
+    )
+    reads("M-SEARCH /? HTTP/1.1|host:||", "M-SEARCH /")
+    reads("OPTIONS * HTTP/1.1|host: a||", "OPTIONS *")
+    reads("GET http://x.y:1/p?q=1 HTTP/1.1|host: x.y:1||", "GET /p ?q=1")
+    reads("GET HTTPS://x/p HTTP/1.1|host: X||", "GET /p")
+    reads("GET http://a?x=/b HTTP/1.1|host: a||", "GET / ?x=/b")
+    reads("GET http://[::1]:80 HTTP/1.1|host: [::1]:80||", "GET /")
+    const old = readRequest(bytesOf("GET http://a:1/p HTTP/1.0||"))
+    if old == null || old is RequestError { fail("no request") }
+    expect(old.request.headers["host"]).toEqual("a:1")
+    reads("GET / HTTP/1.0||", "GET /")
+    reads("|GET / HTTP/1.1|host: a||", "GET /")
+  })
+  it("has its headers in lower case, trimmed, and joined", () => {
+    reads(
+      "GET / HTTP/1.1|host: a|X-Id: \t 1 2 \t|COOKIE: a=1|cookie: b=2|accept: x|accept: y|e:|u: é||",
+      "GET / x-id:1 2 cookie:a=1; b=2 accept:x, y e: u:é",
+    )
+  })
+  it("has its body by length or in chunks", () => {
+    reads(
+      post("content-length: 3", "abcGET"),
+      "POST / content-length:3 [abc] +3",
+    )
+    reads(
+      post("content-length: 0003", "abc"),
+      "POST / content-length:0003 [abc]",
+    )
+    reads(post("content-length: 3", "ab"), "more")
+    const te = "transfer-encoding:chunked"
+    reads(
+      post("Transfer-Encoding: Chunked", "3|abc|00A;x=\"y\"|0123456789|0||+"),
+      "POST / transfer-encoding:Chunked [abc0123456789] +1",
+    )
+    reads(post(te, "0|a: b|c: d||"), "POST / transfer-encoding:chunked")
+    reads(post(te, "1|a|0|"), "more")
+  })
+  it("is whole at its last byte and not before", () => {
+    for s in [
+      "|GET /a%20b?c=%41 HTTP/1.1|host: a|x: y||",
+      post("content-length: 5", "hello"),
+      post("transfer-encoding: chunked", "5;a=b|hello|a|0123456789|0|t: u||"),
+    ] {
+      const b = bytesOf(s)
+      for n in 0 until b.length { expect(shown(b.slice(0, n))).toEqual("more") }
+      expect(shown(b) == "more").toEqual(false)
+      expect(shown([...b, ...b])).toEqual(shown(b) + " +\{b.length}")
+    }
+  })
+})
+
+describe("what is refused", () => {
+  it("a request whose length two programs could read in two ways", () => {
+    const both = "400 both `content-length` and `transfer-encoding`"
+    reads(post("content-length: 3|transfer-encoding: chunked", "0||"), both)
+    reads(post("transfer-encoding: chunked|content-length: 3", "0||"), both)
+    reads(
+      post("content-length: 3|content-length: 3", "abc"),
+      "400 two `content-length` headers",
+    )
+    for n in ["", "+3", "-3", "3 3", "3, 3", "0x3", "3.0", "1e1", "٣"] {
+      reads(
+        post("content-length: \{n}", "abc"),
+        "400 a `content-length` that is no number",
+      )
+    }
+    for e in ["gzip", "chunked, gzip", "xchunked", "", "chunked;a", "identity", "chunked,"] {
+      reads(
+        post("transfer-encoding: \{e}", "0||"),
+        "400 a `transfer-encoding` that doesn't end in `chunked`",
+      )
+    }
+    for e in ["gzip, chunked", "chunked, chunked", "chunked|transfer-encoding: chunked"] {
+      reads(
+        post("transfer-encoding: \{e}", "0||"),
+        "501 a `transfer-encoding` beside `chunked`",
+      )
+    }
+    reads(
+      "POST / HTTP/1.0|transfer-encoding: chunked||0||",
+      "400 `transfer-encoding` in HTTP/1.0",
+    )
+  })
+  it("lines that end or go on in another way", () => {
+    const lf = "400 a line feed without a carriage return"
+    const cr = "400 a carriage return without a line feed"
+    const name = "400 a header's name has to be followed by a colon"
+    reads("GET / HTTP/1.1\nhost: a\n\n", lf)
+    reads("GET / HTTP/1.1|host: a\n|", lf)
+    reads("GET / HTTP/1.1|host: a\r\r\n|", cr)
+    reads("GET / HTTP/1.1\rhost: a||", cr)
+    reads(
+      "GET / HTTP/1.1|host: a|x: b\0||",
+      "400 a control character in the headers",
+    )
+    reads("\x16\x03\x01", "400 a control character in the headers")
+    reads("GET / HTTP/1.1|host: a| x: b||", name)
+    reads("GET / HTTP/1.1|host: a|\tb||", name)
+    reads("GET / HTTP/1.1|host : a||", name)
+    reads("GET / HTTP/1.1|host||", name)
+    reads("GET / HTTP/1.1|: a||", name)
+    reads("GET / HTTP/1.1|hóst: a||", name)
+    reads("GET / HTTP/1.1|host: a|(x): a||", name)
+  })
+  it("a first line with anything else in it", () => {
+    const line = "400 the first line is not a method, a target and a version"
+    for s in [
+      "GET /", "GET  / HTTP/1.1", "GET / HTTP/1.1 ", " GET / HTTP/1.1",
+      "GET / b HTTP/1.1", "G(T / HTTP/1.1", "GET\t/ HTTP/1.1",
+      "GET /\t HTTP/1.1", "GET / http/1.1", "/ HTTP/1.1", "||", "a",
+      "GET / XTTP/1.1",
+    ] {
+      reads("\{s}|host: a||", line)
+    }
+    for v in ["2.0", "1.2", "0.9", "1,1", "11."] {
+      reads(
+        "GET / HTTP/\{v}|host: a||",
+        "505 only HTTP/1.1 and HTTP/1.0 are spoken here",
+      )
+    }
+    const slash = "400 the target does not begin with `/`"
+    for t in ["a", "*", "a:80", "ftp://a/b", "?a", "%2f"] {
+      reads("GET \{t} HTTP/1.1|host: a||", slash)
+    }
+    reads("CONNECT a:443 HTTP/1.1|host: a||", "501 `CONNECT` is not served")
+    reads("GET /a#b HTTP/1.1|host: a||", "400 a `#` in the target")
+  })
+  it(
+    "a host that is missing, wrong, there twice or not that of the address",
+    () => {
+      for h in [
+        "a, b", "a b", "a/b", "a@b", "http://a", "a:b", "a:123456", "[::1",
+        "[]", "[::g]", ":80", "é", "a?",
+      ] {
+        reads("GET / HTTP/1.1|host: \{h}||", "400 a `host` that is no host")
+      }
+      for h in [
+        "http://?/a", "http:///a", "http://u@a/", "http://a%41/", "https://",
+        "http://a#/", "http://[::1/",
+      ] {
+        reads(
+          "GET \{h} HTTP/1.1|host: a||",
+          "400 the address in the first line has no right host",
+        )
+      }
+      for h in ["b", "", "a:80"] {
+        reads(
+          "GET http://a/ HTTP/1.1|host: \{h}||",
+          "400 a `host` other than that of the address",
+        )
+      }
+      for h in ["", "a-b.c_d:80", "a:", "1.2.3.4", "[::ffff:1.2.3.4]:8"] {
+        reads("GET / HTTP/1.1|host: \{h}||", "GET /")
+      }
+      reads("GET / HTTP/1.1||", "400 no `host` header")
+      reads("GET / HTTP/1.1|host: a|host: a||", "400 two `host` headers")
+      reads("GET / HTTP/1.0|host: a|host: b||", "400 two `host` headers")
+      reads("GET / HTTP/1.1|host:|host: b||", "400 two `host` headers")
+    },
+  )
+  it("text that is not UTF-8, as it is or in percent-encoding", () => {
+    for p in ["%", "%4", "%4g", "%g4", "%%41", "%ff", "%C3", "%ED%A0%80", "%C0%AF"] {
+      reads(
+        "GET /\{p} HTTP/1.1|host: a||",
+        "400 the path is not UTF-8 in percent-encoding",
+      )
+      reads(
+        "GET /?a=\{p} HTTP/1.1|host: a||",
+        "400 the query is not UTF-8 in percent-encoding",
+      )
+      reads(
+        "GET /?\{p} HTTP/1.1|host: a||",
+        "400 the query is not UTF-8 in percent-encoding",
+      )
+    }
+    const b = bytesOf("GET /~ HTTP/1.1|host: a|x: ~||")
+    const places: i32[] = []
+    for c, i in b {
+      if c == '~' { places.push(i) }
+    }
+    b[places[1]] = 255
+    expect(shown(b)).toEqual("400 the header `x` is not UTF-8")
+    b[places[0]] = 255
+    expect(shown(b)).toEqual("400 the target is not UTF-8")
+  })
+  it("chunks that are not right", () => {
+    const te = "transfer-encoding: chunked"
+    const size = "400 a chunk without a size"
+    for s in [
+      "|", "g|", ";a|", " 1|a|", "1 |a|", "-1|a|", "0x1|a|",
+      "00000000000000001|a|0||",
+    ] {
+      reads(post(te, s), size)
+    }
+    reads(post(te, "2|abc|0||"), "400 a chunk that is longer than its size")
+    reads(post(te, "1|a0||"), "400 a chunk that is longer than its size")
+    reads(post(te, "1\na|0||"), "400 a control character beside the chunks")
+    for s in ["a", " a: b", ": b", "a : b", "a: b| c"] {
+      reads(
+        post(te, "0|\{s}||"),
+        "400 a header's name has to be followed by a colon",
+      )
+    }
+    reads(post(te, "1;a\rb|a|0||"), "400 a carriage return without a line feed")
+  })
+})
+
+describe("the limits", () => {
+  it("are met to the byte", () => {
+    const start = "GET / HTTP/1.1|host: a|x: "
+    const fits = "\{start}\{"a".repeat(16384 - bytesOf(start).length - 4)}"
+    expect(shown(bytesOf(fits + "||")).length > 16000).toBeTrue()
+    const over = "431 the headers are longer than 16384 bytes"
+    reads("\{fits}a||", over)
+    const line = "414 the first line is longer than 16384 bytes"
+    reads("a".repeat(16385), line)
+    reads("|" + "a".repeat(16383), line)
+    reads("GET /\{"a".repeat(16384)} HTTP/1.1|host: a||", line)
+    reads("a".repeat(16384), "more")
+    const large = "413 the body is longer than 1048576 bytes"
+    reads(post("content-length: 1048576", ""), "more")
+    reads(post("content-length: 1048577", ""), large)
+    reads(post("content-length: 99999999999999999999999", ""), large)
+    reads(post("transfer-encoding: chunked", "100000|"), "more")
+    reads(post("transfer-encoding: chunked", "100001|"), large)
+    reads(post("transfer-encoding: chunked", "1|a|100000|"), large)
+    reads(post("transfer-encoding: chunked", "ffffffffffffffff|"), large)
+    const beside = "431 the chunks have more than 16384 bytes beside the body"
+    reads(post("transfer-encoding: chunked", "1;" + "a".repeat(16384)), beside)
+    reads(
+      post("transfer-encoding: chunked", "0|" + "a: b|".repeat(4097)),
+      beside,
+    )
+    reads(
+      "GET / HTTP/1.1|host: a|\{"a: b|".repeat(100)}|",
+      "431 more than 100 headers",
+    )
+  })
+})
+
+it(
+  "damaged requests give an error or a request, and what is refused stays so",
+  () => {
+    const seeds = [
+      "GET /a%20b?c=%41&d HTTP/1.1|host: a|x-y: z|cookie: q||",
+      post("content-length: 5", "hello"),
+      post(
+        "transfer-encoding: chunked",
+        "5;a=b|hello|a|0123456789|0|t: u||",
+      ),
+    ].map(
+      (s) => bytesOf(s),
+    )
+    const marks = bytesOf("| :;%,0aA\0é/?#\t")
+    const r = Rng(7)
+    const pick = (n: i32) => r.nextBelow(n)
+    let refused = 0
+    for _ in 0 until 3000 {
+      const b = seeds[pick(seeds.length)].slice(0, 1000)
+      for _ in 0 to pick(3) {
+        const at = pick(b.length)
+        match pick(3) {
+          0 => {
+            b[at] = marks[pick(marks.length)]
+          }
+          1 => {
+            b.removeAt(at)
+          }
+          _ => {
+            b.insert(at, marks[pick(marks.length)])
+          }
+        }
+      }
+      const before = b.slice(0, b.length)
+      const s = readRequest(b)
+      // The bytes are the caller's.
+      expect(b == before).toBeTrue()
+      if s is RequestError {
+        refused += 1
+        const more = readRequest([...b, ...seeds[0]])
+        expect(more is RequestError).toBeTrue()
+      }
+    }
+    expect(refused > 1000 && refused < 2900).toBeTrue()
+  },
+)
+
+describe("what a handler uses", () => {
+  type Note = { title: string, stars: i32 }
+  const bodyOf = (b: u8[]) => decodeUtf8Lossy(b)
+  it("reads JSON as a type, or says why not", () => {
+    const at = (body: string) => {
+      const n = testRequest("POST", "/", body).readJson<Note>()
+      return if n is JsonError { "\{n.kind} \{n.at} \{n.path} \{n.msg}" } else { "\{n.title} \{n.stars}" }
+    }
+    expect(at("{\"title\": \"é\", \"stars\": 3}")).toEqual("é 3")
+    expect(at("{\"title\": \"é\"}")).toEqual("missing 0 /stars missing member")
+    expect(testRequest("POST", "/", "é").headers["content-length"]).toEqual("2")
+    const q = testRequest("POST", "/")
+    q.body = [34, 255, 34]
+    const n = q.readJson<string>()
+    expect(if n is JsonError { "\{n.kind} \{n.at} \{n.msg}" } else { n }).toEqual(
+      "syntax 1 invalid UTF-8: byte 255 at offset 1",
+    )
+    const t = q.readText()
+    expect(t is Utf8Error).toBeTrue()
+    const loose = testRequest(
+      "POST",
+      "/",
+      "{\"title\":\"a\",\"stars\":1,\"x\":1}",
+    )
+    expect(loose.readJson<Note>(strict: true) is JsonError).toBeTrue()
+    expect(loose.readJson<Note | null>() is JsonError).toEqual(false)
+  })
+  it("has every value of a name in the query", () => {
+    const q = testRequest("GET", "/?tag=a&b=c&tag=d+e&t%61g=%26&tag")
+    expect(join(q.queryAll("tag"), "|")).toEqual("a|d e|&|")
+    expect(q.queryAll("x").length).toEqual(0)
+    expect(testRequest("GET", "/").queryAll("x").length).toEqual(0)
+    expect(q.query["tag"]).toEqual("a")
+    const whole = testRequest("GET", "http://localhost?a=/b?c")
+    expect("\{whole.path} \{join(whole.queryAll("a"), "|")}").toEqual("/ /b?c")
+  })
+  it("gives text and JSON, and status 500 for what JSON can't hold", () => {
+    const a = text("é", status: 404)
+    expect("\{a.status} \{a.headers["content-type"] ?? ""} \{a.body.length}").toEqual(
+      "404 text/plain; charset=utf-8 2",
+    )
+    const b = json({ title: "x", stars: 1 }, status: 201)
+    expect("\{b.status} \{b.headers["content-type"] ?? ""} \{bodyOf(b.body)}").toEqual(
+      "201 application/json {\"stars\":1,\"title\":\"x\"}",
+    )
+    const c = json([0.0 / 0.0])
+    expect("\{c.status} \{bodyOf(c.body)}").toEqual(
+      "500 the response can't be sent",
+    )
+    expect(text("", contentType: "text/html").headers["content-type"]).toEqual(
+      "text/html",
+    )
+  })
+})
