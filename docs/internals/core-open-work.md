@@ -83,8 +83,7 @@ the owner, who may change the rule instead.
 - Gaps of type parameters in a union ([T9.6c](../spec/functions.md#t9-6c)), each in its `Status:` line: a function that leaves
   a parameter out, or a literal beside it, at `T | ((prev: T) => T)`; a union of function types alone; an `i32[] | string[]`
   at `T | T[]`; members that say an `i64` and an `f64`, of which the call takes one; a literal `0.5`, or
-  a place of `f64`, where the first member says an `i32` and the next one an `f64`; a
-  bound that only the next member's type meets. The error for a call whose members say
+  a place of `f64`, where the first member says an `i32` and the next one an `f64`. The error for a call whose members say
   different types names one member, and not that there is a choice.
 - A record at `P | D<T>` for `D<T> = { v: i32, t: T }`, where `T` has to be wider than the type of its field: `both(d,
   1.5)` for a `D<i32>` or `both(d, null)` ([T9.6c](../spec/functions.md#t9-6c)). A record written as the argument itself
