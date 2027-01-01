@@ -1,0 +1,275 @@
+// The operations on raw memory of `gen.vl:Machine`, as x86-64 code (`memory.vl`).
+import { LAST_AT } from "./collect"
+import {
+  Gen,
+  Raw,
+  RegKind,
+  Source,
+  XMM1,
+  isReg,
+  isSse,
+  mov,
+  movKind,
+  refuse,
+  regFrom,
+  trapTo,
+} from "./gen"
+import { Mem, Place } from "./machine"
+import { PAGE_BITS, RAW_BYTES } from "./gen"
+import { spread } from "./x64_vectors"
+import {
+  ADD,
+  Asm,
+  CC_B,
+  CC_E,
+  CC_G,
+  CMP,
+  IMUL,
+  LEA,
+  MOV,
+  MOV16_TO,
+  MOV8_TO,
+  MOVSD,
+  MOVSD_TO,
+  MOVSS,
+  MOVSS_TO,
+  MOVSX16,
+  MOVSX8,
+  MOVSXD,
+  MOVUPS,
+  MOVUPS_TO,
+  MOVZX16,
+  MOVZX8,
+  MOV_TO,
+  R11,
+  R14,
+  R15,
+  RAX,
+  RCX,
+  RDX,
+  SHL,
+  SHR,
+  SUB,
+  TEST,
+  XMM0,
+  bind,
+  callSmall,
+  enter,
+  ins,
+  insImm,
+  jcc,
+  jmp,
+  memAt,
+  movImm,
+  newLabel,
+  ret,
+  shift,
+} from "./x64"
+
+const OUTSIDE = "out of bounds memory access"
+
+// The last position where an access of `1 << wide` bytes may begin, below 0 where there is none.
+function lastAt(wide: i32): Mem { return memAt(R15, LAST_AT + 8 * wide) }
+
+// An instruction that reads or writes memory, by its number in wasm: the instruction here, whether it has 64 bits of a
+// general register, and whether its register is an SSE one.
+type Access = { code: i32, wide: boolean, sse: boolean }
+
+function access(op: i32): Access | null {
+  const of = (code: i32): Access => ({ code, wide: false, sse: false })
+  const wide = (code: i32): Access => ({ code, wide: true, sse: false })
+  const sse = (code: i32): Access => ({ code, wide: false, sse: true })
+  return match op {
+    0x28 | 0x35 => of(MOV)
+    0x29 => wide(MOV)
+    0x2a => sse(MOVSS)
+    0x2b => sse(MOVSD)
+    0x2c => of(MOVSX8)
+    0x2d | 0x31 => of(MOVZX8)
+    0x2e => of(MOVSX16)
+    0x2f | 0x33 => of(MOVZX16)
+    0x30 => wide(MOVSX8)
+    0x32 => wide(MOVSX16)
+    0x34 => wide(MOVSXD)
+    0x36 | 0x3e => of(MOV_TO)
+    0x37 => wide(MOV_TO)
+    0x38 => sse(MOVSS_TO)
+    0x39 => sse(MOVSD_TO)
+    0x3a | 0x3c => of(MOV8_TO)
+    0x3b | 0x3d => of(MOV16_TO)
+    // Of vectors: all, eight bytes, or one lane, of which `x64_vectors.vl:spread` makes all.
+    0xfd00 => sse(MOVUPS)
+    0xfd01 | 0xfd02 | 0xfd03 | 0xfd04 | 0xfd05 | 0xfd06 | 0xfd0a | 0xfd5d => sse(MOVSD)
+    0xfd07 => of(MOVZX8)
+    0xfd08 => of(MOVZX16)
+    0xfd09 | 0xfd5c => sse(MOVSS)
+    0xfd0b => sse(MOVUPS_TO)
+    _ => null
+  }
+}
+
+// The place of raw memory at the position in register `r`, `off` bytes on, which nothing asks for.
+export function rawAt(r: i32, off: i64): Mem {
+  return { base: R14, index: r, scale: 0, disp: (off - RAW_BYTES) as% i32 }
+}
+
+// The bytes that `x` is about, by way of rax and rcx, which traps where the program doesn't have them.
+export function memoryAt(g: Gen, x: Raw): Mem {
+  const a = g.a
+  if x.isAddress { return memAt(regFrom(a, x.at, "i64", RAX), x.off as% i32) }
+  // An `i32` may have anything in the other half of its register.
+  ins(a, MOV, false, RAX, regFrom(a, x.at, "i32", RAX))
+  const at = rawAt(RAX, x.off)
+  if x.isInside { return at }
+  if x.off == 0 {
+    ins(a, CMP, true, RAX, lastAt(x.bytes))
+  } else {
+    movImm(a, RCX, x.off)
+    ins(a, ADD, true, RCX, RAX)
+    ins(a, CMP, true, RCX, lastAt(x.bytes))
+  }
+  jcc(a, CC_G, trapTo(g, OUTSIDE))
+  return at
+}
+
+export function readRaw(
+  g: Gen,
+  op: i32,
+  from: Raw,
+  isVector: boolean,
+  to: Place,
+) {
+  const x = access(op)
+  if x == null { return refuse(g, "such a read of memory") }
+  const at = memoryAt(g, from)
+  const fits = if x.sse { isSse(to) } else { isReg(to) }
+  const t = if fits && to is i32 { to } else if x.sse { XMM1 } else { RAX }
+  ins(g.a, x.code, x.wide, t, at)
+  if isVector { return movKind(g.a, to, spread(g.a, op & 0xff, t), "v128") }
+  if !fits { mov(g.a, to, t) }
+}
+
+export function writeRaw(
+  g: Gen,
+  op: i32,
+  from: Source,
+  kind: RegKind,
+  to: Raw,
+) {
+  const x = access(op)
+  if x == null { return refuse(g, "such a write of memory") }
+  // First, because a constant float comes by way of rax.
+  const v = regFrom(g.a, from, kind, if x.sse { XMM1 } else { RDX })
+  ins(g.a, x.code, x.wide, v, memoryAt(g, to))
+}
+
+export function rawPages(g: Gen, to: Place) {
+  const a = g.a
+  mov(a, RAX, lastAt(0))
+  insImm(a, ADD, true, RAX, 1)
+  shift(a, SHR, true, RAX, PAGE_BITS)
+  mov(a, to, RAX)
+}
+
+export function growRaw(g: Gen, pages: Source, to: Place) {
+  const a = g.a
+  ins(a, MOV, false, RAX, regFrom(a, pages, "i32", RAX))
+  callSmall(a, g.runtime.grow, [RAX], [RAX, RCX, RDX, R11])
+  mov(a, to, RAX)
+}
+
+// Puts the address of the rcx bytes at position `o`, which are all to be there, in scratch register `t`.
+function addressOf(g: Gen, o: Source, t: i32) {
+  const a = g.a
+  ins(a, MOV, false, t, regFrom(a, o, "i32", t))
+  ins(a, LEA, true, R11, { base: t, index: RCX, scale: 0, disp: -1 })
+  ins(a, CMP, true, R11, lastAt(0))
+  jcc(a, CC_G, trapTo(g, OUTSIDE))
+  ins(a, LEA, true, t, rawAt(t, 0))
+}
+
+export function fillRaw(g: Gen, at: Source, byte: Source, count: Source) {
+  const a = g.a
+  ins(a, MOV, false, RCX, regFrom(a, count, "i32", RCX))
+  addressOf(g, at, RDX)
+  ins(a, MOVZX8, false, RAX, regFrom(a, byte, "i32", RAX))
+  callSmall(a, g.runtime.fill, [RAX, RDX, RCX], [RAX, RCX, RDX, R11])
+}
+
+export function copyRaw(g: Gen, at: Source, from: Source, count: Source) {
+  const a = g.a
+  ins(a, MOV, false, RCX, regFrom(a, count, "i32", RCX))
+  addressOf(g, at, RDX)
+  addressOf(g, from, RAX)
+  callSmall(
+    a,
+    g.runtime.copy,
+    [RAX, RDX, RCX],
+    [RAX, RCX, RDX, R11, XMM0, XMM1],
+  )
+}
+
+// Writes the code of `Runtime.grow` and `Runtime.fill`.
+export function writeRawCode(g: Gen, most: i32) {
+  const a = g.a
+  const no = newLabel(a)
+  enter(a, g.runtime.grow, "__grow_memory__")
+  mov(a, RCX, lastAt(0))
+  insImm(a, ADD, true, RCX, 1)
+  mov(a, R11, RCX)
+  shift(a, SHR, true, R11, PAGE_BITS)
+  shift(a, SHL, true, RAX, PAGE_BITS)
+  ins(a, ADD, true, RCX, RAX)
+  movImm(a, RDX, most as i64 << PAGE_BITS)
+  ins(a, CMP, true, RCX, RDX)
+  jcc(a, CC_G, no)
+  hasBytes(a, RCX)
+  mov(a, RAX, R11)
+  ret(a)
+  bind(a, no)
+  movImm(a, RAX, -1)
+  ret(a)
+  writeFill(g)
+}
+
+// Says that the program has as many bytes as register `r` says. It changes rdx.
+function hasBytes(a: Asm, r: i32) {
+  for wide in 0 to 4 {
+    ins(a, LEA, true, RDX, memAt(r, -(1 << wide)))
+    mov(a, lastAt(wide), RDX)
+  }
+}
+
+// Gives the program the raw memory that it begins with, once r15 stands.
+export function startRaw(g: Gen, bytes: i64) {
+  movImm(g.a, RCX, bytes)
+  hasBytes(g.a, RCX)
+}
+
+// Fills rcx bytes from address rdx on with the byte in rax.
+function writeFill(g: Gen) {
+  const a = g.a
+  const top = newLabel(a)
+  const rest = newLabel(a)
+  const one = newLabel(a)
+  const done = newLabel(a)
+  enter(a, g.runtime.fill, "__fill_memory__")
+  movImm(a, R11, 0x0101010101010101)
+  ins(a, IMUL, true, RAX, R11)
+  bind(a, top)
+  insImm(a, SUB, true, RCX, 8)
+  jcc(a, CC_B, rest)
+  ins(a, MOV_TO, true, RAX, memAt(RDX, 0))
+  insImm(a, ADD, true, RDX, 8)
+  jmp(a, top)
+  bind(a, rest)
+  insImm(a, ADD, true, RCX, 8)
+  bind(a, one)
+  ins(a, TEST, true, RCX, RCX)
+  jcc(a, CC_E, done)
+  insImm(a, SUB, true, RCX, 1)
+  ins(a, MOV8_TO, false, RAX, { base: RDX, index: RCX, scale: 0, disp: 0 })
+  jmp(a, one)
+  bind(a, done)
+  ret(a)
+}
