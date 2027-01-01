@@ -1,0 +1,526 @@
+// The compile cache of the native `vl`, by the rules of the Rust host's (scripts/vl-host/src/compile_cache.rs) and in the
+// same folder: what a compile gave is kept by all that it was told. An `Action` is one compile, named by what is known
+// before it starts. Its manifest (`.m`) lists what earlier compiles of that name read, and a lookup asks for each of
+// those facts again: where all answer as before, the result (`.r`) is what the compile would give.
+//
+// A result of this program is never one of the Rust host's: the name holds which build of `vl` compiles.
+
+import { extend, find, includes, some, sorted } from "std:array"
+import { decodeHex, encodeHex, i64le } from "std:bytes"
+import { parseI32, parseI64 } from "std:fmt"
+import {
+  IoError,
+  appendTextFile,
+  fileSize,
+  listDir,
+  pathExists,
+  readFile,
+  readTextFile,
+  removeFile,
+  rename,
+  writeFile,
+} from "std:fs"
+import { sha256 } from "std:hash"
+import { stderr, writeLine } from "std:io"
+import { max, min } from "std:math"
+import { endsWith, join, lastIndexOf, split, startsWith, trim } from "std:str"
+import { nowMillis } from "std:time"
+import { decodeUtf8Lossy } from "std:utf8"
+
+// What the cache asks of the system (`linux.vl`).
+export type System = {
+  factsOf: (path: u8[]) => FileFacts | null,
+  userId: () => i32,
+  makeDirs: (path: u8[], mode: i32) => i32,
+  touch: (path: u8[]) => i64,
+  variables: () => u8[][],
+  random: () => i64,
+}
+export type FileFacts = {
+  device: i64,
+  inode: i64,
+  mode: i32,
+  owner: i32,
+  size: i64,
+  modified: i64,
+  changed: i64,
+}
+let system: System | null = null
+// Has this program keep what it compiles. Without it nothing is kept or said.
+export function keepBy(s: System) { system = s }
+
+// The exit code where `$VL_COMPILE_CACHE_VERIFY` finds that a kept result is not what the compile gives.
+export const EXIT_CACHE_MISMATCH = 71
+
+const MANIFEST_KEEP = 4
+const MANIFEST_MAGIC = "VLCM1"
+const RESULT_MAGIC = "VLCR0001"
+const SECOND: i64 = 1000000000
+
+// Variables that change no result: the cache's own, and how many programs run at once (but see `isKeyed`).
+const INERT = [
+  "VL_CACHE_DIR", "VL_CACHE_MAX_MB", "VL_COMPILE_CACHE",
+  "VL_COMPILE_CACHE_TRACE", "VL_COMPILE_CACHE_VERIFY", "VL_COMPILE_GC_BUDGET",
+  "VL_JOBS", "VL_NO_CACHE",
+]
+// Those that a test harness hands to the programs it runs, and that no part of this one reads.
+const HARNESS = ["VL_BIN", "VL_BINARYEN", "VL_TEST_TMP"]
+// Those that watch a compile, which a hit would skip.
+const WATCHING = [
+  "VL_FUEL", "VL_GC_STATS", "VL_TEST_TRACE", "VL_COMPILE_GC_TRACE",
+  "VL_FAULT_INJECT", "VL_CHECK_KEEP_MODULES", "VL_WALK_LOG",
+]
+function isBypass(name: string): boolean {
+  return WATCHING.includes(name)
+    || name.startsWith("VL_PROFILE")
+    || name.endsWith("_DUMP")
+}
+
+type Variable = { name: string, entry: u8[] }
+let environment: Variable[] | null = null
+// This program's variables by name, each with its `NAME=VALUE`.
+function variables(): Variable[] {
+  if environment != null { return environment }
+  const all: Variable[] = []
+  for entry in if system == null { [] } else { system.variables() } {
+    const text = decodeUtf8Lossy(entry)
+    const end = text.indexOf("=")
+    if end > 0 { all.push({ name: text.slice(0, end), entry }) }
+  }
+  const own = all.sorted((a, b) => a.name < b.name)
+  environment = own
+  return own
+}
+// The value of variable `name`, "" where there is none.
+function valueOf(name: string): string {
+  const v = variables().find((v) => v.name == name)
+  return if v == null { "" } else { decodeUtf8Lossy(v.entry.slice(name.length + 1, v.entry.length)) }
+}
+function isOn(name: string): boolean {
+  const v = valueOf(name)
+  return v != "" && v != "0"
+}
+
+// ── whether and where ────────────────────────────────────────────────────────
+
+// Why this program keeps no results, or null where it does.
+function whyOff(): string | null {
+  const no = trim(valueOf("VL_NO_CACHE"))
+  if no == "1"
+    || no == "all"
+    || split(no, ",").some((x) => trim(x) == "compile") {
+    return "VL_NO_CACHE"
+  }
+  const inCi = isOn("CI") && valueOf("CI") != "false"
+  if inCi && valueOf("VL_COMPILE_CACHE") != "1" { return "CI" }
+  const watching = variables().find((v) => isBypass(v.name))
+  return if watching == null { null } else { "bypass " + watching.name }
+}
+export function keepsResults(): boolean {
+  return system != null && whyOff() == null
+}
+
+// The folder of all caches, or null where the user has none.
+function cacheRoot(): string | null {
+  const own = valueOf("VL_CACHE_DIR")
+  if own != "" { return own }
+  const caches = valueOf("XDG_CACHE_HOME")
+  if caches != "" { return caches + "/vl" }
+  const home = valueOf("HOME")
+  return if home == "" { null } else { home + "/.cache/vl" }
+}
+
+// Whether folder `path` is there, made where it wasn't, and nobody but this user can write in it: what is kept runs.
+function isPrivate(path: string): boolean {
+  if system == null { return false }
+  const name = path.bytes()
+  if system.factsOf(name) == null { system.makeDirs(name, 0o700) }
+  const f = system.factsOf(name)
+  return f != null
+    && (f.mode & 0o170000) == 0o040000
+    && f.owner == system.userId()
+    && (f.mode & 0o022) == 0
+}
+
+// The folder of the results, or null where it can't be trusted.
+function resultsFolder(): string | null {
+  const root = cacheRoot()
+  if root == null { return null }
+  const folder = root + "/compile"
+  return if isPrivate(root) && isPrivate(folder) { folder } else { null }
+}
+
+// How each line of the trace begins.
+export const TRACE = "vl: compile cache "
+const TRACE_LOG_CAP: i64 = 16777216
+// Says what the cache did, where `$VL_COMPILE_CACHE_TRACE` asks.
+function trace(what: string) {
+  if !isOn("VL_COMPILE_CACHE_TRACE") { return }
+  if valueOf("VL_COMPILE_CACHE_TRACE") != "log" {
+    stderr.writeLine(TRACE + what)
+    return
+  }
+  const folder = resultsFolder()
+  if folder == null { return }
+  const path = folder + "/trace.log"
+  const size = fileSize(path)
+  if size is i64 && size >= TRACE_LOG_CAP { return }
+  appendTextFile(path, "\{nowMillis() ~/ 1000} \{what}\n")
+}
+
+// ── what a compile read ──────────────────────────────────────────────────────
+
+// The digest of each fact that a compile was told, by what it asked for, and whether it did something that can't be done
+// again: then nothing is kept of it.
+export type Reads = { told: Map<string, string>, isLost: boolean }
+// The digest of a fact that says there is no such file, and of one that can't be asked for twice.
+export const ABSENT = "-"
+export const UNSURE = ""
+
+// Those that are being written, the one begun last behind the others. Each fact goes to all.
+let open: Reads[] = []
+export function beginReads(): Reads {
+  const r: Reads = { told: Map(), isLost: false }
+  open.push(r)
+  return r
+}
+export function endReads(r: Reads) { open = open.filter((x) => !(x === r)) }
+export function isReading(): boolean { return open.length > 0 }
+export function lose() {
+  for r in open { r.isLost = true }
+}
+
+// The compile was told a fact whose digest is `digest`, for `key`.
+export function noteRead(key: string, digest: string) {
+  for r in open {
+    if digest == UNSURE || (r.told[key] ?? digest) != digest {
+      r.isLost = true
+    } else {
+      r.told[key] = digest
+    }
+  }
+}
+
+export function digestOf(bytes: u8[]): string {
+  return bytes.sha256().encodeHex()
+}
+
+// `r` as a manifest has it: a line for each fact, in one order whoever read first.
+export function readsText(r: Reads): string {
+  return textOf(linesOf(r).sorted((a, b) => a < b))
+}
+function linesOf(r: Reads): string[] {
+  const lines = []
+  for key, digest in r.told {
+    lines.push("\{digest} \{key.bytes().encodeHex()}\n")
+  }
+  return lines
+}
+function textOf(lines: string[]): string {
+  return "T \{lines.length}\n" + join(lines, "")
+}
+
+// Each of those texts behind the other, read again, or null where it isn't that.
+function readsIn(text: string): Reads[] | null {
+  const lines = split(text, "\n")
+  const all = []
+  let at = 0
+  while at < lines.length - 1 {
+    if !lines[at].startsWith("T ") { return null }
+    const n = parseI64(lines[at].slice(2, lines[at].length)) ?? -1
+    if n < 0 || n >= (lines.length - at) as i64 { return null }
+    const r: Reads = { told: Map(), isLost: false }
+    for i in at + 1 until at + 1 + n as! i32 {
+      const gap = lines[i].indexOf(" ")
+      if gap < 1 { return null }
+      const key = decodeHex(lines[i].slice(gap + 1, lines[i].length))
+      if !(key is u8[]) { return null }
+      r.told[decodeUtf8Lossy(key)] = lines[i].slice(0, gap)
+    }
+    all.push(r)
+    at += 1 + n as! i32
+  }
+  return all
+}
+
+// Adds what a copy of this program read to all that are being written: its text, or null where the copy left none.
+export function noteReads(text: string | null) {
+  const all = if text == null { null } else { readsIn(text) }
+  if all == null || all.length != 1 {
+    lose()
+    return
+  }
+  for key, digest in all[0].told { noteRead(key, digest) }
+}
+
+// ── actions ──────────────────────────────────────────────────────────────────
+
+export type Action = { key: u8[], folder: string, tag: string }
+// A result that was kept, by what it was told, and whether it is to be compared with a new one.
+export type Found = {
+  bytes: u8[],
+  key: string,
+  reads: Reads,
+  isChecked: boolean,
+}
+
+function feed(into: u8[], part: u8[]) {
+  for k in 0 until 8 { into.push((part.length as i64 >> (8 * k)) as% u8) }
+  into.extend(part)
+}
+
+// Which build of `vl` this is, by what the system says of its file, since to read all of it takes longer than to compile.
+// To write other bytes there, or to put another file there, changes that.
+let build: FileFacts | null = null
+function buildText(): string {
+  if build == null && system != null {
+    build = system.factsOf("/proc/self/exe".bytes())
+  }
+  const b = build
+  return if b == null { "" } else { "\{b.device} \{b.inode} \{b.size} \{b.modified} \{b.changed}" }
+}
+// Whether the file is so new that it may be written once more by the same clock: some count whole seconds.
+function isNewBuild(): boolean {
+  const b = build
+  return b == null || nowMillis() * 1000000 < b.changed + 2 * SECOND
+}
+
+// How many jobs `text`, a `$VL_JOBS`, asks for, or null where it is no number of jobs.
+export function jobsIn(text: string): i32 | null {
+  const n = parseI32(trim(text))
+  return if n != null && n > 0 { n } else { null }
+}
+
+// Whether `v` is part of an action's name. A `$VL_JOBS` that is no number of jobs changes what is said.
+function isKeyed(v: Variable): boolean {
+  if v.name == "VL_JOBS" { return jobsIn(valueOf("VL_JOBS")) == null }
+  return (v.name.startsWith("VL_") || v.name.startsWith("BINARYEN_"))
+    && !INERT.includes(v.name)
+    && !HARNESS.includes(v.name)
+}
+
+// The compile of `kind` that `parts` tell all about that is known before it starts, or null where nothing is kept.
+export function actionOf(kind: string, parts: string[]): Action | null {
+  if system == null { return null }
+  const tag = if kind == "opt" { "-O " } else { "" }
+  const why = whyOff()
+  if why != null {
+    trace("\{tag}off (\{why})")
+    return null
+  }
+  if cacheRoot() == null { return null }
+  const folder = resultsFolder()
+  if folder == null {
+    trace("\{tag}off (unsafe dir)")
+    return null
+  }
+  const own = buildText()
+  if own == "" { return null }
+  const text = []
+  for p in [MANIFEST_MAGIC, "native " + kind, own] { feed(text, p.bytes()) }
+  for v in variables() {
+    if isKeyed(v) { feed(text, v.entry) }
+  }
+  // No variable begins so, and each part stands behind its length.
+  feed(text, [])
+  for p in parts { feed(text, p.bytes()) }
+  return { key: text.sha256(), folder, tag }
+}
+
+function manifestOf(a: Action): string {
+  return "\{a.folder}/\{a.key.encodeHex()}.m"
+}
+function resultOf(a: Action, key: string): string {
+  return "\{a.folder}/\{key}.r"
+}
+function resultKey(a: Action, reads: string): string {
+  return digestOf([...a.key, ...reads.bytes()])
+}
+
+function manifest(a: Action): Reads[] {
+  const text = readTextFile(manifestOf(a))
+  const head = MANIFEST_MAGIC + "\n"
+  if text is IoError || !text.startsWith(head) { return [] }
+  return readsIn(text.slice(head.length, text.length)) ?? []
+}
+
+// What was kept of `a`, where each fact that it was told has the same digest still, as `ask` says. It may ask about files
+// that the program doesn't read any more, so `ask` only answers: it ends nothing and says nothing.
+export function lookUp(a: Action, ask: (key: string) => string): Found | null {
+  const found = kept(a, ask)
+  trace(a.tag + (if found == null { "miss" } else { "hit" }))
+  if found == null { return null }
+  found.isChecked = isPicked(a, found.key)
+  return found
+}
+function kept(a: Action, ask: (key: string) => string): Found | null {
+  const asked = Map()
+  const isSame = (key: string, digest: string): boolean => {
+    const now = asked[key] ?? ask(key)
+    asked[key] = now
+    return now != UNSURE && now == digest
+  }
+  for r in manifest(a) {
+    let isAll = true
+    for key, digest in r.told {
+      if !isSame(key, digest) {
+        isAll = false
+        break
+      }
+    }
+    if !isAll { continue }
+    const key = resultKey(a, textOf(linesOf(r)))
+    const file = readFile(resultOf(a, key))
+    if file is IoError { return null }
+    const bytes = if file.length < 40 { [] } else { file.slice(40, file.length) }
+    if file.length < 40
+      || file.slice(0, 8) != RESULT_MAGIC.bytes()
+      || file.slice(8, 40) != bytes.sha256() {
+      trace(a.tag + "rejected (corrupt result)")
+      return null
+    }
+    use(manifestOf(a))
+    use(resultOf(a, key))
+    // Who takes it rests on the same facts.
+    for fact, digest in r.told { noteRead(fact, digest) }
+    return { bytes, key, reads: r, isChecked: false }
+  }
+  return null
+}
+
+// Whether a hit is compiled anyway: none (no `$VL_COMPILE_CACHE_VERIFY`, or 0), one in `n` by the day (`sample:<n>`, or
+// `sample:<n>@<day>`), or all.
+function isPicked(a: Action, key: string): boolean {
+  const asked = valueOf("VL_COMPILE_CACHE_VERIFY")
+  if asked == "" || asked == "0" { return false }
+  if !asked.startsWith("sample:") { return true }
+  const words = split(asked.slice(7, asked.length), "@")
+  const n = parseI64(words[0]) ?? 0
+  const day = if words.length > 1 { parseI64(words[1]) } else { nowMillis() ~/ 86400000 }
+  if words.length > 2 || n < 1 || day == null || day < 0 { return true }
+  const own = decodeHex(key)
+  if !(own is u8[]) { return true }
+  const x = [...own, ...("\{day}").bytes()].sha256().i64le(0)
+  // `x` counts as a number without a sign.
+  const isIt = ((x >>> 1) % n * 2 + (x & 1)) % n == 0
+  const what = if isIt { "selects" } else { "skips" }
+  trace("\{a.tag}verify sample:\{n}@\{day} \{what} result \{key}")
+  return isIt
+}
+
+// `a` was compiled, by `reads`, and gave `made`, or null where that is not to be kept. Keeps it, or compares it where
+// `found` is what was kept before: false where that is something else.
+export function settle(
+  a: Action,
+  found: Found | null,
+  reads: Reads,
+  made: u8[] | null,
+): boolean {
+  const bytes = if reads.isLost { null } else { made }
+  if found != null {
+    if bytes != null && bytes == found.bytes {
+      trace(a.tag + "verified")
+      return true
+    }
+    const cold = if bytes == null { "no storable result" } else { "\{bytes.length} bytes" }
+    stderr.writeLine(
+      "\{TRACE}MISMATCH — a cached result differs from a cold compile (manifest \{a.key.encodeHex()}, result \{found.key}; cached \{found.bytes.length} bytes, cold \{cold})",
+    )
+    trace("\{a.tag}MISMATCH result \{found.key}")
+    return false
+  }
+  if bytes == null { return true }
+  if isNewBuild() {
+    trace(a.tag + "not stored (this vl was just written)")
+  } else {
+    keep(a, reads, bytes)
+  }
+  return true
+}
+
+function keep(a: Action, reads: Reads, bytes: u8[]) {
+  const text = readsText(reads)
+  const path = resultOf(a, resultKey(a, text))
+  replaceFile(path, [...RESULT_MAGIC.bytes(), ...bytes.sha256(), ...bytes])
+  const others = manifest(a)
+    .map((r) => textOf(linesOf(r)))
+    .filter((t) => t != text)
+  const all = [text, ...others.slice(0, min(others.length, MANIFEST_KEEP - 1))]
+  replaceFile(manifestOf(a), (MANIFEST_MAGIC + "\n" + join(all, "")).bytes())
+  prune(path)
+  trace(a.tag + "stored")
+}
+
+// ── files ────────────────────────────────────────────────────────────────────
+
+// Puts a new file in the place of the one at `path`, so that who reads sees all of the one or the other. Where that
+// fails, nothing is kept.
+function replaceFile(path: string, bytes: u8[]) {
+  const random = if system == null { 0 } else { system.random() }
+  const own = "\{path}.\{random}.tmp"
+  if writeFile(own, bytes) != null || rename(own, path) != null {
+    removeFile(own)
+  }
+}
+
+// A file that is read counts as new again, at most once a minute, so that `prune` leaves it.
+function use(path: string) {
+  if system == null { return }
+  const f = system.factsOf(path.bytes())
+  if f != null && ageOf(f) >= 60 * SECOND { system.touch(path.bytes()) }
+}
+function ageOf(f: FileFacts): i64 { return nowMillis() * 1000000 - f.modified }
+
+// Brings all caches under `$VL_CACHE_MAX_MB`, at most once a minute: the files that went longest without use go first,
+// never `own`, which was just written. The Rust host keeps files of its own here: a compiled seed's `.ok` has its age.
+function prune(own: string) {
+  const root = cacheRoot()
+  if root == null || system == null { return }
+  const last = root + "/.last-prune"
+  const before = system.factsOf(last.bytes())
+  const age = if before == null { -1 } else { ageOf(before) }
+  if age >= 0 && age < 60 * SECOND || writeFile(last, []) != null { return }
+  const folders = ["", "/modules", "/compile", "/seed", "/records"].map(
+    (x) => root + x,
+  )
+  const seeds = valueOf("VL_SEED_CACHE_DIR")
+  if seeds.startsWith(root + "/") && !folders.includes(seeds) {
+    folders.push(seeds)
+  }
+  const files = []
+  let total: i64 = 0
+  for folder in folders {
+    const names = listDir(folder)
+    for name in if names is IoError { [] } else { names } {
+      const path = "\{folder}/\{name}"
+      const f = system.factsOf(path.bytes())
+      if f == null || (f.mode & 0o170000) != 0o100000 { continue }
+      if name.endsWith(".tmp") {
+        if ageOf(f) > 3600 * SECOND { removeFile(path) }
+      } else if name.endsWith(".ok")
+        && pathExists(withEnd(path, ".cwasm")) != true {
+        removeFile(path)
+      } else if [".cwasm", ".m", ".r", ".rec"].some((end) => name.endsWith(end)) {
+        total += f.size
+        if path == own { continue }
+        const memo = if name.startsWith("seed-") { system.factsOf(withEnd(path, ".ok").bytes()) } else { null }
+        const used = if memo == null { f.modified } else { max(memo.modified, f.modified) }
+        files.push({ path, size: f.size, used })
+      }
+    }
+  }
+  const asked = parseI64(trim(valueOf("VL_CACHE_MAX_MB"))) ?? -1
+  // At most as many as there are bytes in an i64.
+  const most = if asked < 0 { 2048 } else { min(asked, 1 << 42) } * 1048576
+  for f in files.sorted((x, y) => x.used < y.used) {
+    if total <= most { return }
+    if removeFile(f.path) == null {
+      total -= f.size
+      removeFile(withEnd(f.path, ".ok"))
+    }
+  }
+}
+// `path` with another ending.
+function withEnd(path: string, end: string): string {
+  return path.slice(0, path.lastIndexOf(".")) + end
+}

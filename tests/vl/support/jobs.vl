@@ -1,0 +1,103 @@
+// Asks the check for jobs about functions of a program that is built with the real std.
+
+import { readTextFile } from "std:fs"
+import { fail } from "std:test"
+import { mimpClear } from "../../../compiler/missing_import"
+import { coreProgram } from "../../../compiler/core_build"
+import { Instance } from "../../../compiler/core/record"
+import {
+  Jobs,
+  findingsOf,
+  jobWords,
+  newJobs,
+} from "../../../compiler/core/jobs"
+import { shownName } from "../../../compiler/core/early"
+import {
+  checkSrcSym,
+  diagCount,
+  diagLine,
+  modCommitStr,
+  modPendingCount,
+  modPendingKeyAt,
+  modReset,
+  srcReset,
+  vcDiagMsg,
+} from "../../../compiler/driver"
+
+const STD: Map<string, string> = Map()
+const NONE: readonly i32[] = []
+const ALONE: readonly Map<string, string> = Map()
+
+function textOf(key: string, others: readonly Map<string, string>): string {
+  const own = others[key]
+  if own != null { return own }
+  const had = STD[key]
+  if had != null { return had }
+  const text = readTextFile(
+    if key.startsWith("std:") { "std/\{key.slice("std:".length, key.length)}.vl" } else { key },
+  )
+  if !(text is string) { fail("no module \{key}") }
+  STD[key] = text
+  return text
+}
+
+// A program as it is asked about.
+export type Asked = { jobs: Jobs, callers: Instance[] }
+
+// The program of `src`. `others` are more modules, by key.
+export function asked(
+  src: string,
+  others: readonly Map<string, string> = ALONE,
+): Asked {
+  srcReset()
+  modReset()
+  modCommitStr("main.vl", src, 1)
+  while modPendingCount() > 0 {
+    const key = modPendingKeyAt(0)
+    modCommitStr(key, textOf(key, others), 1)
+  }
+  if checkSrcSym() != 0 {
+    fail("line \{diagLine(0)} of \{diagCount()}: \{vcDiagMsg(0)}\n\{src}")
+  }
+  const p = coreProgram()
+  // What a message offers to import rests on the last program that was checked.
+  mimpClear()
+  if p == null { fail("no program") }
+  return {
+    jobs: newJobs(p.run),
+    callers: p.walked.starts.concat(p.run.all.list),
+  }
+}
+
+// What keeps the function that each call of `name` runs from being a job, in the order of the calls: a line for
+// each kind of finding, and "a job" for a call without any.
+export function answers(
+  p: Asked,
+  name: string,
+  outputs: readonly i32[] = NONE,
+): string[] {
+  const all = p.jobs.run.all
+  const out: string[] = []
+  const seen: Set<string> = Set()
+  for by in p.callers {
+    for c in by.code.calls {
+      const k = all.byKey[c.key]
+      const i: Instance | null = if k == null { null } else { all.list[k] }
+      if i == null || shownName(i) != name || seen.has(c.key) { continue }
+      seen.add(c.key)
+      const found = findingsOf(p.jobs, i, outputs)
+      if found.length == 0 { out.push("a job") }
+      for f in found { out.push("\{f.trouble}: \{jobWords(i, f)}") }
+    }
+  }
+  return out
+}
+
+export function jobsIn(
+  src: string,
+  name: string,
+  outputs: readonly i32[] = NONE,
+  others: readonly Map<string, string> = ALONE,
+): string[] {
+  return answers(asked(src, others), name, outputs)
+}
