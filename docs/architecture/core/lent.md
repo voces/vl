@@ -22,8 +22,14 @@ with a type of its own, a mark (`Types.inText`), for each type parameter and for
 that the operand has in that walk, after every test, choice, call and assignment on the way, is the answer for every
 call. So a value has one meaning there as anywhere else in the walk, and a mark needs only what no other type does: a
 test may hold for it or not, leaves it the tested type or the mark without that type (`joins.vl:splitInText`), which are
-the mark again where the two paths meet (`joins.vl:meetInText`), and what is read of it, called or computed with it is a
-mark again (`readings.vl:inText`).
+the mark again where the two paths meet (`joins.vl:meetInText`), and may be null for a `??`. A mark of a type parameter
+has the parts and methods that the bound names (`grants.vl:grantedBy`). Any other expression of which the walk makes
+nothing has what the function that it calls is written to give, and else a mark of its own (`readings.vl:inText`), so
+what an untyped value's method or an untyped callback gives is no union.
+
+The walk reaches what a call may run: each arm of a `match` on a marked type (`idle.vl:isIdle`), the body of a loop over
+a mark, and a function value that nothing in the text calls, as something unknown may (`readings.vl:callMade`). An
+instance that is walked while the readings of its function still go on is walked again after (`readings.vl:walkEarly`).
 
 A function inside another is walked with it, at each set of facts that reaches it, and each of these walks is a reading
 with answers of its own. Where they differ, the name of a real instance ends with the readings that it stands for
@@ -46,7 +52,7 @@ the caller's for a value of its own, and a function value that does what another
 | the type that a small integer has where no type is written ([numbers](numbers.md)) | `compiler/core/says.vl:wideAt` | `unions.vl:asTaken`, `lists.vl:intoSlot`, `stands.vl`, `generics.vl:smallOrWide` |
 | whether a failed plain `as` hands back its value or null (E8.6) | `compiler/core/readings.vl:handsBack`, from what `casts.vl:castOf` notes in the walk of the text | `stmts.vl:missed` |
 | which reading an instance of a function inside another stands for | `compiler/core/readings.vl:nameHere`, `notesCall` | `functions.vl:calledLocal`, `calls.vl:run` |
-| whether a function has a plain `as` that a call may decide | `compiler/core/says.vl:castsIn` | `readings.vl` |
+| whether a function, or any of a module, has a plain `as` that a call may decide | `compiler/core/says.vl:castsIn`, `hasCasts` | `readings.vl` |
 | whether a method can only be the one that every list or map has | `compiler/core/says.vl:isBuiltIn`, asked before `calls.vl:methodOf` finds what runs | `says.vl:partSays`, `aheadSays` |
 | whether a module below has a public name | `compiler/core/tops.vl:isBelow`, which `reuse.vl:answerNow` answers again in a later build | `says.vl:isBuiltIn` |
 | which module meets the bounds of a function value | `compiler/core/lent.vl:namedIn`, which `tops.vl:functionOf` reads back | `generics.vl:metBy` |
@@ -161,11 +167,10 @@ the caller's for a value of its own, and a function value that does what another
 - A function with `self` that the calling function declares inside itself doesn't meet a bound.
 - Refused: a part of a list, a map or a set without a written type after a call of a method of the language for which a
   module below has a public name, whatever that takes.
-- A plain `as` that fails is refused as not built where the walk of the text doesn't come to it, and where one instance
-  stands for readings with different answers: in a lambda handed to a method of a parameter without a type, in a loop
-  over one (`for x in xs { x as i32 }`), and in a lambda without a parameter type that no place says and no function
-  around it or `const` of the module holds (`f = (x) => x as i32`). The key of an instance says that the place of its
-  lambda had a function type (`functions.vl:PLACED`).
+- A plain `as` that fails is refused as not built in a lambda without a parameter type that no place says and no function
+  around it or `const` of the module holds (`f = (x) => x as i32`), and where one instance stands for readings with
+  different answers. The key of an instance says that the place of its lambda had a function type
+  (`functions.vl:PLACED`).
 - A function inside another is walked in each reading of the one around it, and has an instance for each set of readings
   that its calls stand for.
 - Refused, as the text doesn't say of which type parameter the value is: one whose written type is a union or an
