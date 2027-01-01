@@ -1,0 +1,232 @@
+// Has reads and writes of one array at indexes that share their base name one variable, each with a constant of its own:
+// the fields of a record that is stored as its numbers, and the elements that the copies of a loop's body read. One
+// calculation of the index, and where they follow each other one address (`arrays.vl:elementOf`), does for all.
+import { some } from "std:array"
+import { i32ToStr } from "../ast"
+import {
+  IrFn,
+  IrNode,
+  OImm,
+  OVar,
+  Opnd,
+  RCopy,
+  RPrimOp,
+  RRawOp,
+  Rhs,
+  SAssign,
+  SLet,
+  SLoop,
+  SRawOp,
+  irNodeOpnds,
+  irNodeWrites,
+  irPushBodies,
+  irRhsOf,
+  oiOf,
+  ovOf,
+} from "../ir"
+import { irWrittenIn } from "../ir_defuse"
+import { I32 } from "../ir_build"
+import { repPrim } from "../rep_table"
+
+// What an `i32` is, as it wraps: value `of`, times `by`, plus `add`. Value 0 is none, and the number is `add`.
+type Sum = { of: i32, by: i32, add: i32 }
+
+// `sums` has what each variable holds here, null for what nobody asked yet. `holders` has by value and factor (`keyOf`) the
+// variable to name: one that holds such a sum, if `sums` still says so. `wrote` lists the variables written so far, in order.
+type Indexes = {
+  f: IrFn,
+  sums: (Sum | null)[],
+  values: i32,
+  holders: Map<string, i32>,
+  // The number of the body that is walked, and of the last one.
+  body: i32,
+  bodies: i32,
+  wrote: i32[],
+  // What a "tee" writes, which `irNodeWrites` doesn't say: nothing is known of those.
+  teed: Set<i32>,
+}
+
+// The most that a constant may add, so that the distance in bytes stays small.
+const FAR = 65536
+
+// The operands of `n`, which reads or writes an element at an index without a constant of its own, or null.
+function operandsOf(n: IrNode): Opnd[] | null {
+  const r = irRhsOf(n)
+  const get = if r is RRawOp && r.rwOp == "array.get" && r.rwArgs.length == 2 { r.rwArgs } else { null }
+  return if n is SRawOp && n.srOp == "array.set" && n.srArgs.length == 3 { n.srArgs } else { get }
+}
+
+export function shareIndexes(f: IrFn) {
+  if !f.irNodes.some((n) => operandsOf(n) != null) { return }
+  const s: Indexes = {
+    f,
+    sums: f.irVars.map((_): Sum | null => null),
+    values: 0,
+    holders: Map(),
+    body: 0,
+    bodies: 0,
+    wrote: [],
+    teed: Set(),
+  }
+  for n in f.irNodes {
+    const r = irRhsOf(n)
+    if r is RRawOp && r.rwOp == "tee" { s.teed.add(r.rwImm) }
+  }
+  s.walk(f.irBody)
+  dropUnread(f)
+}
+
+function sumOf(self: Indexes, o: Opnd): Sum | null {
+  if o is OImm { return { of: 0, by: 0, add: o.oiBits as% i32 } }
+  if !(o is OVar) || self.teed.has(o.ov) { return null }
+  const had = self.sums[o.ov]
+  if had != null { return had }
+  self.values += 1
+  const s = { of: self.values, by: 1, add: 0 }
+  self.sums[o.ov] = s
+  self.holds(o.ov, s)
+  return s
+}
+
+// The sum that `r` calculates, or null for any other value.
+function made(self: Indexes, r: Rhs): Sum | null {
+  if r is RCopy { return self.sumOf(r.cpV) }
+  if !(r is RPrimOp) || r.poArgs.length != 2 { return null }
+  const isSwapped = r.poArgs[0] is OImm && r.poOp != "sub"
+  const k = r.poArgs[if isSwapped { 0 } else { 1 }]
+  if !(k is OImm) { return null }
+  const n = k.oiBits as% i32
+  const x = self.sumOf(r.poArgs[if isSwapped { 1 } else { 0 }])
+  if x == null || x.of == 0 { return null }
+  const add = x.add as i64
+  if r.poOp == "add" {
+    return { of: x.of, by: x.by, add: wrapped(add + n as i64) }
+  }
+  if r.poOp == "sub" {
+    return { of: x.of, by: x.by, add: wrapped(add - n as i64) }
+  }
+  if r.poOp != "mul" { return null }
+  return {
+    of: x.of,
+    by: wrapped(x.by as i64 * n as i64),
+    add: wrapped(add * n as i64),
+  }
+}
+function wrapped(x: i64): i32 { return x as% i32 }
+
+// The name in `holders` of variable `v` with sum `s`. A temp is named only in the body that makes it: a body inside may not
+// run, and would keep a register from what does.
+function keyOf(self: Indexes, s: Sum, isTemp: boolean): string {
+  return i32ToStr(s.of)
+    + " "
+    + i32ToStr(s.by)
+    + " "
+    + i32ToStr(if isTemp { self.body } else { -1 })
+}
+
+// The variable of `key` that holds value `s.of` times `s.by` with the least added to it, or -1.
+function holderOf(self: Indexes, key: string, s: Sum): i32 {
+  const v = self.holders[key] ?? -1
+  const had = if v < 0 { null } else { self.sums[v] }
+  return if had != null && had.of == s.of && had.by == s.by && had.add <= s.add { v } else { -1 }
+}
+
+// Notes that `v` holds `s`, which others may name it for.
+function holds(self: Indexes, v: i32, s: Sum) {
+  if s.of == 0 { return }
+  const key = self.keyOf(s, self.f.irVars[v].vKind == "temp")
+  if self.holderOf(key, s) < 0 { self.holders[key] = v }
+}
+
+// Has the array operands `x` name another variable `w` and a constant `d` for index `i`, where one is nearer. `i - w` and
+// `d` are the same as they wrap, and `i` is an element's, so from 0 on, `w` any `i32` and `d` from 0 to `FAR`: `w` with its
+// sign, plus `d`, is `i`, also where `w` is below 0 or a product in it wrapped.
+function share(self: Indexes, x: Opnd[]) {
+  const at = x[1]
+  const s = if at is OVar { self.sumOf(at) } else { null }
+  if s == null || !(at is OVar) || s.of == 0 { return }
+  const own = self.holderOf(self.keyOf(s, false), s)
+  const w = if own >= 0 { own } else { self.holderOf(self.keyOf(s, true), s) }
+  const near = if w < 0 { null } else { self.sums[w] }
+  if w == at.ov || near == null { return }
+  const d = s.add as i64 - near.add as i64
+  if d > FAR as i64 { return }
+  x[1] = ovOf(w)
+  x.push(oiOf(I32, d))
+}
+
+function walk(self: Indexes, body: i32[]) {
+  const f = self.f
+  self.bodies += 1
+  const here = self.bodies
+  for id in body {
+    self.body = here
+    const n = f.irNodes[id]
+    // What the loop writes is another value in its next turn.
+    if n is SLoop {
+      for v in irWrittenIn(f, id).keys() { self.sums[v] = null }
+    }
+    const x = operandsOf(n)
+    if x != null { self.share(x) }
+    const bodies: i32[][] = []
+    irPushBodies(f, id, bodies, [])
+    for b in bodies {
+      const from = self.wrote.length
+      self.walk(b)
+      // Nobody behind it knows which way the program came.
+      for v in self.wrote.slice(from, self.wrote.length) { self.sums[v] = null }
+    }
+    self.body = here
+    self.writes(n)
+  }
+}
+
+// Notes what the variables that `n` writes hold behind it.
+function writes(self: Indexes, n: IrNode) {
+  const f = self.f
+  const to = irNodeWrites(n)
+  let s: Sum | null = null
+  if to.length == 1 && repPrim(f.irVars[to[0]].vRep) == "i32" {
+    if n is SLet { s = self.made(n.lRhs) }
+    if n is SAssign { s = self.sumOf(n.asSrc) }
+  }
+  for v in to {
+    self.sums[v] = s
+    self.wrote.push(v)
+    if s != null && !self.teed.has(v) { self.holds(v, s) }
+  }
+}
+
+// Drops the sums and copies that nothing reads.
+function dropUnread(f: IrFn) {
+  const reads = f.irVars.map((_) => 0)
+  for v in f.irRetExtra { reads[v] += 1 }
+  const ids: i32[] = []
+  const bodies = [f.irBody]
+  while bodies.length > 0 {
+    for id in bodies.pop() ?? [] {
+      ids.push(id)
+      for o in irNodeOpnds(f.irNodes[id]) {
+        if o is OVar { reads[o.ov] += 1 }
+      }
+      irPushBodies(f, id, bodies, [])
+    }
+  }
+  while ids.length > 0 {
+    const id = ids.pop() ?? -1
+    const n = f.irNodes[id]
+    const isSum = n is SAssign
+      || n is SLet
+      && (n.lRhs is RCopy
+      || n.lRhs is RPrimOp
+      && ["add", "sub", "mul"].some(
+      (x) => n.lRhs is RPrimOp && x == n.lRhs.poOp,
+    ))
+    const v = if n is SAssign { n.asDst } else if n is SLet { n.lDst } else { -1 }
+    if !isSum || reads[v] > 0 { continue }
+    for o in irNodeOpnds(n) {
+      if o is OVar { reads[o.ov] -= 1 }
+    }
+    f.irNodes[id] = { dpV: oiOf(I32, 0) }
+  }
+}

@@ -8,6 +8,7 @@ import { includes, mapIndexed } from "std:array"
 import { i32ToStr } from "../ast"
 import { Closed } from "../core/closed"
 import { melt } from "./melt"
+import { shareIndexes } from "./indexes"
 import { FirstNum, Variable, zeroVariable } from "../first_value"
 import { VT_F32, VT_I32, VT_I64, mapSetFnOf } from "../emit_bytes"
 import { listRepHeaps } from "../ir_eq"
@@ -210,6 +211,7 @@ export function rawClosed(
     ats[fns[i].irName] = places
     spell(gen, fns[i], places)
     melt(fns[i])
+    shareIndexes(fns[i])
     for at in calledIn(fns[i]) {
       if known.has(at) || at < p.imports.length { continue }
       known.add(at)
@@ -576,10 +578,10 @@ function setElement(
   if flat < 0 { return b.eff("array.set", back, [to, at, x], 0) }
   const { rep, n } = lanesOf(b.gen, flat)
   const first = self.times(at, n)
-  for l in 0 until n {
-    const v = b.field(x, b.gen.flat[flat].frRec, l, rep)
-    b.eff("array.set", back, [to, b.plus(first, l), v], 0)
-  }
+  // The writes stand together, so that one address does for all (`arrays.vl:elementOf`).
+  const parts: Opnd[] = []
+  for l in 0 until n { parts.push(b.field(x, b.gen.flat[flat].frRec, l, rep)) }
+  for v, l in parts { b.eff("array.set", back, [to, b.plus(first, l), v], 0) }
 }
 
 // An array operation of a helper that counts in records, on an array that stores their numbers.
@@ -596,6 +598,8 @@ function rawValue(self: Spell, r: RRawOp): Rhs | null {
     return null
   }
   const flat = if b.fn.irLanes { -1 } else { flatRowOf(b.gen, r.rwHeap) }
+  // One that `shareIndexes` gave a constant is spelled out.
+  if r.rwOp == "array.get" && r.rwArgs.length > 2 { return null }
   if r.rwOp == "array.get" {
     return self.element(r.rwHeap, flat, r.rwArgs[0], r.rwArgs[1], -1)
   }

@@ -146,3 +146,8 @@ jobs and plants one act at a random place in what they run; the check has to fin
 - Functions that one job puts at the same type count as one where that type is called. A job that hands its input to one and its
   own list to the other, which writes it, is refused.
 - A constant that is only `null` at a type with an object, such as `readonly i32[] | null`, is refused.
+- `clone` of `std:copy` marks each list while it copies, in the list, and takes the marks away. The check passes it, which is
+  right while all jobs run on one thread. Jobs that read one input in place on several threads can't have it.
+- An `IdentityMap` or an `IdentitySet` gives a record, a map or a set a number when it is first a key, and writes it into that
+  object. The check doesn't see that, so a job that uses a part of its input as such a key passes. Who runs jobs in place has to
+  settle that too.
