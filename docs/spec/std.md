@@ -442,7 +442,8 @@ print(loadI32(b, 0)) // prints 9
 
 ### <a id="std3-3a"></a>**STD3.3a** Records in a byte buffer
 
-`storeRows<T>` copies the fields of each record in a list into a buffer, as one row of bytes each.
+`storeRows<T>` copies the fields of each record in a list into a buffer, as one row of bytes each. The host,
+or another thread that shares the memory, can then read them there.
 `loadRows<T>` makes new records from such rows:
 
 ```vl
@@ -461,14 +462,18 @@ copies[0].hp = 1
 print(units[0].hp) // prints 90
 ```
 
-- **`T` says what is copied.** The records can have more fields, which are left out.
-- **`rowSize<T>()`** is the size of a row in bytes, and the rows follow each other without a gap.
+- **`T` says what is copied.** The records can have more fields, which are left out. Write `T` in the call. If you
+  leave it out, it is the type of the argument, with all its fields.
+- **Read rows with the type that wrote them.** The bytes do not say what they are.
+- **`rowSize<T>()`** is the size of a row in bytes, and the rows follow each other without a gap. For a `flat` type
+  it is `T.size`.
 - **`storeRow` and `loadRow`** copy one record at a byte position.
 - **The order of the fields** is the byte order of their names, as in a walk ([functions.md §T9.12](functions.md#t9-12)):
   `hp`, `x`, `y` above. For a `flat` type it is the declared order, so `T.f` is where field `f` starts
-  ([records.md §T4.8](records.md#t4-8)). There is nothing between two fields.
-- **A field** is a number type ([types.md §T1.1](types.md#t1-1)), or a record of such fields, which is laid out in place.
-  Anything else is refused.
+  ([records.md §T4.8](records.md#t4-8)). There is nothing between two fields, so a field can start at a position
+  that is not a multiple of its size.
+- **A field** is a number type, a `new` type over one, or a record of such fields, which is laid out in place.
+  Anything else is refused. `T` can also be a number type itself, so `storeRows<u16>` copies a list of them.
 - **Rows that are not wholly inside the buffer** stop the program, and nothing is written.
 
 ```vl
@@ -482,7 +487,8 @@ Rows are copies. Changing a record does not change its row, nor the other way ar
 > Why: A record and its bytes cannot be one thing, because records are shared, hold other records, and can have
 > types that not every byte pattern fits. So copying is a step that you can see.
 
-> Status: partial: a field of a `new` type over a number is refused too.
+> Status: partial: a `new` type is refused, both for a field and as `T`, and so is loading a record that has no
+> fields or holds such a record.
 
 ### <a id="std3-4"></a>**STD3.4** Names that may change
 
