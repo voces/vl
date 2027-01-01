@@ -25,6 +25,8 @@ storage, on the order of functions (but see Gaps), on their number or on who ask
 4. `compiler/core/glance.vl` reads all the code once for what the whole file depends on, such as which types
    are compared. `compiler/core/unit.vl:buildProgram` gives each type its rep and each function its number, and
    hands every function to the IR's passes and lowering, one at a time.
+   No two exports of a file have one name: `buildProgram` finds a function named as the program's memory is, which is the
+   compiler's one export without `__` around its name, and `program.vl:memoryTaken` reports it.
    `compiler/core/places.vl` says which function and which statement built each run of the file's bytes, for
    the names and lines of a trap. A read of an element has a run of its own, but not where a pass wrote its loop
    out: a copy goes with its statement.
@@ -204,7 +206,8 @@ question is a name in its record's `q`, and `words.vl` doesn't compile until it 
 **Two types without values.** `NEVER` is the type of what gives no value, a faulty expression too, and
 nothing after it is reported. `UNKNOWN` is the type of a value that nothing is known of: it fits every
 place, every operation on it gives another, and no fault rests on it. An instance walked with it is
-there for its faults, and no program holds its code.
+there for its faults, and no program holds its code. An arm whose value is `NEVER` ends in a stop that nothing reaches
+(`exprs.vl:chosen`), so that the code after the choice knows that it gives no value.
 
 **Where a mistake is reported.** Each instance keeps its own faults and calls, and
 `compiler/core/place.vl:placeFaults` places them once every instance is settled:
