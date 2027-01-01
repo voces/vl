@@ -23,15 +23,15 @@ empty. A call without the place
 of the statement being written. A byte of code whose function has two ways back to its caller, by where the code came
 from: `asm.vl:follow` works the way out from the same steps that the checker reads, over every branch, and a program with
 a place that has two is not made (`Asm.torn`). An operation that depends on the flags another one left, or shared code
-that knows the processor: flags are no part of `Machine`, and only the `x64` files import `x64.vl`.
+that knows the processor: flags are no part of `Machine`, and only the files of x86-64 import `x64.vl`, which `tests/vl/native/x64.test.vl` checks.
 
 ## Interface
 
 - **The processor.** `compiler/native/asm.vl:Machine` is a processor: a record with one function for each operation, named
   by what it means, and the numbers of the system's calls. `Asm.m` is the one that the program is for, and the rest of
   the generator says what to do and where the operands are. It names registers by their use, `T0` or `HEAP_START`, and the
-  runtime's own routines are written in the same operations, so each processor has all of them. An operation that no
-  processor can do as it stands gets one of its own there, not a question which processor it is.
+  runtime's own routines are written in the same operations, so each processor has all of them. Where a
+  processor needs to know more, the shared code says it by an operation of its own, and never asks which processor it is.
   `compiler/native/x64_machine.vl:X64` is x86-64, whose operations are in the files `x64_*.vl`.
 - **Instructions of x86-64.** An instruction is a constant that holds its opcode, its fixed prefix and which operand is one byte
   wide. `compiler/native/x64.vl:ins` alone turns it, a register and a place into bytes, so that REX, ModRM, SIB and
@@ -248,6 +248,10 @@ that knows the processor: flags are no part of `Machine`, and only the `x64` fil
   compares every program of `tests/cases` that has native code with wasmtime: output, exit code and trap reason.
 
 ## Status and gaps
+
+Programs are made for x86-64 alone. Beside its own files these know it: `linux.vl` has the numbers of its system calls, `elf.vl`
+and `dwarf.vl` say its name and registers to tools, `tools/vl/profile.vl` reads those, and `asm.vl:follow` and `machine.vl`
+count on a call that leaves the return address on the stack.
 
 It compiles numbers, vectors, booleans, control flow, calls between known functions, module variables, records, boxes, values of
 several types, function values, lists, texts, maps, sets, raw memory, atomic operations, prints, and what std asks of a host. A program has one thread. It

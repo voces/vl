@@ -11,11 +11,13 @@ import {
   F0,
   F1,
   HEAP_START,
+  Lane,
   T0,
   T1,
   T2,
   T3,
   THREAD,
+  VectorRead,
   Width,
   bind,
   change,
@@ -120,22 +122,30 @@ function bytesOf(width: Width): i32 {
   }
 }
 
+function vectorRead(op: i32): VectorRead | null {
+  const lanes: Lane[] = ["i8", "i16", "i32", "i64"]
+  if op >= 1 && op <= 6 {
+    return { fills: "widened", lane: lanes[(op - 1) >> 1], signed: op % 2 == 1 }
+  }
+  if op >= 7 && op <= 10 {
+    return { fills: "everywhere", lane: lanes[op - 7], signed: false }
+  }
+  if op == 0x5c || op == 0x5d {
+    return { fills: "first", lane: lanes[op - 0x5a], signed: false }
+  }
+  return null
+}
+
 export function getMemory(g: Gen, fn: Fn, r: RMemAccess, to: Place) {
   const width = widthOf(r.mmOp)
   if width != null {
     const from = memoryAt(g, fn, r.mmArgs[0], r.mmOff, bytesOf(width))
     return g.a.m.read(g.a, width, from, signOf(r.mmOp), to)
   }
-  const op = r.mmOp - 0xfd00
-  const bytes = match op {
-    7 => 0
-    8 => 1
-    9 | 0x5c => 2
-    1 | 2 | 3 | 4 | 5 | 6 | 0x0a | 0x5d => 3
-    _ => -1
-  }
-  if bytes < 0 { return refuse(g, "such a read of memory") }
-  g.a.m.readVector(g.a, op, memoryAt(g, fn, r.mmArgs[0], r.mmOff, bytes), to)
+  const how = vectorRead(r.mmOp - 0xfd00)
+  if how == null { return refuse(g, "such a read of memory") }
+  const bytes = bytesOf(if how.fills == "widened" { "i64" } else { how.lane })
+  g.a.m.readVector(g.a, how, memoryAt(g, fn, r.mmArgs[0], r.mmOff, bytes), to)
 }
 
 export function setMemory(g: Gen, fn: Fn, r: RMemAccess) {
@@ -167,8 +177,14 @@ export function atomic(g: Gen, fn: Fn, r: RAtomic, to: Place | null) {
     a.m.goUnlessMultiple(a, T3, bytes, trapTo(a, "unaligned atomic"))
   }
   const at = memoryAt(g, fn, r.amArgs[0], r.amOff, bytes)
-  const x = r.amArgs.map((o) => sourceOf(g, fn, o))
-  const kind = if x.length > 1 { kindIn(g, fn, r.amArgs[1], "an atomic") } else { "i32" }
+  if op < 0x10 {
+    if op != 0 { a.m.jump(a, trapTo(a, "atomic wait on non-shared memory")) }
+    movImm(a, T0, 0)
+    if to != null { mov(a, to, T0) }
+    return
+  }
+  const x = r.amArgs.slice(1, r.amArgs.length).map((o) => sourceOf(g, fn, o))
+  const kind = if x.length > 0 { kindIn(g, fn, r.amArgs[1], "an atomic") } else { "i32" }
   a.m.atomic(a, op, bytes, at, x, kind, to)
 }
 

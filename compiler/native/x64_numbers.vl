@@ -2,10 +2,13 @@
 import {
   Ask,
   Asm,
+  BAD_INT,
   Bits,
   Compare,
+  DIV_ZERO,
   FloatOne,
   FloatOp,
+  OVERFLOW,
   RegKind,
   Sign,
   Source,
@@ -121,11 +124,8 @@ import {
   unary,
 } from "./x64"
 import { HEAD_BITS, inObject } from "./layout"
-import { Place } from "./machine"
+import { Mem, Place, regOf } from "./machine"
 
-const DIV_ZERO = "integer divide by zero"
-const OVERFLOW = "integer overflow"
-const BAD_INT = "invalid conversion to integer"
 // The greatest constant that `divideByConst` takes.
 const MOST_BY = 1073741824
 const LEAST_I64: i64 = (1 as i64) << 63
@@ -178,6 +178,12 @@ function small(x: Source, wide: boolean): i32 | null {
   return if x.bits >= -2147483648 && x.bits <= 2147483647 { x.bits as i32 } else { null }
 }
 
+// Scratch register `t`, or `other` where `x` needs `t`.
+function freeOf(x: Source, t: i32, other: i32): i32 {
+  if x is i32 { return if regOf(x) == t { other } else { t } }
+  return if x is Mem && (x.base == t || x.index == t) { other } else { t }
+}
+
 // Sets the flags by comparing whole numbers.
 function compareWhole(a: Asm, t: Compare): Flags {
   const { x, y, kind } = t
@@ -198,21 +204,22 @@ function compareWhole(a: Asm, t: Compare): Flags {
     insImm(a, CMP, wide, placeFrom(a, y, kind, RAX), j)
     return { cc: turned(cc), nan: null }
   }
-  ins(a, CMP, wide, regFrom(a, x, kind, RAX), placeFrom(a, y, kind, RCX))
+  const at = regFrom(a, x, kind, freeOf(y, RAX, RCX))
+  ins(a, CMP, wide, at, placeFrom(a, y, kind, freeOf(at, RCX, RAX)))
   return { cc, nan: null }
 }
 
 // The same for references, whose constants are texts or null.
 function compareRefs(a: Asm, t: Compare): Flags {
   const { x, y } = t
-  const at = regFrom(a, x, "ref", RAX)
+  const at = regFrom(a, x, "ref", freeOf(y, RAX, RCX))
   const isNull = y is Bits && y.bits == 0
   ins(
     a,
     if isNull { TEST } else { CMP },
     true,
     at,
-    if isNull { at } else { placeFrom(a, y, "ref", RCX) },
+    if isNull { at } else { placeFrom(a, y, "ref", freeOf(at, RCX, RAX)) },
   )
   return { cc: conditionOf(t.asks), nan: null }
 }
@@ -221,8 +228,14 @@ function compareFloats(a: Asm, t: Compare): Flags {
   const { asks, x, y, kind } = t
   // With a NaN the flags say below and equal, so less is asked the other way around, as above.
   const isLess = asks == "lt" || asks == "le"
-  const l = regFrom(a, if isLess { y } else { x }, kind, XMM0)
-  const r = regFrom(a, if isLess { x } else { y }, kind, XMM1)
+  const second = if isLess { x } else { y }
+  const l = regFrom(
+    a,
+    if isLess { y } else { x },
+    kind,
+    freeOf(second, XMM0, XMM1),
+  )
+  const r = regFrom(a, second, kind, freeOf(l, XMM1, XMM0))
   ins(a, form(kind, UCOMISD, UCOMISS), false, l, r)
   return match asks {
     "lt" | "gt" => ({ cc: CC_A, nan: null })

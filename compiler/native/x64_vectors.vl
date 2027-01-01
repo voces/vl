@@ -6,6 +6,7 @@ import {
   Asm,
   RegKind,
   Source,
+  VectorRead,
   isSame,
   isSse,
   mov,
@@ -314,25 +315,28 @@ function widening(bytes: i32, signed: boolean): i32 {
   }
 }
 
-export function readVector(a: Asm, op: i32, from: Mem, to: Place) {
-  const code = match op {
-    7 => MOVZX8
-    8 => MOVZX16
-    9 | 0x5c => MOVSS
-    _ => MOVSD
+export function readVector(a: Asm, how: VectorRead, from: Mem, to: Place) {
+  const { fills, lane } = how
+  const code = if fills == "widened" { MOVSD } else { match lane {
+    "i8" => MOVZX8
+    "i16" => MOVZX16
+    "i32" => MOVSS
+    "i64" => MOVSD
+  } }
+  const bytes = match lane {
+    "i8" => 1
+    "i16" => 2
+    "i32" => 4
+    "i64" => 8
   }
-  const isNumber = op == 7 || op == 8
-  const t = if isNumber { RAX } else if isSse(to) && to is i32 { to } else { XMM1 }
+  const isWhole = code == MOVZX8 || code == MOVZX16
+  const t = if isWhole { RAX } else if isSse(to) && to is i32 { to } else { XMM1 }
   ins(a, code, false, t, from)
-  if op >= 1 && op <= 6 {
-    ins(a, widening(1 << ((op - 1) >> 1), op % 2 == 1), false, t, t)
-  } else if isNumber {
-    ins(a, MOVD, false, XMM0, t)
-    splat(a, XMM0, op - 6)
-  } else if op == 9 || op == 10 {
-    splat(a, t, if op == 9 { 4 } else { 8 })
-  }
-  move(a, to, if isNumber { XMM0 } else { t }, "v128")
+  const v = if isWhole { XMM0 } else { t }
+  if isWhole { ins(a, MOVD, false, v, t) }
+  if fills == "widened" { ins(a, widening(bytes, how.signed), false, v, v) }
+  if fills == "everywhere" { splat(a, v, bytes) }
+  move(a, to, v, "v128")
 }
 
 // ── operations ───────────────────────────────────────────────────────────────
