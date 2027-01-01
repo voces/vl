@@ -17,7 +17,9 @@ to fewer bits than it has. A register or a slot read after it lost its value, an
 caller keeps: the checker finds both, and a reference read behind a call that the collector isn't told of, or an address
 into an object. A new object lost because only an old one refers to it: a write of a reference that
 neither makes marks nor says that the object is new is a mistake (`putPart`). A raw access that reaches an object. A part read from an object that an earlier turn of a loop made: `melt.vl`
-holds only an object whose every use it knows and that is made above each. Code tied to one address: a `Mem` always has a base register, and a label is a distance. A program that
+holds only an object whose every use it knows and that is made above each. An element at an index or address worked out
+for another value of its variable: `indexes.vl` forgets a variable wherever a loop, an arm or a `tee` may write it, and
+`arrays.vl:isNear` answers for every kind of step in one exhaustive `match`. Code tied to one address: a `Mem` always has a base register, and a label is a distance. A program that
 runs with a part left out: whatever has no code adds its name to `Gen.refused`, and a file is made only where that is
 empty. A call without the place
 of the statement being written. A byte of code whose function has two ways back to its caller, by where the code came
@@ -68,6 +70,12 @@ made, or that a call of one of those made, is still open.
   variable holds, stays an object, and so does one with a part of 1, 2 or 16 bytes. An object of nothing or of one constant is
   a constant of the module, in a function of up to 2,000 statements, as in the wasm output
   (`compiler/gen_constants.vl:constantBoxIdx`).
+- **Indexes.** `compiler/native/indexes.vl:shareIndexes` then finds the element reads and writes whose indexes are one
+  value times one factor, each plus a constant: the fields of a record in an array of numbers, and the elements that the
+  copies of a loop's body read. They name one variable, and each a constant from 0 to 65,536. This is right however the
+  sums wrapped, because the bounds were asked first: an index that isn't below 0 and a variable that is at most that far
+  below it differ by the constant itself. A variable that the program didn't name is named only in the body that makes
+  it, so that none is kept in a register for an arm that may not run.
 - **Rare calls.** An `SRawOp` `call` is one that is seldom made: a list without room grows, an index stops the program.
   It saves the registers itself, so what surrounds it is written as if nothing were called. An `if` without `else` that
   begins with one has its arm behind the function, unless the arm goes to a label around it.
@@ -94,7 +102,10 @@ made, or that a call of one of those made, is still open.
   reference into an object that the program had before, and is told that object ("Marks"). An object's parts are read when there
   is room for it, not before.
 - **Arrays.** `compiler/native/arrays.vl` has what is done with them. The length stands right behind the header, and a new
-  array is all zeros. Who reads or writes one element has asked for the bounds; a copy of several, which references may be
+  array is all zeros. Reads and writes of one array and index variable that follow each other use one address, in rax and
+  rcx, with the constant in the instruction: `compiler/native/arrays.vl:isNear` looks through the steps written since, and a
+  call, a jump, a label or a write to either register or variable ends it. The checker doesn't know which
+  element an address is of: `isNear` alone answers for that. Who reads or writes one element has asked for the bounds; a copy of several, which references may be
   among, asks itself. A sum of lengths too large for an `i32` wraps: to less than 0, and the new array ends the program as
   one without room, or to more, and the copy into it stops. No array
   reaches 4 GB, or 2^31 elements, so what is written one by one never passes a length that wrapped. The new array and the copy are routines of
@@ -249,8 +260,9 @@ made, or that a call of one of those made, is still open.
   every instruction back with GNU objdump, over all registers and forms of address. `tests/vl/native/program.test.vl`
   and `numbers.test.vl` run programs of IR built by hand, `objects.test.vl` and `arrays.test.vl` do the same with objects
   and arrays of every size,
-  `ends.test.vl` with constructs at random whose arms all end,
-  and `machine.test.vl` plants mistakes for the checker, and `melt.test.vl` counts the objects left. `tests/vl/core/linked/native.vl` runs a fixed set of cases,
+  `ends.test.vl` with constructs at random whose arms all end, `machine.test.vl` plants mistakes for the checker,
+  `melt.test.vl` counts the objects left, and `indexes.test.vl` the
+  indexes that name another variable. `tests/vl/core/linked/native.vl` runs a fixed set of cases,
   with every operation, on lists, texts, maps and sets also with every kind of element and key, that `tests/cases` reaches without an import, against their own `@log` and `@trap` lines, as
   built, and in the smallest and the largest sizes while objects move; one that is refused fails. `tests/vl/core/linked/native_host.vl` runs one text both natively and on the
   host of the test, and compares every line on files, links, trees, programs and clocks. `tests/vl-seed/vl_host_in_vl.test.vl` has the compiler

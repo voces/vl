@@ -51,7 +51,7 @@ export const serveRun = async (
   request: RunRequest,
   post: (reply: RunReply) => void,
 ): Promise<void> => {
-  // A running module never yields, so each line posts from the sink as it prints and a stopped
+  // A module yields only between timers, so each line posts from the sink as it prints and a stopped
   // run has shown all its output. MAX_LINES bounds the messages one run can post.
   let kept = 0;
   const sink: LineSink = {
