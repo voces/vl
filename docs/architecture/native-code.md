@@ -9,6 +9,7 @@ its processor's `compiler/native/x64.vl` or `arm64.vl` alone makes the instructi
 or a constant that refers to a new one has its mark. While old objects are marked, no reference in an old object or a constant is overwritten before the object it leads to has its bit or is on the list of those to read. Every address behind a call has the place of the statement that the call was written for, so a pass
 that copies, replaces or drops a statement moves its spans. Every byte of code has one place, and one way back to its caller
 whatever way the code came there. Every timer and socket has one owner, given when it is made.
+No C code runs on the program's stack or holds the address of an object after its call, and every register that the program counts on is as it was when C comes back.
 
 ## Prevents by construction
 
@@ -29,7 +30,8 @@ that knows the processor: flags are no part of `Machine`, and only the files of 
 `tests/vl/native/x64.test.vl` checks. A way on behind a construct whose arms
 all end, as only the assembler is asked for one (`asm.vl:isOver`), and an arm written later goes to no label around it
 (`code.vl:branchesOut`). A native test reported as passed while a timer or socket that its body
-made, or that a call of one of those made, is still open.
+made, or that a call of one of those made, is still open. An object that moves while C reads it, and a program's stack that C overruns: only `system.vl:writeOutside` leaves
+for C, on a stack of its own, and no object is made before it comes back.
 
 ## Interface
 
@@ -300,7 +302,7 @@ made, or that a call of one of those made, is still open.
   the file stays static and starts without a C library, and a program that never opens an `https:` address needs none. The first one maps the system's
   own loader into the program and has it load a program of 1 KiB from memory, which needs the C library and has `dlopen` and `dlsym`
   put where vl code finds them (`tls.vl:load`). The loader goes on at that program's first code, which is the program's own way back
-  (`system.vl:writeOutside`). A missing loader or library is an `IoError`.
+  (`system.vl:writeOutside`). A missing loader or OpenSSL is an `IoError`.
 - **Calls into C.** `__call_c__` calls an address with five whole numbers and `__start_loader__` starts the loader; only
   system modules have them. C checks no stack limit and keeps other registers, so it runs on a stack of 1 MiB with a guard,
   and the program's registers are put aside (`Machine.leaveTo`, `comeBack`). C gets no address of an object but of bytes for one call, and never calls the
@@ -355,7 +357,7 @@ reason of output that can't be written is the system's number. A trap's report c
 around it, and a function that only hands another on has no frame here. Nothing checks that a pass moves its spans; where
 one doesn't, a trap names the statement around it. A function that finds no room for its frame has no line, as under wasmtime. Where the text of a `__trap__` finds output waiting that
 can't be written, that ends the program and not the trap. A program that begins without a standard stream may get a file
-in its place. A debugger shows no values of variables. While OpenSSL runs, a debugger and a profile see its functions without names and no callers, and an error in its code ends the program by a signal without a report. Only the thread that the loader ran on may call C. An OpenSSL built for a C library other than that of the system's shell isn't found. Under `--profile`, a program that a
+in its place. A debugger shows no values of variables. While OpenSSL runs, a debugger and a profile see its functions without names and no callers, and an error in its code ends the program by a signal without a report. Only the thread that the loader ran on may call C. Where the system has its loader but not its C library, or `LD_TRACE_LOADED_OBJECTS` is set, the loader ends the program. An OpenSSL built for a C library other than that of the system's shell isn't found. Under `--profile`, a program that a
 signal ends gives 128 and the signal's number. A profile has the innermost 1,000 functions of a stack, so in a deeper
 recursion the outermost ones have too few samples under `incl%`. With `Shape.short` a pause is longer where the stack is deep (9 ms at 100,000 calls), where a large array is made
 (8 ms for 8 MB), and near the heap's end. A program that keeps replacing lists of some KB takes up to four and a half times what is alive, since room is looked for in 64 holes of a size. Memory that a collection

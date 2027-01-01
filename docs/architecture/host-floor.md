@@ -5,12 +5,12 @@
 **Status:** partial
 
 **Invariant.** Every host-floor import (the `__fs_*`, `__args_*`, `__env_*`, `__proc_*`, `__io_*`,
-`__wasm_*`, `__net_*`, `__timer_*`, `__thread_*`, `__websocket_*` and `__http_*` rows beneath `std:fs`, `std:args`, `std:env`, `std:process`, `std:io`, `std:wasm`, `std:net`, `std:timer`, `std:thread`, `std:websocket` and `std:http`) is one row of `FS_FLOOR` in
+`__wasm_*`, `__net_*`, `__timer_*`, `__thread_*`, `__websocket_*`, `__http_*` and `__tls_*` rows beneath `std:fs`, `std:args`, `std:env`, `std:process`, `std:io`, `std:wasm`, `std:net`, `std:timer`, `std:thread`, `std:websocket` and `std:http`) is one row of `FS_FLOOR` in
 `compiler/check_intrinsics.vl`: a name and a signature. Each host serves a subset of those names,
 each with its row's signature and nothing else, and refuses at load a module that imports a row it
 does not serve, naming the module the row's prefix names. A row's prefix names its module (`__fs_` is `std:fs`,
 `__args_` `std:args`, `__env_` `std:env`, `__proc_` `std:process`, `__io_` `std:io`, `__wasm_`
-`std:wasm`, `__net_` `std:net`, `__timer_` `std:timer`, `__thread_` `std:thread`, `__websocket_` `std:websocket`, `__http_` `std:http`), so a host that refuses a row names the module from the row alone.
+`std:wasm`, `__net_` `std:net`, `__timer_` `std:timer`, `__thread_` `std:thread`, `__websocket_` `std:websocket`, `__http_` and `__tls_` `std:http`), so a host that refuses a row names the module from the row alone.
 
 ## How it works
 
@@ -130,6 +130,7 @@ The rows of one prefix are all marked `native` or none is, since the loader tell
 - The two bodies of `connect` can drift. Only the one over `std:net` sends pings, keeps to `messageBytes`, gives a server 20 seconds to
   agree, and ends a connection whose server takes too little of what waits, or leaves it open behind its own goodbye. Where a server never answers a goodbye, std tells the
   end after 2 to 3 seconds, but Node has no call that cuts the connection, so a Node process stays alive until the server does.
+- No test holds that std has a native way for each row marked `loader`. A program that reached one without would be refused by the row's name.
 - The two ways of `fetch` can drift. `tests/vl-seed/net/fetch.sh` asks the same under Node and natively, and compares; no page is asked.
 - `std/http.vl:admit` has the loop pause a listener by the private `source` of `std:net`, as `net.vl:rest` does. Exports
   of `std:net` that pause and resume a listener would give this one place.

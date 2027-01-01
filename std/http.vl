@@ -46,10 +46,10 @@ import {
   hasOption,
   isHost,
   isToken,
+  lengthOf,
   noName,
   readChunks,
   tokens,
-  tooLarge,
 } from "std:message"
 import { Utf8Error, decodeUtf8, decodeUtf8At, decodeUtf8Lossy } from "std:utf8"
 import { after, cancel, every } from "std:timer"
@@ -409,7 +409,7 @@ export type Server = new {
 // - **In a page, the browser adds the user's cookies** for the page's own site, and none for another.
 // - **`cancel()` of the task** closes the request at once.
 // - **Redirects are followed**, and the `Response` is that of the last address. By the rules of the web, a `POST` goes on as
-//   a `GET` without its body after status 301, 302 or 303.
+//   a `GET` without its body after status 301, 302 or 303, and another server doesn't get `authorization` and `cookie`.
 // - **The body of a `Response`** is unpacked, so `content-encoding` and `content-length` may not fit it. Values of one header
 //   name are joined with `, `. A page never sees `cookies`.
 // - An `url` without a host, such as `/news`, is one of the page's own server. Node and native programs have none.
@@ -432,14 +432,18 @@ export type Server = new {
 // **In a native program**:
 // - For `https:` it uses the system's OpenSSL, of version 1.1.1 or later, which most systems have. Where it is missing, as in some
 //   images for containers, the error says what to install. The program is still one file, and `http:` needs nothing.
+// - An `url` is taken as it is written: without spaces around it, and a host with letters beyond ASCII in its form `xn--…`.
 // - The server's certificate is always checked, against the issuers that the system trusts. They come with the package
-//   `ca-certificates`. The variable `SSL_CERT_FILE` can name a file with others, as for a server of your own.
+//   `ca-certificates`. The variable `SSL_CERT_FILE` names a file to use
+//   instead, as for a server of your own.
 // - Each request has a connection of its own, over HTTP/1.1. It sends `user-agent: vl` and `accept: */*` unless `headers` has
-//   others, and asks for gzip, which it unpacks.
-// - After a redirect to another server, `authorization` and `cookie` aren't sent on.
+//   others, and asks for gzip. It unpacks nothing else, so the body may come packed if `headers` has an `accept-encoding`.
+// - The headers of an answer may have 65536 bytes, and it follows 20 redirects. More is `EIO`.
+// - An answer without a length ends with the connection. Over `https:` that is `EIO` unless the server says goodbye first, as
+//   someone in between may have cut it.
 // - The variables that name a proxy, such as `HTTPS_PROXY`, are not looked at.
 //
-// Not yet: an answer that is read while it comes, and connections that are used again.
+// Not yet: an answer that is read while it comes.
 
 // What an answer of `fetch` may take, at most: bytes of its body once unpacked (16777216), and seconds for the whole request
 // (60). What is left out has the value in brackets. `fetch` stops the program if `requestSeconds` is below 1 or `bodyBytes`
@@ -455,9 +459,10 @@ type Asked = { done: (Answer | IoError) => void, most: i32 }
 const asked: Map<i32, Asked> = Map()
 let isAsking = false
 
-// Asks the server at `url`, in a web page, in Node and in a native program, which needs the system's OpenSSL for `https:`. Any
-// status is a `Response`, also 404, and an `IoError` says why there is none. In a page it may also be that the browser withholds the answer of another site. `cancel` of
-// the task closes the request. Header names and `method` are those of HTTP; say with a `content-type` what a `body` is.
+// Asks the server at `url`, in a web page, in Node and in a native program, which needs the system's OpenSSL for `https:`.
+// Any status is a `Response`, also 404, and an `IoError` says why there is none. In a page it may also be that the browser
+// withholds the answer of another site. `cancel` of the task closes the request. Header names and `method` are those of
+// HTTP; say with a `content-type` what a `body` is.
 export function fetch(
   url: string,
   method: string = "GET",
@@ -551,11 +556,13 @@ function headOf(
     }
     return true
   }
-  if !add(method) {
+  if method.indexOf("\t") >= 0 || !add(method) {
     return failure("a method with a control character", EINVAL)
   }
   out.push('\n')
-  if !add(url) { return failure("an address with a control character", EINVAL) }
+  if url.indexOf("\t") >= 0 || !add(url) {
+    return failure("an address with a control character", EINVAL)
+  }
   if headers != null {
     const own = Map<string, string>()
     for name, value in headers { own[name.toLowerAscii()] = value }
@@ -954,16 +961,6 @@ const single = [
   "referer",
   "user-agent",
 ]
-
-function lengthOf(s: string, most: i32): i32 | RequestError {
-  if s.length == 0 { return bad("a `content-length` that is no number") }
-  let n: i64 = 0
-  for c in s.bytes() {
-    if c < '0' || c > '9' { return bad("a `content-length` that is no number") }
-    if n <= most { n = n * 10 + (c - '0') }
-  }
-  return if n > most { tooLarge(most) } else { n as! i32 }
-}
 
 // The request line: a method, a target and a version, with one space between them.
 function readLine(b: u8[], from: i32, end: i32): Request | RequestError {

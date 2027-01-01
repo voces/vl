@@ -13,6 +13,7 @@ import {
   find,
   findHead,
   isToken,
+  lengthOf,
   readChunks,
   tokens,
 } from "std:message"
@@ -30,6 +31,7 @@ import {
   trim,
 } from "std:str"
 
+// What to ask.
 export type Question = {
   url: string,
   method: string,
@@ -39,6 +41,7 @@ export type Question = {
   most: i32,
 }
 
+// What came. Names of headers are in lower case.
 export type Answer = {
   status: i32,
   headers: Map<string, string>,
@@ -46,7 +49,7 @@ export type Answer = {
   body: u8[],
 }
 
-// How many bytes the headers of an answer may have, and how many addresses may send on to another.
+// How many bytes the headers of an answer may have, with those of all that say that it is still to come, and how many addresses may send on to another.
 const MOST_HEAD = 65536
 const MOST_MOVES = 20
 
@@ -68,6 +71,8 @@ type Head = {
   answer: Answer,
   // The body's length, -1 if it comes in chunks, or -2 if it ends with the connection.
   length: i32,
+  // How many bytes may come.
+  most: i32,
   chunks: Chunks,
 }
 
@@ -241,7 +246,7 @@ function take(a: Asking, site: Site, b: u8[]) {
   if h == null { return }
   const r = a.reading
   if h.length == -1 {
-    const isWhole = readChunks(r, h.chunks, a.bytes, a.most, MOST_HEAD)
+    const isWhole = readChunks(r, h.chunks, a.bytes, h.most, MOST_HEAD)
     if isWhole is RequestError {
       if isWhole.status == 413 {
         tooLong(a)
@@ -266,7 +271,7 @@ function take(a: Asking, site: Site, b: u8[]) {
   )
   a.bytes = []
   if h.length >= 0 && body.length == h.length { whole(a, h) }
-  else if body.length > a.most { tooLong(a) }
+  else if body.length > h.most { tooLong(a) }
 }
 
 // The head of the answer, or null if more has to come or something else comes of it.
@@ -278,7 +283,7 @@ function findAnswer(a: Asking, site: Site): Head | null {
       lost(a, "the answer is wrong: \{isThere.msg}")
       return null
     }
-    if r.at - r.from > MOST_HEAD {
+    if r.at > MOST_HEAD {
       lost(a, "the headers of the answer are longer than \{MOST_HEAD} bytes")
       return null
     }
@@ -301,15 +306,23 @@ function findAnswer(a: Asking, site: Site): Head | null {
   }
 }
 
-function tooLong(a: Asking) {
-  lost(a, "an answer longer than the limit `bodyBytes: \{a.most}`", EFBIG)
+function longer(a: Asking): IoError {
+  return {
+    code: EFBIG,
+    msg: "an answer longer than the limit `bodyBytes: \{a.most}`",
+  }
 }
+function tooLong(a: Asking) { end(a, longer(a)) }
 
 // The connection is over before the answer was whole.
 function ended(a: Asking, why: IoError | null) {
   const h = a.reading.head
   if why != null {
-    lost(a, why.msg, if why.code == EINVAL { EINVAL } else { EIO })
+    lost(
+      a,
+      if why.msg.startsWith("net.") { why.msg.slice(4, why.msg.length) } else { why.msg },
+      if why.code == EINVAL { EINVAL } else { EIO },
+    )
   } else if h == null {
     lost(a, "the server ended the connection without an answer")
   } else if h.length == -2 {
@@ -322,8 +335,7 @@ function ended(a: Asking, why: IoError | null) {
 // Gives the answer, whose body is all there.
 function whole(a: Asking, h: Head) {
   const r = h.answer
-  const coding = (r.headers["content-encoding"] ?? "").trim().toLowerAscii()
-  if r.body.length > 0 && (coding == "gzip" || coding == "x-gzip") {
+  if r.body.length > 0 && isGzip(r.headers) {
     const plain = r.body.gunzip(a.most)
     if plain is InflateError {
       if plain.kind == "limit" {
@@ -336,6 +348,11 @@ function whole(a: Asking, h: Head) {
     r.body = plain
   }
   end(a, r)
+}
+
+function isGzip(headers: Map<string, string>): boolean {
+  const coding = (headers["content-encoding"] ?? "").trim().toLowerAscii()
+  return coding == "gzip" || coding == "x-gzip"
 }
 
 function wrong(msg: string): IoError {
@@ -354,13 +371,15 @@ function readHead(a: Asking, b: u8[], from: i32, end: i32): Head | IoError {
       status = if c < '0' || c > '9' { -1000 } else { status * 10 + (c - '0') }
     }
   }
-  if !first.startsWith("HTTP/1.") || status < 100 || status > 599 {
+  if !first.startsWith("HTTP/1.")
+    || first[8] != ' '
+    || status < 100
+    || status > 599 {
     return wrong("it isn't HTTP/1.1")
   }
   if status == 101 { return wrong("it changes to another protocol") }
   const headers = Map<string, string>()
   const cookies: string[] = []
-  let length: i32 | null = null
   let i = stop + 2
   while b[i] != '\r' {
     const lineEnd = find(b, '\r', i, end)
@@ -379,49 +398,44 @@ function readHead(a: Asking, b: u8[], from: i32, end: i32): Head | IoError {
     }
     i = lineEnd + 2
   }
-  const said = headers["content-length"]
-  if said != null {
-    // The same may be said twice.
-    for part in said.split(",") {
-      const n = lengthOf(part.trim(), a.most)
-      if n == null || length != null && length != n {
-        return wrong("a `content-length` that is no number")
-      }
-      length = n
-    }
-  }
-  const coding = headers["transfer-encoding"]
   const answer: Answer = { status, headers, cookies, body: [] }
-  const head: Head = { answer, length: 0, chunks: chunksInto(answer.body) }
+  // Packed bytes may be a little more than what they hold.
+  const packed = a.most as i64 + (a.most ~/ 1000) + 1024
+  const most = if !isGzip(headers) { a.most } else if packed > 2147483647 { 2147483647 } else { packed as! i32 }
+  const head: Head = {
+    answer,
+    length: 0,
+    most,
+    chunks: chunksInto(answer.body),
+  }
   if a.method == "HEAD" || status < 200 || status == 204 || status == 304 {
     return head
   }
+  const said = headers["content-length"]
+  const coding = headers["transfer-encoding"]
   if coding != null {
+    if said != null {
+      return wrong("both `content-length` and `transfer-encoding`")
+    }
     if coding.toLowerAscii() != "chunked" {
       return wrong("a `transfer-encoding` other than `chunked`")
     }
     head.length = -1
-  } else {
-    head.length = length ?? -2
-    if head.length > a.most {
-      return {
-        code: EFBIG,
-        msg: "an answer longer than the limit `bodyBytes: \{a.most}`",
-      }
+    return head
+  }
+  head.length = -2
+  // The same may be said twice.
+  for part in (said?.split(",") ?? []) {
+    const n = lengthOf(part.trim(), most)
+    if n is RequestError {
+      return if n.status == 413 { longer(a) } else { wrong(n.msg) }
     }
+    if head.length >= 0 && head.length != n {
+      return wrong("two `content-length` headers")
+    }
+    head.length = n
   }
   return head
-}
-
-// The number that `s` is, or the largest one for more than `most`, or null.
-function lengthOf(s: string, most: i32): i32 | null {
-  if s == "" { return null }
-  let n: i64 = 0
-  for c in s.bytes() {
-    if c < '0' || c > '9' { return null }
-    if n <= most { n = n * 10 + (c - '0') }
-  }
-  return if n > most { 2147483647 } else { n as! i32 }
 }
 
 // ── another address ──────────────────────────────────────────────────────────

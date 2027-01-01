@@ -29,4 +29,4 @@ SSL_CERT_FILE=ca.pem timeout 60 ./fetch $one $two $rest | tee native
 cd "$here"
 "$2" run --engine=node tests/vl-seed/net/fetch.vl --compiler "$3" -- $one $two > "$1/node" 2>&1
 echo "what differs under Node:"
-sed -E "/^other-coding/,\$d; s/: (22|28|29|73) .*/: \1/" "$1/native" | diff - "$1/node"
+sed -E "/^other letters/,\$d; s/: (22|28|29|73) .*/: \1/" "$1/native" | diff - "$1/node"

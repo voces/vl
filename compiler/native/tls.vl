@@ -338,6 +338,7 @@ const names = [
   "ERR_clear_error",
   "ERR_get_error",
   "ERR_reason_error_string",
+  "SSL_CTX_set_options",
 ]
 const METHOD = 0
 const NEW_CONTEXT = 1
@@ -369,6 +370,7 @@ const IN_MEMORY = 26
 const FORGET_ERRORS = 27
 const NEXT_ERROR = 28
 const ERROR_TEXT = 29
+const SET_OPTIONS = 30
 
 // What `SSL_get_error` says: more has to come first, or the other side has said goodbye.
 const WANTS_MORE = 2
@@ -416,6 +418,8 @@ function open(): string | null {
   // From TLS 1.2 on; connections that wait keep no room; and each certificate is checked.
   at(found[SET_IN_CONTEXT], c, 123, 0x0303)
   at(found[SET_IN_CONTEXT], c, 33, 16)
+  // No server may begin to agree anew, which would hold up what is sent.
+  at(found[SET_OPTIONS], c, 0x40000000)
   at(found[CHECK], c, 1)
   at(found[USUAL_CERTIFICATES], c)
   const http: u8[] = [8, ..."http/1.1".bytes()]
@@ -438,9 +442,23 @@ function isAddress(b: u8[]): boolean {
 }
 
 export function tls_open(server: u8[]): i32 {
+  if lacking == null && context == 0 {
+    // The loader needs two files at a time. That there is no room for them may pass, so it isn't kept.
+    const p = pipe()
+    if p is i64 {
+      fault = "`https:` needs to open the system's OpenSSL, and too many files are open"
+      return -1
+    }
+    for fd in p { close(fd) }
+  }
   lacking = lacking ?? open()
   fault = lacking ?? ""
   if lacking != null { return -1 }
+  // OpenSSL takes no name for any name, and a dot before one for all that end so.
+  if server.length == 0 || server[0] == '.' {
+    fault = "no name for a certificate"
+    return -1
+  }
   const ssl = at(found[NEW], context)
   const came = at(found[NEW_MEMORY], at(found[MEMORY]))
   const goes = at(found[NEW_MEMORY], at(found[MEMORY]))
@@ -528,7 +546,7 @@ export function tls_write(id: i32, from: readonly u8[]): i32 {
   at(found[FORGET_ERRORS])
   const r = at(found[SEND], l.ssl, __bytes_address__(from), from.length as i64)
   if r as% i32 > 0 { return 0 }
-  whyNot(l, r)
+  if whyNot(l, r) != -2 { fault = "the server ended the connection" }
   return -2
 }
 
