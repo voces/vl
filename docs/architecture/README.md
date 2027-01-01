@@ -127,7 +127,7 @@ line says how much.
 | [`held-headers`](held-headers.md) | a loop reads a list's or string's header once only where nothing in it can change the header, by reads that cannot trap | built |
 | [`stackify`](stackify.md) | evaluation order is the order of `let`s; lowering proves no order | partial |
 | [`native-code`](native-code.md) | A program becomes a native file only if every part of its closed Logical IR has code, and `native/x64.vl` alone writes the bytes, each operand exactly; every place in an old object that refers to a new one has its mark; every address behind a call has the place of the statement it was written for | partial |
-| [`js-embed`](js-embed.md) | every crossing kind a JS host needs is in the module's `vl-abi` section; one loader turns a user module into an instance | built |
+| [`js-embed`](js-embed.md) | every crossing kind a JS host needs is in the module's `vl-abi` section; one loader turns a user module into an instance | partial |
 | [`for-patterns`](for-patterns.md) | a pattern is a spelling of field reads of one value: each name bound as its plain spelling would be | built |
 
 ## 6. Bootstrap and the seed
@@ -156,9 +156,10 @@ program compiled by the previous seed.
   an unmetered run; this prevents a native form derived from one seed running in place of
   another, and an inlined seed reaching a small stack or a graded cost reading. A release binary
   has only the native form (`vl-compiler.native.wasm`, published beside the plain seed and
-  fingerprinted with it): it runs it on any stack and in any run, a chosen deviation, so a compile
+  fingerprinted with it). That form is the compiler with native programs (`scripts/lib/native_entry.vl`: the same
+  exports, and `tools/vl/linux_target.vl`), which the plain seed, the editor and the playground lack. A release runs it on any stack and in any run, a chosen deviation, so a compile
   that overflows the small stack names that cause, and a release's cost readings are not the
-  graded ones. `refresh-compiler.sh --native` and the publish derive the form from the fixpoint
+  graded ones. `refresh-compiler.sh --native` and the publish have the fixpoint compile that entry and pass it
   through `wasm-opt -O3`, inlining on, refused unless it compiles the compiler back to that
   fixpoint (`--prove-fixpoint` after a codegen change). `vl seed` writes no embedded seed, so V8
   consumers take the published `vl-compiler.wasm`. No release target (x86_64 and aarch64 Linux
