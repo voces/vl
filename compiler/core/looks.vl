@@ -23,6 +23,7 @@ import {
   readsAs,
   stands,
   tests,
+  testsIn,
 } from "./fits"
 import {
   armName,
@@ -210,8 +211,14 @@ function isFunction(ts: Types, t: i32): boolean {
 }
 
 // How well a value of member `m` of `all` answers a test for one of `xs`, by the types alone. A literal is asked of what a
-// nominal type is made of (T10.2).
-function answer(ts: Types, all: i32[], m: i32, xs: i32[]): i32 {
+// nominal type is made of (T10.2). For a function that is `within` a record or a list, its written type decides.
+function answer(
+  ts: Types,
+  all: i32[],
+  m: i32,
+  xs: i32[],
+  within: boolean = false,
+): i32 {
   const isNamed = isNew(ts, m) || all.some((o) => isNew(ts, o))
   const roots = if isNamed { all.map((o) => rootOf(ts, o)) } else { all }
   let best = NEVER_FITS
@@ -219,7 +226,7 @@ function answer(ts: Types, all: i32[], m: i32, xs: i32[]): i32 {
     const s = shapeOf(ts, x)
     const own = if isNamed && literalBase(ts, s) != s { rootOf(ts, m) } else { m }
     const lit = literalAt(ts, roots, own, x)
-    const r = if lit == -1 { tests(ts, own, x) } else if lit < 0 { NEVER_FITS } else { MAY_FIT }
+    const r = if lit == -1 { if within { tests(ts, own, x) } else { testsIn(ts, all, own, x) } } else if lit < 0 { NEVER_FITS } else { MAY_FIT }
     if r > best { best = r }
   }
   return best
@@ -238,9 +245,10 @@ function lookIn(
   named: boolean,
 ): Look {
   const xs = membersOf(ts, x)
-  // An arm for one function type holds what is put there as that, whatever else it fits. The program's own functions
-  // share one.
-  const isTold = (m: i32) => if numbered { isKnown(ts, ownOf(ts, m)) } else { isFunction(ts, m) }
+  // An arm for one function type holds what is put there as that, whatever else it fits, but its number says what it is of
+  // a narrower type. The program's own functions share one.
+  const isTold = (m: i32) => if numbered { isKnown(ts, ownOf(ts, m))
+    || isFunction(ts, m) && answer(ts, all, m, xs) == MAY_FIT } else { isFunction(ts, m) }
   if ms.length > 0 && ms.every(isTold) { return byNumber(ts, ls, all, ms, xs) }
   let some_ = false
   let sure = true
@@ -353,7 +361,7 @@ function comesNear(
   met: Set<i64>,
 ): boolean {
   return membersOf(ts, t).some((m) => {
-    if answer(ts, [m], m, xs) != NEVER_FITS { return true }
+    if answer(ts, [m], m, xs, true) != NEVER_FITS { return true }
     if isFunction(ts, m) {
       return functionsAt(ts, ls, ownOf(ts, m)).some(
         (f) => answer(ts, [f], f, xs) != NEVER_FITS,
@@ -660,7 +668,7 @@ function passesPast(
   met[key] = false
   const xs = membersOf(ts, slotType(ts, x))
   const places = membersOf(ts, slotType(ts, t))
-  const goes = (m: i32) => isFunction(ts, m) && answer(ts, [m], m, xs) != NEVER_FITS
+  const goes = (m: i32) => isFunction(ts, m) && answer(ts, [m], m, xs, true) != NEVER_FITS
   const past = membersOf(ts, slotType(ts, k)).some((m) => {
     if isFunction(ts, m) {
       return goes(m)
@@ -741,7 +749,7 @@ function splitByFunctions(ts: Types, t: i32, x: i32, met: string[]): boolean {
   const as_ = xs.map((k) => blind(ts, k))
   const holds = (m: i32, ks: i32[]) => {
     const at = heldAt(ts, m)
-    return answer(ts, [at], at, ks) != NEVER_FITS
+    return answer(ts, [at], at, ks, true) != NEVER_FITS
   }
   const isKept = (m: i32) => !holds(m, xs) && holds(blind(ts, m), as_)
   if ms.some((m) => holds(m, xs)) && ms.some(isKept) { return true }

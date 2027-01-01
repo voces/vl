@@ -64,8 +64,8 @@ export type Made = {
   // The lists and maps that it is an element or a value of, which only the expression at hand holds, and their types.
   lists: { made: Made, ty: i32 }[],
   held: Held[],
-  // The parts that come from elsewhere, or null where nothing says which they are.
-  parts: Held[] | null,
+  // What it is made of, or null where nothing says that. It is empty where all of that is written out there.
+  parts: Part[] | null,
   // `ty` with each number and text written out as the literal that it is, or null where that is not known.
   exact: i32 | null,
   // Whether it is a list or a map that began with nothing in it, or may be one that did.
@@ -75,12 +75,85 @@ export type Made = {
 }
 
 // A part of a new list or record that functions share, so that it stays a `ty`. `path` leads there by field
-// names, "" for an element or a value. A `short` part is new itself but has a name, so that it gets no more fields. One of `constants` is a choice of such.
-export type Held = {
-  path: string[],
+// names, "" for an element or a value. A `short` part is new itself but has a name, so that it gets no more fields.
+export type Held = { path: string[], ty: i32, short: boolean | null }
+
+// One value that a new list or record has in field `name`, or for "" as an element or a value. An arm of a choice and an
+// element are each a value of their own, so that what one is says nothing of another. It is written out there; `given` new
+// by a call; new, but `shared` by functions, so that it stays a `ty`; new or a constant with a name (`named`); one of
+// `constants`; or `fixed` at the `ty` that it has. `exact` is as in `Made`, or -1, and `parts` are what it is made of.
+export type Origin = "written"
+  | "given"
+  | "shared"
+  | "named"
+  | "constants"
+  | "fixed"
+export type Part = {
+  name: string,
+  comes: Origin,
   ty: i32,
-  short: boolean | null,
-  constants: boolean | null,
+  exact: i32,
+  parts: Part[],
+}
+
+// The name of the parts that are each all of the value: what it is in one arm.
+export const ARM = "|"
+
+// What `m` is in each arm.
+function armsOf(m: Made, parts: Part[]): Part[] {
+  if parts.length > 0 && parts[0].name == ARM { return parts }
+  return [
+    {
+      name: ARM,
+      comes: if isHandedBack(m) { "given" } else { "written" },
+      ty: m.ty,
+      exact: m.exact ?? -1,
+      parts,
+    },
+  ]
+}
+
+// `Made.parts` of what is `a`, of `parts`, or `b`. Those of `b` may be added to `parts`.
+function eitherParted(a: Made, parts: Part[] | null, b: Made): Part[] | null {
+  if parts == null || b.parts == null { return null }
+  if parts.length + b.parts.length == 0 { return parts }
+  const all = armsOf(a, parts)
+  for p in armsOf(b, b.parts) { all.push(p) }
+  return all
+}
+
+// `Made.parts` of `m` once values of types `puts`, which are written out there, went into it.
+export function partsWith(ts: Types, m: Made, puts: i32[]): Part[] | null {
+  const had = m.parts
+  if had == null || had.length == 0 { return had }
+  const isOfArms = had[0].name == ARM
+  return had.concat(
+    puts.map((put): Part => {
+      const ty = if isOfArms && put >= 0 { withElement(ts, m.ty, put) } else { put }
+      return {
+        name: if isOfArms { ARM } else { "" },
+        comes: "written",
+        ty,
+        exact: ty,
+        parts: [],
+      }
+    }),
+  )
+}
+
+// Whether a call gave `m` where it had a name.
+export function isHandedBack(m: Made): boolean {
+  return m.held.some((h) => h.path.length == 0)
+}
+
+// Whether `p` itself comes from elsewhere, and not only something in it.
+function isElsewhere(p: Part): boolean {
+  return ["named", "constants", "fixed"].includes(p.comes)
+}
+
+// Whether something in `parts` comes from elsewhere.
+export function haveElsewhere(parts: Part[]): boolean {
+  return parts.some((p) => isElsewhere(p) || haveElsewhere(p.parts))
 }
 
 // The numeral for constant `t`.
@@ -135,7 +208,7 @@ export function eitherMade(
   if a == null || b == null { return null }
   const ty = typeFor(ts, a, b, tied)
   if ty < 0 { return null }
-  const parts = if a.parts == null || b.parts == null { null } else { a.parts.concat(b.parts) }
+  const parts = eitherParted(a, a.parts?.concat([]), b)
   return {
     at: a.at.concat(b.at),
     ty,
@@ -170,16 +243,11 @@ export function eachExact(ts: Types, all: (i32 | null)[]): i32 | null {
 export function addMade(ts: Types, a: Made, b: Made): boolean {
   const ty = typeFor(ts, a, b, false)
   if ty < 0 { return false }
+  a.parts = eitherParted(a, a.parts, b)
   a.ty = ty
   for k in b.at { a.at.push(k) }
   for l in b.lists { a.lists.push(l) }
   for h in b.held { a.held.push(h) }
-  const parts = a.parts
-  if b.parts == null {
-    a.parts = null
-  } else if parts != null {
-    for h in b.parts { parts.push(h) }
-  }
   // `eachExact` joins those of many.
   const exact = eitherExact(ts, a.exact, b.exact)
   a.exact = if exact == null || shapeMembers(ts, exact).length > MOST { null } else { exact }
@@ -613,7 +681,8 @@ export function metMade(
     const both = madeAlone(ts, t)
     // A part from elsewhere keeps its type, and with it the record that it is in.
     const stay = (m: Made) => !meetsNew(ts, m.ty, both, m.parts)
-      && m.held.concat(m.parts ?? []).every((h) => staysAt(ts, h, both))
+      && m.held.every((h) => staysAt(ts, h, both))
+      && partsStay(ts, m, both)
     return if stay(x) && stay(y) { both } else { NEVER }
   }
   // One that may be several types of the other's is refused where it goes there.
@@ -690,52 +759,46 @@ function wholeOf(ts: Types, t: i32): i32 {
 }
 
 // Whether a literal in something made as `t` would go to a nominal type in `to` though it isn't written there: one
-// goes to such a type only where it is written (T10.2). `parts` are those that come from elsewhere (`Made.parts`).
+// goes to such a type only where it is written (T10.2). `parts` are `Made.parts`, or null where it all comes from elsewhere.
 export function meetsNew(
   ts: Types,
   t: i32,
   to: i32,
-  parts: Held[] | null,
+  parts: Part[] | null,
 ): boolean {
-  if parts != null && parts.length == 0 || same(ts, t, to) { return false }
-  const all = if parts != null && parts.some((h) => h.path.length == 0) { null } else { parts }
-  if takesLiteral(ts, to, t) { return all == null }
+  if parts != null && !haveElsewhere(parts) || same(ts, t, to) { return false }
+  if takesLiteral(ts, to, t) { return parts == null }
   const at = if membersOf(ts, to).length > 1 { deliver(ts, t, to, true).at } else { to }
   if at < 0 { return false }
-  if isNew(ts, at) { return all == null && !same(ts, t, at) }
+  if isNew(ts, at) { return parts == null && !same(ts, t, at) }
   const n = typeAt(ts, t)
   if !isContainer(n) && n.form != "record" { return false }
   const y = typeAt(ts, structure(ts, at))
   if !isOneForm(y, n) { return false }
   if isContainer(n) {
-    return meetsNew(ts, inner(n), inner(y), partsOf(all, ""))
+    return meetsNew(ts, inner(n), inner(y), partsOf(parts, ""))
   }
   for name, i in n.names {
     const k = y.names.indexOf(name)
-    if k >= 0 && meetsNew(ts, n.kids[i], y.kids[k], partsOf(all, name)) {
+    if k >= 0 && meetsNew(ts, n.kids[i], y.kids[k], partsOf(parts, name)) {
       return true
     }
   }
   return false
 }
 
-// Those of `parts` in field `name`, or for "" in an element or a value.
-function partsOf(parts: Held[] | null, name: string): Held[] | null {
+// The parts of what `parts` have in field `name`, or for "" in an element or a value, or null where one of those comes from
+// elsewhere.
+function partsOf(parts: Part[] | null, name: string): Part[] | null {
   if parts == null { return null }
-  const out: Held[] = []
-  for h in parts {
-    if h.path[0] == name {
-      out.push(
-        {
-          path: h.path.slice(1),
-          ty: h.ty,
-          short: h.short,
-          constants: h.constants,
-        },
-      )
-    }
+  const all: Part[] = []
+  for p in parts {
+    if p.name != name && p.name != ARM { continue }
+    const own = if p.name == name { if isElsewhere(p) { null } else { p.parts } } else { partsOf(p.parts, name) }
+    if own == null { return null }
+    all.push(...own)
   }
-  return out
+  return all
 }
 
 // The type of what container `n` holds: its elements, or its values.
@@ -888,18 +951,36 @@ function madeFor(ts: Types, m: Made, have: i32, want: i32): i32 {
 
 // Whether a `t` takes each part of `m` that comes from elsewhere as it is, as far as those are known.
 export function partsStay(ts: Types, m: Made, t: i32): boolean {
-  return m.parts?.every((h) => staysAt(ts, h, t)) ?? true
+  return stayIn(ts, m.parts ?? [], t)
+}
+
+function stayIn(ts: Types, parts: Part[], t: i32): boolean {
+  return parts.every((p) => {
+    const at = placeIn(ts, t, p.name)
+    return at < 0
+      || (!isElsewhere(p) || staysThere(ts, p.ty, p.comes == "named", at))
+      && stayIn(ts, p.parts, at)
+  })
+}
+
+// The type that a `t` has for field `name`, or for "" for an element or a value, or -1.
+function placeIn(ts: Types, t: i32, name: string): i32 {
+  if name == ARM { return t }
+  const n = typeAt(ts, structure(ts, slotType(ts, t)))
+  const i = if name == "" { n.kids.length - 1 } else { n.names.indexOf(name) }
+  return if i < 0 || i >= n.kids.length { -1 } else { n.kids[i] }
+}
+
+function staysThere(ts: Types, ty: i32, short: boolean, at: i32): boolean {
+  return if short { !leavesOut(ts, ty, at) } else { deliver(ts, ty, at, false).how != "refused" }
 }
 
 // Whether a `t` takes `h` as it is.
 export function staysAt(ts: Types, h: Held, t: i32): boolean {
   let at = t
   for name in h.path {
-    const n = typeAt(ts, structure(ts, slotType(ts, at)))
-    const i = if name == "" { n.kids.length - 1 } else { n.names.indexOf(name) }
-    if i < 0 || i >= n.kids.length { return true }
-    at = n.kids[i]
+    at = placeIn(ts, at, name)
+    if at < 0 { return true }
   }
-  const isShort = h.short ?? false
-  return if isShort { !leavesOut(ts, h.ty, at) } else { deliver(ts, h.ty, at, false).how != "refused" }
+  return staysThere(ts, h.ty, h.short ?? false, at)
 }

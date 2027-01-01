@@ -33,14 +33,10 @@ import {
   cliTestPoolStage,
   cliTestRan,
 } from "../../compiler/cli"
-import {
-  SYSTEM_MODULE,
-  nameIsFsIntrinsic,
-} from "../../compiler/check_intrinsics"
-import { closedProgram, keepClosed } from "../../compiler/core_build"
+import { NoProgram } from "../../compiler/cli_build"
+import { keepClosed } from "../../compiler/core_build"
 import { FLOATS_MODULE, TESTS_MODULE } from "../../compiler/core/served"
 import { setHostModules, setOptimized } from "../../compiler/driver"
-import { PLAIN } from "../../compiler/native/collect"
 import {
   TESTS,
   become,
@@ -58,7 +54,7 @@ import {
   startHere,
   startWatched,
 } from "../../compiler/native/linux"
-import { Native, nativeFile } from "../../compiler/native/program"
+import { Native } from "../../compiler/native/program"
 import {
   colorFlag,
   finish,
@@ -69,6 +65,7 @@ import {
   stop,
 } from "./driver"
 import { Engine, commandOf, engineOf, notProvided, trapOf } from "./engine"
+import { machineCode, servedNatively } from "./linux_target"
 import { carriedNative } from "./native_carried"
 import { newProfile, profileText, timesLine, topLines, watch } from "./profile"
 
@@ -133,11 +130,7 @@ function serveSystem(isTest: boolean) {
   keepClosed()
   setHostModules(
     [
-      {
-        key: SYSTEM_MODULE,
-        serves: (name) => name == "extern" || nameIsFsIntrinsic(name),
-      },
-      { key: FLOATS_MODULE, serves: (name) => name == "print" },
+      ...servedNatively,
       { key: TESTS_MODULE, serves: (name) => isTest && name == "vltServe" },
     ],
   )
@@ -157,24 +150,12 @@ function unserved(flag: string): never {
   stop("`\{flag}` is not served by this build of the compiler", 2)
 }
 
-// The program that was compiled, or why there is none, behind a NUL where that is a mistake of the compiler.
-function machineCode(): Native | string {
-  const p = closedProgram()
-  if p == null { return "\0the compiler kept no program" }
-  const n = nativeFile(p, true, PLAIN, inColor)
-  if n.wrong.length > 0 {
-    return "\0the compiler made a mistake: " + join(n.wrong, "; ")
-  }
-  const host = "the host's extern "
-  const unknown = n.refused.find((x) => x.startsWith(host))
-  if unknown != null {
-    return notProvided(unknown.slice(host.length, unknown.length))
-  }
-  if n.file.length == 0 {
-    return "this build of the compiler has no machine code for "
-      + join(n.refused, ", ")
-  }
-  return n
+// The program that was compiled, or why there is none.
+function program(): Native | NoProgram {
+  return machineCode(inColor, null, (names) => {
+    const x = names.find((x) => x.startsWith("extern "))
+    return if x == null { null } else { notProvided(x.slice(7, x.length)) }
+  })
 }
 
 // Stops a `vl run` or a `--batch` for what its fields ask that no machine code serves.
@@ -204,13 +185,10 @@ function run(fields: string[], given: readonly string[]) {
   }
   refuseMemory(given)
   if compilesTo != "" { compiled() }
-  const made = machineCode()
-  if made is string {
-    const isBug = made.startsWith("\0")
-    stderr.writeLine(
-      "Error: \{if isBug { made.slice(1, made.length) } else { made }}",
-    )
-    finish(if isBug { 70 } else { 1 })
+  const made = program()
+  if made is NoProgram {
+    stderr.writeLine("Error: \{made.why}")
+    finish(if made.isBug { 70 } else { 1 })
   }
   const argv = ["vl", ...fields.slice(5, fields.length)].map((a) => a.bytes())
   if fields[2] != "" { profiled(made, argv, fields[3]) }
@@ -398,9 +376,10 @@ function done() {
 
 // The one that compiles a file is done with it.
 function compiled(): never {
-  const made = machineCode()
-  if made is string {
-    writeFile(compilesTo + ".why", made.bytes())
+  const made = program()
+  if made is NoProgram {
+    const why = if made.isBug { "\0" + made.why } else { made.why }
+    writeFile(compilesTo + ".why", why.bytes())
     finish(1)
   }
   const bad = writeFile(compilesTo, made.file)

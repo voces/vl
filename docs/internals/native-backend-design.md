@@ -231,6 +231,10 @@ vl run scripts/native.vl -- build tools/vl/native.vl vl2
 vl2 run program.vl
 ```
 
+**`vl build --target=linux-x64`** writes a program to a file, in the driver and in the `vl` that people download, whose
+compiler holds the native backend (`tools/vl/linux_target.vl`). The compiler writes the whole file, so the command is the
+same on every system. The backend takes about 0.5 MB of a download of 27.
+
 **`vl run`** hands the program to the system in memory (`linux.vl:become`), where it takes the place of the driver. So
 streams, signals and the exit code are the program's own, no file is written, and a small program compiles and ends in
 70 ms.
