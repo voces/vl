@@ -86,6 +86,7 @@ import {
   nodeEndOf,
   omDotStr,
   synAt,
+  tokCol,
   tokKind,
   tokLine,
   tokStart,
@@ -120,6 +121,7 @@ import {
   nodePos,
   nodeStartTok,
   normalizeProgram,
+  repeated,
   rstrip,
   rstripNl,
   rstripWsAll,
@@ -1414,7 +1416,11 @@ function wrapTypeDecl(
     return true
   }
   const members = splitTopLevel(body, "|")
-  if members.length < 2 { return false }
+  if members.length < 2 {
+    emitLine(pr, indent, head)
+    emitLine(pr, indent + 1, body)
+    return true
+  }
   emitLine(pr, indent, head + " " + members[0])
   for m in 1 until members.length {
     emitLine(pr, indent + 1, "| " + members[m])
@@ -1422,8 +1428,86 @@ function wrapTypeDecl(
   return true
 }
 
-// A `type` or union declaration, recovered verbatim from source because the AST discards
-// the field and variant type syntax. A multi-line declaration keeps its interior layout.
+// The source from token `first` up to offset `stop`, with what follows a `=>` on the arrow's line.
+function joinArrows(pr: Printer, first: i32, stop: i32): string {
+  let from = tokStart(first)
+  if from >= stop { return "" }
+  let out = ""
+  for i in first + 1 until tokStreamLen() {
+    if tokStart(i) >= stop { break }
+    if tokKind(i) == "GT" && tokKind(i - 1) == "EQUAL" {
+      const next = pastLines(i + 1)
+      const at = tokStart(next)
+      const end = tokStart(i) + 1
+      if next > i + 1 && at < stop && !commentInCharSpan(pr, end, at) {
+        out = out + pr.src.slice(from, end) + " "
+        from = at
+      }
+    }
+  }
+  return out + pr.src.slice(from, stop)
+}
+
+// The first token from `i` on that is no line break.
+function pastLines(i: i32): i32 {
+  let k = i
+  while k + 1 < tokStreamLen() && tokKind(k) == "NEWLINE" { k = k + 1 }
+  return k
+}
+
+// The source of declaration `ix` in its one form: the first member on the line of the `=`, its
+// further lines moved left with it, and no `|` before it. A comment in between keeps its line.
+function typeDeclText(pr: Printer, ix: i32): string {
+  const start = nodePos(ix)
+  const stop = nodeEndOf(ix)
+  let eq = tokIndexAt(start)
+  while eq >= 0 && tokStart(eq) < stop && tokKind(eq) != "EQUAL" { eq = eq + 1 }
+  if eq < 0 || tokStart(eq) >= stop { return sliceNode(pr, ix) }
+  const bar = pastLines(eq + 1)
+  const led = tokKind(bar) == "PIPE"
+  const first = if led { pastLines(bar + 1) } else { bar }
+  const at = tokStart(first)
+  const head = pr.src.slice(start, tokStart(eq) + 1)
+  const mark = tokStart(bar)
+  const above = commentInCharSpan(pr, tokStart(eq), mark)
+  if led && commentInCharSpan(pr, mark, at) {
+    if above { return sliceNode(pr, ix) }
+    return head + pr.src.slice(mark + 1, at) + joinArrows(pr, first, stop)
+  }
+  if above { return pr.src.slice(start, mark) + joinArrows(pr, first, stop) }
+  // The token the first member ends before, and the brackets open on the way there.
+  let end = first
+  let open = 0
+  while tokStart(end) < stop && (open > 0 || tokKind(end) != "PIPE") {
+    const k = tokKind(end)
+    if k is "LBRACE" | "LPAREN" | "LBRACK" { open = open + 1 }
+    if k is "RBRACE" | "RPAREN" | "RBRACK" { open = open - 1 }
+    end = end + 1
+  }
+  let prev = end - 1
+  while tokKind(prev) == "NEWLINE" { prev = prev - 1 }
+  const till = tokStart(prev) + tokText(prev).length
+  const lines = splitLines(joinArrows(pr, first, till))
+  let shift = if tokLine(first) > tokLine(eq) { tokCol(first) } else { 0 }
+  for i in 1 until lines.length {
+    const pad = leadingSpaces(lines[i])
+    if pad < lines[i].length && pad < shift { shift = pad }
+  }
+  // The declaration's own indentation stays.
+  const own = leadingSpaces(pr.src.slice(pr.lineStart[tokLine(eq)], start))
+  const left = if shift > own { shift - own } else { 0 }
+  let out = head + " " + lines[0]
+  for i in 1 until lines.length {
+    const pad = leadingSpaces(lines[i])
+    const cut = if pad < left { pad } else { left }
+    out = out + "\n" + lines[i].slice(cut, lines[i].length)
+  }
+  const rest = if tokStart(end) < stop { tokStart(end) } else { stop }
+  return out + pr.src.slice(till, rest) + joinArrows(pr, end, stop)
+}
+
+// A `type` or union declaration, recovered from source because the AST discards the field and
+// variant type syntax. A multi-line declaration keeps its interior layout.
 // The span may include a trailing newline — a union's last consumed token is the line break
 // after the final variant name — which is stripped so no empty line is emitted.
 function emitTypeOrUnionDecl(
@@ -1432,7 +1516,7 @@ function emitTypeOrUnionDecl(
   indent: i32,
   isRecord: boolean,
 ) {
-  const slice = rstripWsAll(sliceNode(pr, ix))
+  const slice = rstripWsAll(typeDeclText(pr, ix))
   const raw = if commentInNodes(pr, ix, ix) { slice } else { withoutSemi(slice) }
   const lines = splitLines(raw)
   // The AST keeps no type syntax, so the declaration is its source slice, which reproduces
@@ -1906,6 +1990,9 @@ function statementInline(pr: Printer, ix: i32, indent: i32) {
   const kept = keptText(pr, ix)
   if kept != "" { return kept }
   const n = nodeAt(ix)
+  if (n is TypeDecl || n is UnionDecl) && !commentInNodes(pr, ix, ix) {
+    return exportPrefix(ix) + collapseWs(typeDeclText(pr, ix))
+  }
   if n is RetStmt {
     if n.retArg < 0 { return "return" }
     return "return " + expr(pr, n.retArg, indent, 0)
@@ -2892,9 +2979,8 @@ function callArgText(
 ) {
   let nm = ""
   if i < node.callArgNames.length { nm = node.callArgNames[i] }
-  const v = expr(pr, node.callArgs[i], argIndent, column)
-  if nm.length > 0 { return nm + ": " + v }
-  return v
+  if nm != "" { nm = nm + ": " }
+  return itemText(pr, node.callArgs[i], argIndent, column, nm)
 }
 
 // The trailing-lambda exception. The generic list rule is "an argument spans lines ⇒ break
@@ -3018,6 +3104,20 @@ function loneShorthandComma(fields: i32[]) {
   return false
 }
 
+// `name` and the expression `ix`, an item of a list at `indent`. A lambda is measured on a line of
+// its own, with the comma behind it, since a list that it does not fit in gives it one.
+function itemText(
+  pr: Printer,
+  ix: i32,
+  indent: i32,
+  column: i32,
+  name: string,
+): string {
+  const own = indent * 2 + dispWidth(name) + 1
+  return name
+    + expr(pr, ix, indent, if nodeAt(ix) is FuncDecl { own } else { column })
+}
+
 // A field as written: a shorthand `{ seq }` stays `seq` and `seq: seq` stays spelled out.
 // The parser gives a shorthand's value the key's own position, which nothing else
 // can, since a written value starts after the `:`.
@@ -3025,9 +3125,8 @@ function fieldInitText(pr: Printer, ix: i32, indent: i32, column: i32) {
   const n = nodeAt(ix)
   if n is FieldInit {
     if fieldIsShorthand(ix, n) { return n.fiName }
-    return fieldKeyText(pr, ix, n.fiName)
-      + ": "
-      + expr(pr, n.fiValue, indent + 1, column)
+    const key = fieldKeyText(pr, ix, n.fiName) + ": "
+    return itemText(pr, n.fiValue, indent + 1, column, key)
   }
   return ""
 }
@@ -3145,7 +3244,7 @@ function arrayLiteral(
     )
   }
   const items: string[] = []
-  for x in node.arrElems { items.push(expr(pr, x, indent + 1, column)) }
+  for x in node.arrElems { items.push(itemText(pr, x, indent + 1, column, "")) }
   if !arrElemsAllScalar(node.arrElems) {
     return wrapList(pr, "[", items, "]", indent, column)
   }
@@ -3205,7 +3304,10 @@ function functionExpr(
     }
     if bn is Block { return header + " => " + bracedText(pr, body, indent) }
   }
-  return header + " => " + bareBodyInline(pr, body, indent)
+  const bare = bareBodyInline(pr, body, indent)
+  const one = header + " => " + bare
+  if hasNewline(one) || fitsAt(pr, indent, column, one) { return one }
+  return header + " =>\n" + repeated(' ', indent * 2 + 2) + bare
 }
 
 // The parameter list `(a: T, b: U)` of an arrow lambda, and its optional return annotation

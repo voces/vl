@@ -13,8 +13,8 @@ A format is a function from a program that parses to its canonical text. Five pr
 the invariant, and each is checked over every case and spec example (below).
 
 1. **Meaning and tokens.** The output's token stream is the input's, except for the separators a
-   layout chooses (a line break, `;`, `,`) and the import block, which is hoisted and sorted (each
-   declaration's names too). Every other token keeps its kind, its text and its order, so the
+   layout chooses (a line break, `;`, `,`), a `|` before the first member of a union, which is
+   dropped, and the import block, which is hoisted and sorted (each declaration's names too). Every other token keeps its kind, its text and its order, so the
    program means what it meant ([L4.1](../spec/lexical.md#l4-1): a line break and `;` are the same
    separator). The printer adds and drops no parenthesis: a source parenthesis is a node
    and prints itself, and an operand prints bare where the parser bound it bare.
@@ -37,7 +37,8 @@ the invariant, and each is checked over every case and spec example (below).
 5. **The width rule.** A construct that fits in 80 columns at its indent is laid out on one line
    when the author wrote it on one line or it has a one-line form that never needs the author's
    consent (a one-statement block); one that does not fit breaks at its outermost break point
-   (list items, chain links, clauses). Joining across the author's lines is limited to those
+   (list items, chain links, clauses, after the `=>` of a lambda whose body is an expression, after
+   the `=` of a type that is no union). Joining across the author's lines is limited to those
    one-line forms; a `;` run or an `else if` chain is never introduced across lines.
 
 ## How it works
@@ -100,7 +101,10 @@ parenthesis; the author's own parentheses keep it inside them (`emitCondHead`).
 
 **Source slices.** A construct the AST cannot print (a type declaration, an import with a
 comment inside its braces) is its source slice, which reproduces every comment inside its
-span; the span is marked (`markVerbatim`) so no printer places those comments again.
+span; the span is marked (`markVerbatim`) so no printer places those comments again. In a type
+declaration, the first member moves to the line of the `=` and what follows a `=>` to the arrow's,
+unless a comment stands between (`typeDeclText`). With a comment on both sides of a leading `|`, the
+declaration stays as written.
 
 **Layout never consults a comment's line.** Whether a construct may collapse (`inlineBlockBody`,
 the `else if` chain, a `;` run, a lambda body, a `match`) asks whether a comment lies inside the

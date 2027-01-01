@@ -129,7 +129,8 @@ print(a) // prints -1
 
 If a line starts with something that cannot start an expression, it continues the line above. That
 is `.`, `?.`, or an operator that stands between two operands, such as `+`, `&&` or `is`. The one
-exception is `-` ([L4.3](#l4-3)).
+exception is `-` ([L4.3](#l4-3)). A line that ends in such an operator or in `=>` goes on in the next
+line too.
 
 ```vl
 function doubled(self: i32): i32 { return self * 2 }
