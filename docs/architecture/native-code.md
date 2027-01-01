@@ -175,13 +175,13 @@ made, or that a call of one of those made, is still open.
   the first reference of a record first and then those of what it refers to, so what a program reads in that order lies in
   it. What an array refers to is copied all at once and lies side by side. Texts and other arrays without references go to
   blocks of their own, as records are often read without them.
-- **Old objects** never move. When those that came since the last time take half as many steps as it left, and 16 blocks at
+- **Old objects** never move. When those that came since the last time take half as many steps as it left (without `Shape.short` as many, up to 128 MiB), and 16 blocks at
   least, `collect.vl:MARK` runs right behind a collection of new objects, while there are none. From the frames, the
   variables and the constants it sets a live bit for each step (8 bytes) of what is reachable. Then it frees each block
   without such a bit. In the others the holes of 8 KiB or more go on one of 17 lists by size, four for each doubling, and have their bits set, and a block that is an
   eighth empty beside them goes on another. Objects that become old fill the holes of such blocks from 128 bytes on, then a
   hole with the room from the list for that size or the next ones, of which 64 each are looked at, then fresh blocks. Arrays without references and what is larger than 8 KiB take
-  only the last two. An object of more than an eighth of a block, which only an array can be, has pages for itself, counts as old at once, and wastes less than one page; its first live bit speaks for it.
+  only the last two. Objects from 1 to 8 KiB have blocks of their own, whose holes of any size only these fill, as a small object would spoil a hole that is as large as a list. An object of more than an eighth of a block, which only an array can be, has pages for itself, counts as old at once, and wastes less than one page; its first live bit speaks for it.
 - **Short pauses.** With `Shape.short` the marking is done in steps (`STEP_ON`), between which the program goes on, so that most
   pauses are as long as 512 KiB of new objects take to copy and one step to do. Programs have it unless `--gc=throughput` asks for the other, and `vl` itself doesn't. The steps clear the
   live bits, mark, and then free. One is due for each 16 KiB that became old, and an object for which `ROOM` finds room does as many of them as it is
@@ -345,6 +345,6 @@ can't be written, that ends the program and not the trap. A program that begins 
 in its place. A debugger shows no values of variables. Under `--profile`, a program that a
 signal ends gives 128 and the signal's number. A profile has the innermost 1,000 functions of a stack, so in a deeper
 recursion the outermost ones have too few samples under `incl%`. With `Shape.short` a pause is longer where the stack is deep (9 ms at 100,000 calls), where a large array is made
-(8 ms for 8 MB), and near the heap's end. A program that keeps replacing lists of some KB takes up to four and a half times what is alive, since room is looked for in 64 holes of a size. Memory that a collection
+(8 ms for 8 MB), and near the heap's end. A program that keeps replacing lists of some KB takes up to four times what is alive, most of it what dies while the marking is under way. Memory that a collection
 freed is kept for the program and not given back to the system. A recursion goes deeper than under wasmtime before it traps. The
 stages are in [`native-backend-design.md`](../internals/native-backend-design.md).
