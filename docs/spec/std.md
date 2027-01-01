@@ -275,8 +275,8 @@ Some std modules need something from the host, such as files.
 | host | provides |
 | --- | --- |
 | `vl run`, `vl test` | every std module but `std:net` ([STD3.12](#std3-12)), `std:timer` ([STD3.11](#std3-11)) and `serve` of `std:http` ([STD3.13](#std3-13)) |
-| `vl run --engine=node`, `bun`, `deno` or `js` | those of `vl run` but `std:wasm` ([STD3.8](#std3-8)) |
-| the JavaScript loader | `std:io`, `std:time` and `std:random`, but not `std:fs`, `std:process`, `std:env`, `std:args`, `std:wasm`, `std:net`, `std:timer` or `serve` of `std:http` |
+| `vl run --engine=node`, `bun`, `deno` or `js` | those of `vl run` and `std:timer`, but not `std:wasm` ([STD3.8](#std3-8)) |
+| the JavaScript loader | `std:io`, `std:time`, `std:random` and `std:timer`, but not `std:fs`, `std:process`, `std:env`, `std:args`, `std:wasm`, `std:net` or `serve` of `std:http` |
 | a program from `vl build --target=linux-x64` | every one but `std:wasm` |
 
 Every other std module works on any host.
@@ -293,14 +293,15 @@ leave out code that it can prove never runs. A later compiler never leaves out l
 is a native one, and the error names the module. So the JavaScript loader refuses a program that
 calls `readTextFile`, and names `std:fs`.
 
-**No std host function calls back into your program.** It returns without running any of the
-program's exports, on every host, also on one that you write. What `std:timer` and `std:net` call
-later is called by std, after the top-level code has ended ([STD3.11](#std3-11)).
+**No std host function calls back into your program** before it returns. It runs none of the
+program's exports, on every host, also on one that you write. What `std:timer` and `std:net` call later,
+std calls once the top-level code has ended, one call at a time ([STD3.11](#std3-11)).
 
 > Why: A program that needs files can do nothing without them, so it is best to know before it starts, by the
 > name of the module that you imported. A program that loads on a host today still loads there later, because
-> what it can reach only gets smaller. Since host functions never call back, you can call them while the
-> program starts, before every variable has its value ([statements.md §S3.2a](statements.md#s3-2a)).
+> what it can reach only gets smaller. Since no host function calls back before it returns,
+> and std calls nothing until the top-level code has ended, you can call them while the program starts, before every
+> variable has its value ([statements.md §S3.2a](statements.md#s3-2a)).
 
 > Status: partial: `std:time` and `std:random` need their host functions as soon as anything is imported from them,
 > also if it is not used, in a build without `-O`.
@@ -1280,6 +1281,8 @@ ended, std makes the calls, of `std:timer` and `std:net` alike:
   connection that was ended counts as open until the other side has closed too, but, once everything is
   sent, for 2 seconds at most ([STD3.12b](#std3-12b)).
 
+In a program that JavaScript loaded, the page can still call the exports after that ([STD3.11a](#std3-11a)).
+
 `exit` and an error that stops the program end it at once.
 
 **`t.cancel()`** ends the calls of a timer, also inside its own `f`. After the last call it does nothing.
@@ -1303,6 +1306,34 @@ const t = every(50, (_) => { t.cancel() }) // refused: `t` may be read before it
 
 > Why: Top-level code often makes several things that belong together, and a call before all of them are there
 > would find some missing. `f` receives the timer, since it can't read the variable that `every` is to fill.
+
+### <a id="std3-11a"></a>**STD3.11a** Timers under JavaScript
+
+In a web page, and under Node, Bun or Deno, std makes the calls of [STD3.11](#std3-11) from the host's own event loop, in
+the same order.
+
+```vl
+import { Timer, every } from "std:timer"
+
+let t: Timer | null = null
+let n = 0
+export function start() {
+  t?.cancel()
+  t = every(1000, (_) => { n += 1; print("\{n}") })
+}
+export function stop() { t?.cancel() }
+```
+
+- **The first call** comes after the JavaScript loader's `load` has returned.
+- **Exports** that the page calls by itself run between the calls, and may make and cancel timers. Timers that are due
+  together may be called without a pause.
+- **When no timer is left**, the page can still call the program's exports, and these may make new timers.
+  `vl run --engine=node` ends then, as a native program does.
+- **An error in a call** is reported like one in the top-level code, and std makes no more calls, also none of timers that
+  an export makes later. The page can still call the exports.
+- **An error in an export** goes to the page that called it, and the timers go on.
+- **A browser may call later than asked:** timers that follow each other come at most about every 4 milliseconds, and in a
+  tab that is hidden they may be late by a minute or more.
 
 ### <a id="std3-12"></a>**STD3.12** Connections to other programs
 
