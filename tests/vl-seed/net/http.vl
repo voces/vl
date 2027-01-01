@@ -3,6 +3,7 @@ import { Request, Response, close, json, readJson, serve, text } from "std:http"
 import { JsonError } from "std:json"
 import { connect, drop, pause, resume, send } from "std:net"
 import { after, cancel, every } from "std:timer"
+import { monotonicNanos } from "std:time"
 import { decodeUtf8Lossy } from "std:utf8"
 import { join, padEnd, replaceAll, split, startsWith } from "std:str"
 
@@ -37,6 +38,14 @@ function app(q: Request): Response | JsonError {
     }
     "/body" => {
       return text("x", status: 204)
+    }
+    "/twice" => {
+      const r = text("x")
+      r.headers["Content-Type"] = "text/html"
+      return r
+    }
+    "/mid" => {
+      return text((q.query["n"] ?? "").padEnd(60000, "."))
     }
     "/status" => {
       return text("x", status: 101)
@@ -148,7 +157,7 @@ sends(
   ],
 )
 sends("cookies", ["GET /two HTTP/1.1|host: a||\{last}"])
-for p in ["line", "length", "body", "status"] {
+for p in ["line", "length", "body", "status", "twice"] {
   sends(p, ["GET /\{p} HTTP/1.1|host: a||\{last}"])
 }
 sends("headers too slow", ["GET / HTTP/1.1|ho"])
@@ -202,6 +211,29 @@ steps.push(() => {
   })
 })
 
+// Nor does one that asks one thing at a time get many responses ahead of what it reads.
+steps.push(() => {
+  const c = connect(
+    { port: server.port },
+    (c) => ({ open: () => { c.pause() }, data: (_) => {} }),
+  )
+  let asked = 0
+  let most: i64 = 0
+  every(1, (t) => {
+    asked += 1
+    c.send("GET /mid HTTP/1.1\r\nhost: a\r\n\r\n".bytes())
+    for x in server.clients {
+      if x.connection.unsent > most { most = x.connection.unsent }
+    }
+    if asked == 300 {
+      t.cancel()
+      c.drop()
+      print("one at a time: \{most > 1000000 && most < 1200000}")
+      after(50, (_) => { next() })
+    }
+  })
+})
+
 // More clients than may be open at once: each gets its turn, and one that is open as the server closes may end its request.
 steps.push(() => {
   let served = 0
@@ -241,8 +273,40 @@ steps.push(() => {
         })
       },
       data: (b) => { got.push(...b) },
-      close: (_) => { show("begun", got) },
+      close: (_) => { show("begun", got); next() },
     }),
   )
+})
+
+// A client that still reads as the server closes gets all, and then the end.
+steps.push(() => {
+  const own = serve({ port: 0, request: app })
+  let n = 0
+  let closed: i64 = 0
+  const big = connect(
+    { port: own.port },
+    (c) => ({
+      open: () => {
+        for k in 0 until 50 {
+          c.send("GET /large?n=\{k} HTTP/1.1\r\nhost: a\r\n\r\n".bytes())
+        }
+        c.send("\r\n".bytes())
+        c.pause()
+        after(200, (_) => {
+          own.close()
+          closed = monotonicNanos()
+          c.resume()
+        })
+      },
+      data: (b) => { n += b.length },
+      close: (_) => {
+        print(
+          "still reading: \{n > 1000000} \{monotonicNanos() - closed < 5000000000}",
+        )
+        next()
+      },
+    }),
+  )
+  big.send([])
 })
 next()

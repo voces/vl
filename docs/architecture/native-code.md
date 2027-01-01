@@ -200,8 +200,11 @@ a place that has two is not made (`Asm.torn`).
   (`ir_helper.vl:irNumFailFnCode`).
 - **Tests.** `compiler/native/tests.vl` is the module `std:native/tests`. In a build for `vl test` the test file ends in
   a call of its `vltServe`, which runs the tests that `vl test` names. Between a test's body and its `afterEach` it runs
-  `std:loop` until nothing is left that the body started, and fails the test after 10 seconds: what the file's top level
-  or a `beforeEach` started may stay open. There the program's own errors go to another file
+  `std:loop` until nothing of the body's is left, and behind the `afterEach` until nothing of the hooks' is. It fails the
+  test after 10 seconds. `std:loop` notes the owner of each timer and socket: the code that made it, or the owner of the
+  call it was made in, so an accepted connection belongs to who opened the listener. This keeps out a test that is
+  reported as passed while a call that its body asked for is still to come. What a body does on a connection that
+  a hook or the top level made isn't waited for. There the program's own errors go to another file
   than stderr (`linux.vl:asTests`), so stderr has only what ended it.
 - **Functions of a host.** A program gets only those of `served.vl:SERVED_EXTERNS`. What else `linux.vl` exports is no
   function that it can declare.
