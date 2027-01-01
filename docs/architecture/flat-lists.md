@@ -43,12 +43,14 @@ compare through a union.
 
 ## Interface
 
-- **Reasons a list stays boxed** (`compiler/ir_flat.vl:flatDecideUnits`), keyed by the record's heap: a
+- **Reasons a list stays boxed** (`compiler/ir_flat.vl:whyBoxed`), keyed by the record's heap: a
   field write, an identity compare, an exported signature that reaches the record, one value filling
   the list, a null element, a backing shared with a map or another element, a record with a
   supertype, a subtype or its own tag, a constant initializer that already wrote the backing, and
   the two cost rules. In a module of units, a list whose array a map, a raw operation or a raw
   reference names stays boxed as well.
+- **Their reader.** `compiler/flat_notes.vl:boxedNotes` says them by source line, for
+  `vl run --profile=lines` ([`line-profile`](line-profile.md)).
 - **Cost.** A list some read takes a whole record from stays boxed, since a boxed list hands over one
   reference there: a record kept in a variable set more than once, stored, pushed, returned, given to
   a callback, or passed to a parameter its function does more with than read fields. Any other list

@@ -869,6 +869,15 @@ const two: i32 = 2
 print(f(two, (i) => i * 1.5)) // prints 3
 ```
 
+If the function has no written result, a list or record that it makes is built at the type that the other
+arguments say:
+
+```vl
+function make<T>(f: () => T, _or: T): T { return f() }
+const half: f64[] = [0.5]
+print(make(() => [3], half)[0] + 0.5) // prints 3.5
+```
+
 If neither converts, the call is refused:
 
 ```vl
@@ -928,8 +937,8 @@ print(fs[0]) // prints 0.5
 **When members of a union say different types.** `T` has to fit the whole call: every argument, its bound, and
 the place where the result goes. If several types do, the member whose fields cover those of the others decides,
 and any other member comes before a `T` by itself. If none comes first, as with `T[] | T[][]`, the call is
-refused. A lambda without written types has no say. Below, `Many<T>` covers the fields of `One<T>`, so `T` is an
-`i32` unless another argument needs the `i32[]` that `One<T>` says:
+refused. So a function passed for `T | (() => T)` says `T` by its result, written or not. Below, `Many<T>`
+covers the fields of `One<T>`, so `T` is an `i32` unless another argument needs the `i32[]` that `One<T>` says:
 
 ```vl
 type One<T> = { v: T }
@@ -949,6 +958,16 @@ function listOf<T>(_x: T | T[]): T[] { return [] }
 const xs = listOf([1, 2]) // an i32[]
 xs.push(3)
 print(xs[0]) // prints 3
+```
+
+```vl
+function or<T>(_x: T | (() => T), y: T): T { return y }
+function listOf<T>(_x: T | (() => T)): T[] { return [] }
+const xs = listOf(() => 1) // an i32[]
+xs.push(3)
+print(xs[0]) // prints 3
+const n: i32 = 2
+or(() => "s", n) // refused: argument 1: expected () => i32, got () => string
 ```
 
 ```vl
@@ -1062,9 +1081,10 @@ print(fs[0]("a")) // prints a
 > parameter comes from what the program says, never from a guess, and where a function is read from
 > does not change what runs.
 
-> Status: partial: a call that leaves a type parameter open is accepted where nothing expects its result
-> at another type, as `G(5)` alone is for `function G<A>(v: A | i32): A`. The refusal of two conflicting
-> uses does not name the use that decided the parameter.
+> Status: partial: a call that leaves a type parameter open is accepted where nothing expects its
+> result at another type, as `G(5)` alone is for `function G<A>(v: A | i32): A`. The refusal of two
+> conflicting uses does not name the use that decided the parameter. For a `T | ((x: A) => T)` whose
+> `A` is a type parameter too, a function without a written result is a `T` as a whole.
 
 ### <a id="t9-6a"></a>**T9.6a** A literal beside a list of literal types
 
