@@ -1,0 +1,965 @@
+// The tests and the operations on numbers of `asm.vl:Machine`, as x86-64 code.
+import {
+  Ask,
+  Asm,
+  BAD_INT,
+  Bits,
+  Compare,
+  DIV_ZERO,
+  FloatOne,
+  FloatOp,
+  OVERFLOW,
+  RegKind,
+  Sign,
+  Source,
+  Test,
+  TypeIs,
+  WholeOne,
+  WholeOp,
+  bind,
+  inSse,
+  isReg,
+  isSame,
+  isSse,
+  memAt,
+  mov,
+  movBits,
+  newLabel,
+  placeFrom,
+  regFrom,
+  trapTo,
+} from "./asm"
+import { move } from "./x64_steps"
+import {
+  ADD,
+  ADDSD,
+  ADDSS,
+  AND,
+  ANDPS,
+  CC_A,
+  CC_AE,
+  CC_B,
+  CC_BE,
+  CC_E,
+  CC_G,
+  CC_GE,
+  CC_L,
+  CC_LE,
+  CC_NE,
+  CC_NP,
+  CC_NS,
+  CC_O,
+  CC_P,
+  CC_S,
+  CMP,
+  CVTSD2SS,
+  CVTSI2SD,
+  CVTSI2SS,
+  CVTSS2SD,
+  CVTTSD2SI,
+  CVTTSS2SI,
+  DIV,
+  DIVSD,
+  DIVSS,
+  DOWN,
+  IDIV,
+  IMUL,
+  IMUL_WIDE,
+  LEA,
+  LZCNT,
+  MAXSD,
+  MAXSS,
+  MINSD,
+  MINSS,
+  MOV,
+  MOVSX16,
+  MOVSX8,
+  MOVSXD,
+  MOVZX8,
+  MULSD,
+  MULSS,
+  NEAREST,
+  NEG,
+  OR,
+  ORPS,
+  POPCNT,
+  R11,
+  RAX,
+  RCX,
+  RDX,
+  ROL,
+  ROR,
+  ROUNDSD,
+  ROUNDSS,
+  SAR,
+  SHL,
+  SHR,
+  SQRTSD,
+  SQRTSS,
+  SUB,
+  SUBSD,
+  SUBSS,
+  TEST,
+  TO_ZERO,
+  TZCNT,
+  UCOMISD,
+  UCOMISS,
+  UP,
+  XMM0,
+  XMM1,
+  XOR,
+  XORPS,
+  cmov,
+  imulImm,
+  ins,
+  insImm,
+  insRound,
+  jcc,
+  jmp,
+  movImm,
+  setcc,
+  shift,
+  shiftCl,
+  signToRdx,
+  unary,
+} from "./x64"
+import { HEAD_BITS, inObject } from "./layout"
+import { Mem, Place, regOf } from "./machine"
+
+// The greatest constant that `divideByConst` takes.
+const MOST_BY = 1073741824
+const LEAST_I64: i64 = (1 as i64) << 63
+
+// What the flags say: `cc` holds. After a compare of floats `nan` says what a NaN, which sets the parity flag, answers
+// where `cc` alone would say otherwise.
+type Flags = { cc: i32, nan: boolean | null }
+
+// The f64 or the f32 form of an instruction.
+function form(k: RegKind, double: i32, single: i32): i32 {
+  return if k == "f64" { double } else { single }
+}
+
+// ── tests ───────────────────────────────────────────────────────────────────────
+
+function conditionOf(asks: Ask): i32 {
+  return match asks {
+    "eq" => CC_E
+    "ne" => CC_NE
+    "lt" => CC_L
+    "ltu" => CC_B
+    "le" => CC_LE
+    "leu" => CC_BE
+    "gt" => CC_G
+    "gtu" => CC_A
+    "ge" => CC_GE
+    "geu" => CC_AE
+  }
+}
+
+// The condition that says of `y` and `x` what `cc` says of `x` and `y`.
+function turned(cc: i32): i32 {
+  return match cc {
+    CC_L => CC_G
+    CC_G => CC_L
+    CC_LE => CC_GE
+    CC_GE => CC_LE
+    CC_B => CC_A
+    CC_A => CC_B
+    CC_BE => CC_AE
+    CC_AE => CC_BE
+    _ => cc
+  }
+}
+
+// `x` where it is a constant that an instruction can hold, or null.
+function small(x: Source, wide: boolean): i32 | null {
+  if !(x is Bits) { return null }
+  if !wide { return x.bits as% i32 }
+  return if x.bits >= -2147483648 && x.bits <= 2147483647 { x.bits as i32 } else { null }
+}
+
+// Scratch register `t`, or `other` where `x` needs `t`.
+function freeOf(x: Source, t: i32, other: i32): i32 {
+  if x is i32 { return if regOf(x) == t { other } else { t } }
+  return if x is Mem && (x.base == t || x.index == t) { other } else { t }
+}
+
+// Sets the flags by comparing whole numbers.
+function compareWhole(a: Asm, t: Compare): Flags {
+  const { x, y, ofKind: kind } = t
+  const cc = conditionOf(t.asks)
+  const wide = kind == "i64"
+  const k = small(y, wide)
+  if k != null {
+    const at = placeFrom(a, x, kind, RAX)
+    if k == 0 && at is i32 {
+      ins(a, TEST, wide, at, at)
+    } else {
+      insImm(a, CMP, wide, at, k)
+    }
+    return { cc, nan: null }
+  }
+  const j = small(x, wide)
+  if j != null {
+    insImm(a, CMP, wide, placeFrom(a, y, kind, RAX), j)
+    return { cc: turned(cc), nan: null }
+  }
+  const at = regFrom(a, x, kind, freeOf(y, RAX, RCX))
+  ins(a, CMP, wide, at, placeFrom(a, y, kind, freeOf(at, RCX, RAX)))
+  return { cc, nan: null }
+}
+
+// The same for references, whose constants are texts or null.
+function compareRefs(a: Asm, t: Compare): Flags {
+  const { x, y } = t
+  const at = regFrom(a, x, "ref", freeOf(y, RAX, RCX))
+  const isNull = y is Bits && y.bits == 0
+  ins(
+    a,
+    if isNull { TEST } else { CMP },
+    true,
+    at,
+    if isNull { at } else { placeFrom(a, y, "ref", freeOf(at, RCX, RAX)) },
+  )
+  return { cc: conditionOf(t.asks), nan: null }
+}
+
+function compareFloats(a: Asm, t: Compare): Flags {
+  const { asks, x, y, ofKind: kind } = t
+  // With a NaN the flags say below and equal, so less is asked the other way around, as above.
+  const isLess = asks == "lt" || asks == "le"
+  const second = if isLess { x } else { y }
+  const l = regFrom(
+    a,
+    if isLess { y } else { x },
+    kind,
+    freeOf(second, XMM0, XMM1),
+  )
+  const r = regFrom(a, second, kind, freeOf(l, XMM1, XMM0))
+  ins(a, form(kind, UCOMISD, UCOMISS), false, l, r)
+  return match asks {
+    "lt" | "gt" => ({ cc: CC_A, nan: null })
+    "le" | "ge" => ({ cc: CC_AE, nan: null })
+    "eq" => ({ cc: CC_E, nan: false })
+    "ne" => ({ cc: CC_NE, nan: true })
+    "ltu" | "leu" | "gtu" | "geu" => __trap__()
+  }
+}
+
+// Sets the flags by whether an object's type is one of those from `first` to `last`.
+function compareType(a: Asm, t: TypeIs): Flags {
+  ins(a, MOV, false, RCX, inObject(regFrom(a, t.object, "ref", RAX), 0))
+  shift(a, SHR, false, RCX, HEAD_BITS)
+  if t.first == t.last {
+    insImm(a, CMP, false, RCX, t.first)
+    return { cc: CC_E, nan: null }
+  }
+  insImm(a, SUB, false, RCX, t.first)
+  insImm(a, CMP, false, RCX, t.last - t.first)
+  return { cc: CC_BE, nan: null }
+}
+
+function flagsOf(a: Asm, t: Test): Flags {
+  if t is Sign {
+    const at = placeFrom(a, t.isBelow0, "i64", RAX)
+    if at is i32 {
+      ins(a, TEST, true, at, at)
+    } else {
+      insImm(a, CMP, true, at, 0)
+    }
+    return { cc: CC_S, nan: null }
+  }
+  if t is TypeIs { return compareType(a, t) }
+  if inSse(t.ofKind) { return compareFloats(a, t) }
+  return if t.ofKind == "ref" { compareRefs(a, t) } else { compareWhole(a, t) }
+}
+
+export function goIf(a: Asm, test: Test, want: boolean, to: i32) {
+  const t = flagsOf(a, test)
+  const cc = if want { t.cc } else { t.cc ^ 1 }
+  if t.nan == null { return jcc(a, cc, to) }
+  if t.nan == want {
+    jcc(a, CC_P, to)
+    return jcc(a, cc, to)
+  }
+  const past = newLabel(a)
+  jcc(a, CC_P, past)
+  jcc(a, cc, to)
+  bind(a, past)
+}
+
+export function setIf(a: Asm, test: Test, to: Place) {
+  const t = flagsOf(a, test)
+  setcc(a, t.cc, RAX)
+  if t.nan != null {
+    setcc(a, if t.nan { CC_P } else { CC_NP }, RCX)
+    ins(a, if t.nan { OR } else { AND }, false, RAX, RCX)
+  }
+  ins(a, MOVZX8, false, RAX, RAX)
+  mov(a, to, RAX)
+}
+
+// ── whole numbers ───────────────────────────────────────────────────────────────
+
+export function whole(
+  a: Asm,
+  op: WholeOp,
+  x: Source,
+  y: Source,
+  kind: RegKind,
+  to: Place,
+) {
+  match op {
+    "add" => arith(a, ADD, x, y, kind, to)
+    "sub" => arith(a, SUB, x, y, kind, to)
+    "and" => arith(a, AND, x, y, kind, to)
+    "or" => arith(a, OR, x, y, kind, to)
+    "xor" => arith(a, XOR, x, y, kind, to)
+    "mul" => multiply(a, x, y, kind, to)
+    "shl" => shiftBy(a, SHL, x, y, kind, to)
+    "shr" => shiftBy(a, SAR, x, y, kind, to)
+    "shru" => shiftBy(a, SHR, x, y, kind, to)
+    "rotl" => shiftBy(a, ROL, x, y, kind, to)
+    "rotr" => shiftBy(a, ROR, x, y, kind, to)
+    "div" => divide(a, true, false, x, y, kind, to)
+    "divu" => divide(a, false, false, x, y, kind, to)
+    "rem" => divide(a, true, true, x, y, kind, to)
+    "remu" => divide(a, false, true, x, y, kind, to)
+    "min" => wholeExtreme(a, CC_G, x, y, kind, to)
+    "max" => wholeExtreme(a, CC_L, x, y, kind, to)
+  }
+}
+
+// `y` where `cc` says so of `x` and `y`, or else `x`.
+function wholeExtreme(
+  a: Asm,
+  cc: i32,
+  x: Source,
+  y: Source,
+  kind: RegKind,
+  to: Place,
+) {
+  const wide = kind == "i64"
+  move(a, RAX, x, kind)
+  const by = placeFrom(a, y, kind, RCX)
+  ins(a, CMP, wide, RAX, by)
+  cmov(a, cc, wide, RAX, by)
+  mov(a, to, RAX)
+}
+
+export function wholeOne(
+  a: Asm,
+  op: WholeOne,
+  x: Source,
+  kind: RegKind,
+  to: Place,
+) {
+  match op {
+    "clz" => single(a, LZCNT, x, kind, to)
+    "ctz" => single(a, TZCNT, x, kind, to)
+    "popcnt" => single(a, POPCNT, x, kind, to)
+    "low8" => single(a, MOVSX8, x, kind, to)
+    "low16" => single(a, MOVSX16, x, kind, to)
+    "low32" => single(a, MOVSXD, x, kind, to)
+    "neg" => {
+      move(a, RAX, x, kind)
+      unary(a, NEG, kind == "i64", RAX)
+      mov(a, to, RAX)
+    }
+    "abs" => {
+      const wide = kind == "i64"
+      move(a, RAX, x, kind)
+      mov(a, RCX, RAX)
+      unary(a, NEG, wide, RCX)
+      ins(a, TEST, wide, RAX, RAX)
+      cmov(a, CC_S, wide, RAX, RCX)
+      mov(a, to, RAX)
+    }
+  }
+}
+
+// Instruction `op` alone, from `x` to a general register.
+function single(a: Asm, op: i32, x: Source, kind: RegKind, to: Place) {
+  ins(a, op, kind == "i64", RAX, placeFrom(a, x, kind, RAX))
+  mov(a, to, RAX)
+}
+
+// The register to work in towards `to`: `to` itself where that is one that holds none of the `others` still to be read.
+function workIn(to: Place, others: Place[]): i32 {
+  return if to is i32 && isReg(to) && !others.some((p) => isSame(p, to)) { to } else { RAX }
+}
+
+// `x op y` for `ADD` to `XOR`.
+function arith(
+  a: Asm,
+  op: i32,
+  x_: Source,
+  y_: Source,
+  kind: RegKind,
+  to: Place,
+) {
+  const wide = kind == "i64"
+  // A constant goes second where the order is free.
+  const swaps = op != SUB && x_ is Bits
+  const x = if swaps { y_ } else { x_ }
+  const y = if swaps { x_ } else { y_ }
+  const k = small(y, wide)
+  if k != null {
+    const from = placeFrom(a, x, kind, RAX)
+    // In place, in memory too.
+    if isSame(from, to) {
+      mov(a, to, from)
+      return insImm(a, op, wide, to, k)
+    }
+    const r = workIn(to, [])
+    const isSum = op == ADD || op == SUB && k != -2147483648
+    if isSum && from is i32 {
+      ins(a, LEA, wide, r, memAt(from, if op == ADD { k } else { -k }))
+    } else {
+      mov(a, r, from)
+      insImm(a, op, wide, r, k)
+    }
+    return mov(a, to, r)
+  }
+  const from = placeFrom(a, x, kind, RAX)
+  const by = placeFrom(a, y, kind, RCX)
+  if op == ADD
+    && from is i32
+    && by is i32
+    && to is i32
+    && isReg(to)
+    && !isSame(from, to) {
+    return ins(a, LEA, wide, to, { base: from, index: by, scale: 0, disp: 0 })
+  }
+  // The target may hold the second operand, which goes first where the order is free.
+  if op != SUB && isSame(by, to) && to is i32 {
+    mov(a, to, by)
+    return ins(a, op, wide, to, from)
+  }
+  const r = workIn(to, [by])
+  mov(a, r, from)
+  ins(a, op, wide, r, by)
+  mov(a, to, r)
+}
+
+function multiply(a: Asm, x_: Source, y_: Source, kind: RegKind, to: Place) {
+  const wide = kind == "i64"
+  const x = if x_ is Bits { y_ } else { x_ }
+  const y = if x_ is Bits { x_ } else { y_ }
+  const k = small(y, wide)
+  if k != null {
+    const from = placeFrom(a, x, kind, RAX)
+    const r = workIn(to, [])
+    const bit = powerOf(k)
+    if bit >= 0 {
+      mov(a, r, from)
+      shift(a, SHL, wide, r, bit)
+    } else {
+      imulImm(a, wide, r, from, k)
+    }
+    return mov(a, to, r)
+  }
+  const by = placeFrom(a, y, kind, RCX)
+  const r = workIn(to, [by])
+  move(a, r, x, kind)
+  ins(a, IMUL, wide, r, by)
+  mov(a, to, r)
+}
+
+// The bit that `k` is, or -1 where it is no power of 2.
+function powerOf(k: i32): i32 {
+  if k <= 0 || (k & (k - 1)) != 0 { return -1 }
+  let bit = 0
+  while (1 << bit) != k { bit += 1 }
+  return bit
+}
+
+function shiftBy(
+  a: Asm,
+  op: i32,
+  x: Source,
+  y: Source,
+  kind: RegKind,
+  to: Place,
+) {
+  const wide = kind == "i64"
+  if y is Bits {
+    const r = workIn(to, [])
+    move(a, r, x, kind)
+    const by = y.bits as% i32 & (if wide { 63 } else { 31 })
+    if by != 0 { shift(a, op, wide, r, by) }
+    return mov(a, to, r)
+  }
+  move(a, RCX, y, kind)
+  move(a, RAX, x, kind)
+  shiftCl(a, op, wide, RAX)
+  mov(a, to, RAX)
+}
+
+// A division, or with `rem` its remainder. By zero it traps, and so does the least number by -1, whose remainder is 0.
+function divide(
+  a: Asm,
+  signed: boolean,
+  rem: boolean,
+  x: Source,
+  y: Source,
+  kind: RegKind,
+  to: Place,
+) {
+  const wide = kind == "i64"
+  const k = small(y, wide)
+  if k != null && k > 1 && k <= MOST_BY && signed {
+    if wide { return divideWide(a, x, k, rem, to) }
+    return divideByConst(a, x, k, rem, to)
+  }
+  const bit = powerOf(k ?? 0)
+  if k != null && bit >= 0 && !signed {
+    move(a, RAX, x, kind)
+    if rem { insImm(a, AND, wide, RAX, k - 1) }
+    else if bit > 0 { shift(a, SHR, wide, RAX, bit) }
+    return mov(a, to, RAX)
+  }
+  move(a, R11, y, kind)
+  move(a, RAX, x, kind)
+  if k == null || k == 0 {
+    ins(a, TEST, wide, R11, R11)
+    jcc(a, CC_E, trapTo(a, DIV_ZERO))
+  }
+  const done = newLabel(a)
+  if !signed {
+    ins(a, XOR, false, RDX, RDX)
+    unary(a, DIV, wide, R11)
+  } else {
+    // The instruction itself would stop the program with a signal for the least number by -1.
+    if k == null || k == -1 {
+      const plain = newLabel(a)
+      insImm(a, CMP, wide, R11, -1)
+      jcc(a, CC_NE, plain)
+      if rem {
+        ins(a, XOR, false, RDX, RDX)
+      } else {
+        unary(a, NEG, wide, RAX)
+        jcc(a, CC_O, trapTo(a, OVERFLOW))
+      }
+      jmp(a, done)
+      bind(a, plain)
+    }
+    signToRdx(a, wide)
+    unary(a, IDIV, wide, R11)
+  }
+  bind(a, done)
+  mov(a, to, if rem { RDX } else { RAX })
+}
+
+// An `i32` by the constant `k`, from 2 up to 2^30, as a multiplication by the reciprocal `m / 2^s`. With the least `s`
+// where `2^(s - 31) >= k`, the product cut down is exact for every `x`, and one too low for one below 0 (Hacker's
+// Delight, 10-1). `m` is below 2^32, so the product fits in 64 bits.
+function divideByConst(a: Asm, x: Source, k: i32, rem: boolean, to: Place) {
+  let s = 32
+  while (1 << (s - 31)) < k { s += 1 }
+  const m = ((1 as i64) << s as i64) ~/ k as i64 + 1
+  move(a, RCX, x, "i32")
+  ins(a, MOVSXD, true, RAX, RCX)
+  if m <= 2147483647 {
+    imulImm(a, true, RAX, RAX, m as% i32)
+  } else {
+    movImm(a, RDX, m)
+    ins(a, IMUL, true, RAX, RDX)
+  }
+  shift(a, SAR, true, RAX, s)
+  mov(a, RDX, RCX)
+  shift(a, SAR, false, RDX, 31)
+  ins(a, SUB, false, RAX, RDX)
+  if !rem { return mov(a, to, RAX) }
+  imulImm(a, false, RAX, RAX, k)
+  ins(a, SUB, false, RCX, RAX)
+  mov(a, to, RCX)
+}
+
+// An `i64` by the constant `k`, as `divideByConst`: `m` is `2^(64 + s) / k` cut down plus 1, with the least `s` where
+// `2^(s + 1) >= k`. It has 64 bits with the highest set, which the signed product reads as 2^64 less, so `x` is added.
+function divideWide(a: Asm, x: Source, k: i32, rem: boolean, to: Place) {
+  let s = 0
+  while (1 << (s + 1)) < k { s += 1 }
+  let m: i64 = 1
+  let left = ((1 << (s + 1)) - k) as i64
+  for _i in 0 until 63 {
+    left = left * 2
+    m = m << 1
+    if left >= k as i64 {
+      left -= k as i64
+      m = m | 1
+    }
+  }
+  move(a, RCX, x, "i64")
+  movImm(a, RAX, m + 1)
+  unary(a, IMUL_WIDE, true, RCX)
+  ins(a, ADD, true, RDX, RCX)
+  if s > 0 { shift(a, SAR, true, RDX, s) }
+  mov(a, RAX, RCX)
+  shift(a, SAR, true, RAX, 63)
+  ins(a, SUB, true, RDX, RAX)
+  if !rem { return mov(a, to, RDX) }
+  imulImm(a, true, RAX, RDX, k)
+  ins(a, SUB, true, RCX, RAX)
+  mov(a, to, RCX)
+}
+
+// ── floats ──────────────────────────────────────────────────────────────────────
+
+export function float(
+  a: Asm,
+  op: FloatOp,
+  x: Source,
+  y: Source,
+  kind: RegKind,
+  to: Place,
+) {
+  match op {
+    "add" => floatArith(a, form(kind, ADDSD, ADDSS), x, y, kind, to)
+    "sub" => floatArith(a, form(kind, SUBSD, SUBSS), x, y, kind, to)
+    "mul" => floatArith(a, form(kind, MULSD, MULSS), x, y, kind, to)
+    "div" => floatArith(a, form(kind, DIVSD, DIVSS), x, y, kind, to)
+    "min" => extreme(a, x, y, kind, true, to)
+    "max" => extreme(a, x, y, kind, false, to)
+    "copysign" => withSign(a, x, y, kind, to)
+  }
+}
+
+function floatArith(
+  a: Asm,
+  op: i32,
+  x: Source,
+  y: Source,
+  kind: RegKind,
+  to: Place,
+) {
+  const by = regFrom(a, y, kind, XMM1)
+  const t = if to is i32 && isSse(to) && !isSame(to, by) { to } else { XMM0 }
+  move(a, t, x, kind)
+  ins(a, op, false, t, by)
+  mov(a, to, t)
+}
+
+export function floatOne(
+  a: Asm,
+  op: FloatOne,
+  x: Source,
+  kind: RegKind,
+  to: Place,
+) {
+  const sign: i64 = if kind == "f64" { LEAST_I64 } else { 0x80000000 }
+  match op {
+    "neg" => withBits(a, XORPS, x, sign, kind, to)
+    "abs" => withBits(a, ANDPS, x, sign - 1, kind, to)
+    "ceil" => round(a, x, kind, UP, to)
+    "floor" => round(a, x, kind, DOWN, to)
+    "trunc" => round(a, x, kind, TO_ZERO, to)
+    "nearest" => round(a, x, kind, NEAREST, to)
+    "sqrt" => {
+      ins(a, form(kind, SQRTSD, SQRTSS), false, XMM0, regFrom(a, x, kind, XMM0))
+      mov(a, to, XMM0)
+    }
+  }
+}
+
+// Float `x` after `op` with the constant `bits`.
+function withBits(
+  a: Asm,
+  op: i32,
+  x: Source,
+  bits: i64,
+  kind: RegKind,
+  to: Place,
+) {
+  move(a, XMM0, x, kind)
+  movBits(a, XMM1, kind, bits)
+  ins(a, op, false, XMM0, XMM1)
+  mov(a, to, XMM0)
+}
+
+function round(a: Asm, x: Source, kind: RegKind, how: i32, to: Place) {
+  insRound(
+    a,
+    form(kind, ROUNDSD, ROUNDSS),
+    XMM0,
+    regFrom(a, x, kind, XMM0),
+    how,
+  )
+  mov(a, to, XMM0)
+}
+
+// The lesser or the greater of two floats: a NaN where one is, and -0 below 0. The instruction for it gives its second
+// operand in both cases.
+function extreme(
+  a: Asm,
+  x: Source,
+  y: Source,
+  kind: RegKind,
+  least: boolean,
+  to: Place,
+) {
+  const same = newLabel(a)
+  const nan = newLabel(a)
+  const done = newLabel(a)
+  move(a, XMM0, x, kind)
+  move(a, XMM1, y, kind)
+  ins(a, form(kind, UCOMISD, UCOMISS), false, XMM0, XMM1)
+  jcc(a, CC_P, nan)
+  jcc(a, CC_E, same)
+  const op = if least { form(kind, MINSD, MINSS) } else { form(kind, MAXSD, MAXSS) }
+  ins(a, op, false, XMM0, XMM1)
+  jmp(a, done)
+  bind(a, same)
+  ins(a, if least { ORPS } else { ANDPS }, false, XMM0, XMM1)
+  jmp(a, done)
+  bind(a, nan)
+  ins(a, form(kind, ADDSD, ADDSS), false, XMM0, XMM1)
+  bind(a, done)
+  mov(a, to, XMM0)
+}
+
+// The first float with the sign of the second.
+function withSign(a: Asm, x: Source, y: Source, kind: RegKind, to: Place) {
+  const wide = kind == "f64"
+  const rest = if wide { 63 } else { 31 }
+  // Shifted out and in again, each half leaves the other's bits 0.
+  move(a, RAX, x, kind)
+  move(a, RCX, y, kind)
+  shift(a, SHL, wide, RAX, 1)
+  shift(a, SHR, wide, RAX, 1)
+  shift(a, SHR, wide, RCX, rest)
+  shift(a, SHL, wide, RCX, rest)
+  ins(a, OR, wide, RAX, RCX)
+  mov(a, to, RAX)
+}
+
+// ── conversions ─────────────────────────────────────────────────────────────────
+
+export function resize(a: Asm, to: i32, from: i32, src: RegKind) {
+  ins(a, form(src, CVTSD2SS, CVTSS2SD), false, to, from)
+}
+
+export function widen(a: Asm, x: Source, signed: boolean, to: Place) {
+  const from = placeFrom(a, x, "i32", RAX)
+  const r = if signed { workIn(to, []) } else { RAX }
+  ins(a, if signed { MOVSXD } else { MOV }, signed, r, from)
+  mov(a, to, r)
+}
+
+export function toFloat(
+  a: Asm,
+  x: Source,
+  src: RegKind,
+  signed: boolean,
+  dst: RegKind,
+  to: Place,
+) {
+  if !signed { return fromUnsigned(a, x, src == "i64", dst, to) }
+  const from = placeFrom(a, x, src, RAX)
+  // The instruction keeps the register's upper bits, which would make it wait for them.
+  ins(a, XORPS, false, XMM0, XMM0)
+  ins(a, form(dst, CVTSI2SD, CVTSI2SS), src == "i64", XMM0, from)
+  mov(a, to, XMM0)
+}
+
+export function toWhole(
+  a: Asm,
+  x: Source,
+  src: RegKind,
+  signed: boolean,
+  wide: boolean,
+  to: Place,
+) {
+  if signed {
+    cut(a, regFrom(a, x, src, XMM0), src, wide)
+    mov(a, to, RAX)
+  } else if wide {
+    cutUnsigned(a, x, src, to)
+  } else {
+    cutShort(a, x, src, to)
+  }
+}
+
+export function toNearest(
+  a: Asm,
+  x: Source,
+  src: RegKind,
+  signed: boolean,
+  wide: boolean,
+  to: Place,
+) {
+  if signed {
+    saturate(a, x, src, wide, to)
+  } else {
+    saturateUnsigned(a, x, src, wide, to)
+  }
+}
+
+// Cuts float `from` to 64 bits in rax, and goes to `fits` where the result has room for it. What has no room for 64 bits
+// gives the least `i64`, which that number itself gives too.
+function cutOr(a: Asm, from: i32, src: RegKind, wide: boolean, fits: i32) {
+  ins(a, form(src, CVTTSD2SI, CVTTSS2SI), true, RAX, from)
+  if wide {
+    movImm(a, RCX, LEAST_I64)
+    ins(a, CMP, true, RAX, RCX)
+    jcc(a, CC_NE, fits)
+  } else {
+    ins(a, MOVSXD, true, RCX, RAX)
+    ins(a, CMP, true, RAX, RCX)
+    jcc(a, CC_E, fits)
+  }
+}
+
+// `from` cut to a whole number in rax; one that does not fit stops the program.
+function cut(a: Asm, from: i32, src: RegKind, wide: boolean) {
+  const compare = form(src, UCOMISD, UCOMISS)
+  const fits = newLabel(a)
+  cutOr(a, from, src, wide, fits)
+  ins(a, compare, false, from, from)
+  jcc(a, CC_P, trapTo(a, BAD_INT))
+  if wide {
+    ins(a, XORPS, false, XMM1, XMM1)
+    ins(a, form(src, CVTSI2SD, CVTSI2SS), true, XMM1, RAX)
+    ins(a, compare, false, from, XMM1)
+    jcc(a, CC_NE, trapTo(a, OVERFLOW))
+  } else {
+    jmp(a, trapTo(a, OVERFLOW))
+  }
+  bind(a, fits)
+}
+
+// Whole number `x` without a sign as a number of kind `dst`: the nearest float.
+function fromUnsigned(
+  a: Asm,
+  x: Source,
+  isLong: boolean,
+  dst: RegKind,
+  to: Place,
+) {
+  ins(
+    a,
+    MOV,
+    isLong,
+    RAX,
+    placeFrom(a, x, if isLong { "i64" } else { "i32" }, RAX),
+  )
+  const cvt = form(dst, CVTSI2SD, CVTSI2SS)
+  const done = newLabel(a)
+  ins(a, XORPS, false, XMM0, XMM0)
+  if isLong {
+    const low = newLabel(a)
+    ins(a, TEST, true, RAX, RAX)
+    jcc(a, CC_NS, low)
+    // Half of it, with the bit that this drops kept for the rounding, and then twice that.
+    mov(a, RCX, RAX)
+    shift(a, SHR, true, RAX, 1)
+    insImm(a, AND, true, RCX, 1)
+    ins(a, OR, true, RAX, RCX)
+    ins(a, cvt, true, XMM0, RAX)
+    ins(a, form(dst, ADDSD, ADDSS), false, XMM0, XMM0)
+    jmp(a, done)
+    bind(a, low)
+  }
+  ins(a, cvt, true, XMM0, RAX)
+  bind(a, done)
+  mov(a, to, XMM0)
+}
+
+// Float `x` cut to a whole number without a sign in 32 bits; one that does not fit stops the program.
+function cutShort(a: Asm, x: Source, src: RegKind, to: Place) {
+  const from = regFrom(a, x, src, XMM0)
+  ins(a, form(src, UCOMISD, UCOMISS), false, from, from)
+  jcc(a, CC_P, trapTo(a, BAD_INT))
+  ins(a, form(src, CVTTSD2SI, CVTTSS2SI), true, RAX, from)
+  ins(a, MOV, false, RCX, RAX)
+  ins(a, CMP, true, RAX, RCX)
+  jcc(a, CC_NE, trapTo(a, OVERFLOW))
+  mov(a, to, RAX)
+}
+
+// The bits of 2 to the power 63 as a float of kind `src`.
+function twoTo63(src: RegKind): i64 {
+  return if src == "f64" { 0x43e0000000000000 } else { 0x5f000000 }
+}
+
+// Float `x` cut to a whole number without a sign in 64 bits.
+function cutUnsigned(a: Asm, x: Source, src: RegKind, to: Place) {
+  const high = newLabel(a)
+  const done = newLabel(a)
+  move(a, XMM0, x, src)
+  // From there on, the rest is cut and the top bit set.
+  movBits(a, XMM1, src, twoTo63(src))
+  ins(a, form(src, UCOMISD, UCOMISS), false, XMM0, XMM1)
+  jcc(a, CC_P, trapTo(a, BAD_INT))
+  jcc(a, CC_AE, high)
+  ins(a, form(src, CVTTSD2SI, CVTTSS2SI), true, RAX, XMM0)
+  ins(a, TEST, true, RAX, RAX)
+  jcc(a, CC_S, trapTo(a, OVERFLOW))
+  jmp(a, done)
+  bind(a, high)
+  ins(a, form(src, SUBSD, SUBSS), false, XMM0, XMM1)
+  ins(a, form(src, CVTTSD2SI, CVTTSS2SI), true, RAX, XMM0)
+  ins(a, TEST, true, RAX, RAX)
+  jcc(a, CC_S, trapTo(a, OVERFLOW))
+  movImm(a, RCX, LEAST_I64)
+  ins(a, OR, true, RAX, RCX)
+  bind(a, done)
+  mov(a, to, RAX)
+}
+
+// The same as `cut`, but the nearest whole number where it does not fit, and 0 for a NaN.
+function saturate(a: Asm, x: Source, src: RegKind, wide: boolean, to: Place) {
+  const from = regFrom(a, x, src, XMM0)
+  const done = newLabel(a)
+  cutOr(a, from, src, wide, done)
+  movImm(a, RAX, 0)
+  ins(a, XORPS, false, XMM1, XMM1)
+  ins(a, form(src, UCOMISD, UCOMISS), false, from, XMM1)
+  jcc(a, CC_P, done)
+  const least: i64 = if wide { LEAST_I64 } else { 0x80000000 }
+  movImm(a, RAX, least)
+  jcc(a, CC_B, done)
+  movImm(a, RAX, if wide { 9223372036854775807 } else { 2147483647 })
+  bind(a, done)
+  mov(a, to, RAX)
+}
+
+// The same for a whole number without a sign.
+function saturateUnsigned(
+  a: Asm,
+  x: Source,
+  src: RegKind,
+  wide: boolean,
+  to: Place,
+) {
+  const compare = form(src, UCOMISD, UCOMISS)
+  const cutNow = form(src, CVTTSD2SI, CVTTSS2SI)
+  const done = newLabel(a)
+  move(a, XMM0, x, src)
+  movImm(a, RAX, 0)
+  ins(a, XORPS, false, XMM1, XMM1)
+  ins(a, compare, false, XMM0, XMM1)
+  // Below 0, 0 and a NaN.
+  jcc(a, CC_BE, done)
+  if wide {
+    movBits(a, XMM1, src, twoTo63(src))
+    ins(a, compare, false, XMM0, XMM1)
+    ins(a, cutNow, true, RAX, XMM0)
+    jcc(a, CC_B, done)
+    ins(a, form(src, SUBSD, SUBSS), false, XMM0, XMM1)
+    ins(a, cutNow, true, RCX, XMM0)
+    ins(a, OR, true, RAX, RCX)
+    ins(a, TEST, true, RCX, RCX)
+    movImm(a, RCX, -1)
+    cmov(a, CC_S, true, RAX, RCX)
+  } else {
+    // What has no room for 64 bits gives the least `i64`, which is large without a sign.
+    ins(a, cutNow, true, RAX, XMM0)
+    movImm(a, RCX, 0xffffffff)
+    ins(a, CMP, true, RAX, RCX)
+    cmov(a, CC_A, true, RAX, RCX)
+  }
+  bind(a, done)
+  mov(a, to, RAX)
+}
