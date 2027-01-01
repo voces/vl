@@ -96,6 +96,8 @@ export type Trace = {
   kept: Place | null,
   parts: Place | null,
   came: Place | null,
+  // Whether only a test found it to be what the slot says, which a read counts and no write is judged by.
+  found: boolean,
 }
 
 // A value of type `own` goes into a slot written at `slot`, both shapes.
@@ -103,7 +105,7 @@ export type Put = { slot: i32, own: i32, trace: Trace }
 
 // One module's log. Its entries are types, so a module that did not change logs the same ones
 // whatever the others do. A put is three numbers in `rows`, since a large program has millions: its slot
-// times 32 with `howOf` its trace, and 4 for `readAs`, its own type, and its place. `seen` is null once nothing is added.
+// times 64 with `howOf` its trace, and 4 for `readAs`, its own type, and its place. `seen` is null once nothing is added.
 export type Puts = { module: string, rows: i32[], seen: Seen | null }
 
 // The puts of a log, and its number in `Types.askedBy`, which says what a value and a slot had logged, each by
@@ -146,11 +148,15 @@ const ASIDE = 8
 // What a row says of a record that the program makes, which is no put.
 const MAKES = 16
 
+// What `howOf` says of a value that only a test found to be what the slot says.
+const FOUND = 32
+
 // Whether `t` has a value kept (1) or its parts (2). At a put both are where it is.
 function howOf(t: Trace): i32 {
   return (if t.kept != null { 1 } else { 0 })
     + (if t.parts != null { 2 } else { 0 })
     + (if t.came == null { ASIDE } else { 0 })
+    + (if t.found { FOUND } else { 0 })
 }
 
 // The types of the records that `logs` say are made. What a test shows of a record has the fields of two types, and most such
@@ -188,13 +194,14 @@ function putsIn(logs: Puts[], reads: boolean): Put[] {
       const kept = if (how & 1) != 0 { place } else { null }
       const parts = if (how & 2) != 0 { place } else { null }
       const put: Put = {
-        slot: log.rows[k] >> 5,
+        slot: log.rows[k] >> 6,
         own: log.rows[k + 1],
         trace: {
           place,
           kept,
           parts,
           came: if (how & ASIDE) != 0 { null } else { place },
+          found: (how & FOUND) != 0,
         },
       }
       if had == null {
@@ -218,7 +225,7 @@ export function putInto(ts: Types, log: Puts, value: i32, slot: i32, at: i32) {
       log,
       value,
       slot,
-      { place, kept: place, parts: null, came: place },
+      { place, kept: place, parts: null, came: place, found: false },
     )
     return
   }
@@ -234,7 +241,13 @@ export function putInto(ts: Types, log: Puts, value: i32, slot: i32, at: i32) {
       log,
       m,
       slot,
-      { place, kept: if safe { null } else { place }, parts: null, came: place },
+      {
+        place,
+        kept: if safe { null } else { place },
+        parts: null,
+        came: place,
+        found: false,
+      },
     )
   }
 }
@@ -249,7 +262,13 @@ export function testedAs(ts: Types, log: Puts, view: i32, at: i32) {
   for m in membersOf(ts, view) {
     for k in readAt(ts, m) {
       const parts = if hides(ts, plainOf(ts, m), k) { place } else { null }
-      logPuts(ts, log, m, k, { place, kept: null, parts, came: place })
+      logPuts(
+        ts,
+        log,
+        m,
+        k,
+        { place, kept: null, parts, came: place, found: false },
+      )
       const more = unnamedIn(ts, plainOf(ts, m), k)
       if more != NEVER {
         logPuts(
@@ -257,7 +276,7 @@ export function testedAs(ts: Types, log: Puts, view: i32, at: i32) {
           log,
           m,
           more,
-          { place, kept: place, parts: null, came: place },
+          { place, kept: place, parts: null, came: place, found: false },
         )
       }
     }
@@ -267,13 +286,19 @@ export function testedAs(ts: Types, log: Puts, view: i32, at: i32) {
 // Logs that a test found a value of type `value` to be an `x`, which it then comes as.
 export function foundAs(ts: Types, log: Puts, value: i32, x: i32, at: i32) {
   const place: Place = { module: log.module, at }
-  logPuts(ts, log, value, x, { place, kept: null, parts: null, came: place })
+  logPuts(
+    ts,
+    log,
+    value,
+    x,
+    { place, kept: null, parts: null, came: place, found: true },
+  )
 }
 
 // Logs that the program makes a record of type `t`.
 export function makesOne(ts: Types, log: Puts, t: i32, at: i32) {
   const own = shapeOf(ts, t)
-  const head = own * 32 + MAKES
+  const head = own * 64 + MAKES
   const key = pairKey(head, own)
   if hasAsked(ts, log, key) { return }
   const seen = seenIn(ts, log)
@@ -307,7 +332,7 @@ export function readAs(ts: Types, log: Puts, value: i32, slot: i32, at: i32) {
     log,
     value,
     slot,
-    { place, kept: null, parts: null, came: place },
+    { place, kept: null, parts: null, came: place, found: false },
     4,
   )
 }
@@ -321,12 +346,12 @@ function logPuts(
   read: i32 = 0,
 ) {
   const how = howOf(trace) | read
-  const all = pairKey(slot * 32 + how, value)
+  const all = pairKey(slot * 64 + how, value)
   if hasAsked(ts, log, all) { return }
   const seen = seenIn(ts, log)
   for p in pairsOf(ts, value, slotType(ts, slot)) {
     // Not even the layout is looked at where a test makes a value a nominal type.
-    const head = p.slot * 32 + (if p.byTest { how | 1 } else { how })
+    const head = p.slot * 64 + (if p.byTest { how | 1 } else { how })
       | (if p.aside { ASIDE } else { 0 })
     const key = pairKey(head, p.own)
     if seen.puts.has(key) { continue }
@@ -348,6 +373,7 @@ function putsOf(ts: Types, value: i32, slot: i32, trace: Trace): Put[] {
         kept: if p.byTest { trace.place } else { trace.kept },
         parts: trace.parts,
         came: if p.aside { null } else { trace.came },
+        found: trace.found,
       },
     }),
   )
@@ -642,20 +668,18 @@ function closed(
       if had == null { addTo(feeds, from, pair) }
       for v in has[from] ?? [] {
         const value = puts[v]
-        if value != null {
-          todo.push(onward(now, value.own, value.trace.place))
-        }
+        if value != null { todo.push(onward(now, value.own, value.trace)) }
       }
     }
     if held {
-      todo.push(onward(now, shapeOf(ts, n.kids[0]), trace.place))
+      todo.push(onward(now, shapeOf(ts, n.kids[0]), trace))
       continue
     }
     const at = key(p.slot)
     if had == null { addTo(has, at, pair) }
     for f in feeds[at] ?? [] {
       const to = puts[f]
-      if to != null { todo.push(onward(to, p.own, trace.place)) }
+      if to != null { todo.push(onward(to, p.own, trace)) }
     }
     partPuts(ts, now, todo)
   }
@@ -693,6 +717,7 @@ function earlier(a: Trace, b: Trace): Trace {
     kept: first(a.kept, b.kept),
     parts: first(a.parts, b.parts),
     came: first(a.came, b.came),
+    found: a.found && b.found,
   }
 }
 
@@ -702,14 +727,16 @@ function comesBefore(a: Trace, b: Trace): boolean {
     || isFirst(a.kept, b.kept)
     || isFirst(a.parts, b.parts)
     || isFirst(a.came, b.came)
+    || !a.found && b.found
 }
 
 function isFirst(a: Place | null, b: Place | null): boolean {
   return a != null && (b == null || before(a, b))
 }
 
-// A value of type `own`, put in a slot at `place`, where slot values go on by `to`.
-function onward(to: Put, own: i32, place: Place): Put {
+// A value of type `own`, which `from` has put in a slot, where slot values go on by `to`.
+function onward(to: Put, own: i32, from: Trace): Put {
+  const place = from.place
   return {
     slot: to.slot,
     own,
@@ -718,6 +745,7 @@ function onward(to: Put, own: i32, place: Place): Put {
       kept: to.trace.kept,
       parts: to.trace.parts,
       came: if to.trace.came == null { null } else { place },
+      found: to.trace.found || from.found,
     },
   }
 }
@@ -734,6 +762,7 @@ function partPuts(ts: Types, p: Put, todo: Put[]) {
     kept,
     parts: null,
     came: p.trace.came,
+    found: p.trace.found,
   }
   function go(value: i32, slot: i32) {
     // What goes where any value may is in a record that the call makes for it.
@@ -850,7 +879,7 @@ function heldIn(ts: Types, ls: Layouts, one: i32, name: string): Held[] {
   const all: { t: i32, tested: boolean, by: Broken }[] = []
   const owns = [one]
   for p in ls.values[one] ?? [] {
-    if p.own == one { continue }
+    if p.own == one || p.trace.found { continue }
     owns.push(p.own)
     all.push(
       {

@@ -1147,24 +1147,46 @@ export function readTwoWays(ts: Types, a: i32, b: i32): boolean {
 }
 
 // Whether places of types `a` and `b` have records, at any depth, that read a number in a field as one of two types. A place
-// holds records with more fields than it says, so unlike `readsOther` it doesn't ask what fields each names. `open` has the
-// pairs asked about already.
-export function areReadApart(ts: Types, a: i32, b: i32, open: i64[]): boolean {
+// holds records with more fields than it says, so unlike `readsOther` it doesn't ask what fields each names.
+export function areReadApart(ts: Types, a: i32, b: i32): boolean {
+  const key = pairKey(shapeOf(ts, a), shapeOf(ts, b))
+  const had = keptAt(ts, ts.readApart, key)
+  if had != null { return had }
+  const around = begin(ts)
+  const met: Set<i64> = Set()
+  const answer = partsReadApart(ts, a, b, met)
+  // Where no pair on the way is, none of them is.
+  if !answer {
+    const leaned = ts.leaned
+    for k in met {
+      ts.leaned = leaned
+      keep(ts, ts.readApart, k, false, around)
+    }
+    ts.leaned = leaned
+  }
+  return keep(ts, ts.readApart, key, answer, around)
+}
+
+// The same, in a walk that has asked about the pairs `met`.
+function partsReadApart(ts: Types, a: i32, b: i32, met: Set<i64>): boolean {
   const pair = pairKey(shapeOf(ts, a), shapeOf(ts, b))
-  if open.includes(pair) { return false }
-  open.push(pair)
+  if met.has(pair) { return false }
+  const had = keptAt(ts, ts.readApart, pair)
+  if had != null { return had }
+  met.add(pair)
+  const ks = shapeMembers(ts, slotType(ts, b))
   for m in shapeMembers(ts, slotType(ts, a)) {
     const n = typeAt(ts, structure(ts, m))
     const isOne = n.form == "record"
     if !isOne && !isContainer(n) { continue }
-    for k in shapeMembers(ts, slotType(ts, b)) {
+    for k in ks {
       const y = typeAt(ts, structure(ts, k))
       if same(ts, m, k) || !isOneForm(n, y) { continue }
       for kid, i in y.kids {
         const at = if isOne { n.names.indexOf(y.names[i]) } else { i }
         if at < 0 { continue }
         if isOne && readTwoWays(ts, n.kids[at], kid)
-          || areReadApart(ts, n.kids[at], kid, open) {
+          || partsReadApart(ts, n.kids[at], kid, met) {
           return true
         }
       }
