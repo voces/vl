@@ -132,6 +132,7 @@ import { Decl, fieldTree, newReading, typeOfDecl } from "./annotations"
 import { literalInto, literalOf, narrowedTo, restored } from "./unions"
 import { writtenPast } from "./grants"
 import {
+  MOST_DOUBTS,
   Run,
   askAmong,
   funcAt,
@@ -694,6 +695,7 @@ function settleModule(
       }
       if run.clears || trial.goes {
         run.filled = Map()
+        fills = 0
         run.grown = false
         if run.clears { grows += 1 }
       }
@@ -769,22 +771,43 @@ function beginRound(run: Run, mayWait: boolean) {
 type Trial = {
   // How much is wrong at best so far.
   wrong: i32,
-  // Those that the round tries: all as `i32`s, or a group that gets its `i64` back.
+  // All numbers that it is about, those that are `i64`s for certain, and those that the round has as `i64`s beside them.
+  all: string[],
+  good: string[],
   now: string[],
-  // Those still to be given back, in groups.
+  // Groups still to be given back.
   left: string[][],
-  at: "before" | "all" | "some" | "over",
+  // By node, what is wrong for one of the numbers, with the bits of the numbers' places in `all` whose rounds show it: in
+  // `ones` a round has the numbers with that bit as `i64`s, and in `zeros` the others.
+  ones: Map<i32, i32>,
+  zeros: Map<i32, i32>,
+  bit: i32,
+  at: "before" | "all" | "ones" | "zeros" | "groups" | "over",
   // Whether the next round begins from nothing.
   goes: boolean,
+  // How many rounds had the places that outlive one forget what they took, before the search.
+  cleans: i32,
 }
 
 function newTrial(): Trial {
-  return { wrong: 0, now: [], left: [], at: "before", goes: false }
+  return {
+    wrong: 0,
+    all: [],
+    good: [],
+    now: [],
+    left: [],
+    ones: Map(),
+    zeros: Map(),
+    bit: 1,
+    at: "before",
+    goes: false,
+    cleans: 0,
+  }
 }
 
 // Whether another round follows, which has the numbers of variables that became `i64`s stay `i32`s where something is wrong
-// beside a place that began empty, or gives a group of them the `i64` back (core/numbers.md). `own` are the top level and
-// the variables of the module, and `others` the functions that it is asked for.
+// beside a place that began empty, or gives some of them the `i64` back (core/numbers.md). `own` are the top level and the
+// variables of the module, and `others` the functions that it is asked for.
 function asksOwn(
   run: Run,
   t: Trial,
@@ -794,54 +817,95 @@ function asksOwn(
 ): boolean {
   if t.at == "over" { return false }
   const reached = withChecks(run, own.concat(others))
-  let wrong = 0
-  for i in reached { wrong += i.faults.length }
-  let back = false
+  const faults: i32[] = []
+  for i in reached {
+    for f in i.faults { faults.push(f.at.node) }
+  }
+  const wrong = faults.length
   if t.at == "before" {
-    t.now = if wrong == 0 { [] } else { suspects(run, own, reached, commons) }
-    if t.now.length == 0 {
-      t.at = "over"
-      return false
+    // What a place took from a number that grew since is no reason to have it short.
+    if wrong > 0 && run.grown && t.cleans < MOST_DOUBTS {
+      t.cleans += 1
+      run.clears = true
+      return true
     }
-    for k in t.now { run.short.add(k) }
+    t.all = if wrong == 0 { [] } else { suspects(run, own, reached, commons) }
+    t.at = if t.all.length == 0 { "over" } else { "all" }
     t.wrong = wrong
-    t.at = "all"
-    t.goes = true
-    return true
+    for node in faults { t.ones[node] = 0 }
+    return t.at == "all" && tries(run, t, [])
   }
   if t.at == "all" {
-    if wrong < t.wrong {
-      t.wrong = wrong
-      splits(t, t.now)
-    } else {
-      for k in t.now { run.short.delete(k) }
-      back = true
+    if wrong >= t.wrong {
+      t.at = "over"
+      return tries(run, t, t.all)
     }
-    t.at = "some"
-  } else if wrong > t.wrong {
-    for k in t.now { run.short.add(k) }
-    splits(t, t.now)
-    back = true
+    t.wrong = wrong
+    for node in faults { t.ones.delete(node) }
+    t.at = "zeros"
+    return triesBit(run, t)
+  }
+  if t.at == "ones" || t.at == "zeros" {
+    const seen = if t.at == "ones" { t.ones } else { t.zeros }
+    for node in t.ones.keys() {
+      if faults.includes(node) { seen[node] = (seen[node] ?? 0) | t.bit }
+    }
+    if t.at == "zeros" { t.bit *= 2 }
+    if t.bit < t.all.length || t.at == "ones" { return triesBit(run, t) }
+    // The bits spell the place of a number that is alone to blame.
+    const bad: Set<i32> = Set()
+    for node, n in t.ones {
+      if n ^ (t.zeros[node] ?? 0) == t.bit - 1
+        && n & (t.zeros[node] ?? 0) == 0 {
+        bad.add(n)
+      }
+    }
+    t.at = "groups"
+    const rest: string[] = []
+    for k, n in t.all {
+      if !bad.has(n) { rest.push(k) }
+    }
+    return gives(run, t, rest)
+  }
+  if wrong > t.wrong {
+    // Some only make something wrong together: both halves are tried by themselves.
+    const half = t.now.length ~/ 2
+    if half > 0 {
+      t.left.push(t.now.slice(0, half))
+      t.left.push(t.now.slice(half, t.now.length))
+    }
   } else {
     t.wrong = wrong
+    t.good = t.good.concat(t.now)
   }
-  if t.left.length == 0 {
-    t.at = "over"
-  } else {
-    t.now = t.left.pop()
-    for k in t.now { run.short.delete(k) }
-    back = true
-  }
-  t.goes = back
-  return back
+  if t.left.length > 0 { return gives(run, t, t.left.pop()) }
+  t.at = "over"
+  return wrong > t.wrong && tries(run, t, t.good)
 }
 
-// Has both halves of `all`, which can't all be `i64`s, tried by themselves.
-function splits(t: Trial, all: string[]) {
-  if all.length < 2 { return }
-  const half = all.length ~/ 2
-  t.left.push(all.slice(0, half))
-  t.left.push(all.slice(half, all.length))
+// Has the next round try the numbers by the next bit of their places.
+function triesBit(run: Run, t: Trial): boolean {
+  t.at = if t.at == "ones" { "zeros" } else { "ones" }
+  const isOne = t.at == "ones"
+  const all: string[] = []
+  for k, n in t.all {
+    if (n & t.bit != 0) == isOne { all.push(k) }
+  }
+  return tries(run, t, all)
+}
+
+// Has the next round try `group` beside those that are `i64`s for certain.
+function gives(run: Run, t: Trial, group: string[]): boolean {
+  t.now = group
+  return tries(run, t, t.good.concat(group))
+}
+
+// Has the next round begin from nothing with those of `wide` as `i64`s and the others of `Trial.all` as `i32`s.
+function tries(run: Run, t: Trial, wide: string[]): boolean {
+  for k in t.all { run.short.add(k) }
+  for k in wide { run.short.delete(k) }
+  t.goes = true
+  return true
 }
 
 // The numbers that `asksOwn` tries: those that became `i64`s beside a place that began empty.
@@ -988,6 +1052,7 @@ function askStill(
   run.roundKnew = -1
   run.takes.on = false
   run.grown = false
+  run.doubted = Map()
   const most = () => 4 * (run.commons.length - commons + run.remade.length) + 4
   while true {
     beginRound(run, waits < most())
