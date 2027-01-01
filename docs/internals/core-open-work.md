@@ -315,6 +315,8 @@ compiler does better. None of these changes what a program prints.
   `strings/json-render` and `unions/arm-read-wide` are the benchmarks that show it most.
 - *Loops.* A loop over a range with a written end, `0 to n`, keeps the check of the index
   (`list_walk_hoist`, `release_bce:range-proven`).
+- A program that compares records with a `readonly` map that holds the record itself compares literal texts by content,
+  and so does one that compares two recursive records with `readonly` fields, one of literal texts and one of `string`.
 
 ## Code that nothing needs
 
