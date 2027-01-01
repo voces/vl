@@ -156,7 +156,7 @@ looked for: `whyNotRead` refuses each one that code could write. A helper makes 
 only calculate (`jobs.vl:onlyMakes`) and read only what a helper has. They go into one function per module, `__vl_make<number>__`, and `__vl_ready__` runs these in the order of
 the modules. So each helper has its own objects, which are the program's to a job, as it tells no objects apart. A constant that rests on a clock, the host or a `let` is not
 there, nor is one that `parallel` makes, which asks the host. A test may let code write into a `readonly` list, map or set in a record (see Gaps), whatever holds the record. So a constant with such records is there only
-if nothing but its name reads it, which `whyNotRead` sees in the text, and not if its type alone is what says that nobody writes it (`isOpened`). A job that reads one of these stays.
+where all that the program does with it is to read it by its name (`job_constants.vl:isOnlyNamed`), so that no test gets a part of it. A job that reads one of these stays.
 
 **A job that stays** on the thread of a `background` is a warning at the call, `job-stays-on-thread`, since a page stands still for it. `whyNotSent` gives the reason, and `jobAnswers` gives the
 warnings for every host alike, so that `vl check` has them. A `parallel` has none: its caller waits in any case.
