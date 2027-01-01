@@ -116,7 +116,9 @@ where a use needs it to although an `i64` was stored in it, at most `MOST_BACKS`
 then says it once more, the number stays an `i64` (`values.vl:isFirm`), and the use is refused. What a number went back
 to outlives the round, also for a function that the next one doesn't make (`Instances.widths`), so each changes its size
 a fixed number of times, and this ends. A walk that only tries a function (`Instance.near`) begins again too, and never
-has the module go round. Should a module forget its shared places more than `MOST_CLEARS` times, it is refused as one
+has the module go round. A number that went back (`Run.back`) begins the
+next round as an `i32` (`module.vl:staysBack`), and once a round counts, however many uses take it back there: so a
+chain of numbers stored in each other goes back together and not one a round. Should a module forget its shared places more than `MOST_CLEARS` times, it is refused as one
 that does not settle.
 
 **Places that take numbers of two sizes.** A place that began empty or as `null` and got an `i32` and an `i64` is an
@@ -227,7 +229,7 @@ inside and below tests, and
 - Of a chain of more than a dozen numbers, each of which goes to the next through a list, map or variable that began
   empty and a function inside (`MOST_FORGOT`), the later ones stay `i32`s: `ap(() => { l.push(a) })`, `b = l[0]`.
 - A parameter that goes to an `i64` through a variable which something else began stays an `i32`: `let y = 0`, `y = x`,
-  `to64(y)`.
+  `to64(y)`. Where the variable is stored in that parameter too, `x = y`, it also keeps the variable an `i32`.
 - A `let` of a module that only another module puts in an `i64` stays an `i32`, since a module settles alone.
 - Functions nested in each other that each put the numbers of all those around them in an `i64` take about twice as long
   with each level.
