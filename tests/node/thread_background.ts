@@ -7,7 +7,8 @@
 //   4. A job without an end costs its helper alone once it is cancelled, and then nothing is left to wait for.
 //   5. Bytes that outgrow their room, and helpers that can't be had.
 //   6. What is one object stays one, and a record of a union the same member of it.
-//   7. Which jobs the compiler lets go to a helper.
+//   7. Constants that a helper makes for itself.
+//   8. Which jobs the compiler lets go to a helper.
 //
 // @test-timing native
 
@@ -263,6 +264,48 @@ test("std:thread: a result has the same objects in two places with and without h
   }
 });
 
+// A helper makes the constants for itself, in the order of the program and of its modules.
+test("std:thread: jobs in the background that read constants", { skip: SKIP }, async () => {
+  const text = `import { background } from "std:thread"
+type R = { readonly name: string, readonly all: readonly i32[] }
+function grow(n: i32): i32[] {
+  const out: i32[] = []
+  for i in 0 until n { out.push(i * i) }
+  return out
+}
+function table(a: i32): Map<string, i32> {
+  const m = Map<string, i32>()
+  m.set("a", a)
+  return m
+}
+const SQUARES: readonly i32[] = grow(6)
+print("once")
+const LAST = SQUARES[5]
+const ROWS: readonly R[] = [{ name: "x\\{LAST}", all: SQUARES.map((x) => x + 1) }, { name: "y", all: [LAST] }]
+const NAMES = table(ROWS[0].all[2])
+const WORDS: readonly string[] = if LAST > 9 { ["big", ROWS[0].name] } else { [] }
+background((q: i32) => "\\{SQUARES[q]} \\{LAST}", 3).onDone((r) => { print(r) })
+background((q: i32) => ROWS[q].name + "\\{ROWS[0].all[5]}", 1).onDone((r) => { print(r) })
+background((q: string) => "\\{NAMES[q] ?? 0}" + WORDS[1], "a").onDone((r) => { print(r) })
+`;
+  const bytes = await build(text);
+  for (const helpers of [0, 2]) {
+    const out: string[] = [];
+    let brought = 0;
+    const makeWorker = () => {
+      const w = new Worker(`import(${JSON.stringify(new URL("../../runtime/loader.js", import.meta.url).href)}).then((m) => m.runThreadHelper())`, { eval: true });
+      w.on("message", (d: unknown) => {
+        if (d && d !== "ready") brought++;
+      });
+      return w;
+    };
+    const vl = await load(bytes, { helpers, makeWorker, print: (line: string) => out.push(line) });
+    await vl.ended;
+    assertEq(out.sort().join("; "), "5x25; 9 25; once; y26", `${helpers} helpers`);
+    assertEq(brought, helpers ? 3 : 0, "jobs of helpers");
+  }
+});
+
 test("std:thread: which jobs in the background may go to a helper", { skip: SKIP }, async () => {
   const P = "type P = { x: f64 }\nconst p: P = { x: 1.0 }";
   for (const [isSent, top, input, body] of [
@@ -272,7 +315,10 @@ test("std:thread: which jobs in the background may go to a helper", { skip: SKIP
     [true, P, "[p, p]", "q.slice(0)"],
     [false, P, "[p, p]", "q[0] === q[1]"],
     [false, "type N = { next: N | null, v: i32 }\nconst n: N = { next: null, v: 1 }", "n", "q.v"],
-    [false, "const T: readonly i32[] = [1, 2]", "1", "T[q]"],
+    [true, P, "p", "q"],
+    [true, P, "[p, p]", "q[0]"],
+    [true, "const T: readonly i32[] = [1, 2]", "1", "T[q]"],
+    [false, "let n = 1\nconst T: readonly i32[] = [n]\nn = 2", "0", "T[q]"],
   ] as [boolean, string, string, string][]) {
     const text = `import { background } from "std:thread"\n${top}\nexport function run() { background((q) => ${body}, ${input}).detach() }\n`;
     const module = new WebAssembly.Module(await build(text) as BufferSource);

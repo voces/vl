@@ -48,17 +48,18 @@ import {
   SLet,
   irRhsOf,
 } from "../ir"
-import { ALIKE, Code, isFunctionObject } from "./code"
+import { Code, Global } from "./code"
 import { Effects, ensure, givesOwn } from "./effects"
 import { knownAs, objectsIn } from "./fits"
-import { isPlain, isSilent } from "./job_constants"
+import { isPlain } from "./job_constants"
 import { reachedBy } from "./job_reach"
+import { bareName } from "./jobs"
 import { mayBeOne } from "./overlaps"
-import { Instance } from "./record"
+import { Instance, isStd } from "./record"
 import { partKey } from "./repeats"
 import { THROUGH } from "./routes"
 import { close, open } from "./saved_code"
-import { rootOf, shapeMembers, shapeOf, structure } from "./shapes"
+import { rootOf, shapeMembers, shapeOf, showType, structure } from "./shapes"
 import {
   F32,
   F64,
@@ -147,65 +148,103 @@ export function givesNew(
   return !canBeOther(ts, to, made) && !hasTwoTypes(ts, to, made)
 }
 
-// Whether a helper gives the same for `job` as its caller does, when it gets the bytes of an input of type `input` and sends
-// back those of a `to` (`std/parcel.vl`). They say nothing of one object that stands in two places, and a helper has no variable
-// of the program. One that `isWary` looks whether its result has such an object, and then sends none.
-export function canBeSent(
+// What keeps a job from a helper: `why`, as a part of a sentence about function `at` of the run, or about the job where that is -1.
+// `instead` says what to do.
+export type Stay = { why: string, at: i32, instead: string }
+
+// Why a helper may give something else for `job` than its caller does, or null. It gets the bytes of an input of type `input` and
+// sends back those of a `to` (`std/parcel.vl`). They say nothing of one object that stands in two places, and a helper has no
+// variable of the program but those that `isThere` allows. One that `isWary` looks whether its result has such an object, and
+// then sends none.
+export function whyNotSent(
   run: Run,
   input: i32,
   to: i32,
   job: Instance,
   made: Made,
   isWary: boolean,
-): boolean {
+  isThere: (g: Global) => boolean,
+): Stay | null {
   const ts = run.ts
   // What a result holds in two places is one thing for the caller, so here only the result itself is an object.
   const isFlat = isWary
     || objectsIn(ts, to).every((o) => {
     return typeAt(ts, structure(ts, o)).kids.every((k) => isPlain(ts, k))
   })
-  if !isFlat || !hasBytes(ts, input, []) || !hasBytes(ts, to, []) {
-    return false
-  }
-  if !readsAlike(run, input, job, made) { return false }
+  if !isFlat { return itself("gives objects with others in them", "") }
+  const taken = whyNoBytes(ts, input, [])
+  if taken != "" { return itself("takes " + taken, "") }
+  const given = whyNoBytes(ts, to, [])
+  if given != "" { return itself("gives " + given, "") }
   const r = reachedBy(run, job, [])
   for key, ty in r.globals {
-    if !isSilent(key)
-      && !isFunctionObject(ts, { key, ty })
-      && !key.startsWith(ALIKE) {
-      return false
-    }
+    if isThere({ key, ty }) { continue }
+    const home = key.slice(0, key.indexOf("#"))
+    return if home.startsWith("std:") { itself("uses a variable of `" + home + "`", "") } else { itself(
+      "reads `" + bareName(key) + "`, which another thread can't make for itself",
+      "pass it in the input",
+    ) }
   }
-  return r.order.every((k) => {
+  const isSame = readsAlike(run, input, job, made)
+  for k in r.order {
     const code = run.all.list[k].code
     const said = open(ts, code)
-    const shows = code.vars.some((v) => isKeyedByObject(ts, v.ty))
-      || code.stmts.some((n) => {
+    let why = if code.vars.some((v) => isKeyedByObject(ts, v.ty)) { BY_IDENTITY } else { "" }
+    for n in code.stmts {
       const h = irRhsOf(n)
-      if h == null { return false }
+      if h == null || why != "" { continue }
       const a = askedBy(run, code, h)
       // A mark finds what stands in two places, as `clone` does with lists.
-      return h is RHidden || a.what == "any" || a.what == "identity"
-    })
+      if h is RHidden {
+        why = "calls `clone`"
+      } else if a.what == "identity" {
+        why = BY_IDENTITY
+      } else if a.what == "any" {
+        why = "does something that has no rule for other threads"
+      }
+    }
     close(ts, code, said)
-    return !shows
-  })
+    if why != "" {
+      return {
+        why,
+        at: k,
+        instead: if why == BY_IDENTITY && !isStd(run.all.list[k].home) { "compare what is in them, such as an id" } else { "" },
+      }
+    }
+  }
+  return if isSame { null } else { itself(
+    "tests or compares what may be stored otherwise than its type says, as a record with more fields is",
+    "",
+  ) }
 }
 
-// Whether `std/parcel.vl` can write and read a value of type `t`. `around` has the types that it is a part of: none may be
-// a part of itself.
-function hasBytes(ts: Types, t: i32, around: i32[]): boolean {
-  if t < 0 { return false }
-  return shapeMembers(ts, shapeOf(ts, knownAs(ts, t))).every((m) => {
+const BY_IDENTITY = "compares objects by identity"
+
+function itself(why: string, instead: string): Stay {
+  return { why, at: -1, instead }
+}
+
+// What a value of type `t` is where `std/parcel.vl` can't write and read it, or "". `around` has the types that it is a part
+// of: none may be a part of itself.
+function whyNoBytes(ts: Types, t: i32, around: i32[]): string {
+  if t < 0 { return "a value of no known type" }
+  for m in shapeMembers(ts, shapeOf(ts, knownAs(ts, t))) {
     const own = rootOf(ts, m)
-    if isPlain(ts, own) { return true }
-    if around.includes(own) { return false }
+    if isPlain(ts, own) { continue }
+    if around.includes(own) {
+      return "a record of a type that holds itself, like a tree"
+    }
     const n = typeAt(ts, structure(ts, own))
     const isPart = ["list", "map", "set", "record"].includes(n.form)
-    return isPart
-      && !isByIdentity(n)
-      && n.kids.every((k) => hasBytes(ts, k, around.concat([own])))
-  })
+    if !isPart || isByIdentity(n) {
+      return "`" + showType(ts, own) + "`, which has no way to another thread"
+    }
+    for k in n.kids {
+      const why = whyNoBytes(ts, k, around.concat([own]))
+      if why != "" { return why }
+    }
+  }
+  return ""
 }
 
 // What an operation finds out about the objects `of`: "identity" whether two are one, "fields" which ones a record has,

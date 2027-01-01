@@ -233,6 +233,7 @@ A warning, an info or a hint is called a finding. Each has a `code`, a name that
 | `deep-record-compare` | warning | `==` or `!=` between records that hold a list, which can take long. See below the table |
 | `filled-shares-value` | warning | `filled(n, v)` or `xs.fill(v)` from `std:array` with a list, map, set or record `v` that can be changed: every slot holds the same one |
 | `debug-call` | warning | a call of `debug` from `std:debug`, which is for trying something out |
+| `job-stays-on-thread` | warning | a call of `background` from `std:thread` whose job can't go to another thread, so that a web page stands still while it runs |
 | `non-home-to-string` | warning | a `toString(self: T)` outside the module that declares `T`, in a file that puts a `T` into a string, where the one of that module is used |
 | `prefer-const` | info | a `let` that is never assigned again, unless a `const` could change a number ([D3.3a](#d3-3a)) |
 | `prefer-interpolation` | info | a string built with `+` that has three or more string literals among its pieces |

@@ -2,13 +2,13 @@
 
 [Architecture](../README.md) › [`core`](README.md) › `core-findings`
 
-**Status:** partial. Twenty-two findings of [D3.1](../../spec/diagnostics.md#d3-1) come from the core:
+**Status:** partial. Twenty-three findings of [D3.1](../../spec/diagnostics.md#d3-1) come from the core:
 `dead-null-test`, `dead-coalesce-default`, `dead-coalesce-left`, `dead-optional-chain`,
 `dead-non-null-assertion`, `divide-by-zero`, `deep-record-compare`, `fraction-exact-cast`,
 `discarded-tail-value`, `return-void-value`, `same-type-members`, `dead-test`,
 `test-cannot-tell`, `contained-arm-is-test`, `collapsed-arm-value-test`, `prefer-match`,
 `inferred-export-param`, `redundant-type`, `comment-cuts-expression`, `filled-shares-value`, `debug-call` and, for calls,
-`unused-pure-expression`.
+`unused-pure-expression`, and `job-stays-on-thread`, which rests on all that a job runs and is found after the walk (`job_calls.vl`).
 
 **Invariant.** A finding is given only where every walk that got to the place says yes, and never where
 the type it rests on is a caller's choice, but for the questions that the callers there are answer and for an equality

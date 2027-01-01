@@ -22,9 +22,17 @@ import { Fault, faultAt } from "./asked"
 import { Callee, Code, Global, JOB_FACT, UNTOLD, imm } from "./code"
 import { Effects, newEffects } from "./effects"
 import { holdsFunc, ownOf } from "./fits"
-import { Made, canBeSent, givesNew, madeBy, readsAlike } from "./job_copies"
+import {
+  Made,
+  Stay,
+  givesNew,
+  madeBy,
+  readsAlike,
+  whyNotSent,
+} from "./job_copies"
+import { Makings, isThere, makersOf, newMakings } from "./job_makes"
 import { reachedBy } from "./job_reach"
-import { Finding, Jobs, findingsOf, jobWords, newJobs } from "./jobs"
+import { Finding, Jobs, findingsOf, jobDoes, jobWords, newJobs } from "./jobs"
 import { Instance, isStd } from "./record"
 import { close, open } from "./saved_code"
 import { structure } from "./shapes"
@@ -51,18 +59,32 @@ type Asked = {
   made: Made,
   faults: Fault[],
   told: Set<i32>,
+  stays: JobStay[],
+  isHelped: boolean,
   done: Set<string>,
   // The instances that run in a job, where the program's host may have helpers.
   inJobs: Set<string>,
   // The functions that a helper serves a job by, each in the place of its number.
   entries: Entry[],
+  // The variables that those jobs read, and how a helper gets them.
+  reads: Set<string>,
+  makings: Makings,
 }
 
 // Function `code` of `std:thread`, which takes the job `job` alone.
 export type Entry = { number: i32, code: Instance, job: Instance }
 
 // What is wrong with the calls that ask, and where nothing is, how helpers serve the jobs.
-export type JobAnswers = { faults: Fault[], entries: Entry[] }
+// `makers` are to run before the first job. `stays` is the same whether or not the program's host has helpers.
+export type JobAnswers = {
+  faults: Fault[],
+  entries: Entry[],
+  makers: Instance[],
+  stays: JobStay[],
+}
+
+// A call at `node` of `background` whose job no helper can run, and the words for it.
+export type JobStay = { node: i32, text: string }
 
 // The answers to the calls among `seen`. Where there are no faults, the functions that ask have them in their code.
 export function jobAnswers(
@@ -70,32 +92,44 @@ export function jobAnswers(
   seen: Instance[],
   isHelped: boolean,
 ): JobAnswers {
-  if !asksForJobs(run) { return { faults: [], entries: [] } }
+  if !asksForJobs(run) {
+    return { faults: [], entries: [], makers: [], stays: [] }
+  }
+  const jobs = newJobs(run)
   const a: Asked = {
     run,
     seen,
-    jobs: newJobs(run),
+    jobs,
     fx: newEffects(run.ts, run.all),
     made: madeBy(run.ts, seen),
     faults: [],
     told: Set(),
+    stays: [],
+    isHelped,
     done: Set(),
     inJobs: Set(),
     entries: [],
+    reads: Set(),
+    makings: newMakings(jobs),
   }
   if isHelped {
     for by in seen { noteJobs(a, by) }
   }
   // These come first, since a job that calls itself by such a call would be judged with the question to the host in it.
   for by in seen {
-    if (!isHelped || a.inJobs.has(by.key))
-      && questionOf(run, by, JOB_SENT) != null {
+    if questionOf(run, by, JOB_SENT) != null
+      && (a.inJobs.has(by.key) || !isHelped && senderOf(run, by)?.name != ALONE) {
       a.done.add(by.key)
       answer(run.ts, by.code, false)
     }
   }
   for by in seen { settle(a, by) }
-  return { faults: a.faults, entries: a.entries }
+  return {
+    faults: a.faults,
+    entries: a.entries,
+    makers: makersOf(a.makings, a.reads),
+    stays: a.stays,
+  }
 }
 
 // Notes what the jobs of `by` run. A call in a job has no helpers: the helpers run jobs themselves, and a job asks
@@ -129,6 +163,12 @@ function namedBy(run: Run, by: Instance, g: Global): Instance | null {
   return if at < 0 { null } else { jobOf(run, by, at) }
 }
 
+// What sends the jobs that `by` asks about: that of a loop, or `ALONE` for one in the background.
+function senderOf(run: Run, by: Instance): Instance | null {
+  return calledBy(run, by).find((i) => i.name.startsWith("sent"))
+}
+const ALONE = "sentAlone"
+
 // Answers the question of `by`, if it has one. A job that asks for jobs itself is judged by what is left of it then.
 function settle(a: Asked, by: Instance) {
   if by.home.key != THREAD || a.done.has(by.key) { return }
@@ -139,7 +179,7 @@ function settle(a: Asked, by: Instance) {
   const named = namedBy(run, by, g)
   // One question stands in a function.
   const asks = g.key.slice(JOB_FACT.length, g.key.indexOf(" ", JOB_FACT.length))
-  const sender = if asks == JOB_SENT { calledBy(run, by).find((i) => i.name.startsWith("sent")) } else { null }
+  const sender = if asks == JOB_SENT { senderOf(run, by) } else { null }
   // Who may send the job gives the number.
   if asks == JOB_ENTRY { return }
   let isSame = true
@@ -159,23 +199,31 @@ function settle(a: Asked, by: Instance) {
     }
     // Who asks takes the input before the job, and the list of the results behind it.
     const last = by.params.length - 1
-    const alike = match asks {
-      JOB => readsAlike(run, by.params[1], job, a.made)
-      JOB_KEEPS => givesNew(run, a.fx, elementOf(run.ts, by.params[last]), job)
-      _ => named == null
-        || !canBeSent(
-        run,
-        by.params[1],
-        elementOf(run.ts, by.params[last]),
-        job,
-        a.made,
-        sender?.name == "sentAlone",
-      )
+    if asks == JOB || asks == JOB_KEEPS {
+      const alike = if asks == JOB { readsAlike(run, by.params[1], job, a.made) } else { givesNew(run, a.fx, elementOf(run.ts, by.params[last]), job) }
+      if !alike { isSame = false }
+      continue
     }
-    if !alike { isSame = false }
+    const stay = if named == null { NOT_TOLD } else { whyNotSent(
+      run,
+      by.params[1],
+      elementOf(run.ts, by.params[last]),
+      job,
+      a.made,
+      sender?.name == ALONE,
+      (g) => isThere(a.makings, g),
+    ) }
+    if stay == null {
+      isSame = false
+      continue
+    }
+    if sender?.name == ALONE && !a.stays.some((s) => s.node == c.node) {
+      a.stays.push({ node: c.node, text: stayWords(a.jobs, job, stay) })
+    }
   }
   // Code that stops for want of a type must not run, so the job stays on the caller's thread.
-  if sender != null && reachedBy(run, sender, []).globals.has(UNTOLD) {
+  if sender != null
+    && (!a.isHelped || reachedBy(run, sender, []).globals.has(UNTOLD)) {
     isSame = true
   }
   answer(run.ts, by.code, !isSame)
@@ -183,7 +231,22 @@ function settle(a: Asked, by: Instance) {
   const code = calledBy(run, sender).find((i) => i.name.startsWith("serve"))
   if code == null { return }
   number(run.ts, sender.code, a.entries.length)
+  for key in reachedBy(run, named, []).globals.keys() { a.reads.add(key) }
   a.entries.push({ number: a.entries.length, code, job: named })
+}
+
+const NOT_TOLD: Stay = {
+  why: "comes here as a value of a function type",
+  at: -1,
+  instead: "leave out the type of the parameter that hands it on",
+}
+
+// The warning for a call whose job no helper can run.
+function stayWords(j: Jobs, job: Instance, s: Stay): string {
+  return "this job runs on the thread that calls `background`, so a web page stands still meanwhile: "
+    + jobDoes(j, job, s.at)
+    + s.why
+    + (if s.instead == "" { "" } else { "; " + s.instead })
 }
 
 // What to do about finding `f` of `job`.

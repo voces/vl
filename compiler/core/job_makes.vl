@@ -1,0 +1,238 @@
+// The constants that a helper of `std:thread` makes for itself. Its instance of the module has run no top level, so a constant
+// that the file doesn't hold is empty there. Where the statements that made it only calculate, a helper runs those: they give
+// the same on any thread, as a job does. What counts as only calculating is asked of `jobs.vl`.
+
+import {
+  IrNode,
+  OVar,
+  RCall,
+  RGlobalGet,
+  SBlock,
+  SGlobalSet,
+  SIf,
+  SLet,
+  SLoop,
+  irNodeOpnds,
+  irNodeWrites,
+  irRhsOf,
+} from "../ir"
+import { JOB_MAKERS } from "../check_intrinsics"
+import { ALIKE, Callee, Code, Global, isFunctionObject, newCode } from "./code"
+import { isPlain, isSilent } from "./job_constants"
+import { reachedBy } from "./job_reach"
+import { Jobs, onlyMakes } from "./jobs"
+import { Instance, Module, newInstance, startOf } from "./record"
+import { close, open, pack } from "./saved_code"
+import { Types, VOID, intText } from "./table"
+import { Run } from "./values"
+
+// The statements at the top level of a module's start that make a constant, and the other constants that they need.
+type Making = { m: Module, start: Instance, at: Set<i32>, needs: string[] }
+
+// The answers so far, by the key of the constant: null where no helper can make it, or while that is being asked.
+export type Makings = { jobs: Jobs, of: Map<string, Making | null> }
+
+export function newMakings(jobs: Jobs): Makings { return { jobs, of: Map() } }
+
+// Whether a helper finds variable `g` as the program has it, once it has made what `makersOf` gives.
+export function isThere(x: Makings, g: Global): boolean {
+  return isSilent(g.key)
+    || isFunctionObject(x.jobs.run.ts, g)
+    || g.key.startsWith(ALIKE)
+    || makingOf(x, g.key) != null
+}
+
+function makingOf(x: Makings, key: string): Making | null {
+  if !x.of.has(key) {
+    // One that needs itself is made by nobody.
+    x.of[key] = null
+    x.of[key] = asked(x, key)
+  }
+  return x.of[key] ?? null
+}
+
+function asked(x: Makings, key: string): Making | null {
+  const { run } = x.jobs
+  const m = run.modules[key.slice(0, key.indexOf("#"))]
+  if m == null { return null }
+  const k = run.all.byKey[startOf(m).key]
+  const start = if k == null { m.start } else { run.all.list[k] }
+  if start == null { return null }
+  const said = open(run.ts, start.code)
+  const at = statementsFor(run.ts, start.code, key)
+  const making = if at == null { null } else { judged(x, m, start, at, key) }
+  close(run.ts, start.code, said)
+  return making
+}
+
+// The making of `key` by the statements `at` of `start`, whose code is open, or null where they do more than calculate.
+function judged(
+  x: Makings,
+  m: Module,
+  start: Instance,
+  at: Set<i32>,
+  key: string,
+): Making | null {
+  const { run } = x.jobs
+  const probe = newInstance(JOB_MAKERS, m, -1, [], VOID)
+  // A write of the constant itself is what no job may do.
+  probe.code = partOf(start.code, at, (_key) => false)
+  if !onlyMakes(x.jobs, probe) { return null }
+  const needs: string[] = []
+  for other, ty in reachedBy(run, probe, []).globals {
+    if !isThere(x, { key: other, ty }) { return null }
+    if x.of.has(other) { needs.push(other) }
+  }
+  return if needs.includes(key) { null } else { { m, start, at, needs } }
+}
+
+// The top-level statements of `c` that set variable `key`, and before them all that have a part in what it is set to: what
+// writes one of the variables that they read, and what names one that holds an object. Null where not one of them sets it.
+function statementsFor(ts: Types, c: Code, key: string): Set<i32> | null {
+  const sym = c.globals.findIndex((g) => g.key == key)
+  const sets: i32[] = []
+  for id, k in c.body {
+    const n = c.stmts[id]
+    if n is SGlobalSet && n.gsSym == sym { sets.push(k) }
+  }
+  const all = c.stmts.filter((n) => n is SGlobalSet && n.gsSym == sym).length
+  if sets.length != 1 || all != 1 { return null }
+  const names = c.body.slice(0, sets[0] + 1).map((id) => namedIn(c, id))
+  const at: Set<i32> = Set()
+  const vars: Set<i32> = Set()
+  const todo = [sets[0]]
+  while todo.length > 0 {
+    const k = todo.pop()
+    if at.has(c.body[k]) { continue }
+    at.add(c.body[k])
+    for v in names[k].reads.concat(names[k].writes) {
+      if vars.has(v) { continue }
+      vars.add(v)
+      const holds = !isPlain(ts, c.vars[v].ty)
+      for other, i in names {
+        if other.writes.includes(v) || holds && other.reads.includes(v) {
+          todo.push(i)
+        }
+      }
+    }
+  }
+  return at
+}
+
+// The variables that statement `id` of `c` reads and writes, with those inside it.
+function namedIn(c: Code, id: i32): { reads: i32[], writes: i32[] } {
+  const reads: i32[] = []
+  const writes: i32[] = []
+  for k in insideOf(c, [id]) {
+    const n = c.stmts[k]
+    for o in irNodeOpnds(n) {
+      if o is OVar && o.ov >= 0 { reads.push(o.ov) }
+    }
+    writes.push(...irNodeWrites(n))
+  }
+  return { reads, writes }
+}
+
+// The statements `ids` and all that are inside them.
+function insideOf(c: Code, ids: i32[]): i32[] {
+  const out = ids.slice(0)
+  for id in out {
+    const n = c.stmts[id]
+    if n is SIf { out.push(...n.siThen, ...n.siElse) }
+    if n is SBlock { out.push(...n.bkBody) }
+    if n is SLoop { out.push(...n.lpBody) }
+  }
+  return out
+}
+
+// Code `c` with no more than its top-level statements `at`, of whose writes of variables only those are left that `isSet`.
+function partOf(c: Code, at: Set<i32>, isSet: (key: string) => boolean): Code {
+  const out = newCode(VOID)
+  out.ats = c.ats.slice(0)
+  out.vars = c.vars.slice(0)
+  out.slots = c.slots
+  out.numbers = c.numbers.slice(0)
+  out.looksUp = c.looksUp
+  out.body = c.body.filter((id) => at.has(id))
+  const left: Set<i32> = Set()
+  for id in insideOf(c, out.body) { left.add(id) }
+  const nodes: IrNode[] = c.stmts.mapIndexed((n, id): IrNode => {
+    if !left.has(id) { return { tpWhy: 0 } }
+    if n is SGlobalSet {
+      const g = c.globals[n.gsSym]
+      return if isSet(g.key) { { gsSym: globalIn(out, g), gsSrc: n.gsSrc } } else { { dpV: n.gsSrc } }
+    }
+    const own = irRhsOf(n)
+    if own is RCall {
+      const rhs: RCall = {
+        caCallee: calleeIn(out, c.calls[own.caCallee]),
+        caArgs: own.caArgs,
+        caNever: own.caNever,
+        caWb: own.caWb,
+      }
+      return if n is SLet { { lDst: n.lDst, lRhs: rhs } } else { { efRhs: rhs } }
+    }
+    if own is RGlobalGet && n is SLet {
+      const rhs: RGlobalGet = {
+        ggSym: globalIn(out, c.globals[own.ggSym]),
+        ggNonNull: own.ggNonNull,
+        ggNn: own.ggNn,
+      }
+      return { lDst: n.lDst, lRhs: rhs }
+    }
+    return n
+  })
+  out.stmts = nodes
+  return out
+}
+
+function calleeIn(c: Code, f: Callee): i32 {
+  const at = c.calls.findIndex((x) => x.key == f.key)
+  return if at < 0 { c.calls.push(f) - 1 } else { at }
+}
+
+function globalIn(c: Code, g: Global): i32 {
+  const at = c.globals.findIndex((x) => x.key == g.key)
+  return if at < 0 { c.globals.push(g) - 1 } else { at }
+}
+
+// The functions that make the constants `keys` and all that those need, in the order to run them.
+export function makersOf(x: Makings, keys: Set<string>): Instance[] {
+  const { run } = x.jobs
+  const all: Set<string> = Set()
+  const todo = keys.values()
+  while todo.length > 0 {
+    const key = todo.pop()
+    const making = x.of[key]
+    if making == null || all.has(key) { continue }
+    all.add(key)
+    todo.push(...making.needs)
+  }
+  const out: Instance[] = []
+  // A module comes after those that it imports.
+  for m in run.modules.values() {
+    const at: Set<i32> = Set()
+    let start: Instance | null = null
+    for key in all {
+      const making = x.of[key]
+      if making == null || making.m !== m { continue }
+      start = making.start
+      for id in making.at { at.add(id) }
+    }
+    if start == null { continue }
+    const said = open(run.ts, start.code)
+    const i = newInstance(
+      JOB_MAKERS + intText(out.length) + "__",
+      m,
+      -1,
+      [],
+      VOID,
+    )
+    i.code = partOf(start.code, at, (key) => all.has(key))
+    // The start's own statements stay as they are, whatever a build does with these.
+    pack(run.ts, i.code, null)
+    close(run.ts, start.code, said)
+    out.push(i)
+  }
+  return out
+}
