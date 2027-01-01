@@ -68,31 +68,39 @@ make it. Where the type of the parameter says which lambda it is, calls of that 
 is right as long as the job doesn't make it itself. A function with a name is refused there, since the job could call it by
 its name.
 
-**The calls that ask.** `std:thread` asks with `__job__(f)`, for a function that the asking function calls itself. The walk leaves a stand-in
-variable for the answer (`code.vl:JOB_FACT`), since what `f` runs is known only when the whole program is walked. Then
-`job_calls.vl:jobFaults` finds the calls outside std that lead there, and from each the function that it hands on: by the
-name that the asking function is compiled for, or by what the call notes at its argument. A function known only by its type is
-refused. Each fault is told at the program's own call.
+**The calls that ask.** `std:thread` asks with `__job__(f)`, for a function that the asking function calls itself. The walk
+leaves a stand-in variable for the answer (`code.vl:JOB_FACT`), since what `f` runs is known only when the whole program is
+walked. Then `job_calls.vl:jobFaults` finds the calls outside std that lead there, and from each the function that it hands on:
+by the name that the asking function is compiled for, or, where the argument is a name or a lambda, by what the call notes
+there. Any other argument is refused, as it may be one of several functions. Each fault is told at the program's own call. A
+job that asks for jobs itself is judged once its own questions are answered (`settle`).
 
-**Copies that nobody sees.** The same place answers two questions about a job, for all calls that share one compiled function:
+**Copies that nobody sees.** The caller and the job count on copies. `parallel` leaves one out only where every operation that
+the job runs, and every type that its result is read at, gives the same for a value and for its `clone`
+(`job_copies.vl`). A clone differs in three ways: its objects are others, a record in it has only the fields that its type
+names, and an object that stands at two types is one copy for each. So first the types are asked, with the records that the
+program makes: can a record have more fields than its place names (`canBeWider`), and can one object stand at two types
+(`hasTwoTypes`)?
 
-- `__job__`: could it tell its input from a copy (`readsAlike`)? It could by `==` on records, where the program makes one with more fields than the
-  type, since its copy has not; by an object as a key; by a union of which one object may be two members; and by `===` where the job also reads a
-  constant with records, or the program makes a record
-  that two types of the input can both have, which `clone` copies once for each.
-- `__job_keeps__`: may its result hold an object that it didn't make in that call (`givesNew`, over
-  `effects.vl:givesOwn`), or a record with more fields than its type names?
+- `__job__` is about the input (`readsAlike`). Where both answers are no and the job reads no constant with objects, nothing can
+  tell. Else each operation of the job is asked (`askedBy`), whether it tells objects or fields apart. It has an arm for
+  each kind and none for the rest, and one that is no function of the program counts as telling.
+- `__job_keeps__` is about what the job gives (`givesNew`), at the type of the list that it goes to. Each object in it has to be
+  made in that call (`effects.vl:givesOwn`), and both answers have to be no.
 
-The answer takes the place of the question: `answer` keeps the arm of the `if` that runs and drops the rest from the code. That happens
-before a build looks at it, because how a list is stored rests on all code that is reached, also on an arm that
-never runs. Each arm that copies is a function of its own, so that one that nobody needs isn't reached at all.
+One compiled function has one answer, for all calls that share it. The answer takes the place of the question: `answer` keeps
+the arm of the `if` that runs and drops the rest from the code. That happens before a build looks at it, because how a list
+is stored rests on all code that is reached, also on an arm that never runs. Each arm that copies is a function of its own, so
+that one that nobody needs isn't reached at all. What is saved for the next build was written before, with the question in it,
+and `answer` empties the digest, so generated code is found by the code with its answer.
 
 ## Interface
 
 | Question | Answered by | Asked by |
 |---|---|---|
 | why can't this instance be a job | `compiler/core/jobs.vl:findingsOf`, `compiler/core/jobs.vl:jobWords` | `job_calls.vl`, tests |
-| which calls ask for a job, and does each need copies | `compiler/core/job_calls.vl:jobFaults` | `program.vl` |
+| which calls ask for a job | `compiler/core/job_calls.vl:jobFaults` | `program.vl` |
+| does the job need a copy | `compiler/core/job_copies.vl:readsAlike`, `compiler/core/job_copies.vl:givesNew` | `job_calls.vl` |
 | may a job read this variable | `compiler/core/job_constants.vl:whyNotRead` | `jobs.vl` |
 | what runs | `compiler/core/job_reach.vl:reachedBy` | `jobs.vl`, `job_constants.vl` |
 | what does it change, and what did the module keep to itself | `compiler/core/effects.vl:changeOf`, `compiler/core/effects.vl:keptAlone` | `jobs.vl`, `job_constants.vl` |
@@ -102,6 +110,7 @@ never runs. Each arm that copies is a function of its own, so that one that nobo
 - A list, a closure, a method or a generic function that hides a print, a clock or a write from the check.
 - An importer that makes a library's function stop being a job.
 - A new kind of statement that is let through because nobody thought of it.
+- A new kind of operation that can tell a copy from the original, and is run without one.
 
 ## How it is checked
 
@@ -115,6 +124,8 @@ jobs and plants one act at a random place in what they run; the check has to fin
 
 - A call through a wrapper whose parameter has no type is told at the call in the wrapper, and doesn't say which use of the
   wrapper is at fault.
+- A job that compares objects, where an object of the input could stand at two types, gets a copy of all of its input.
+- A job that gives no value is refused by errors that point into `std:thread`.
 - `__job__` stands in the condition of an `if` without an `else`, at the top of a function that asks only one question.
 - A function that a job returns is refused, and so is one that holds variables of the function that made it. To judge one, its
   variables would have to count as the job's own, and what the maker kept of them would have to be known.
