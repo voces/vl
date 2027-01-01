@@ -38,7 +38,7 @@ print(b) // prints 8
 A warning, info or hint never changes what a program means. If you do what an info or a hint says,
 by hand or with `vl check --fix`, the program still builds and prints the same.
 
-> Status: partial: `redundant-type` can be reported for `const m: Map<string, i64> = Map()` in a block where `m.set("a", g())` takes the result of a `g` with no written result type, though the annotation makes that an `i64`. `prefer-const` can be reported for a top-level `let n: i32 = 2` that a function narrows with `n == 2`, which a `const` doesn't do yet.
+> Status: partial: `redundant-type` can be reported for `const m: Map<string, i64> = Map()` in a block where `m.set("a", g())` takes the result of a `g` with no written result type, though the annotation makes that an `i64`. `prefer-const` can be reported for a top-level `let n: i32 = 2` that a function narrows with `n == 2`, which a `const` doesn't do yet. `redundant-type` can be reported for a number whose first value is read from a shared list or map with no written type, or given by a call that reads one, where that list or map later gets the number.
 
 ## <a id="d2"></a>D2. Errors
 
