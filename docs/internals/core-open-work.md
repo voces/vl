@@ -80,8 +80,12 @@ the owner, who may change the rule instead.
   loop: `for i in 0 until 2 { r.b = i }` on a `let r: V` for `flat type V = { b: u8 }`
   (`compiler/core/build_records.vl:isWider` takes the `i32` of its variable for a second type). `std:json`'s `fromJson`
   relies on it to refuse such a field: taken, a 300 in the text would be read as 44, so it needs a check of its own first.
+- Gaps of type parameters in a union ([T9.6c](../spec/functions.md#t9-6c)), each in its `Status:` line: a function that leaves
+  a parameter out, or a literal beside it, at `T | ((prev: T) => T)`; a union of function types alone; an `i32[] | string[]`
+  at `T | T[]`; members that say an `i64` and an `f64`, of which the call takes one. The error for a call whose members say
+  different types names one member, and not that there is a choice.
 - A record at `P | D<T>` for `D<T> = { v: i32, t: T }`, where `T` has to be wider than the type of its field: `both(d,
-  1.5)` for a `D<i32>` or `both(d, null)` ([T9.6](../spec/functions.md#t9-6)). A record written as the argument itself
+  1.5)` for a `D<i32>` or `both(d, null)` ([T9.6c](../spec/functions.md#t9-6c)). A record written as the argument itself
   is made at a wider number type. One inside a list or another record is not, nor does it keep its texts: `f([{ v: 1, k:
   "c", t: 2 }])` for `(P | C<T>)[]` with `k: "c"` in `C<T>` needs `f<i32>(…)`.
 - A record that has the fields of such a `D<T>` and fits it at no type is not taken as a `P`: `{ v: i32, a: i32, b:
