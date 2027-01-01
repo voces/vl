@@ -231,6 +231,12 @@ function differs(ts: Types, ls: Layouts, t: i32, seen: i32[]): boolean {
     )
 }
 
+// What reading a key of map `t` gives, without new names, literals and what tests showed. Those go before the slot is
+// read: what a slot gives has an entry for each member, and only under its name is a union one member.
+function storedKey(ts: Types, t: i32): i32 {
+  return heldAt(ts, asStored(ts, kindOf(ts, t).kids[0]))
+}
+
 // `all` with the functions that its compares, its maps' keys and its reads of maps stored in several ways need, each
 // before those that need it. `g` is of `all`, and then of those too.
 export function withEquals(
@@ -270,7 +276,7 @@ export function withEquals(
   for x in g.maps {
     const n = kindOf(ts, x.t)
     if isByIdentity(n) {
-      countRecords(ts, ls, asStored(ts, heldAt(ts, n.kids[0])))
+      countRecords(ts, ls, storedKey(ts, x.t))
     }
   }
   let maps = 0
@@ -287,7 +293,7 @@ export function withEquals(
       const n = kindOf(ts, x.t)
       const k = heldAt(ts, n.kids[0])
       if isByIdentity(n) {
-        const any = asStored(ts, k)
+        const any = storedKey(ts, x.t)
         const hash = objectHashKey(ts, at)
         const same = sameObjectKey(ts, at)
         const each = (key: string, takes: i32[], make: () => Instance) => {
@@ -311,7 +317,7 @@ export function withEquals(
       const one = sameKey(ts, at)
       // One function is for the keys of every map stored alike, and a map's own code calls it, which
       // `literal_flow.vl` doesn't see: it takes any text where this map's keys are literal ones.
-      const any = asStored(ts, k)
+      const any = storedKey(ts, x.t)
       wantHash(hashKey(ts, at), any, x.by)
       want(
         one,
@@ -980,9 +986,11 @@ function mayBe(w: Walk, a: i32, b: i32): boolean {
 
 // Whether slots of types `a` and `b` hold only records, none of which has the fields of one of the other's.
 function neverMeet(ts: Types, ls: Layouts, a: i32, b: i32): boolean {
-  if isParted(ts, a) || isParted(ts, b) { return false }
-  const xs = kindsAt(ts, ls, openedType(ts, a))
-  const ys = kindsAt(ts, ls, openedType(ts, b))
+  const p = openedType(ts, a)
+  const q = openedType(ts, b)
+  if isParted(ts, p) || isParted(ts, q) { return false }
+  const xs = kindsAt(ts, ls, p)
+  const ys = kindsAt(ts, ls, q)
   return xs.every(
     (x) => kindOf(ts, x).form == "record"
       && ys.every((y) => kindOf(ts, y).form == "record" && nameOthers(ts, x, y)),
@@ -1252,11 +1260,14 @@ function entryOf(
 ): Opnd | null {
   const ts = w.ts
   // By what it is stored as: no slot of the type that its place knows it at has to hold it.
-  const key = plain(ownOf(ts, looked.ty), looked.op)
-  const own = heldAt(ts, kindOf(ts, m.ty).kids[0])
+  const known = ownOf(ts, looked.ty)
+  const slot = heldAt(ts, kindOf(ts, m.ty).kids[0])
   const byObject = isByIdentity(kindOf(ts, m.ty))
-  if isVacant(ts, key.ty) || isVacant(ts, own) { return null }
-  if !byObject && !canBeEqual(ts, key.ty, own) { return null }
+  if isVacant(ts, known) || isVacant(ts, slot) { return null }
+  if !byObject && !canBeEqual(ts, known, slot) { return null }
+  // A nominal type made of a union is told apart as that union is.
+  const key = plain(openedType(ts, known), looked.op)
+  const own = openedType(ts, slot)
   const at = local(w.b, I32)
   assign(w.b, at, imm(I32, 0))
   if byObject && (isParted(ts, key.ty) || isParted(ts, own)) {
@@ -1276,8 +1287,8 @@ function entryOf(
     && readsApart(ts, place, [])
     && all.some((k) => haveOtherNumbers(ts, k, place))
   if isShown {
-    const known = waysOf(ts, ls, place)
-    if !all.every((k) => known.includes(k)) {
+    const placed = waysOf(ts, ls, place)
+    if !all.every((k) => placed.includes(k)) {
       unbuilt(w, w.b.node, "a key that a view reads at another type")
       return null
     }
