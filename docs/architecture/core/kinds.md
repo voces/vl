@@ -83,7 +83,8 @@ kind(v) }` leaves nothing open.
 **An arm that every path leaves** ends the code: what follows it is never reached (`matches.vl:theArm`).
 
 **A walk over fields, or over members** (`eachPart`). The body is walked once for each field of the type, in the order
-of their names, with the field's name and type for the walk's variable and its type name. That name means the type
+of their names, with the field's name and type for the walk's variable and its type name, if it has one. What it walks is a type's name
+or a `typeof` (`walkedType`); only which fields there are must be known, not what each holds. The type name means the type
 that the field is written at (`types.vl:slotType`), and `x.[f]` gives what reading the field does: the body may write
 `F | null`, or store a value that no field gave. `r.[f]` keeps the written type, whatever goes in. Over a union, it is walked
 once for each of `shapes.vl:membersOf`, which has them in the order of their content, whatever the text says. A turn
@@ -100,7 +101,9 @@ the spec leaves free to change (STD3.10a).
 **What may be read as the record walked** (`walkedField`): in `x.[f]`, each member of the type of `x` is that record by
 `fits.vl:tests`, or `x` is a variable that passed a test for it (`hasPassed`, [nulls](nulls.md)). The field is read at the type
 that its name gives in `x` there, not at the walked record's, so a wider `x` is no wrong value: the body checks it as the type that it is.
-A write needs the very type, since what the walked record takes may not go into `x`.
+A write of `x.[f]` is a write by name (`walkedPlace` gives the `Member` that `records.vl:writeField` takes), so what may go
+into `x`, `readonly` fields and the facts that end are decided there, and by nothing of the walk's. Only a record under
+construction must be of the very type walked.
 
 **Reads only.** What fits a pattern may be `readonly`, or hold narrower values than the pattern says, so a
 write through a value of a type parameter that its function looks at is refused by its text (T9.11e).

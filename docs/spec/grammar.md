@@ -125,8 +125,9 @@ loop = [ LABEL ] while | fieldWalk | memberWalk | [ LABEL ] for | LABEL block
 while = "while" expression block
 for = "for" ( !( "{" NL ) pattern | NAME ) [ "," NAME ] "in" expression [ range ] block
 range = ( "to" | "until" ) expression [ "step" expression ]
-fieldWalk = "for" "field" NAME ":" NAME "in" NAME block
-memberWalk = "for" "member" !"in" NAME "in" NAME block
+fieldWalk = "for" "field" !"in" NAME [ ":" NAME ] "in" walkedType block
+memberWalk = "for" "member" !"in" NAME "in" walkedType block
+walkedType = "typeof" NAME { "." NAME } | NAME
 
 break = "break" [ LABEL ] [ expression ]
 continue = "continue" [ LABEL ]
@@ -240,7 +241,7 @@ field = fieldName ":" _ expression
       | STRING ":" _ expression
       | NAME parameters [ ":" type ] functionBody
       | NAME
-walkedFields = "for" "field" NAME ":" NAME "in" NAME ":" _ expression _
+walkedFields = "for" "field" !"in" NAME [ ":" NAME ] "in" walkedType ":" _ expression _
 fieldName = NAME | fieldKeyword
 fieldKeyword = "type" | "is" | "match"
 

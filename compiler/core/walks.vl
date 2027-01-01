@@ -6,13 +6,14 @@
 import { Ident, Member, SHAPE_MEMBERS, ShapeForm } from "../ast"
 import { indexOf } from "std:array"
 import { underWay } from "./building"
-import { eachArm, isIdle } from "./idle"
+import { eachArm } from "./idle"
 import { forgetWritten, hasPassed } from "./nulls"
 import { literalTree } from "./consts"
 import { ovOf } from "../ir"
 import { fieldOf } from "./joins"
 import { FITS, holdsFunc, kindOf, knownAs, tests } from "./fits"
-import { lookedAt, within } from "./kinds"
+import { toldAt, within } from "./kinds"
+import { typeAt } from "./tops"
 import { newRecord, readField, recordNode } from "./records"
 import { inOrder, intoSlot } from "./lists"
 import { isNew, membersOf, same } from "./shapes"
@@ -41,9 +42,11 @@ import {
 } from "./values"
 import { nodeAt } from "./tree"
 
-function walkedName(n: ShapeForm): string {
+// The type that `n` walks, as its name or a `typeof` gives it: `UNKNOWN` where nothing says it yet, and null for a name
+// that means none.
+function walkedType(w: Walk, n: ShapeForm): i32 | null {
   const s = nodeAt(n.shA)
-  return if s is Ident { s.identName } else { "" }
+  return if s is Ident { w.i.types[s.identName] } else { typeAt(w, n.shA) }
 }
 
 // Runs `body` for each field, or each member, of the type that `n`, at `node`, walks. Whether it is one that such
@@ -54,12 +57,13 @@ function eachPart(
   node: i32,
   body: (c: Copy) => void,
 ): boolean {
-  const of = walkedName(n)
-  if isIdle(w, of) {
+  const of = walkedType(w, n)
+  if w.i.alone && of == UNKNOWN {
     anyPart(w, n, node, body)
     return false
   }
-  const t = lookedAt(w, of, node)
+  if of == null { unbuilt(w, node, "a walk over a type that nothing gives") }
+  const t = if of == null { null } else { toldAt(w, of, node, n.shKind == SHAPE_MEMBERS) }
   if t == null { return false }
   const overMembers = n.shKind == SHAPE_MEMBERS
   const members = membersOf(w.ts, t)
@@ -95,7 +99,7 @@ function eachPart(
     }
     const types: Map<string, i32> = Map()
     // As the field is written: the body may write `F | null`, which takes more than the field gives.
-    types[n.shTy] = slotType(w.ts, ty)
+    if n.shTy != "" { types[n.shTy] = slotType(w.ts, ty) }
     w.copies.push(c)
     within(w, { body: n.shB, names: types }, () => { turn(w, n, node, c, body) })
     w.copies.pop()
@@ -135,7 +139,7 @@ function anyPart(w: Walk, n: ShapeForm, node: i32, body: (c: Copy) => void) {
     of: UNKNOWN,
   }
   const names: Map<string, i32> = Map()
-  names[n.shTy] = UNKNOWN
+  if n.shTy != "" { names[n.shTy] = UNKNOWN }
   w.copies.push(c)
   const left = w.left
   w.left = STAYED
@@ -191,7 +195,9 @@ export function partWalk(w: Walk, n: ShapeForm, node: i32): Value {
   const left = w.left
   w.left = STAYED
   eachPart(w, n, node, (_c) => { w.run.statement(w, n.shB) })
-  const mayLeave = isIdle(w, walkedName(n)) && w.left < w.loops.length
+  const mayLeave = w.i.alone
+    && walkedType(w, n) == UNKNOWN
+    && w.left < w.loops.length
   if left < w.left { w.left = left }
   // A place that asks for a value has none to refuse where the code may not get there.
   return if !w.live { noValue() } else if mayLeave { goneBy([UNKNOWN]) } else { plain(VOID, ovOf(-1)) }

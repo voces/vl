@@ -1530,7 +1530,8 @@ print(double(k)) // refused: argument 1: return: expected 1 | 2, got i32
 
 **Writing through the value is refused.** This means assigning a field, an element or
 a map entry, or calling a method that writes, such as `push`. A record that is still being built is not
-yet a value, so its fields can be assigned ([statements.md §S2.3a](statements.md#s2-3a)).
+yet a value, so its fields can be assigned ([statements.md §S2.3a](statements.md#s2-3a)). A field walk can write
+`x.[f]`, because `v` is checked against the field's own type ([T9.12](#t9-12)).
 
 **The type name of a walk** is different. Nothing is known about `F` in `for field f: F in T`
 ([T9.12](#t9-12)), or `M` in `for member M in T` ([T9.12a](#t9-12a)), until a `match` or a test on it says
@@ -1804,7 +1805,8 @@ const p: { b: i32, a: f64 } = { b: 1, a: 2.5 }
 print(names(p)) // prints ab
 ```
 
-`T` is a type parameter or an `infer` name. In each repeat:
+`T` is a type parameter, an `infer` name, or `typeof x` for the type of a value ([T11.1](#t11-1)). A walk that does
+not need the field's type leaves out `: F`, as in `for field f in T`. In each repeat:
 
 | form | meaning |
 | --- | --- |
@@ -1812,6 +1814,7 @@ print(names(p)) // prints ab
 | `f.name` | the field's name, as a string literal |
 | `f.index` | the field's position in the walk, as an `i32` literal |
 | `x.[f]` | reads the field from `x`, a value of type `T` |
+| `x.[f] = v` | writes the field of `x`, as naming the field does |
 | `r.[f] = v` | sets the field of `r`, a `T` that is still being built ([statements.md §S2.3a](statements.md#s2-3a)); `v` must convert to `F` |
 
 ```vl
@@ -1865,8 +1868,38 @@ const x: A | B = { n: 3, a: 1 }
 print(sum<A, A | B>(x)) // prints 4
 ```
 
+**Writing a field.** `x.[f] = v` follows the rules of `x.hp = v`: `x` needs a field of that name, `v` must convert to
+that field's type, and a `readonly` field is refused. `x` can have more fields than the walked type:
+
+```vl
+type Unit = { readonly id: i32, hp: i32, name: string }
+function assign(self, c) {
+  for field f in typeof c { self.[f] = c.[f] }
+}
+const u: Unit = { id: 1, hp: 5, name: "ann" }
+u.assign({ hp: 9 })
+print(u.hp) // prints 9
+u.assign({ id: 2 }) // refused: `id` is read-only in Unit, so this code may not write it
+```
+
+The walk takes every field that the type names. A field left out of a literal for a declared type is null
+([records.md §T4.4](records.md#t4-4)), and is written too:
+
+```vl
+type Ent = { pos: i32 | null, sprite: string | null }
+function assign(self, c) {
+  for field f in typeof c { self.[f] = c.[f] }
+}
+const e: Ent = { pos: 1, sprite: "s" }
+e.assign({ pos: 2 })
+print(e.sprite == null) // prints false
+const c: Ent = { pos: 3 }
+e.assign(c)
+print(e.sprite == null) // prints true
+```
+
 `f` is not a value and has no other use. In `x.[e]`, `e` must be the walk's own `f`, because this is
-not a way to read a field by a computed name. A field of a finished value is never assigned this way.
+not a way to read or write a field by a computed name.
 
 If the block always returns, the function needs no `return` after the walk, unless the record has no
 fields.
@@ -1917,9 +1950,9 @@ print(fill(7, { a: 0, b: 0 }).b) // prints 7
 - a walk whose body holds a lambda or a nested function;
 - a label on the walk. A walk is not a loop: `break` and `continue` in it act on the loop around it, and
   are refused if there is none;
-- reading, setting or building a field whose type has a function type anywhere in it. For a read, the error is
-  "`x.[f]` at field `onClick` reads a function value, which a walk does not carry yet; a walk that
-  reads only `f.name` or `f.index` is accepted".
+- reading, writing or building a field whose type has a function type anywhere in it. The error is
+  "`x.[f]` at field `onClick` holds a function value, which a walk does not carry yet; a walk that
+  uses only `f.name` or `f.index` is accepted".
 
 A walk that only reads can still take a record with such a field. Only the arm chosen for that field
 counts, so an arm that reads `x.[f]` for other types is accepted:
@@ -1953,9 +1986,8 @@ print(count(3)) // refused: `for field` walks a record, and `i32` is not one
 
 > Why: Records with the same fields in another order are one type
 > ([records.md §T4.1](records.md#t4-1)), so the order of the walk cannot depend on how the type is
-> written. `x.[f]` has its own spelling because `x.f` reads a field that is named `f`. A finished
-> value is only read, so a walk cannot change a `readonly` field
-> ([records.md §T4.9](records.md#t4-9)).
+> written. `x.[f]` has its own spelling because `x.f` reads a field that is named `f`. A write is checked
+> field by field, so a walk does nothing that naming each field would not.
 
 > Status: partial: a walk body that uses `F` with no match is checked at each call, not at the declaration. For `x.[f]`,
 > a test counts only for a parameter or a variable of the same function, not for a variable of the module, a field, or
@@ -1992,7 +2024,7 @@ print(show(shapes[0])) // prints r=2
 print(show(shapes[1])) // prints text=hi
 ```
 
-`T` is a type parameter or an `infer` name. `x is M` makes `x` an `M`. Nothing is known about `M` itself
+`T` is a type parameter, an `infer` name, or `typeof x` ([T11.1](#t11-1)). `x is M` makes `x` an `M`. Nothing is known about `M` itself
 until a `match` or a test on `M` ([T9.11e](#t9-11e)). If the tests in the block cover every member and
 each one returns, as in `show`, the function needs no `return` after the walk.
 
@@ -2553,6 +2585,9 @@ is refused, and the error names it.
 const c: { inner: { n: i32 } | null } = { inner: null }
 let n: typeof c.inner.n = 1 // refused: `typeof c.inner.n`: `c.inner` is {n: i32} | null, which has no field `n`
 ```
+
+In a field walk, `typeof f.name` is the field's name as a literal type, and `typeof f.index` its position
+([T9.12](#t9-12)).
 
 `typeof x` does not read the value of `x`, so `x` does not need a value yet
 ([statements.md §S2.3](statements.md#s2-3)).

@@ -5744,14 +5744,16 @@ function skipToBody() {
   return 0
 }
 
-// Whether token `i` opens a field walk head, `for field f: …` (types.md T9.12): `field` is a
-// keyword only before a name and a colon, so `for field in xs` stays an ordinary loop.
+// Whether token `i` opens a field walk head, `for field f: F in …` or `for field f in …` (functions.md T9.12):
+// `field` is a keyword only before another name, so `for field in xs` stays an ordinary loop.
 function atFieldWalk(i: i32): boolean {
   return kindAt(i) == "FOR"
     && kindAt(i + 1) == "IDENT"
     && tokText(i + 1) == "field"
     && kindAt(i + 2) == "IDENT"
-    && kindAt(i + 3) == "COLON"
+    && tokText(i + 2) != "in"
+    && (kindAt(i + 3) == "COLON"
+    || kindAt(i + 3) == "IDENT" && tokText(i + 3) == "in")
 }
 
 // Whether token `i` opens a member walk, `for member M …` (functions.md T9.12a): `member` is a keyword
@@ -5767,14 +5769,16 @@ function atMemberWalk(i: i32): boolean {
 // Whether the walk head at token `i` (`atFieldWalk`) ends in the `:` of a walk-built record,
 // `{ for field f: F in T: e }`, rather than a statement's body.
 function walkHeadIsRecord(i: i32): boolean {
-  return kindAt(i + 4) == "IDENT"
-    && tokText(i + 5) == "in"
-    && kindAt(i + 6) == "IDENT"
-    && kindAt(i + 7) == "COLON"
+  let at = if kindAt(i + 3) == "COLON" { i + 5 } else { i + 3 }
+  if tokText(at) != "in" || kindAt(at + 1) != "IDENT" { return false }
+  at = if tokText(at + 1) == "typeof" && kindAt(at + 2) == "IDENT" { at + 3 } else { at + 2 }
+  while kindAt(at) == "DOT" && kindAt(at + 1) == "IDENT" { at = at + 2 }
+  return kindAt(at) == "COLON"
 }
 
-// A walk's head, `for field f: F in T` or `for member F in T`, the cursor on `for`: the variable, or
-// "" for a member walk, the type name `F`, and the walked type `T` with its `Ident`.
+// A walk's head, `for field f: F in T` or `for member F in T`, the cursor on `for`: the variable, or "" for a member
+// walk, the type name `F`, or "" where the head has none, and the walked type: the name `T` with its `Ident`, or ""
+// with the `TypeRef` of a `typeof`.
 type WalkHead = {
   wv: string,
   wty: string,
@@ -5782,16 +5786,20 @@ type WalkHead = {
   wsubjIx: i32,
 }
 
-function parseWalkHead(kind: i32): WalkHead {
+function parseWalkHead(cx: ParseCx, kind: i32): WalkHead {
   advance() // "for"
   advance() // "field" or "member"
   let v = ""
+  let ty = ""
+  let named = true
   if kind != SHAPE_MEMBERS {
     v = advance().text
-    advance() // ":"
+    named = peekKind() == "COLON"
+    if named { advance() }
   }
-  let ty = ""
-  if peekKind() == "IDENT" { ty = advance().text } else { expect("IDENT") }
+  if named {
+    if peekKind() == "IDENT" { ty = advance().text } else { expect("IDENT") }
+  }
   if peekKind() == "IDENT" && peekTok().text == "in" {
     advance()
   } else {
@@ -5800,7 +5808,12 @@ function parseWalkHead(kind: i32): WalkHead {
   let subj = ""
   let subjIx = -1
   const sp = peekTok().start
-  if peekKind() == "IDENT" {
+  if atTypeofAtom() {
+    const name = parseTypeofAtom(cx, true, tsMark())
+    const root = tsPop()
+    subjIx = mkTypeRef(name, sp)
+    setAnnTs(subjIx, root)
+  } else if peekKind() == "IDENT" {
     subj = advance().text
     subjIx = mkIdent(subj, sp)
   } else {
@@ -5817,7 +5830,7 @@ function parseWalk(cx: ParseCx, label: string, p0: i32, kind: i32): i32 {
       if kind == SHAPE_WALK { "a field walk takes no label" } else { "a member walk takes no label" },
     )
   }
-  const h = parseWalkHead(kind)
+  const h = parseWalkHead(cx, kind)
   cx.shapeScope.push(h.wty)
   const body = parseBracedBody(
     cx,
@@ -5830,7 +5843,7 @@ function parseWalk(cx: ParseCx, label: string, p0: i32, kind: i32): i32 {
 
 // `{ for field f: F in T: e }`, the cursor on `for`: a `SHAPE_REC` form whose body is `e`.
 function parseWalkRecord(cx: ParseCx, p0: i32): i32 {
-  const h = parseWalkHead(SHAPE_REC)
+  const h = parseWalkHead(cx, SHAPE_REC)
   expect("COLON")
   skipNewlines()
   cx.shapeScope.push(h.wty)
