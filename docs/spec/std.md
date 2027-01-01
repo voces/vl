@@ -462,8 +462,8 @@ copies[0].hp = 1
 print(units[0].hp) // prints 90
 ```
 
-- **`T` says what is copied.** The records can have more fields, which are left out. Write `T` in the call. If you
-  leave it out, it is the type of the argument, with all its fields.
+- **`T` says what is copied.** The records can have more fields, which are left out. A load always needs
+  `T`. If you leave it out of a store, it is the type of the argument, with all its fields.
 - **Read rows with the type that wrote them.** The bytes do not say what they are.
 - **`rowSize<T>()`** is the size of a row in bytes, and the rows follow each other without a gap. For a `flat` type
   it is `T.size`.
