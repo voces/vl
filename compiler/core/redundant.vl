@@ -122,6 +122,11 @@ export function readsByPlace(
   if n is NumLit { return isWideRadix(n) }
   // A cast says how what is in it is read.
   if n is AsExpr { return false }
+  // What a function of another module does is settled there.
+  if n is FuncDecl
+    && (node < w.m.span.node || node >= w.m.span.nodeEnd) {
+    return false
+  }
   if !(n is Ident) {
     return nodeChildren(node).some((k) => readsByPlace(w, k, isWide, seen))
   }
@@ -308,9 +313,11 @@ function keptIn(run: Run, i: Instance): Map<i32, boolean> {
   }
   let drops: Map<i32, boolean> = Map()
   for node in at.keys() { drops[node] = true }
+  let all: { drops: Map<i32, boolean>, calls: Set<string> } | null = null
   for turn in 0 until TURNS {
     if drops.length == 0 { return drops }
-    const of = againOf(i, "~~~~".slice(0, turn + 1))
+    const key = "~~~~".slice(0, turn + 1)
+    const of = againOf(i, key)
     const got: Map<i32, i32> = Map()
     run.plain = { of, drops, got, filled: null }
     settle(run.solve, of, null, run.walk)
@@ -324,18 +331,23 @@ function keptIn(run: Run, i: Instance): Map<i32, boolean> {
       }
     }
     if same.length == drops.length {
+      const isFit = of.faults.length <= i.faults.length && of.places.read == null
+      const calls = callsOf(of, key)
+      if all != null {
+        return if isFit && isSameSet(all.calls, calls) { all.drops } else if isFit { same } else { Map() }
+      }
       // Without the annotation of a number, a call may take another function: one that it reads may be an `i64` then.
-      const key = "~~~~".slice(0, turn + 1)
+      // Where the calls differ, a walk that drops the other annotations alone says whether a number is why.
       const rest: Map<i32, boolean> = Map()
       for node in drops.keys() {
         if !isNum(shapeOf(run.ts, at[node] ?? -1)) { rest[node] = true }
       }
-      if rest.length < drops.length
-        && !isSameSet(callsOf(i, key), callsOf(of, key)) {
+      if isFit && rest.length < drops.length && !isSameSet(callsOf(i, key), calls) {
+        all = { drops: same, calls }
         drops = rest
         continue
       }
-      return if of.faults.length <= i.faults.length && of.places.read == null { same } else { Map() }
+      return if isFit { same } else { Map() }
     }
     drops = same
   }
