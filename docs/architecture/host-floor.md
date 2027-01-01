@@ -81,7 +81,7 @@ reach of Ctrl-C.
 A host signals the process of such a program only until it has asked the system for that process's end, since the id can be another's
 after that. What the program started may hold its output open longer, so the end of the process and the end of its output are two facts in each host.
 
-**How a program ends.** A trap and a full memory give 134 (`compiler/native/start.vl:TRAPPED`, `main.rs:EXIT_TRAPPED`, `engine_shim.mjs:reportTrap`, and `tools/vl/native.vl:runModule` for an engine that it
+**How a program ends.** A trap and a full memory give 134 (`compiler/native/start.vl:TRAP_CODE`, `main.rs:EXIT_TRAPPED`, `engine_shim.mjs:reportTrap`, and `tools/vl/native.vl:runModule` for an engine that it
 starts); output that can't be written gives 1 on each.
 
 **A build for a host.** `vl build --target=browser` and `--target=node` refuse a program that needs a row which
