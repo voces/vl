@@ -40,4 +40,6 @@ reasons a list has.
 - Time is sampled only where a loop or a function begins, so a loop's line has the time of the lines in it.
 - Copied code of std has no line, since a source map has no place for the call that was copied. A mark at each such call
   before `wasm-opt` runs would be copied with it.
+- A list of records that hold anything but numbers and booleans, or whose type is also an arm of a union, stays boxed and
+  gets no reason.
 - `tools/vl/native.vl` has no `--profile=lines`.

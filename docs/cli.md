@@ -219,7 +219,8 @@ vl: profile: time is sampled where a loop or a function begins, so a loop's line
   `in the top-level code` where `-O` copied the function there as well; run without
   `-O` to see the line. The sizes are
   those of wasmtime's default collector.
-- With `-O`, a list of records of numbers and booleans that is not stored flat has each reason, with the
+- With `-O`, a list of records of numbers and booleans that is not stored flat has each reason (none yet
+  where the record type is also a member of a union), with the
   line that causes it where one does. A flat list keeps the numbers side by side in one array.
 
 Counting makes the program somewhat slower, so compare run times without it. It needs the source: a

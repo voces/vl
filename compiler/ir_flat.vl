@@ -5,7 +5,8 @@
 
 import { repValtype } from "./gen_types"
 import { recHeapOf } from "./ir_reps"
-import { Reps, repCount, repNodeAt } from "./rep_table"
+import { some } from "std:array"
+import { Reps, repCount, repNodeAt, repNodeKids } from "./rep_table"
 import { repMapAt, repStoreBack } from "./ir_rep_store"
 import { RList, RNullable, RPrim, RRaw, RRecord } from "./rep_node"
 import { bodyHolding, stepAt } from "./ir_hold"
@@ -70,7 +71,7 @@ import {
 import { IrDu, irDuDefs, irDuOf, irDuParent, irDuUses } from "./ir_defuse"
 import { irLateRead } from "./ir_flat_late"
 import { hiddenVars } from "./ir_rec_sroa"
-import { BoxedWhy, FlatRow, IrPlace, Module } from "./gen_state"
+import { BoxedCause, BoxedWhy, FlatRow, IrPlace, Module } from "./gen_state"
 
 // The most fields a record stored flat has: a whole-record copy moves them all.
 export const MAX_LANES = 8
@@ -124,18 +125,22 @@ function numByte(reps: Reps, r: i32): i32 {
   }
 }
 
-// A record rep's number type and field count as `type * 16 + count`, or -1 where its fields are
-// not one to `MAX_LANES` numbers of one type or it is a union's arm.
+// What keeps records with fields `fields` from one to `MAX_LANES` numbers of one type each.
+function shapeWhy(reps: Reps, fields: readonly i32[]): BoxedCause[] {
+  const out: BoxedCause[] = []
+  if fields.length == 0 { return ["none"] }
+  if fields.length > MAX_LANES { out.push("many") }
+  const t = numByte(reps, fields[0])
+  if t < 0 || fields.some((k) => numByte(reps, k) != t) { out.push("types") }
+  return out
+}
+
+// A record rep's number type and field count as `type * 16 + count`, or -1 where `shapeWhy` has a
+// reason or it is a union's arm.
 function shapeOf(reps: Reps, r: i32): i32 {
   const n = repNodeAt(reps, r)
-  if !(n is RRecord) { return -1 }
-  const lanes = n.rrFields.length
-  if lanes == 0 || lanes > MAX_LANES { return -1 }
-  const t = numByte(reps, n.rrFields[0])
-  for k in n.rrFields {
-    if t < 0 || numByte(reps, k) != t { return -1 }
-  }
-  return t * 16 + lanes
+  if !(n is RRecord) || shapeWhy(reps, n.rrFields).length > 0 { return -1 }
+  return numByte(reps, n.rrFields[0]) * 16 + n.rrFields.length
 }
 
 export function nonNull(reps: Reps, r: i32): i32 {
@@ -422,9 +427,9 @@ function whyBoxed(rs: Recs, sc: Scan, rec: i32, shared: boolean): BoxedWhy[] {
     return [{ bwWhy: "null", bwAt: null }]
   }
   const h = recHeapOf(rs.gen.reps, rec)
-  if h < 0 || shapeOf(rs.gen.reps, rec) < 0 {
-    return [{ bwWhy: "shape", bwAt: null }]
-  }
+  const shape = shapeWhy(rs.gen.reps, repNodeKids(rs.gen.reps, rec))
+  if h < 0 { shape.push("heap") }
+  if shape.length > 0 { return shape.map((c) => ({ bwWhy: c, bwAt: null })) }
   const own = factsAt(sc, h)
   const out = recTouches(rs, h)
   if recHasKin(rs, h) { out.push({ bwWhy: "kin", bwAt: null }) }
