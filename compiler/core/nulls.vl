@@ -1779,22 +1779,46 @@ export function bothTold(a: Told | null, b: Told | null): Told | null {
   return if a == null || b == null { null } else if a === b { a } else { { from: [a, b], of: [], yes: true } }
 }
 
-// Says of the facts in `out` from the `from`th on that are about what test `node` reads, which looks for an `of`, that it
-// gave `yes`. Where the types of this call say nothing new of it, a fact is added for that. Only a cast asks for it.
+// Says of the facts in `out` from the `from`th on that are about what test `node` reads, which looks for a `ty` that `text`
+// names, that it gave `yes`, and of those about the record of several types that it reads a field of. Where the types of
+// this call say nothing new of it, a fact is added for that. Only a cast asks for it.
 function tell(
   w: Walk,
+  node: i32,
+  ty: i32,
+  text: i32,
+  yes: boolean,
+  out: Fact[],
+  from: i32,
+) {
+  const p = testedSpot(w, node)
+  if p == null { return }
+  tellOf(w, p, node, { ty, text, field: "" }, yes, out, from)
+  const of = holderOf(p)
+  const t = if of == null { -1 } else { typeOf(w, of) }
+  const field = if p.plain.length == 0 { "" } else { p.plain[p.plain.length - 1] }
+  if of != null
+    && t >= 0
+    && allMembers(w.ts, t).length > 1
+    && fieldOf(w.ts, t, field) >= 0 {
+    tellOf(w, of, node, { ty, text, field }, yes, out, from)
+  }
+}
+
+// The same of the facts about `p` alone.
+function tellOf(
+  w: Walk,
+  p: Spot,
   node: i32,
   of: Asks,
   yes: boolean,
   out: Fact[],
   from: i32,
 ) {
-  const before = toldBefore(w, node)
+  const before = toldAt(w, p)
   if before == null { return }
-  const p = testedSpot(w, node)
-  if p == null { return }
   const told: Told = { from: [before], of: [of], yes }
-  if setTold(w, node, out.slice(from, out.length), told) { return }
+  if setToldAt(p, out.slice(from, out.length), told) { return }
   const ty = typeOf(w, p)
   if ty < 0 || isGone(ty) { return }
   const f = shownAs(w, p, ty, node, w.testedAt[bare(node)] ?? w.tick)
@@ -1802,11 +1826,23 @@ function tell(
   if stands(w, f) { out.push(f) }
 }
 
+// The tests that showed what is known of variable `b`, or null where they aren't known. None where nothing of it is, or
+// only what a call says of a parameter.
+export function toldOfName(w: Walk, b: Binding): Told | null {
+  const f = factOf(w, b, "")
+  const isGiven = f != null && f.told == null && f.by < 0 && !f.wrote
+  return if isGiven { AS_WRITTEN } else { if f == null { AS_WRITTEN } else { stillTold(w, f) } }
+}
+
 // The tests that what `node` reads passed so far, or null where they aren't known.
 export function toldBefore(w: Walk, node: i32): Told | null {
   const p = testedSpot(w, node)
-  const f = if p == null { null } else { factOf(w, p.b, p.path) }
-  return if p == null { null } else if f == null { AS_WRITTEN } else { f.told }
+  return if p == null { null } else { toldAt(w, p) }
+}
+
+function toldAt(w: Walk, p: Spot): Told | null {
+  const f = factOf(w, p.b, p.path)
+  return if f == null { AS_WRITTEN } else { stillTold(w, f) }
 }
 
 // Has the facts of `all` about what `node` reads keep `told`. False where none is about it.
@@ -1817,7 +1853,10 @@ export function setTold(
   told: Told | null,
 ): boolean {
   const p = testedSpot(w, node)
-  if p == null { return false }
+  return p != null && setToldAt(p, all, told)
+}
+
+function setToldAt(p: Spot, all: Fact[], told: Told | null): boolean {
   let has = false
   for f in all {
     if f.slot == p.b.slot && f.path == p.path {
@@ -1832,7 +1871,21 @@ export function setTold(
 export function toldOf(w: Walk, node: i32): Told | null {
   const s = if w.known.facts.length == 0 { null } else { spotOf(w, node) }
   const f = if s == null { null } else { factOf(w, s.b, s.path) }
-  return f?.told
+  return if f == null { null } else { stillTold(w, f) }
+}
+
+// What is told of fact `f`, or null past a write that left it standing: the new value passes the tests by its type in this
+// call, and the text may say something else of it.
+function stillTold(w: Walk, f: Fact): Told | null {
+  return if f.told != null && f.ends && f.steps.some((s) => endedAt(w, s) > f.at) { null } else { f.told }
+}
+
+// Whether field `field` of what `node` reads may have been written since the tests that `toldOf` has.
+export function isRewritten(w: Walk, node: i32, field: string): boolean {
+  const s = spotOf(w, node)
+  const f = if s == null { null } else { factOf(w, s.b, s.path) }
+  return f != null
+    && (endedAt(w, field) > f.at || !f.own && callEnds(w, f.at, [field]))
 }
 
 function isWay(a: i32[], b: i32[]): boolean {
@@ -2473,7 +2526,7 @@ export function showSplit(
 ) {
   const had = out.length
   splitInto(w, node, x, yes, out)
-  if w.run.isCasting(w) { tell(w, node, { ty: x, text }, yes, out, had) }
+  if w.run.isCasting(w) { tell(w, node, x, text, yes, out, had) }
 }
 
 function splitInto(w: Walk, node: i32, x: i32, yes: boolean, out: Fact[]) {
@@ -2656,20 +2709,27 @@ function showPart(w: Walk, node: i32, x: i32, yes: boolean, out: Fact[]) {
       split(w.ts, own, to).no,
     )
   }
-  if p.path == "" { return }
+  const of = holderOf(p)
+  if of == null { return }
   const name = p.plain[p.plain.length - 1]
-  const of: Spot = {
+  const o = typeOf(w, of)
+  asksTag(w, o, name, x, node)
+  if o >= 0 && allMembers(w.ts, o).length > 1 && fieldOf(w.ts, o, name) >= 0 {
+    add(of, splitByField(w.ts, o, name, x), NEVER)
+  }
+}
+
+// The place that `p` is a part of, or null where it is a variable.
+function holderOf(p: Spot): Spot | null {
+  if p.path == "" { return null }
+  const name = p.plain[p.plain.length - 1]
+  return {
     b: p.b,
     path: p.path.slice(0, p.path.length - name.length - 1),
     steps: p.steps.slice(0, p.steps.length - 1),
     plain: p.plain.slice(0, p.plain.length - 1),
     own: false,
     keyed: "",
-  }
-  const o = typeOf(w, of)
-  asksTag(w, o, name, x, node)
-  if o >= 0 && allMembers(w.ts, o).length > 1 && fieldOf(w.ts, o, name) >= 0 {
-    add(of, splitByField(w.ts, o, name, x), NEVER)
   }
 }
 
@@ -2786,7 +2846,7 @@ function showEqual(w: Walk, n: BinExpr, yes: boolean, out: Fact[]) {
   const had = out.length
   showLiteral(w, lit, own, node, yes, out)
   if out.length == had && w.run.isCasting(w) {
-    tell(w, node, { ty: own, text: -1 }, yes, out, had)
+    tell(w, node, own, -1, yes, out, had)
   }
 }
 
