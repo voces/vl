@@ -338,7 +338,7 @@ const FITS_TWO = "the value fits more than one record that the type lists"
 // A union. Its members but the records tell each other apart, so one is handed on as it is.
 function writeMember<T>(r: Rend, x: T, depth: i32): boolean {
   // No text is shorter than nothing: this is only for the compiler, whatever members `T` has.
-  if r.n < 0 { allApart<T, null, string, i32, boolean>() }
+  if r.n < 0 { allApart<T, null, string, u8, i8, boolean>() }
   for member M in T {
     match M {
       record => {}
@@ -352,7 +352,7 @@ function writeMember<T>(r: Rend, x: T, depth: i32): boolean {
 // Union `M`, which `x` is one of. A record is written once no other one fits too: a reader could not tell which it was.
 function writeUnion<M, T>(r: Rend, x: T, depth: i32): boolean {
   // No text is shorter than nothing: this is only for the compiler, whatever members `M` has.
-  if r.n < 0 { allApart<M, null, string, i32, boolean>() }
+  if r.n < 0 { allApart<M, null, string, u8, i8, boolean>() }
   // A test may show `x` as a type that can't be handed on as a `T`.
   const whole = x
   let records = 0
@@ -382,7 +382,6 @@ function writeAs<M, T>(r: Rend, x: T, depth: i32): boolean {
   return match M {
     string | boolean | null | f64 | i32 | i64 | f32 => if x is M { write<M>(r, x, depth) } else { false }
     (infer U) | null => if x is null { writeNull(r) } else { writeAs<U, T>(r, x, depth) }
-    u8[] | i8[] | u16[] | i16[] => if x is M { write<M>(r, x, depth) } else { false }
     (infer E)[] => match T {
       (infer _D)[] => write<T>(r, x, depth)
       _ => {
@@ -480,17 +479,15 @@ function writeRecord<M, T, Own>(r: Rend, x: T, depth: i32): boolean {
 
 // Refuses a union with two members that one text could be read as. It has work only for the compiler,
 // so it is called where no program comes, or where a text fits no member.
-function allApart<T, Null, Str, Int, Bool>() {
-  for member M in T {
-    apartFrom<M, T, Null, Str, Int, Bool, Str | Int | Bool>()
-  }
+function allApart<T, Null, Str, Low, Neg, Bool>() {
+  for member M in T { apartFrom<M, T, Null, Str, Low, Neg, Bool>() }
 }
 
-function apartFrom<M, T, Null, Str, Int, Bool, Lit>() {
+function apartFrom<M, T, Null, Str, Low, Neg, Bool>() {
   for member N in T {
     match M {
       record => match N {
-        record => if M !is N { needs<M, N, Null, Str, Int, Bool, Lit>() } else if N !is M { needs<N, M, Null, Str, Int, Bool, Lit>() } else {}
+        record => if M !is N { needs<M, N, Null, Str, Low, Neg, Bool, string | i32 | boolean>() } else if N !is M { needs<N, M, Null, Str, Low, Neg, Bool, string | i32 | boolean>() } else {}
         Map<string, infer _V> => twoAlike<M>()
         _ => {}
       }
@@ -514,12 +511,14 @@ function twoAlike<M>() {
 }
 
 // Refuses unless `A` has a literal where `B` has another, or a field that `B` needs not have.
-// `Null`, `Str`, `Int` and `Bool` are `null`, `string`, `i32` and `boolean`, and `Lit` is the last three.
-function needs<A, B, Null, Str, Int, Bool, Lit>() {
+// `Null`, `Str`, `Low`, `Neg` and `Bool` are `null`, `string`, `u8`, `i8` and `boolean`, and `Lit` is every type with
+// literals. A number type that isn't literals has all of `u8` or of `i8`.
+function needs<A, B, Null, Str, Low, Neg, Bool, Lit>() {
   for field f: F in A {
     if F !is Lit {
     } else if Str is F {
-    } else if Int is F {
+    } else if Low is F {
+    } else if Neg is F {
     } else if Bool is F {
     } else {
       const n = f.name
@@ -531,7 +530,9 @@ function needs<A, B, Null, Str, Int, Bool, Lit>() {
             if k is typeof m {
               if Str is G {
                 break @alike
-              } else if Int is G {
+              } else if Low is G {
+                break @alike
+              } else if Neg is G {
                 break @alike
               } else if Bool is G {
                 break @alike
@@ -588,7 +589,6 @@ function write<T>(r: Rend, x: T, depth: i32): boolean {
     i32 | i64 => writeWhole(r, x)
     f32 => writeF32(r, x)
     (infer U) | null => if x is null { writeNull(r) } else { write<U>(r, x, depth) }
-    u8[] | i8[] | u16[] | i16[] => refuse "JSON has no small integers: copy the list into an `i32[]`"
     (infer E)[] => writeList<E, T, null>(r, x, depth)
     Map<string, infer V> => writeMap<V, T, null>(r, x, depth)
     record => writeRecord<T, T, null>(r, x, depth)
@@ -616,9 +616,10 @@ export function toJson<T>(self: T): string | JsonError {
     )
   }
   // ASCII syntax, and strings written whole by `putQuoted`, ill-formed characters as U+FFFD.
-  const out = decodeUtf8Unchecked(r.b, 0, r.n)
-  if r.b.length <= RETAIN_BYTES { rendBuf = r.b }
-  return out
+  // `reserve` made a list past `RETAIN_BYTES` in this call and `rendBuf` never is one, so the text can take it.
+  if r.b.length > RETAIN_BYTES { return __str_take_bytes__(r.b, r.n) }
+  rendBuf = r.b
+  return decodeUtf8Unchecked(r.b, 0, r.n)
 }
 
 // ── the parser ───────────────────────────────────────────────────────────────
@@ -1415,14 +1416,28 @@ function readWhole(p: Scan, want: string): i64 | null {
 const AN_I32 = "a whole number that fits `i32`"
 const AN_I64 = "a whole number that fits `i64`"
 
+function hasAll<T, N>(): boolean { return if N is T { true } else { false } }
+
+// What an error says the small integers in `T` take, or `other` where `T` has none or a whole `i32`.
+// Literals beside them, as in `u8 | -1`, are not named.
+function smallOr<T>(other: string): string {
+  if hasAll<T, i32>() { return other }
+  const down = if hasAll<T, i16>() { "`i16`" } else if hasAll<T, i8>() { "`i8`" } else { "" }
+  const up = if hasAll<T, u16>() { "`u16`" } else if hasAll<T, u8>() && !hasAll<T, i16>() { "`u8`" } else { "" }
+  if up == "" && down == "" { return other }
+  const or = if up == "" || down == "" { "" } else { " or " }
+  return "a whole number that fits \{up}\{or}\{down}"
+}
+
+// An `i32`, or a `T` that has only some of its numbers.
 function readI32<T>(p: Scan): T | null {
   peek(p)
   const lo = p.i
-  const v = readWhole(p, AN_I32)
+  const v = readWhole(p, smallOr<T>(AN_I32))
   if v == null { return null }
   const w = v as? i32
   if w != null && w is T { return w }
-  unfitFrom(p, lo, if w == null { AN_I32 } else { A_LISTED })
+  unfitFrom(p, lo, smallOr<T>(if w == null { AN_I32 } else { A_LISTED }))
   return null
 }
 
@@ -1715,13 +1730,13 @@ function countRecords<T>(): i32 {
 }
 
 // Whether `x` is the literal, or one of them, that a field of type `F` holds, or null where `F` is no such type.
-// `Str` is `string`, `Int` is `i32` and `Bool` is `boolean`.
-function isLiteral<F, Str, Int, Bool>(x: Json): boolean | null {
+// `Str` is `string`, `Low` is `u8`, `Neg` is `i8` and `Bool` is `boolean`: each number type has one of the two.
+function isLiteral<F, Str, Low, Neg, Bool>(x: Json): boolean | null {
   return match F {
     string => if Str is F { null } else { x is string && x is F }
     boolean => if Bool is F { null } else { x is boolean && x is F }
-    i32 => if Int is F { null } else { isWholeIn<F>(x) }
-    string | i32 | boolean => if Str is F { null } else if Int is F { null } else if Bool is F { null } else { x is string && x is F || x is boolean && x is F || isWholeIn<F>(x) }
+    i32 => if Low is F { null } else if Neg is F { null } else { isWholeIn<F>(x) }
+    string | i32 | boolean => if Str is F { null } else if Low is F { null } else if Neg is F { null } else if Bool is F { null } else { x is string && x is F || x is boolean && x is F || isWholeIn<F>(x) }
     _ => null
   }
 }
@@ -1741,7 +1756,7 @@ function weigh<M>(c: Choice, members: Map<string, Json>, place: i32) {
     if x == null {
       if none !is F { isWhole = false }
     } else {
-      const right = isLiteral<F, string, i32, boolean>(x)
+      const right = isLiteral<F, string, u8, i8, boolean>(x)
       if right == false {
         c.path = "/" + f.name
         return
@@ -1813,7 +1828,7 @@ function pastNested(s: string, i: i32): i32 {
 function hasTag<M>(p: Scan): boolean {
   for field f: F in M {
     if nameIs(p, f.name) {
-      return isLiteral<F, string, i32, boolean>(null) != null
+      return isLiteral<F, string, u8, i8, boolean>(null) != null
     }
   }
   return false
@@ -1822,7 +1837,7 @@ function hasTag<M>(p: Scan): boolean {
 // Whether `x` is the literal of the field of `M` that has the name at `p.i`, or null without such a field.
 function tagIs<M>(p: Scan, x: Json): boolean | null {
   for field f: F in M {
-    if nameIs(p, f.name) { return isLiteral<F, string, i32, boolean>(x) }
+    if nameIs(p, f.name) { return isLiteral<F, string, u8, i8, boolean>(x) }
   }
   return null
 }
@@ -1967,7 +1982,7 @@ function readUnion<T>(p: Scan, depth: i32): T | null {
       }
     }
   }
-  allApart<T, null, string, i32, boolean>()
+  allApart<T, null, string, u8, i8, boolean>()
   oneNumber<T, i32>()
   unfit(p, A_MEMBER)
   return null
@@ -2024,13 +2039,12 @@ function read<T>(p: Scan, depth: i32): T | null {
     f64 => readF64(p)
     f32 => readF32(p)
     (infer U) | null => readNullable<U>(p, depth)
-    u8[] | i8[] | u16[] | i16[] => refuse "JSON has no small integers: read an `i32[]` and convert it"
     (infer E)[] => readList<E>(p, depth)
     Map<string, infer V> => readMap<V>(p, depth)
     record => readRecord<T>(p, depth)
     Json => readTree<T, Json[], Map<string, Json>>(p, depth)
     union => readUnion<T>(p, depth)
-    _ => refuse "`fromJson` reads strings, numbers, booleans, `null`, literals, lists, maps with string keys, records, `Json` and unions of these; read a `new` type, a `Set`, small integers, `u32` and `u64` as `Json`"
+    _ => refuse "`fromJson` reads strings, numbers, booleans, `null`, literals, lists, maps with string keys, records, `Json` and unions of these; read a `new` type, a `Set`, `u32` and `u64` as `Json`"
   }
 }
 
@@ -2130,9 +2144,13 @@ function fitI32<T>(w: Fit, j: Json): T | null {
   if j is f64 {
     const v = j as? i32
     if v != null && v is T { return v }
-    misfit(w, if v == null { AN_I32 } else { A_LISTED }, toString(j))
+    misfit(
+      w,
+      smallOr<T>(if v == null { AN_I32 } else { A_LISTED }),
+      toString(j),
+    )
   } else {
-    misfit(w, AN_I32, kindOf(j))
+    misfit(w, smallOr<T>(AN_I32), kindOf(j))
   }
   return null
 }
@@ -2289,7 +2307,7 @@ function fitUnion<T>(w: Fit, j: Json, depth: i32): T | null {
       }
     }
   }
-  allApart<T, null, string, i32, boolean>()
+  allApart<T, null, string, u8, i8, boolean>()
   oneNumber<T, i32>()
   misfit(w, A_MEMBER, kindOf(j))
   return null
@@ -2317,13 +2335,12 @@ function fit<T>(w: Fit, j: Json, depth: i32): T | null {
     f64 => fitF64(w, j)
     f32 => fitF32(w, j)
     (infer U) | null => fitNullable<U>(w, j, depth)
-    u8[] | i8[] | u16[] | i16[] => refuse "JSON has no small integers: read an `i32[]` and convert it"
     (infer E)[] => fitList<E>(w, j, depth)
     Map<string, infer V> => fitMap<V>(w, j, depth)
     record => fitRecord<T>(w, j, depth)
     Json => fitTree<T, Json[], Map<string, Json>>(w, j, depth)
     union => fitUnion<T>(w, j, depth)
-    _ => refuse "`fromJsonValue` reads strings, numbers, booleans, `null`, literals, lists, maps with string keys, records, `Json` and unions of these; read a `new` type, a `Set`, small integers, `u32` and `u64` as `Json`"
+    _ => refuse "`fromJsonValue` reads strings, numbers, booleans, `null`, literals, lists, maps with string keys, records, `Json` and unions of these; read a `new` type, a `Set`, `u32` and `u64` as `Json`"
   }
 }
 

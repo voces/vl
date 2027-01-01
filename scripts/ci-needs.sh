@@ -12,7 +12,8 @@
 # either way, so CI's inherit verdict still sees it.
 #
 # The files of `$new` are built into the tooling compiler alone (compiler/entry_tooling.vl), so they leave the
-# seed byte for byte as it is, and reach only the jobs that build that compiler.
+# seed byte for byte as it is, and reach only the jobs that build that compiler. The released `vl` holds them too
+# (scripts/lib/native_entry.vl); no job here builds that one, and scripts/optimize-seed.vl tries it as it is published.
 # tests/vl-scripts/ci_needs.test.vl holds them out of compiler/entry.vl's imports.
 #
 #   l2, engine, cost, corpus   ci-cost part 2, engine parity, ci-cost part 1, checks-suites

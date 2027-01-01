@@ -2334,8 +2334,7 @@ test("wasm-checker: a repeated object key is an error at the repeat", { skip: ig
 
 test("wasm-symbols: a record field declaration hovers as its declared type", { skip: ignore }, async () => {
   const checker = loadWasmChecker(SEED, log)!;
-  // The ladder's field rung answers at the field's name inside its `type` (the same rung
-  // `vl type f.vl P.x` reads), where hover used to answer nothing.
+  // The ladder's field rung answers at the field's name inside its `type`.
   const src = "type P = { x: i32, s: string }\nconst p: P = { x: 1, s: \"a\" }\nprint(p.x)\n";
   const x = await checker.hoverTypeAt(src, "/tmp/x.vl", noSiblings, 0, 11);
   const s = await checker.hoverTypeAt(src, "/tmp/x.vl", noSiblings, 0, 19);

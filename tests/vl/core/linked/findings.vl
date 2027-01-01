@@ -1302,3 +1302,357 @@ it("knows nothing of a field past a walk that may have written it", () => {
   ]
   expect(found(lines)).toEqual([])
 })
+
+it("finds a dead test in a stored function that nothing calls", () => {
+  const board = (lambda: string) => [
+    "export const makeBoard = () => {",
+    "  const data = null",
+    "  return " + lambda,
+    "}",
+  ]
+  for lambda in [
+    "() => data != true", "(_) => data != true",
+    "(x) => x == 1 || data != true", "(_) => (_) => data != true",
+    "(_) => () => data != true", "{ f: (_) => data != true }",
+  ] {
+    expect(found(board(lambda))).toEqual(["3 dead-null-test"])
+  }
+  // Two functions that have their names of a `const`.
+  expect(
+    found(
+      [
+        "export const a = () => ({ b: (k) => k })",
+        "export const b = () => {",
+        "  const d = null",
+        "  return (_) => d != true",
+        "}",
+      ],
+    ),
+  ).toEqual(
+    ["4 dead-null-test"],
+  )
+  // Another function has a variable of the name that a stored one assigns.
+  expect(
+    found(
+      [
+        "export const a = () => {",
+        "  let d = null",
+        "  return (_) => { d = true }",
+        "}",
+        "export const b = () => {",
+        "  const d = null",
+        "  return (_) => d != true",
+        "}",
+      ],
+    ),
+  ).toEqual(
+    ["7 dead-null-test"],
+  )
+  // A function around it whose types a caller chooses, and one with a type parameter.
+  expect(
+    found(
+      [
+        "const mk = (q) => {",
+        "  const d = null",
+        "  function g<T>(_x: T) { return d == true || q == 1 }",
+        "  return { g }",
+        "}",
+        "const _r = mk(3)",
+      ],
+    ),
+  ).toEqual(
+    ["3 dead-null-test"],
+  )
+})
+
+it(
+  "finds nothing there that a caller or another stored function may change",
+  () => {
+    for body in [
+      "  return (x) => x == null",
+      "  return (x) => (x ?? 1) == 1",
+      "  return (x) => () => x != true",
+      "  function g<T>(x: T) { return x == null }\n  return { g }",
+      "  const h = (y) => y ?? 1\n  return (x) => h(x) + h(3)",
+      "  let d = null\n  const set = (_) => { d = true }\n  const get = (_) => d != true\n  return { set, get }",
+      "  let d = null\n  const set = (v) => { d = v }\n  const get = () => d != true\n  return { set, get }",
+      // What a list that another adds to gave.
+      "  const xs = []\n  const v = xs.pop()\n  return { add: (x) => { xs.push(x) }, get: (_) => v != true }",
+      "  const xs = []\n  const v = xs.pop()\n  return { add: (x: boolean) => { xs.push(x) }, get: () => v != true }",
+      "  const xs = []\n  const h = { xs }\n  const v = xs.pop()\n  return { add: (x) => { h.xs.push(x) }, get: (_) => v != true }",
+      "  const xs = []\n  let first = null\n  for x in xs { first = x }\n  return { all: { push: xs }, get: (_) => first != true }",
+      // Something unknown that only one path, turn, arm or callback stores.
+      "  return (x, c: boolean) => {\n    let k = null\n    if c { k = x }\n    return k != true\n  }",
+      "  return (xs) => {\n    let k = null\n    for v in xs { k = v }\n    return k != true\n  }",
+      "  return (x) => {\n    let k = null\n    if x is boolean { k = true }\n    return k != true\n  }",
+      "  return (x) => {\n    let k = null\n    x.each((v) => { k = v })\n    return k != true\n  }",
+    ] {
+      expect(found(["export const mk = () => {", body, "}"])).toEqual([])
+    }
+    // A variable of the module, read by itself and through a function.
+    for get in ["() => d != true", "(_) => d != true", "(_) => h() != true"] {
+      expect(
+        found(
+          [
+            "let d = null",
+            "function h() { return d }",
+            "const mk = () => ({ set: (_) => { d = true }, get: " + get + " })",
+            "const _r = mk()",
+            "const _s = h()",
+          ],
+        ),
+      ).toEqual(
+        [],
+      )
+    }
+    // The caller that there is chooses `x`.
+    expect(
+      found(
+        [
+          "const mk = () => ({ a: (x) => (_) => x == null })",
+          "const m = mk()",
+          "const _b = m.a(1)",
+        ],
+      ),
+    ).toEqual(
+      [],
+    )
+    // A call that there is says otherwise than one in a stored function.
+    expect(
+      found(
+        [
+          "const mk = () => {",
+          "  const d = null",
+          "  const h = (y) => y != true",
+          "  return { a: (_) => h(d), h }",
+          "}",
+          "print(mk().h(true))",
+        ],
+      ),
+    ).toEqual(
+      [],
+    )
+  },
+)
+
+it("ends on a stored function that makes another of a larger type", () => {
+  for last in ["(_) => mk({ a: x })", "{ v: x, more: (_) => mk([x]) }"] {
+    expect(
+      found(["function mk<T>(x: T) { return " + last + " }", "const _m = mk(1)"]),
+    ).toEqual(
+      [],
+    )
+  }
+})
+
+it("keeps what it finds where another function is stored at many types", () => {
+  const src = [
+    "const mk = (q) => {",
+    "  const d = null",
+    "  return (_) => d != true || q == null",
+    "}",
+  ]
+  for i in 0 to 70 { src.push("const _m\{i} = mk({ f\{i}: 1 })") }
+  expect(found(src)).toEqual(["3 dead-null-test"])
+})
+
+it("keeps the hint at an annotation in a stored function", () => {
+  expect(
+    found(
+      [
+        "export const mk = () => {",
+        "  return () => {",
+        "    const n: i32 = 3",
+        "    return n",
+        "  }",
+        "}",
+      ],
+    ),
+  ).toEqual(
+    ["3 redundant-type"],
+  )
+})
+
+it(
+  "keeps what it finds in other functions beside a stored one, and in its own records",
+  () => {
+    const f = [
+      "function f(q) {",
+      "  const r = { a: 1 }",
+      "  if r.a == null { return 1 }",
+      "  return q",
+      "}",
+      "print(f(1))",
+    ]
+    expect(found(f)).toEqual(["3 dead-null-test"])
+    expect(found(f.concat(["const mk = () => () => 1", "const _g = mk()"]))).toEqual(
+      ["3 dead-null-test"],
+    )
+    expect(
+      found(
+        [
+          "const mk = (q) => {",
+          "  const o = { n: 1 }",
+          "  if o.n == null { print(1) }",
+          "  return () => q",
+          "}",
+          "const _m = mk(1)",
+        ],
+      ),
+    ).toEqual(
+      ["3 dead-null-test"],
+    )
+    for lambda in ["()", "(_)"] {
+      expect(
+        found(
+          [
+            "export const mk = () => " + lambda + " => {",
+            "  const o = { n: 1 }",
+            "  return o.n ?? 2",
+            "}",
+          ],
+        ),
+      ).toEqual(
+        ["3 dead-coalesce-default"],
+      )
+    }
+  },
+)
+
+it(
+  "finds nothing in a stored function of a list or map that may begin empty",
+  () => {
+    for put in [
+      [
+        "const xs = []", "xs.push(q)",
+        "const b = if xs.length > 0 { xs[0] } else { null }",
+      ],
+      ["const xs = []", "q(xs)", "const b = if xs.length > 0 { xs[0] } else { null }"],
+      ["const xs = Map()", "xs[\"k\"] = q", "const b = xs[\"k\"]"],
+      ["const xs = [...q]", "const b = if xs.length > 0 { xs[0] } else { null }"],
+      [
+        "const e = []", "const xs = { l: [...e] }", "xs.l.push(q)",
+        "const b = if xs.l.length > 0 { xs.l[0] } else { null }",
+      ],
+      [
+        "let xs = null", "xs = []", "xs.push(q)",
+        "const b = if xs.length > 0 { xs[0] } else { null }",
+      ],
+      ["let xs = null", "xs = Map()", "xs[\"k\"] = q", "const b = xs[\"k\"]"],
+    ] {
+      expect(
+        found(
+          ["const mk = () => ({ t: (q) => {"]
+            .concat(put)
+            .concat(
+              ["if b != null { return 1 }", "return 0 } })", "const _m = mk()"],
+            ),
+        ),
+      ).toEqual(
+        [],
+      )
+    }
+    expect(
+      found(
+        [
+          "const mk = () => ({ t: (q) => {",
+          "const xs = [1]",
+          "for x in xs { if x == null { return 1 } }",
+          "return 0 } })",
+          "const _m = mk()",
+        ],
+      ),
+    ).toEqual(
+      ["3 dead-null-test"],
+    )
+  },
+)
+
+it("doesn't call a write to a list idle in a stored function", () => {
+  expect(
+    found(
+      [
+        "const mk = () => ({ t: () => {",
+        "let xs = null",
+        "xs = []",
+        "xs.push(7)",
+        "return xs } })",
+        "const _m = mk()",
+      ],
+    ),
+  ).toEqual(
+    [],
+  )
+})
+
+it("finds the same behind two inner functions, called or not", () => {
+  const f = [
+    "const mk = (q) => {",
+    "const d = null",
+    "const h = (k: i32) => d != true && k == 1",
+    "const g = (k: i32) => h(k)",
+    "return (z) => g(3) || z == q }",
+    "const f = mk(1)",
+  ]
+  expect(found(f)).toEqual(["3 dead-null-test"])
+  expect(found(f.concat(["print(f(2))"]))).toEqual(["3 dead-null-test"])
+})
+
+it(
+  "takes no value of a stored function for null where another arm is one that nothing is known of",
+  () => {
+    for e in ["[...q, 1]", "[...q].length", "match q { 1 => 2, _ => r }", "{ a: [...q] }"] {
+      expect(
+        found(
+          [
+            "const mk = () => ({ t: (c: boolean, q, r) => {",
+            "const p = if c { null } else { " + e + " }",
+            "if p == null { print(r) }",
+            "return 0 } })",
+            "const _m = mk()",
+          ],
+        ),
+      ).toEqual(
+        [],
+      )
+    }
+  },
+)
+
+it("finds what a recursive function gives in a stored one", () => {
+  const stored = (e: string) => ["const mk = () => ({ t: (n: i32) => " + e + " })", "const _m = mk()"]
+  expect(
+    found(
+      ["function fac(n: i32) { return if n < 2 { 1 } else { n * fac(n - 1) } }"].concat(
+        stored("fac(n) == null"),
+      ),
+    ),
+  ).toEqual(
+    ["2 dead-null-test"],
+  )
+  expect(
+    found(
+      [
+        "function ev(n: i32) { return if n == 0 { true } else { od(n - 1) } }",
+        "function od(n: i32) { return if n == 0 { false } else { ev(n - 1) } }",
+      ].concat(
+        stored("ev(n) == null"),
+      ),
+    ),
+  ).toEqual(
+    ["3 dead-null-test"],
+  )
+  expect(
+    found(
+      [
+        "function list(n: i32) { if n == 0 { return [0] }",
+        "const xs = list(n - 1)",
+        "return xs }",
+      ].concat(
+        stored("list(n) == null"),
+      ),
+    ),
+  ).toEqual(
+    ["4 dead-null-test"],
+  )
+})

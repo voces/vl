@@ -162,7 +162,7 @@ function addSize(address: string) {
 ```
 
 If another `addSize` runs during the wait, a result is lost. So nothing else runs unless the program started several
-tasks, and then only at a call that waits. Which functions may wait is inferred, shown by `vl type`, and never
+tasks, and then only at a call that waits. Which functions may wait is inferred, shown by the editor on hover, and never
 written. Whether a waiting task keeps a stack of its own or its functions are cut into pieces is open; both are tried
 in step 14. In a browser JSPI pauses a call, but not one that JavaScript makes in the ordinary way; the inferred fact
 lets the compiler refuse that.
@@ -230,6 +230,10 @@ vl run vlc.wasm -- build tools/vl/main.vl -o vlc2.wasm
 vl run scripts/native.vl -- build tools/vl/native.vl vl2
 vl2 run program.vl
 ```
+
+**`vl build --target=linux-x64`** writes a program to a file, in the driver and in the `vl` that people download, whose
+compiler holds the native backend (`tools/vl/linux_target.vl`). The compiler writes the whole file, so the command is the
+same on every system. The backend takes about 0.5 MB of a download of 27.
 
 **`vl run`** hands the program to the system in memory (`linux.vl:become`), where it takes the place of the driver. So
 streams, signals and the exit code are the program's own, no file is written, and a small program compiles and ends in

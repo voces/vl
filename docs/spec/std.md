@@ -392,7 +392,7 @@ The host can read and write the same bytes. What they mean is up to your program
 them with a `flat` record ([records.md §T4.8](records.md#t4-8)).
 
 - **`loadI32`, `storeI32` and the others like them do not check the position.**
-- **`window`, `storeBytes` and `loadBytes`** check it, and stop the program if it is out of range.
+- **`window`, `storeBytes`, `loadBytes` and the functions for rows ([STD3.3a](#std3-3a))** check it, and stop the program if it is out of range.
 - **`Buffer(n)`** stops the program if `n` is negative or the memory cannot hold `n` more bytes:
 
 ```vl
@@ -439,6 +439,59 @@ print(loadI32(b, 0)) // prints 9
 > Why: Running out of memory here is a bug. A buffer is for temporary use, and a correct program releases it
 > with `bufferMark` and `bufferRelease`. If `Buffer` could fail with a value, every caller would have to
 > deal with something that a correct program never sees.
+
+### <a id="std3-3a"></a>**STD3.3a** Records in a byte buffer
+
+`storeRows<T>` copies the fields of each record in a list into a buffer, as one row of bytes each. The host,
+or another thread that shares the memory, can then read them there.
+`loadRows<T>` makes new records from such rows:
+
+```vl
+import { Buffer, loadI32, loadRows, rowSize, storeRows } from "std:buffer"
+
+type Unit = { name: string, x: f32, y: f32, hp: i32 }
+type Shown = { x: f32, y: f32, hp: i32 }
+const units: Unit[] = [
+  { name: "a", x: 1.5, y: 2.0, hp: 90 },
+  { name: "b", x: 3.5, y: 4.0, hp: 80 },
+]
+
+const b = Buffer(units.length * rowSize<Shown>())
+storeRows<Shown>(b, 0, units)
+print(loadI32(b, 12)) // prints 80
+
+const copies = loadRows<Shown>(b, 0, 2)
+copies[0].hp = 1
+print(units[0].hp) // prints 90
+```
+
+- **`T` says what is copied.** The records can have more fields, which are left out. A load always needs
+  `T`. If you leave it out of a store, it is the type of the argument, with all its fields.
+- **Read rows with the type that wrote them.** The bytes do not say what they are.
+- **`rowSize<T>()`** is the size of a row in bytes, and the rows follow each other without a gap. For a `flat` type
+  it is `T.size`.
+- **`storeRow` and `loadRow`** copy one record at a byte position.
+- **The order of the fields** is the byte order of their names, as in a walk ([functions.md §T9.12](functions.md#t9-12)):
+  `hp`, `x`, `y` above. For a `flat` type it is the declared order, so `T.f` is where field `f` starts
+  ([records.md §T4.8](records.md#t4-8)). There is nothing between two fields, so a field can start at a position
+  that is not a multiple of its size.
+- **A field** is a number type, a `new` type over one, or a record of such fields, which is laid out in place.
+  Anything else is refused. `T` can also be a number type itself, so `storeRows<u16>` copies a list of them.
+- **Rows that are not wholly inside the buffer** stop the program, and nothing is written.
+
+```vl
+import { rowSize } from "std:buffer"
+
+print(rowSize<{ x: f32, alive: boolean }>()) // refused: a row holds numbers, and records of numbers
+```
+
+Rows are copies. Changing a record does not change its row, nor the other way around.
+
+> Why: A record and its bytes cannot be one thing, because records are shared, hold other records, and can have
+> types that not every byte pattern fits. So copying is a step that you can see.
+
+> Status: partial: a `new` type is refused, both for a field and as `T`, and so is loading a record that has no
+> fields or holds such a record.
 
 ### <a id="std3-4"></a>**STD3.4** Names that may change
 
@@ -880,7 +933,7 @@ it back.
 ```vl
 import { JsonError, at, fromJson, fromJsonValue, parseJson } from "std:json"
 
-type Config = { port: i32, mode: "dark" | "light", host: string | null }
+type Config = { port: u16, mode: "dark" | "light", host: string | null }
 const c = fromJson<Config>(
   "{\"port\": 8080.0, \"mode\": \"dark\", \"extra\": 1}",
 )
@@ -889,6 +942,9 @@ const d = fromJson<Config>("{\"port\": 1, \"mode\": \"dim\"}")
 if d is JsonError { print("\{d.kind} \{d.path}") } // prints mismatch /mode
 const e = fromJson<Config>("{\"prot\": 1}", strict: true)
 if e is JsonError { print("\{e.kind} \{e.path}") } // prints unknown /prot
+const f = fromJson<Config>("{\"port\": 65536, \"mode\": \"dark\"}")
+if f is JsonError { print("\{f.path}: \{f.msg}") }
+// prints /port: expected a whole number that fits `u16`, found 65536
 const j = parseJson("{\"ports\": [80, null]}")
 if j is JsonError { print(j.msg) } // `at` would make it `null`
 const p = j.at("ports").fromJsonValue<i32[]>()
@@ -897,20 +953,21 @@ if p is JsonError { print("\{p.path}: \{p.msg}") }
 ```
 
 **What `T` can be:**
-- `string`, `boolean`, `i32`, `i64`, `f64`, `f32`, `null`, a literal, `Json`, and
-  lists, maps with `string` keys and records of these;
+- `string`, `boolean`, `i32`, `i64`, `f64`, `f32`, a small integer such as `u8` ([types.md §T1.3](types.md#t1-3)),
+  `null`, a literal, `Json`, and lists, maps with `string` keys and records of these;
 - a union of these, such as `string[] | "auto" | null`, if JSON can tell its members apart.
 
-Any other `T` is refused at the call: a `new` type, a small integer, a `u32`, a `u64`, a `Set` or a function, also as a part of `T`.
+Any other `T` is refused at the call: a `new` type, a `u32`, a `u64`, a `Set` or a function, also as a part of `T`.
 
 **Unions.** The text decides which member it is. So a union can have only one number type, one list type, and
-either one map type or any number of record types. A literal counts as its type: `1` is an `i32`, so `1 | f64` has
-two number types. `Json` counts as an `f64`, a `Json[]` and a `Map<string, Json>`, and the same type twice counts once.
+either one map type or any number of record types. A literal counts as its type, and a small integer as an `i32`: so
+`1 | f64` and `u8 | f64` have two number types. `Json` counts as an `f64`, a `Json[]` and a `Map<string, Json>`.
+The same type twice counts once, so `u8 | i32` is fine, but `u8[] | i32[]` has two list types.
 
 For any two records, one of these must hold, or the union is refused at the call:
 - **A literal tells them apart.** Both have a field of the same name whose type is a literal or a union of
-  literals, without `null`; `boolean` does not count as one. The two have no value in common, and at least one of
-  them is a single literal.
+  literals, without `null`; `boolean` does not count as one. The two have no value in common, and at least one
+  of them is a single literal.
 - **Each has a field of its own**, which the other lacks and which can't be `null`.
 
 ```vl
@@ -950,7 +1007,7 @@ if r is JsonError { print(r.msg) } // prints the value fits more than one record
 **Numbers:**
 - **For an integer type or an integer literal**, the value counts and not how it is written:
   `8080.0` and `1e3` can be `i32`s, and `2.0` is read as the literal `2`. A fraction or a value out
-  of range is an error.
+  of range is an error, such as `256` for a `u8`.
 - **An `f32`** is rounded from the `f64`. A number past its range is an error.
 - **An `i64`** is read exactly by `fromJson`, since it looks at the text. `fromJsonValue` looks at
   the `f64` that a `Json` holds, which is already rounded, and gives an error for an `i64` past
@@ -1019,8 +1076,7 @@ if ring is JsonError { print(ring.kind) } // prints depth
 
 **What it takes:**
 - every type that `fromJson` reads ([STD3.10](#std3-10));
-- a union with several number types;
-- a `flat` record that also has small integers.
+- a union with several number types.
 
 Any other type is refused at the call:
 

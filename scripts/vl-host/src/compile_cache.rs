@@ -18,10 +18,10 @@
 // (a `vl run --batch` case), `seed`, `std` and `args` (a help screen or an unknown command) are one
 // whole command-pump session: the transcript also holds every root query, directory listing,
 // resolved path and tool identity of the run and its pool workers, and the result is the session's output,
-// writes and exit code (see `session_cached`). The guest keys its own kinds: `type` (one
-// file's listing) and `opt` (a `-O` chain, keyed on the bytes it is given, whose result is the
-// final module and its source map) ask with `CMD_CACHE_GET`, and on a miss the host records the
-// reads until the guest hands the result back (`CMD_CACHE_PUT`).
+// writes and exit code (see `session_cached`). The guest keys its own kind: `opt` (a
+// `-O` chain, keyed on the bytes it is given, whose result is the final module and its source map)
+// asks with `CMD_CACHE_GET`, and on a miss the host records the reads until the guest hands the
+// result back (`CMD_CACHE_PUT`).
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
