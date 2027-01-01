@@ -344,9 +344,9 @@ Watch the mutability:
   `extern const` fails with a `LinkError`.
 
 An `export let` of any other type (a string, a list, a record) is not exported to the host. An
-`export let` in an imported module, not the entry module, stays an ordinary VL export. A
-binding named `memory` is not exported when the module uses linear memory, because the memory
-takes that name.
+`export let` in an imported module, not the entry module, stays an ordinary VL export. When
+the module uses linear memory, the memory takes the name `memory`: a variable of that name is
+not exported, and a function of that name is refused.
 
 ### Linking units with `wasm-merge`
 

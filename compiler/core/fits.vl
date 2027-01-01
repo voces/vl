@@ -678,7 +678,7 @@ function member(ts: Types, q: Asking, a: i32, b: i32, place: Place): i32 {
     return if place != "field" && widens(base, b) { YES } else { NO }
   }
   if x.form == "known" && y.form == "func" {
-    if !ts.knownFits(a, b) { return NO }
+    if !ts.knownFits(a, b) || dropsTask(ts, a, b) { return NO }
     // Of what it hands on, only a `void` where any type of a value goes can still refuse it.
     const own = if q.table === ts.standAtSome { ts.knownUsed(a, b) } else { -1 }
     return if own < 0 || stands(ts, own, b, "value") == NO { YES } else { ask(ts, q, own, b, "value") }
@@ -829,7 +829,9 @@ function funcs(ts: Types, q: Asking, x: TypeNode, y: TypeNode): i32 {
     if r == NO { return NO }
   }
   const result = y.kids[n]
-  if result == VOID { return r }
+  if result == VOID {
+    return if mayBeTask(ts, x.kids[x.marks.length]) { NO } else { r }
+  }
   const gives = x.kids[x.marks.length]
   // It gives that back as what the call handed over.
   const back = if isSlotAny(ts, gives) { x.kids.indexOf(gives) } else { -1 }
@@ -843,6 +845,54 @@ function funcs(ts: Types, q: Asking, x: TypeNode, y: TypeNode): i32 {
       "value",
     ),
   )
+}
+
+// ── tasks ───────────────────────────────────────────────────────────────────
+
+// The module that makes tasks, which only std imports.
+export const TASK_MODULE = "std:work"
+// The name of their type, without what says how it is made (`module.vl:noteDigests`).
+export const TASK = "std:work#Task"
+
+// Whether a value of type `t` may be a task (T1.4), also one of a type that is made of a task's.
+export function mayBeTask(ts: Types, t: i32): boolean {
+  return membersOf(ts, t).some((m) => {
+    const own = plainOf(ts, m)
+    return isNew(ts, own)
+      && (typeAt(ts, structure(ts, own)).name.split("@")[0] == TASK
+      || mayBeTask(ts, baseOf(ts, own)))
+  })
+}
+
+// Whether a value of type `t` may have a task in it. What only a function takes, gives or uses is not in it.
+export function holdsTask(ts: Types, t: i32): boolean {
+  return t >= 0
+    && partIn(
+    ts,
+    t,
+    Set(),
+    false,
+    (n) => n.form == "new" && n.name.split("@")[0] == TASK,
+    true,
+    false,
+  )
+    >= 0
+}
+
+// Whether function type `to`, or one that it has beside others, gives nothing, and a function of type `from` may give a task
+// there, which then nobody hears.
+export function dropsTask(ts: Types, from: i32, to: i32): boolean {
+  const y = funcAt(ts, to)
+  if y == null {
+    return membersOf(ts, to).some((m) => m != to && dropsTask(ts, from, m))
+  }
+  if y.kids[y.kids.length - 1] != VOID { return false }
+  return membersOf(ts, from).some((m) => {
+    const own = structure(ts, ownOf(ts, m))
+    const as_ = if sortOf(ts, own) == "known" { ts.knownUsed(own, to) } else { m }
+    const f = if as_ < 0 { null } else { funcAt(ts, as_) }
+    return f != null && mayBeTask(ts, f.kids[f.kids.length - 1])
+  })
 }
 
 // Whether a value of written type `a` can be an `x` only with fields that `a` does not name, at any
@@ -1156,6 +1206,26 @@ export function isOtherNumber(ts: Types, a: i32, b: i32, open: i64[]): boolean {
     }
   }
   return false
+}
+
+// Whether every number in `a`, or in the elements of a list, a set or a map that it is, is read as one of another
+// type by `b`.
+export function readsNumber(ts: Types, a: i32, b: i32): boolean {
+  const xs = numbersOf(ts, a)
+  const ys = numbersOf(ts, b)
+  if xs.length > 0 {
+    return ys.length > 0
+      && !xs.some((x) => ys.includes(x))
+      && (!shapeMembers(ts, a).includes(NULL)
+      || shapeMembers(ts, b).includes(NULL))
+  }
+  const n = kindOf(ts, a)
+  const y = kindOf(ts, b)
+  return ["list", "map", "set"].includes(n.form)
+    && isOneForm(n, y)
+    && n.kids
+    .mapIndexed((k, i) => readsNumber(ts, k, y.kids[i]))
+    .includes(true)
 }
 
 // Whether some number is read as one of two types, as an `a` and as a `b`.
@@ -1747,7 +1817,8 @@ function holdsPart(
 }
 
 // The first of `t` and its parts, at any depth, that passes `test`, or -1. What a function uses from around it is a
-// part where `captures` says so, and the keys that `===` compares are parts where `objects` does.
+// part where `captures` says so, the keys that `===` compares are parts where `objects` does, and what a function takes and
+// gives where `signatures` does.
 function partIn(
   ts: Types,
   t: i32,
@@ -1755,19 +1826,22 @@ function partIn(
   captures: boolean,
   test: (n: TypeNode) => boolean,
   objects: boolean = true,
+  signatures: boolean = true,
 ): i32 {
   const s = shapeOf(ts, t)
   const n = typeAt(ts, structure(ts, s))
   if test(n) { return s }
   if n.kids.length == 0 && n.form != "new" || done.has(s) { return -1 }
   done.add(s)
-  if n.form == "known" && !captures { return -1 }
+  if n.form == "known" && !captures || n.form == "func" && !signatures {
+    return -1
+  }
   if n.form == "new" {
-    return partIn(ts, baseOf(ts, s), done, captures, test, objects)
+    return partIn(ts, baseOf(ts, s), done, captures, test, objects, signatures)
   }
   for c, i in n.kids {
     if !objects && isObjectKey(n, i) { continue }
-    const at = partIn(ts, c, done, captures, test, objects)
+    const at = partIn(ts, c, done, captures, test, objects, signatures)
     if at >= 0 { return at }
   }
   return -1
