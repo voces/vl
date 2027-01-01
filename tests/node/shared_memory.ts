@@ -196,6 +196,68 @@ test("shared-memory: one module in two Workers — B instantiated after A keeps 
   });
 });
 
+// Each worker has records of its own; what the workers share is bytes. The main instance writes one
+// row per unit, three workers each move a third of them, and the main instance reads the rows back.
+const ROWS = `import { Buf, Buffer, loadRow, loadRows, rowSize, storeRow, storeRows } from "std:buffer"
+type Unit = { id: i32, x: f64, hp: u8, name: string }
+type Moved = { id: i32, x: f64, hp: u8 }
+const units: Unit[] = []
+export function write(n: i32): i32 {
+  for i in 0 until n { units.push({ id: i, x: i as f64, hp: 200, name: "u" }) }
+  const b = Buffer(n * rowSize<Moved>())
+  storeRows<Moved>(b, 0, units)
+  return b.base
+}
+export function move(base: i32, n: i32, from: i32, to: i32) {
+  const size = rowSize<Moved>()
+  const b: Buf = { base: base, length: n * size }
+  const mine = loadRows<Moved>(b, from * size, to - from)
+  for u in mine { u.x += 0.5; u.hp = (u.hp - u.id % 3) as% u8 }
+  storeRows<Moved>(b, from * size, mine)
+}
+export function wrong(base: i32, n: i32): i32 {
+  const size = rowSize<Moved>()
+  const b: Buf = { base: base, length: n * size }
+  let bad = 0
+  for i in 0 until units.length {
+    const r = loadRow<Moved>(b, i * size)
+    if r.id != i || r.x != units[i].x + 0.5 || r.hp != 200 - i % 3 || units[i].hp != 200 { bad += 1 }
+  }
+  return bad
+}
+`;
+
+const ROWS_WORKER = `
+self.onmessage = async (e) => {
+  const { module, memory, base, n, from, to, go } = e.data;
+  const imports = new Proxy({}, { get: () => () => {} });
+  const inst = await WebAssembly.instantiate(module, { env: { memory }, imports });
+  Atomics.wait(new Int32Array(memory.buffer), go >> 2, 0, 10000);
+  inst.exports.move(base, n, from, to);
+  self.postMessage({ ok: true });
+};
+`;
+
+test("shared-memory: rows of records go to three Workers and come back", { skip: SKIP }, async () => {
+  const bytes = build(ROWS, ["--import-memory", "--shared-memory=16"]);
+  const memory = new WebAssembly.Memory({ initial: 1, maximum: 16, shared: true });
+  const main = (await load(bytes, { memory, print: () => {} })).instance.exports as Record<
+    string,
+    (...a: number[]) => number
+  >;
+  const n = 9000;
+  const base = main.write(n);
+  await withWorkers(3, ROWS_WORKER, async (ws) => {
+    const module = new WebAssembly.Module(bytes as BufferSource);
+    const done = ws.map((w, k) =>
+      call(w, { module, memory, base, n, from: k * 3000, to: (k + 1) * 3000, go: GO })
+    );
+    start(memory);
+    await Promise.all(done);
+  });
+  eq(main.wrong(base, n), 0, "rows that a Worker did not move as asked");
+});
+
 // A release reclaims only the releasing instance's own allocations at the top.
 test("shared-memory: bufferRelease keeps another instance's allocation, and reclaims an instance's own", { skip: SKIP }, async () => {
   const bytes = build(TWO, ["--import-memory", "--shared-memory=16"]);

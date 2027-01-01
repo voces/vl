@@ -61,9 +61,6 @@ Each reviewer is a subagent in `.claude/agents/` (on other platforms, run the fi
 
 ## Essential commands and tree hygiene
 
-* **Read with VL tools, not broad `grep -A` dumps**:
-  * Declarations and callers: `vl run scripts/fn.vl -- --sig <file> <name>`, `-- <file> <name>`, `-- --list <file>`, `-- --calls <name> [<dir>]`.
-  * Inferred types: `vl type <file> <name>` (or `--at L:C`).
 * **After editing `compiler/*.vl`**: run `scripts/refresh-compiler.sh` (`--quick` in an edit loop) before testing, so `build/vl-compiler.wasm` reflects the edit. Rebuild LSP bundles with `npm run lsp:build` when compiler exports or diagnostics move. The seed build refuses `f64` interpolation holes inside `compiler/*.vl`.
 * **Worktree `std:` path**: `vl` resolves `std:` relative to the binary's checkout, so a secondary worktree exports `VL_STD="$PWD/std"`.
 * **Comments (`docs/internals/comment-style.md`)**: contract and non-obvious why only (at most 4 lines per function header, 2 inline, 12 per module header; no defect ids; no history, dates, or census counts).

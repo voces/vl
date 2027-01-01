@@ -518,6 +518,8 @@ export type Walk = {
   left: i32,
   unset: Unset,
   again: boolean,
+  // How many values it read whose type a later round finds: what a call in a ring gives, or a variable that has it.
+  early: i32,
   faults: Fault[],
   said: Said[],
   drops: Drop[],
@@ -719,6 +721,16 @@ export type Asks = {
   anew: i32,
 }
 
+// What the functions of a module that are stored and never called may change: the variables that they assign
+// (`stored.vl:stirKey`), whether they name one of the module's own that holds parts, and the statements they are in.
+// `makers`: whether another function is written inside one.
+export type Stirs = {
+  puts: Set<string>,
+  cells: boolean,
+  tops: Set<i32>,
+  makers: Map<i32, boolean>,
+}
+
 export type Run = {
   // Whether a file is asked for. A check walks no function a second time only for how the host has its values.
   emit: boolean,
@@ -743,6 +755,11 @@ export type Run = {
   saidOften: Map<i32, string[]>,
   // By function, the answers of `free_names.vl:freeNames` and `methodNames`.
   freeIn: Map<i32, string[]>,
+  // The walks of stored functions as themselves, which tell mistakes alone, and what a walk for findings may not rely
+  // on, by module, or null in any other walk (stored.vl).
+  asSelf: Set<string>,
+  stirs: Map<string, Stirs> | null,
+  isUnsaid: (w: Walk, b: Binding, now: i32) => boolean,
   methodsIn: Map<i32, string[]>,
   // By function, the names that it says as values.
   saidIn: Map<i32, Set<string>>,
@@ -923,6 +940,7 @@ export function askAmong(run: Run, near: boolean): boolean {
   if all.near == near { return near }
   const others = all.others ?? all
   others.probes = all.probes
+  others.apart = all.apart
   run.all = others
   dropAnswers(run.ts)
   return !near
@@ -976,6 +994,7 @@ export function newWalk(run: Run, i: Instance): Walk {
     left: STAYED,
     unset: [],
     again: false,
+    early: 0,
     faults: [],
     said: [],
     drops: [],
@@ -1094,6 +1113,9 @@ export function event(w: Walk, does: Deed, key: string, node: i32) {
 // What reading variable `b` gives. One that functions share is read at once: a call after it may
 // write it.
 export function readOf(w: Walk, b: Binding, node: i32): Value {
+  if w.run.stirs != null && w.run.isUnsaid(w, b, -1) {
+    return goneBy([UNKNOWN])
+  }
   let op: Opnd = ovOf(b.slot)
   if b.cell != "" {
     // Also while its own value is worked out, when it has no type yet.
