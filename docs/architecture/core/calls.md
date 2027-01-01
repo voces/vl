@@ -92,9 +92,10 @@ function type is counted under a second name (`comes_in.vl:handedName`): "()", t
 has the call, and the type's key. That name ends facts as every other does, is given and noted the same way, and isn't among what
 the function writes for its callers: who calls a function knows what it hands in. Once the program is walked,
 `comes_in.vl:withHanded` says what each such name writes: anything where a function that can come into the module goes to the type
-(`fits.vl:tests`), and nothing where none does. What can come in is read from the one list of what the module's exports hand out
-(`export_slots.vl:shownBy`), which has the types that the walks gave them, written or not, but for the result of a function with type parameters or a parameter with no written type: a call decides
-that, and the call may be an importer's. `shows` follows it both ways: the parameters of a function
+(`fits.vl:tests`), and nothing where none does. What can come in is read from the one list of what the module's exports
+hand out (`export_slots.vl:shownBy`): by its signature where a result is written, and else by the types that the walks gave it, but for the
+result of a function with type parameters or a parameter with no written type: a call decides that, and the call may be an importer's.
+`shows` follows it both ways: the parameters of a function
 that is handed out come in, so does all in what comes in, and so does what can be written in what is handed out, in an exported
 `let` too. A function type with a type parameter of an export in it comes in for the calls of that function alone, and goes to each type that it may be
 at some type argument (`fits.vl:testsAtSome`).
