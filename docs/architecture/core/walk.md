@@ -252,6 +252,8 @@ its function writes is never taken as known.
 
 ## Prevents by construction
 
+- A variable of `std` read before its module has started, or a timer or task that nothing calls, because the code that uses
+  it was walked late.
 - A loop's bound read from a place that its body has given to another value.
 - A body checked at one type and compiled at another.
 - A call on a union that runs another function than one on its member, but where `self` writes that member out.
