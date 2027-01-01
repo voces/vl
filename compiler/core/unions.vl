@@ -632,7 +632,10 @@ export function viewed(w: Walk, v: Value, node: i32): Value {
   }
   const to = viewOf(w.ts, v.ty)
   // Who holds a member by its own type may write what a test didn't find.
-  const isOne = to != NEVER && !ms.some((m) => mayTakeMore(w.ts, m))
+  const isOne = to != NEVER
+    && !ms.some(
+    (m) => mayTakeMore(w.ts, m) && !isBesideNull(w.ts, ms, m),
+  )
   return if isOne { viewedAs(w, v, to, node) } else { viewedApart(w, v, node) }
 }
 
@@ -831,6 +834,7 @@ function viewedApart(w: Walk, v: Value, node: i32): Value {
   const isBare = ms.some((m) => isUnnamed(ts, m) && mayTakeMore(ts, m))
   const isRemade = (m: i32) => isHidden(ts, m) || isBare && isUnnamed(ts, m)
   testedAs(ts, w.puts, v.ty, node)
+  const asGiven = (m: i32, k: i32) => if isBesideNull(ts, ms, m) { heldAt(ts, k) } else { foundAs(ts, m, k) }
   const all: i32[] = []
   for m in ms {
     if !isRemade(m) {
@@ -838,7 +842,7 @@ function viewedApart(w: Walk, v: Value, node: i32): Value {
       continue
     }
     for k in readAt(ts, m) {
-      const at = foundAs(ts, m, k)
+      const at = asGiven(m, k)
       puts(w, m, ownOf(ts, at), node)
       all.push(at)
     }
@@ -858,7 +862,7 @@ function viewedApart(w: Walk, v: Value, node: i32): Value {
     const ks: Found[] = []
     for m in found.concat(xs.filter((m) => !isRemade(m))) {
       for k in readAt(ts, m) {
-        const at = foundAs(ts, m, k)
+        const at = asGiven(m, k)
         const had = ks.find((o) => same(ts, o.k, k))
         if had == null {
           ks.push({ k, at })
@@ -883,14 +887,25 @@ function takesMore(ts: Types, own: i32, known: i32, place: Place): boolean {
   return !agrees(ts, nameless(ts, own), nameless(ts, known), place, [], true)
 }
 
-// Whether who holds a value by what `m` is without the test may write more to it than the test found.
+// Whether another of `ms` has null in a field of `m` that takes none: a record that fits both may be in a box as an `m`
+// (`by_layout.vl:sharesLayout`), so it is read by its layout.
+function isBesideNull(ts: Types, ms: i32[], m: i32): boolean {
+  const own = typeAt(ts, structure(ts, slotType(ts, ownOf(ts, m))))
+  return own.names.some((name) => {
+    const isNull = (x: i32) => {
+      const at = fieldIn(ts, ownOf(ts, x), name)
+      return at != NEVER && shapeMembers(ts, at).includes(NULL)
+    }
+    return !isNull(m) && ms.some(isNull)
+  })
+}
+
+// Whether a test found `m` to be a record that what reads it is given at another type, as others may write more there.
 function mayTakeMore(ts: Types, m: i32): boolean {
   const had = keptAt(ts, ts.takesMore, m)
   if had != null { return had }
   const around = begin(ts)
-  const more = readAt(ts, m).some(
-    (k) => takesMore(ts, plainOf(ts, m), k, "value"),
-  )
+  const more = readAt(ts, m).some((k) => foundAs(ts, m, k) != heldAt(ts, k))
   return keep(ts, ts.takesMore, m, more, around)
 }
 
@@ -902,13 +917,12 @@ function fieldIn(ts: Types, t: i32, name: string): i32 {
 }
 
 // Record `m`, which a test found to be a `k`, as what reads it is given it. A field that `m` itself names is a `k`'s only
-// where no one who holds it as an `m` may write more there, and then shows what both say.
+// where no one who holds it as an `m` may write more there, or where the test asked for what an `m` can't have.
 function foundAs(ts: Types, m: i32, k: i32): i32 {
   if !takesMore(ts, plainOf(ts, m), k, "value") { return heldAt(ts, k) }
   const y = typeAt(ts, structure(ts, k))
-  const own: Field[] = []
-  const shown: Field[] = []
-  for name, i in y.names {
+  let isWider = false
+  const own = y.names.mapIndexed((name, i): Field => {
     const known = y.kids[i]
     const readonly_ = y.marks[i]
     const at = fieldIn(ts, ownOf(ts, m), name)
@@ -919,25 +933,14 @@ function foundAs(ts: Types, m: i32, k: i32): i32 {
       known,
       if readonly_ { "part" } else { "field" },
     )
-    const both = if isMore { membersOf(ts, known).filter(
+      && membersOf(ts, known).every(
       (x) => !isOtherNumber(ts, x, at, []) && split(ts, at, x).yes != NEVER,
-    ) } else { [] }
-    // No value of the field is what the test asked for: none comes here.
-    if both.length == 0 {
-      own.push({ name, ty: known, readonly_ })
-      shown.push({ name, ty: known, readonly_ })
-      continue
-    }
-    own.push(
-      {
-        name,
-        ty: if losesName(ts, at, known) { nameless(ts, at) } else { at },
-        readonly_,
-      },
     )
-    shown.push({ name, ty: unionOf(ts, both), readonly_ })
-  }
-  return provedAs(ts, heldAt(ts, recordOf(ts, own)), recordOf(ts, shown))
+    isWider = isWider || isMore
+    const ty = if !isMore { known } else if losesName(ts, at, known) { nameless(ts, at) } else { at }
+    return { name, ty, readonly_ }
+  })
+  return if isWider { provedAs(ts, heldAt(ts, recordOf(ts, own)), k) } else { heldAt(ts, k) }
 }
 
 // Record `x` in a value of type `to`, as the first of `ks` that it is. It is one of them.
