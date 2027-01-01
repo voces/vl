@@ -10,6 +10,7 @@ import {
   BinExpr,
   Ident,
   IfStmt,
+  IsExpr,
   LetDecl,
   MatchExpr,
   NumLit,
@@ -32,7 +33,7 @@ import {
 import { Instance, Module } from "./record"
 import { same } from "./shapes"
 import { settle } from "./solve"
-import { F64, I32 } from "./table"
+import { F32, F64, I32 } from "./table"
 import { nodeAt, nodeChildren } from "./tree"
 import { Exact, Run, bare, besideFact, isLoose } from "./values"
 
@@ -94,6 +95,7 @@ export function typedNumbers(run: Run, home: Module, all: Instance[]): Said[] {
     }
   }
   const reads: Map<i32, i32> = Map()
+  const floats = walked.some((x) => x.as.types.values().some((t) => t == F32))
   for turn in 0 until TURNS {
     // What begins with another of them is a constant too once that is one.
     const from = first.length
@@ -102,7 +104,7 @@ export function typedNumbers(run: Run, home: Module, all: Instance[]): Said[] {
       if left.length == 0 { return out }
       const as = seenOf(run, x.i, first, left, AGAIN + AGAINS.slice(0, turn))
       for node, at in as.reads { reads[node] = at }
-      addUnlike(run, x.as, as, reads, bad)
+      addUnlike(run, x.as, as, reads, floats, bad)
     }
     if bad.length == 0 && first.length == from { return out }
     const had = left.length
@@ -264,12 +266,13 @@ function seenOf(
 }
 
 // Adds to `bad` the variables that make walk `b`, which read them as constants, give something else than walk `a`. `reads` are
-// the reads of every walk.
+// the reads of every walk, and `floats` says that one of them has an `f32`.
 function addUnlike(
   run: Run,
   a: Seen,
   b: Seen,
   reads: Map<i32, i32>,
+  floats: boolean,
   bad: Set<i32>,
 ) {
   const isSame = (x: i32, y: i32) => x == y || x >= 0 && y >= 0 && same(run.ts, x, y)
@@ -305,12 +308,24 @@ function addUnlike(
       tell(if node < -1 { besideFact(node) } else { node })
     }
   }
-  // A use made one an `i64`, and a shared variable may have that type of it.
+  // A constant has the type that it has alone where a test asks for its type.
+  const isOwn = (node: i32) => {
+    const t = b.trees[node]
+    const ty = a.types[node]
+    return t == null
+      || ty == null
+      || a.trees[node] != null
+      || isSame(aloneType(t), ty)
+  }
+  for node in b.types.keys() {
+    const n = nodeAt(node)
+    if n is IsExpr && !isOwn(bare(n.isObj)) { tell(node) }
+  }
+  // A use made one an `i64`, and a shared variable may have that type of it. Where there is an `f32`, one may be an `f64`
+  // only because a variable was stored there.
   if a.shares || b.shares {
     for node in b.reads.keys() {
-      const t = b.trees[node]
-      const ty = a.types[node]
-      if t != null && ty != null && !isSame(aloneType(t), ty) {
+      if !isOwn(node) || floats && a.types[node] == F64 {
         addReads(node, reads, bad)
       }
     }

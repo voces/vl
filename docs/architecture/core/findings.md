@@ -146,7 +146,8 @@ Where that walk calls another function than the body does, those of numbers stay
 be an `i64` without it. `driver.vl:reportRedundant` finds the text that `--fix` deletes.
 
 A `const` with no annotation is an exact constant, so a `let` or an annotation can be all that gives a number its type
-(D3.3a). `typed_numbers.vl:typedNumbers` asks what the program would be without it. Each body of the entry module that reads
+(D3.3a). A variable loses its `let` or annotation only if a walk without it gives every expression, place, call and type test
+the same. `typed_numbers.vl:typedNumbers` asks what the program would be without it. Each body of the entry module that reads
 such a variable is walked twice more, once as it is and once with each of them read as the constant that it begins with
 (`Run.exact`, `exprs.vl:asExact`). Every expression has to have the same type and number in both, and every call the same
 function. A number that goes to a place of several number types has to go there as the same kind of value in both
@@ -310,6 +311,9 @@ The cases of `tests/cases/` name theirs with `@hint`, `@info` and `@warning`.
   mistakes and passes over a function by `isSaidWhole`, and `stored.vl` has the findings. `walkStored` could take both from there.
 - A lambda that a function with an untyped parameter gets is judged by the calls there are.
 - `xs.pop() ?? d` and `xs.pop()!` inside `while xs.length > 0` are not found (`nulls.vl:isFilled`).
+- What is kept outside a body, such as the type of a shared variable, isn't worked out again by the walks that are compared.
+  `Exact.shares`, `Seen.drifts` and `Instance.narrow` keep the `let` or annotation where that could matter, also where it
+  doesn't. Walks with cells of their own would do without them.
 - An annotation or a `let` is kept, though it changes nothing, where a statement has a hexadecimal number that an `i32` and an
   `i64` read otherwise and names the variable, where a constant goes to a place of several number types, and where eight rounds aren't
   enough (`typed_numbers.vl:TURNS`).
