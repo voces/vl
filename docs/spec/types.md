@@ -689,7 +689,8 @@ if mode() == "release" { print(1) } else { print(2) } // prints 2
 
 **Where it holds.** An unannotated variable or return, the branches of an `if` or another construct
 whose values meet ([T3.6](#t3-6), [expressions.md §E13.2a](expressions.md#e13-2a)), and the elements
-and fields of a list or record literal. Where a type is written, that type decides.
+and fields of a list or record literal. Where a type is written, that type decides. A field of a new
+record is a `string` if the program writes another value to it ([records.md §T4.10](records.md#t4-10)).
 
 **An unannotated variable** gets the narrowest type that fits everything assigned to it and every
 place it is used ([statements.md §S2.2](statements.md#s2-2)). So `let s = "a"; s = "b"` has the type
