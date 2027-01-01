@@ -1105,8 +1105,7 @@ function g(a: A | null): C | null {
 > Status: partial: a cast to a set of integer literals is refused if no member of the union has the type of the literals (`u as? (1 | 2)` with `u: i64 | null`). If the value
 > may be of a type parameter, a plain `as` is refused as not built after an assignment to the value, for a new name
 > of a tested value, in a lambda below the test and past a test of the record that has the value, if the types of the
-> call leave it open, for `T | "a"` where `T` is a `string`, and where a call gives the parameter a union and nothing
-> written says the value's type. Of a choice by a type test (`(if x is A { … } else { … }) as B`) it gives `null`.
+> call leave it open, and where a call gives the parameter a union and nothing written says the value's type. Of a choice by a type test (`(if x is A { … } else { … }) as B`) it gives `null`.
 
 ### <a id="e8-6a"></a>**E8.6a** Casting to a type that is narrower inside
 

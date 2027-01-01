@@ -21,6 +21,7 @@ import {
   Index,
   IsExpr,
   LetDecl,
+  MatchExpr,
   Member,
   NullLit,
   NumLit,
@@ -68,11 +69,9 @@ import { Answer, Holes, withTold } from "./record"
 import {
   hasPart,
   isSmall,
-  literalBase,
   membersOf,
   same,
   shapeMembers,
-  shapeOf,
   unionOf,
   wideOf,
 } from "./shapes"
@@ -139,6 +138,9 @@ export function isSaying(w: Walk): boolean {
   const own = typeNames(w)
   return own.casts || own.small || own.list.some((p) => p.bounded)
 }
+
+// Whether a plain `as` in the function that `w` walks may be of a value whose type only a call says.
+export function isCasting(w: Walk): boolean { return typeNames(w).casts }
 
 // The marks of a value of which the text says nothing and of one of each type parameter.
 function marksOf(w: Walk): i32[] {
@@ -248,6 +250,14 @@ function addNames(
       for t in callTyArgsOf(node) { addTexts(to, annTsOf(t), inside) }
     }
   }
+  // The patterns of a `match` are no children of it.
+  if n is MatchExpr {
+    for pat in n.matchPats {
+      if nodeAt(pat) is IsExpr && own.length > 0 {
+        addTexts(to, annTsOf(pat), inside)
+      }
+    }
+  }
   const taken = namedParts(node)
   const isVaried = varied
     || n is FuncDecl && (n.fnTyParams.length > 0 || hasBareParam(n))
@@ -289,7 +299,10 @@ function nameMarks(w: Walk, own: Walk, at: i32, decl: i32): boolean {
   if kind == TS_NAME {
     const of = textsOf(w).texts[at]
     const first = if of == null { null } else { typeNames(w).firsts[of.decl] }
-    if of != null && first == null && of.decl != decl { return false }
+    if of == null && w.i.types.has(tsTextAt(at))
+      || of != null && first == null && of.decl != decl {
+      return false
+    }
     if of != null && first != null {
       own.i.types[tsTextAt(at)] = typeNames(w).list[first + of.k].hole
     }
@@ -1360,7 +1373,6 @@ export function handsBack(
   }
   // Each type of the text, as this call has it.
   const isLess = (ms: i32[]) => ms.some((m) => isKnownIn(w, m) && !isWithin(w, inCall(w, m), t))
-  if isSwallowed(w, all) { return "unclear" }
   if (isShownIn(w, node) || all.length > 1 && isLess(all))
     && !isPartOfOwn(w, node) {
     const left = leftSays(w, node)
@@ -1389,17 +1401,6 @@ function inCall(w: Walk, m: i32): i32 {
     w.ts,
     typeNames(w).list.find((p) => same(w.ts, p.hole, m))?.arg ?? m,
   )
-}
-
-// Whether a literal type among `all` is of a type that this call gives another of them: a test for it leaves the type of
-// the value as it is, so nothing says that one ran.
-function isSwallowed(w: Walk, all: i32[]): boolean {
-  return all.length > 1
-    && all.some((m) => {
-    const own = shapeOf(w.ts, inCall(w, m))
-    const base = literalBase(w.ts, own)
-    return base != own && all.some((k) => isWithin(w, base, inCall(w, k)))
-  })
 }
 
 // Whether this call gives type `m` of the text a type of its own.
@@ -1539,7 +1540,9 @@ function isBareParam(w: Walk, node: i32): boolean {
 // Whether a test or an assignment showed something of what `node` reads, or of what has it.
 function isShownIn(w: Walk, node: i32): boolean {
   const step = stepOf(node)
-  return testedTo(w, node) || step != null && isShownIn(w, step.from)
+  return testedTo(w, node)
+    || toldOf(w, node) != null
+    || step != null && isShownIn(w, step.from)
 }
 
 // Whether a value of type `t` may be of a type that the call gave, as far as the walk sees that.

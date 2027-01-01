@@ -79,7 +79,6 @@ import {
 import {
   ANY_TEST,
   equalTells,
-  isVaried,
   literalAt,
   readBeside,
   testedAt,
@@ -116,6 +115,7 @@ import {
   unproved,
 } from "./types"
 import {
+  AS_WRITTEN,
   Asks,
   Fact,
   Told,
@@ -1703,7 +1703,12 @@ export function knowNow(w: Walk, f: Fact) {
   const at = newestOf(w.known, f.slot, f.path, w.known.facts.length)
   if at >= 0 {
     const had = w.known.facts[at]
-    if had.writes == f.writes && had.ty == f.ty && had.at == f.at { return }
+    if had.writes == f.writes
+      && had.ty == f.ty
+      && had.at == f.at
+      && had.told === f.told {
+      return
+    }
   }
   learn(w.known, f)
 }
@@ -1758,12 +1763,12 @@ export function inEither(w: Walk, f: Fact, g: Fact): Fact | null {
 }
 
 // What is told where a path of `a` meets one of `b`.
-function bothTold(a: Told | null, b: Told | null): Told | null {
+export function bothTold(a: Told | null, b: Told | null): Told | null {
   return if a == null || b == null { null } else if a === b { a } else { { from: [a, b], of: [], yes: true } }
 }
 
 // Says of the facts in `out` from the `from`th on that are about what test `node` reads, which looks for an `of`, that it
-// gave `yes`. Only what a cast in a function with type parameters hands back asks for it.
+// gave `yes`. Where the types of this call say nothing new of it, a fact is added for that. Only a cast asks for it.
 function tell(
   w: Walk,
   node: i32,
@@ -1772,21 +1777,43 @@ function tell(
   out: Fact[],
   from: i32,
 ) {
-  const p = if out.length == from { null } else { testedSpot(w, node) }
+  const before = toldBefore(w, node)
+  if before == null { return }
+  const p = testedSpot(w, node)
   if p == null { return }
-  const had = factOf(w, p.b, p.path)
-  const before = had?.told
-  if had != null && before == null { return }
-  for k in from until out.length {
-    const f = out[k]
+  const told: Told = { from: [before], of: [of], yes }
+  if setTold(w, node, out.slice(from, out.length), told) { return }
+  const ty = typeOf(w, p)
+  if ty < 0 || isGone(ty) { return }
+  const f = shownAs(w, p, ty, node, w.testedAt[bare(node)] ?? w.tick)
+  f.told = told
+  if stands(w, f) { out.push(f) }
+}
+
+// The tests that what `node` reads passed so far, or null where they aren't known.
+export function toldBefore(w: Walk, node: i32): Told | null {
+  const p = testedSpot(w, node)
+  const f = if p == null { null } else { factOf(w, p.b, p.path) }
+  return if p == null { null } else if f == null { AS_WRITTEN } else { f.told }
+}
+
+// Has the facts of `all` about what `node` reads keep `told`. False where none is about it.
+export function setTold(
+  w: Walk,
+  node: i32,
+  all: Fact[],
+  told: Told | null,
+): boolean {
+  const p = testedSpot(w, node)
+  if p == null { return false }
+  let has = false
+  for f in all {
     if f.slot == p.b.slot && f.path == p.path {
-      f.told = {
-        from: if before == null { [] } else { [before] },
-        of: [of],
-        yes,
-      }
+      f.told = told
+      has = true
     }
   }
+  return has
 }
 
 // The tests that showed what is known of what `node` reads, or null where something else did, or nothing.
@@ -1794,11 +1821,6 @@ export function toldOf(w: Walk, node: i32): Told | null {
   const s = if w.known.facts.length == 0 { null } else { spotOf(w, node) }
   const f = if s == null { null } else { factOf(w, s.b, s.path) }
   return f?.told
-}
-
-// The same of variable `b`.
-export function toldAt(w: Walk, b: Binding): Told | null {
-  return factOf(w, b, "")?.told
 }
 
 function isWay(a: i32[], b: i32[]): boolean {
@@ -2436,7 +2458,7 @@ export function showSplit(
 ) {
   const had = out.length
   splitInto(w, node, x, yes, out)
-  if isVaried(w) { tell(w, node, { ty: x, text }, yes, out, had) }
+  if w.run.isCasting(w) { tell(w, node, { ty: x, text }, yes, out, had) }
 }
 
 function splitInto(w: Walk, node: i32, x: i32, yes: boolean, out: Fact[]) {
@@ -2740,8 +2762,15 @@ function comparedWith(w: Walk, node: i32): i32 {
 function showEqual(w: Walk, n: BinExpr, yes: boolean, out: Fact[]) {
   const l = comparedWith(w, n.binLeft)
   const r = comparedWith(w, n.binRight)
-  if l >= 0 && r < 0 { showLiteral(w, n.binLeft, l, n.binRight, yes, out) }
-  if r >= 0 && l < 0 { showLiteral(w, n.binRight, r, n.binLeft, yes, out) }
+  if (l >= 0) == (r >= 0) { return }
+  const lit = if l >= 0 { n.binLeft } else { n.binRight }
+  const node = if l >= 0 { n.binRight } else { n.binLeft }
+  const own = if l >= 0 { l } else { r }
+  const had = out.length
+  showLiteral(w, lit, own, node, yes, out)
+  if out.length == had && w.run.isCasting(w) {
+    tell(w, node, { ty: own, text: -1 }, yes, out, had)
+  }
 }
 
 // What a comparison with the literal at `lit`, of type `own`, shows of the value of `node`.
