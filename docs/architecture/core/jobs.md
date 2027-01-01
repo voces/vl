@@ -103,8 +103,10 @@ job that asks for jobs itself is judged once its own questions are answered (`se
 the job runs, and every type that its result is read at, gives the same for a value and for its `clone`
 (`job_copies.vl`). A clone differs in four ways, which rest on `std/copy.vl:copy`: its objects are others, a record in it has only the
 fields that its type names, a list that is read at another type of number is stored at that type, and an object that stands at
-two types is one copy for each. That the objects are others shows nothing, as the check refuses a job that compares its input
-with what it has from elsewhere (`effects.vl:meetOf`). So first the types are asked, with the records that the program makes: can a record have more fields than its place names, or a
+two types is one copy for each. The check refuses a job that compares its input
+with what it has from elsewhere (`effects.vl:meetOf`). But a job can put an object of the input and one of a constant into a new value, and then a clone of that, or the
+caller, can tell whether they are one. So a job gets a copy if it reads a constant that may have an object in common with the input (`sharesWithConstant`), and its result holds
+objects or it asks which ones are one. Else the types are asked, with the records that the program makes: can a record have more fields than its place names, or a
 `readonly` list other numbers (`canBeOther`), and can one object stand at two types
 (`hasTwoTypes`)?
 
@@ -148,7 +150,7 @@ A call inside a job is the plain loop (`inJobs`), so a job asks the host for not
 **Which objects are one** is in the bytes of `putLinked`. It writes each object once, and from then on its number: `-1` and the first half of the object
 where it stands first, and its number in every other place. `__numbers__(x)` gives the tables for that, one per type that may stand in two places. The first half is what it takes to make the
 object: of a record all fields but those that may be `null`, and of a list, map or set nothing. The second halves come from a queue once the value
-is through. So a chain through `null` or a list takes no stack, and an object can hold itself. A list has no table that finds it, so
+is through. Both sides go through the tables in one order, that of their fields' names, so `records.vl:noCopies` gives each name five digits. So a chain through `null` or a list takes no stack, and an object can hold itself. A list has no table that finds it, so
 `std/marks.vl` marks it by its room, for `clone` too. Records that hold each other in a ring by fields that are never `null`, or more than
 400 deep by such fields, have no bytes: the sender sees that (`isParcelStuck`), and the job runs on the caller's thread.
 
@@ -261,7 +263,7 @@ jobs and plants one act at a random place in what they run; the check has to fin
   writes, which doesn't say which function it is (`compiler/core/job_calls.vl:namedBy`).
 - A `new` type made from a union with a record, list, map or set in it has no bytes, so a job with one has no helpers.
 - A map or set whose keys are records, lists, maps or sets found by what they hold has no bytes, since a key has to be whole before it goes in.
-- A chain of many thousand records stops the program in `clone` where no helper takes the job, and the bytes have no such end.
+- A chain of many thousand records stops the program in `clone` where no helper takes the job, and the bytes have no such end through `null` and lists.
 - Where memory runs out as a result in the background arrives, the program stops, also if the job itself would have had enough.
 - Bun can't end a worker that is in an endless loop of a module. `cancel()` works, but the process doesn't end by itself.
 - Nothing checks that the modules of `HELPS` start without other modules' variables.

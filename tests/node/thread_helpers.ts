@@ -238,6 +238,40 @@ test("std:thread: which jobs may go to a helper", { skip: SKIP }, async () => {
   }
 });
 
+// A job that has an object both by its input and by a constant. Each part has to say the same of it.
+const TWICE = `
+import { parallel } from "std:thread"
+import { clone } from "std:copy"
+type P = { readonly x: i32 }
+type Q = { readonly p: P, readonly l: readonly P[] }
+const ORIGIN: P = { x: 1 }
+const q: Q = { p: ORIGIN, l: [ORIGIN] }
+function spin(n: i32): i32 {
+  let h = n
+  for k in 0 until 100000 { h = (h * 31 + k) ^ (h >>> 7) }
+  return h & 7
+}
+function given(q: Q, i: i32): { a: P, b: P, n: i32 } { return { a: q.p, b: ORIGIN, n: spin(i) } }
+function asked(q: Q, i: i32): i32 {
+  const c = clone([q.l[0], ORIGIN])
+  return if spin(i) < 9 && c[0] === c[1] { 1 } else { 0 }
+}
+export function run() {
+  print(parallel(32, q, given).map((r) => if r.a === r.b { "1" } else { "0" }).join(""))
+  print(parallel(32, q, asked).map((n) => "\\{n}").join(""))
+}
+`;
+
+test("std:thread: an object of the input that a constant has too", { skip: SKIP }, async () => {
+  const module = await build(TWICE);
+  for (const helpers of [0, { count: 3, always: true }]) {
+    const out: string[] = [];
+    const vl = await load(module, { helpers, print: (l: string) => out.push(l) });
+    for (let k = 0; k < 4; k++) vl.exports.run();
+    assertEq(out.join(""), "0".repeat(256), JSON.stringify(helpers));
+  }
+});
+
 test("std:thread: a build on top of an earlier one's modules", { skip: SKIP }, () =>
   withDir("vl-thread-", (dir) => {
     writeFileSync(join(dir, "jobs.vl"), `import { parallel } from "std:thread"

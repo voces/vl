@@ -164,7 +164,7 @@ faster: the loader times both, and short loops stay on the page's thread.
 - For a test that should always use them, pass `helpers: { count: 3, always: true }`. `load` then waits until they are ready, and
   fails with a `VlLoadError` if they can't be had.
 - Some functions always run on the page's thread: those that read a constant whose making did more than calculate from other constants, or
-  take or give a map or set whose keys are records. And so does everything in a program that
+  take or give a map or set whose keys are records or lists, or a `new` type made from a union of records. The comment of `background` in `std:thread` has the whole list. And so does everything in a program that
   gets a memory or a variable from the page, or that is loaded with `deferStart: false`.
 
 ## TypeScript

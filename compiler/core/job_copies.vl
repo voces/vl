@@ -51,7 +51,7 @@ import {
 import { Code, Global } from "./code"
 import { Effects, ensure, givesOwn } from "./effects"
 import { knownAs, objectsIn } from "./fits"
-import { isPlain } from "./job_constants"
+import { isPlain, isSilent } from "./job_constants"
 import { reachedBy } from "./job_reach"
 import { mayBeOne } from "./overlaps"
 import { Instance } from "./record"
@@ -74,6 +74,7 @@ import {
   isByIdentity,
   typeAt,
 } from "./table"
+import { slotType } from "./types"
 import { Run } from "./values"
 
 const NUMBERS = [I32, I64, U32, U64, F32, F64, U8, I8, U16, I16]
@@ -106,6 +107,10 @@ export function readsAlike(
   made: Made,
 ): boolean {
   const ts = run.ts
+  if sharesWithConstant(run, input, job)
+    && (!isPlain(ts, job.result) || tellsWhichAreOne(run, job)) {
+    return false
+  }
   const isCut = canBeOther(ts, input, made)
   const isParted = hasTwoTypes(ts, input, made)
   if !isCut && !isParted { return true }
@@ -171,14 +176,35 @@ export function asksWhichAreOne(
 ): boolean {
   const ts = run.ts
   if !hasBytes(ts, input, [], false) { return true }
-  if findsObjects(run, job) { return true }
-  // A mark finds what stands in two places, as `clone` does with lists.
-  if doesAny(run, job, (_code, h, a) => h is RHidden || a.what == "identity") {
-    return true
-  }
+  if tellsWhichAreOne(run, job) { return true }
   if isPlain(ts, to) { return false }
   ensure(fx, [job.key])
   return !givesOwn(fx, job.key)
+}
+
+// Whether `job` reads a constant that may have an object in common with its input, of type `input`. In a copy of the input it is
+// another one, and a clone of a value with both, or who gets one as the result, can tell.
+function sharesWithConstant(run: Run, input: i32, job: Instance): boolean {
+  const ts = run.ts
+  const own = objectsIn(ts, input)
+  for key, ty in reachedBy(run, job, []).globals {
+    if isSilent(key) { continue }
+    for o in objectsIn(ts, slotType(ts, ty)) {
+      if own.some((i) => mayBeOne(ts, i, o, Map())) { return true }
+    }
+  }
+  return false
+}
+
+// Whether `job` may ask which objects are one.
+function tellsWhichAreOne(run: Run, job: Instance): boolean {
+  // A mark finds what stands in two places, as `clone` does with lists.
+  return findsObjects(run, job)
+    || doesAny(
+    run,
+    job,
+    (_code, h, a) => h is RHidden || a.what == "identity",
+  )
 }
 
 // Whether `job`, or what it runs, has a map or set that finds objects.
