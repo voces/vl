@@ -128,7 +128,7 @@ line says how much.
 | [`module-places`](module-places.md) | one function says which source line each byte of a module comes from; a source map of other code gives none | partial |
 | [`stackify`](stackify.md) | evaluation order is the order of `let`s; lowering proves no order | partial |
 | [`native-code`](native-code.md) | A program becomes a native file only if every part of its closed Logical IR has code, and its processor's `native/x64.vl` or `arm64.vl` alone makes the instructions, each operand exactly; every place in an old object that refers to a new one has its mark; every address behind a call has the place of the statement it was written for; every byte of code has one place, and one way back to its caller whatever way the code came there | partial |
-| [`native-macos`](native-macos.md) | A program for macOS reaches the system through functions of `libSystem` alone, and what surrounds such a call sees nothing but what a system call does; its file has a signature over every byte in front of it | partial |
+| [`native-macos`](native-macos.md) | A program for macOS reaches the system through functions of `libSystem` alone, and what surrounds such a call sees nothing but what a system call does | partial |
 | [`js-embed`](js-embed.md) | every crossing kind a JS host needs is in the module's `vl-abi` section; one loader turns a user module into an instance | partial |
 | [`for-patterns`](for-patterns.md) | a pattern is a spelling of field reads of one value: each name bound as its plain spelling would be | built |
 

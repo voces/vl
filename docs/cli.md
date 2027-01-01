@@ -62,7 +62,7 @@ Both refuse the same calls, also those that `-O` would remove. The module is the
 where it was written on Windows or copied without its rights, `chmod +x app` first.
 
 `--target=macos-arm64` writes one for Macs with Apple silicon, macOS 11 or later. Such a program can calculate and `print`. It can't
-use files, arguments, processes, clocks, random numbers, `std:io`, timers or sockets yet, and the build names what is missing. The file carries an
+import the modules of std for files, arguments, processes (`exit` too), clocks, random numbers, `std:io`, timers or sockets yet, and the build names what is missing. The file carries an
 ad-hoc signature, which macOS needs to start it. One that a browser downloaded is held back until `xattr -d com.apple.quarantine app`.
 
 A file for Linux names its functions and source lines, so gdb, LLDB, `perf` and editors that use them can stop at a line, step and show
