@@ -207,6 +207,12 @@ type World = { units: Unit[], chosen: Unit | null, byName: Map<string, Unit> }
 type A = { a: i32 }
 type B = { a: i32, b: i32 }
 type U = A | B
+type Id = new i32
+type Name = new string
+type Point = new { x: f64, id: Id }
+type Q = { id: Id, at: Point, names: Map<Id, Name>, last: Id | null, or: Id | string }
+const q: Q = { id: 4 as Id, at: { x: 1.5, id: 6 as Id } as Point, names: Map<Id, Name>(), last: 3 as Id, or: 8 as Id }
+q.names[q.id] = "n" as Name
 const p: P = { x: 1 }
 const a: Unit = { id: 1, at: p }
 const w: World = { units: [a], chosen: a, byName: Map<string, Unit>() }
@@ -231,6 +237,11 @@ export function run() {
   background((q: i32): U[] => [{ a: q, b: 2 }, { a: q }], 1).onDone((o) => { print("union \\{o[0] is B} \\{o[1] is B}") })
   background((q: U[]) => ({ k: q[0] }), [b]).onDone((o) => { print("field \\{o.k is B}") })
   background((q: U) => { const r: U = { a: 1, b: 3 }; return { k: r, l: r, n: q is B } }, b).onDone((o) => { print("one \\{o.k === o.l} \\{o.n}") })
+  background((q: Q) => ({ id: q.id, at: q.at, name: q.names[q.id], last: q.last, or: q.or }), q).onDone((o) => {
+    const or = o.or
+    print("new \\{o.id as i32} \\{o.at.x} \\{o.at.id as i32} \\{o.name == q.names[q.id]} \\{o.last == null} \\{if or is string { 0 } else { or as i32 }}")
+  })
+  background((n: i32) => n as Id, 5).onDone((id) => { print("id \\{id as i32}") })
   // What was looked through for sharing can still grow.
   row.push(4)
   print("row \\{row.length} \\{row[2]}")
@@ -246,7 +257,7 @@ test("std:thread: a result has the same objects in two places with and without h
     await vl.ended;
     assertEq(
       out.sort().join("; "),
-      "both 9 8; field true; map true; one true true; pair true 9; row 3 4; rows 3; twice true; union true false; world 5",
+      "both 9 8; field true; id 5; map true; new 4 1.5 6 true false 8; one true true; pair true 9; row 3 4; rows 3; twice true; union true false; world 5",
       `${helpers} helpers`,
     );
   }
@@ -257,6 +268,8 @@ test("std:thread: which jobs in the background may go to a helper", { skip: SKIP
   for (const [isSent, top, input, body] of [
     [true, P, "p", "({ a: { x: q.x }, b: [q, q] })"],
     [true, P, "[p, p]", "q.map((r) => ({ at: r, by: 1 }))"],
+    [true, `${P}\ntype Id = new i32`, "{ id: 1 as Id, ps: [p] }", "({ id: q.id, n: q.ps.length })"],
+    [true, P, "[p, p]", "q.slice(0)"],
     [false, P, "[p, p]", "q[0] === q[1]"],
     [false, "type N = { next: N | null, v: i32 }\nconst n: N = { next: null, v: 1 }", "n", "q.v"],
     [false, "const T: readonly i32[] = [1, 2]", "1", "T[q]"],

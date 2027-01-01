@@ -21,7 +21,7 @@ since a caller may one day allow one kind and not another:
 | Kind | What it is |
 |---|---|
 | `shares` | it reads or writes a module variable that can change, changes its input, or uses raw memory |
-| `outside` | it prints, reads a clock, files, random bytes or a variable of the host, or calls an `extern` |
+| `outside` | it prints, reads a clock, files, random bytes or a variable of the host, or calls an `extern`, or begins a job in the background, which is told by that name, since std's own code would name what std keeps to itself |
 | `form` | a function crosses from one thread to the other, or something has no rule |
 | `copy` | it can tell its input from a copy of it, by what a constant holds |
 
@@ -141,7 +141,7 @@ that wait for the last part are with the loader (`KEEP`).
 **Who may go to a helper** is settled by `canBeSent`, and `__job_sent__(f)` asks. The bytes are of the types alone, and one object that
 stands in two places becomes two. So it takes more than `__job__`: no operation that the job reaches tells objects apart or marks them, as `clone` does
 with lists, a loop's result holds no object in
-another, neither type holds itself, a function or a `new` type, and the job reads only variables that are written into the code as numbers and texts, or are of a module that `isSilent` names.
+another, neither type holds itself or a function, and the job reads only variables that are written into the code as numbers and texts, or are of a module that `isSilent` names.
 A call inside a job is the plain loop (`inJobs`), so a job asks the host for nothing. Any other job runs on the caller's thread.
 
 **The entry.** Each job that may be sent has a number, which `__job_entry__(f)` gives, and an export `__vl_job<number>__`
@@ -230,6 +230,8 @@ jobs and plants one act at a random place in what they run; the check has to fin
 
 - A job that reads a constant list or record has no helpers, nor has one that reads a constant which is
   computed, clones a list, or compares objects, nor a loop whose results have a record in them. Nothing tells the author.
+- A job that returns a record of its input, or a list of them, as it is, has no helpers either: its argument then has the function type that
+  `std:thread` writes, which doesn't say which function it is (`compiler/core/job_calls.vl:namedBy`).
 - A type that holds itself has no bytes, so a job with linked records runs on the program's thread. In the background the page stands
   still for it.
 - Where memory runs out as a result in the background arrives, the program stops, also if the job itself would have had enough.
