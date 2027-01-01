@@ -180,6 +180,7 @@ export function app(q: Request): Response {
 A program that can't be started is a task that has ended already, and `onEnd` then calls its function at once. So set `work` first.
 
 - **`cancel()` ends the program** and all that it started. They are asked to end, and a program that is still there after 5 seconds is ended by force.
+  This doesn't reach what has lost its starter, as where a shell has ended and left something running.
 - **The program ends with yours**, also when yours crashes. What the program started in turn can survive a crash.
 - **To have it outlive yours,** use `startDetached`. It gives a process id, for `isRunning` and `sendSignal`:
 
@@ -190,7 +191,7 @@ const id = startDetached("bin/work", ["--all"], output: "work.log")
 if id is IoError { print(id.msg) } else if isRunning(id) { sendSignal(id) }
 ```
 
-`runProgram` waits for the program, and nothing else of yours runs until then. A vl program that crashed ends with the exit code 134,
+`runProgram` waits for the program, and nothing else of yours runs until then. A VL program that crashed ends with the exit code 134,
 and one that stopped by itself, as where its port is taken, with 1. Of any other that a signal ended, the code is 128 and the signal's number.
 
 ## One task for many

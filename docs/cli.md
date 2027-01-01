@@ -127,7 +127,7 @@ loads.
 | `70` | a vl bug, not your program's: the compiler crashed, refused a program `vl check` accepts, or wrote a module the engine refuses |
 | `134` | your program crashed: a runtime trap, such as an index out of range, or no memory left |
 
-A native program ends with the same codes. A script that starts your program again after a crash can go by `134`; `1` is a
+A native program ends with `0`, `1` and `134` in the same cases. A script that starts your program again after a crash can go by `134`; `1` is a
 failure that the program or `vl` itself has reported.
 
 A wasm trap looks the same whichever module raised it, so a crash inside the compiler could
