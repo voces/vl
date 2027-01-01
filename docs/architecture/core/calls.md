@@ -3,11 +3,13 @@
 [Architecture](../README.md) › [`core`](README.md) › `core-calls`
 
 **Status:** partial. Calls of known functions, of host functions and through function types are counted; functions that
-an importer stores are under Gaps.
+an importer stores, that come in by an import or a type parameter, and that a helper calls are under Gaps, as are tests that stand on
+trust.
 
 **Invariant.** What a test showed of a part is handed to each function inside another that is called by its name and reads that
 part, itself or by a function that it reaches ([N5.3](../../spec/narrowing.md#n5-3)), and ends at each call of a function that, by
-the branches its code has, may write a part of that name ([N5.1](../../spec/narrowing.md#n5-1)).
+the branches its code has, may write a part of that name ([N5.1](../../spec/narrowing.md#n5-1)), and at each call through a type
+that a function from outside the module may have ([N5.1a](../../spec/narrowing.md#n5-1a)).
 
 How a fact begins, and how a write in the text ends one, is on [the page of nulls](nulls.md).
 
@@ -84,11 +86,25 @@ are then walked again as above, with those places doubted (`Foreknown.doubted`):
 other fact, and every other test keeps its trust.
 A trust that a walk notes though it was told of the doubt is refused by name and not walked again (`restsOnWrites`).
 
-**A call of a function that the module can't see** (`Walk.guest`, `endHere`,
-[N5.1a](../../spec/narrowing.md#n5-1a)) and one of a host function that may call back count as a write of anything, in
-every walk. The first is a call of a parameter of an exported function (`calls.vl:isHanded`).
-So does a call that is refused before it chose what it runs, in the function that has it (`calls.vl:callEnded`): its callers aren't told
-of it, so one mistake has nothing walked again.
+**A call of a function that came into the module** ([N5.1a](../../spec/narrowing.md#n5-1a)) may write anything. What calls it may
+have read it from a field, a list, a variable or a `??`, so the type that it is called through decides, and each call through a
+function type is counted under a second name (`comes_in.vl:handedName`): "()", the module, the function at its top that
+has the call, and the type's key. That name ends facts as every other does, is given and noted the same way, and isn't among what
+the function writes for its callers: who calls a function knows what it hands in. Once the program is walked,
+`comes_in.vl:withHanded` says what each such name writes: anything where a function that can come into the module goes to the type
+(`fits.vl:tests`), and nothing where none does. What can come in is read from the one list of what the module's exports hand out
+(`export_slots.vl:shownBy`), which has the types that the walks gave them, written or not, but for the result of a function with type parameters or a parameter with no written type: a call decides
+that, and the call may be an importer's. `shows` follows it both ways: the parameters of a function
+that is handed out come in, so does all in what comes in, and so does what can be written in what is handed out, in an exported
+`let` too. A function type with a type parameter of an export in it comes in for the calls of that function alone, and goes to each type that it may be
+at some type argument (`fits.vl:testsAtSome`).
+No walk asks this, so a type that an export takes may rest on any walk (`typeof`), and no answer
+depends on the order of the walks or of the declarations. Who imports the module doesn't decide either what comes in.
+
+**A host function that may call back** counts as a write of anything, in every walk, as does a call through a slot that a module
+above may fill (`Walk.guest`).
+So does a call that is refused before it chose what it runs, in the function that has it (`calls.vl:callEnded`, `endHere`): its callers
+aren't told of it, so one mistake has nothing walked again.
 
 ## Functions made under a test
 
@@ -122,11 +138,13 @@ What a call hands over for a function further inside has no name in the function
 
 ## Interface
 
-- Counts a call: `bumpCall` with the names of its function, `bumpThrough` with a function type, `endHere` for one that
-  came in from anywhere or that is refused before it chose what it runs.
+- Counts a call: `bumpCall` with the names of its function, `bumpThrough` and `bumpHanded` with a function type, `endHere` for
+  one that is refused before it chose what it runs.
 - Says what the calls through each type write: `Run.given` for what a walk is given and `Run.found` for what it finds,
-  made by `throughWrites`, compared by `tookTooMuch` and `usedMore`, asked by `mayReach`. `Instance.relies` and `Instance.trusts` have what a
+  made by `throughWrites` and `withHanded`, compared by `tookTooMuch` and `usedMore`, asked by `mayReach`. `Instance.relies` and `Instance.trusts` have what a
   walk took to hold, and `restedOn` has the last word on whether it does (`Run.broke`).
+  What comes into a module has one producer, `comes_in.vl:comingInto`, which reads `export_slots.vl:shownBy` as `openSlots` and
+  `fillShown` do; `Run.handed` has the calls that ask. `testsAtSome` also tells which member of a union decides a type parameter (`bind.vl:closest`).
   `Run.used` has what any walk used of `Run.given`, written only where that is asked (`givenEnds`, `isDoubted`).
 - Asks whether a call since a count may write a part: `callEnds`, for facts, for operands (`stillKnown`) and for loops
   (`turned`).
@@ -146,6 +164,9 @@ What a call hands over for a function further inside has no name in the function
   for itself notes it beside the question (`stillKnown`, `restsOnWrites`, `begunAs`, `turned`, `lapsedAt`, `typedOut`, and `overAs`
   where paths meet), and a program is built only from a walk of which
   every note holds.
+- A read after a test and a call, in one function, of a function value that came in by a function type written in an export of the
+  module that has the call, and not as the argument of a type parameter, but for a test that stands on trust (`Fact.rests`): each call through a type notes the name whose answer `withHanded` gives, and the answer comes from the list
+  that says what an importer may write.
 - A read whose type rests on what a mistake or a function that the program doesn't have was taken to write, for a program
   whose walks settle within `FREE_WALKS`: a right program and a refused one give the answer of a walk by the same rule.
 - A function inside another that knows less, or something else, than what stands at its call: one list says what is handed over
@@ -156,11 +177,41 @@ What a call hands over for a function further inside has no name in the function
 `tests/vl/core/linked/nulls.vl` compiles programs that store functions in variables, fields and lists and call them
 between a test and a read, or call functions inside others through others, and `uncalled.vl` there ones that store a function and never call it.
 
+`tests/cases/narrowing/` has the ways that a function comes in and those that it doesn't (`error-call-of-a-function-out-of-a-parameter-…`,
+`call-of-a-function-no-module-hands-in-…`), and `tests/vl/core/linked/reuse.vl` edits what an export takes and what an importer hands in.
+
 ## Gaps
 
 - A function that an importer hands to an exported function, which stores it, counts as one of the program's own. So
   whether a module's read after a call through that type is right can depend on who imports the module
   ([N5.1a](../../spec/narrowing.md#n5-1a)).
+- A function that calls one that came in doesn't say so to its callers, a lambda or a private helper between included:
+  `const g = () => { f() }`, `g()` keeps the facts that `f()` ends.
+- A call through a type that fits what an export takes ends facts where the function called is always the module's own, too:
+  `kept.f()` for a private `kept: { f: () => void }` beside an exported `each(f: () => i32)`, or `f()` for a parameter of a private
+  function that only the module's own lambdas reach. Common types as `() => void` meet this most. Where the call decides what an export
+  with no written result hands out, and that lets the function in, the call ends the fact. To remove this, follow which
+  variables and fields a value that came in reaches.
+- A parameter of an export with no written type brings in nothing, since each call knows the functions that it gives one.
+  Neither does what such a function or one with type parameters hands out with no written result, as the lambda in
+  `make<T>(x: T) { return { on: (f: () => void) => { f() } } }`. To remove this, walk it once with each type argument standing for any type.
+- What a module imports brings in nothing either, where the module doesn't hand it out: a list, a record or a `let` of another
+  module, which a third may write, a function that an imported one gives, or one that it hands to a lambda of this module, also as
+  that lambda's plain parameter.
+  To remove this, ask `shownBy` of each module that is imported, with the two ways turned round.
+- A function type with a type parameter comes in for the exported function alone: where a private `inner<T>(h: { f: (x: T) => T })` has
+  the call, the exported one that calls it keeps and hands on its facts. To remove this, note with an instance which of its
+  type arguments are those of an exported caller.
+- A function that is the argument of a type parameter of an export, or is in it, comes in only by the parameter's bound: `f()` for `f: F`, and
+  `h.f()` for an unbounded `h: H`, keep the facts unless another export lets a function of that type in. With a bound, `T: { f: () => void }`,
+  `h.f()` ends them, but for a function that the importer writes in the call, which is known by name. A method that a bound asks for,
+  `x.area()` for `T: { area(): i32 }`, keeps them too. What the program hands in is asked all the same, so the importer decides. To
+  remove this, count a call of a value whose written type is a type parameter under `handedName` too.
+- A test that stands on trust (`r is { v: i32 }` for a parameter or a local) goes past the call of a function that came in, and the
+  importer decides whether the read is right. To remove this, have a name that `withHanded` gives as writing anything end such a fact.
+- A test of a field of a record that no other module can reach, as one that the function made itself, ends at the call of a function that
+  came in, too, though [N5.1a](../../spec/narrowing.md#n5-1a) keeps it. To remove this, have `ahead` leave the facts of a
+  variable whose record went nowhere.
 - A name stands for the fields of that name in every record, and an element's for that key in every list and map.
 - A function counts at a type once an instance stands there, also where the value never reaches the call.
 - A program that needs a second walk of the whole is walked again in each build, from nothing.

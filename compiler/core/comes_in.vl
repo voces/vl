@@ -1,0 +1,206 @@
+// The functions that another module or the host can hand a module (N5.1a), by their types.
+//
+// A walk can't know them, since a type of an export may rest on the walk itself. So a call through a function type is
+// counted under a name of its own (`handedName`), beside the one of what the program has standing at the type, and a
+// fact that it is passed by notes that name as it does any other (`Instance.relies`). Once the program is walked,
+// each name noted is given what its calls write: anything, where a function that comes in goes to the type, and
+// nothing where none does (`withHanded`).
+
+import { some } from "std:array"
+import { startsWith } from "std:str"
+import { isFixed, madeOf, shownBy } from "./export_slots"
+import { NEVER_FITS, mayFit, testsAtSome } from "./fits"
+import { signatureAt } from "./generics"
+import { given } from "./opens"
+import { Answer, Instance, Module, asideOf } from "./record"
+import { structure, typeKey } from "./shapes"
+import { writtenFunc } from "./stands"
+import { Types, UNKNOWN, bodyOf, isContainer, typeAt } from "./table"
+import { ANYTHING, ThroughWrites } from "./through_writes"
+import { typeAt as writtenAt } from "./tops"
+import { fnTpBoundOf } from "./tree"
+import { Run, Walk, newWalk } from "./values"
+
+// What the name begins with under which `i` counts its calls of functions that came in: the module and the function
+// at its top that `i` is, or is inside.
+function handedBy(i: Instance): string {
+  return ANYTHING + "(in " + i.home.key + "#" + outermost(i.name) + ")"
+}
+
+function outermost(name: string): string {
+  const at = name.indexOf("/")
+  return if at < 0 { name } else { name.slice(0, at) }
+}
+
+// The name for a call in walk `w` of a value of type `f`. The type that is written there decides, not which function
+// the walk knows the value to be: another caller hands in another.
+export function handedName(w: Walk, f: i32): string {
+  const key = typeKey(w.ts, writtenFunc(w.ts, f))
+  const name = handedBy(w.i) + key
+  w.run.handed[name] = { home: w.m, by: outermost(w.i.name), key }
+  return name
+}
+
+// `through`, what the calls of the program write, with what those under the names of `handedName` do that `all`
+// noted or that a walk used.
+export function withHanded(
+  run: Run,
+  all: Instance[],
+  through: ThroughWrites,
+): ThroughWrites {
+  const names: Set<string> = Set()
+  for i in all {
+    const by = handedBy(i)
+    for name in i.relies.keys() {
+      if !startsWith(name, by) { continue }
+      names.add(name)
+      // One of the build before, whose walk isn't made again.
+      if run.handed[name] == null {
+        run.handed[name] = {
+          home: i.home,
+          by: outermost(i.name),
+          key: name.slice(by.length, name.length),
+        }
+      }
+    }
+  }
+  for e in run.used.endings.values() {
+    if run.handed.has(e.name) { names.add(e.name) }
+  }
+  if names.length == 0 { return through }
+  const byKey: Map<string, i32> = Map()
+  for n, t in run.ts.nodes {
+    if n.form == "func" { byKey[typeKey(run.ts, t)] = t }
+  }
+  const made = madeOf(run)
+  const modules: Map<string, Coming> = Map()
+  for name in names {
+    const h = run.handed[name]
+    if h == null { continue }
+    const c = modules[h.home.key] ?? comingInto(run, h.home, made)
+    modules[h.home.key] = c
+    const t = byKey[h.key]
+    const generic = c.byGeneric[h.by] ?? []
+    const writes: Set<string> = Set()
+    // Most are called at the type that they came in at. A walk from nothing makes the type again where this one
+    // lacks it.
+    if c.keys.has(h.key)
+      || t == null
+      || c.funcs.some((f) => mayFit(run.ts, f, t))
+      || generic.some((f) => testsAtSome(run.ts, f, t) != NEVER_FITS) {
+      writes.add(ANYTHING)
+    }
+    through[name] = writes
+  }
+  return through
+}
+
+// Whether `UNKNOWN` is in `t` or in what a name in it stands for. `met` has the types that are asked already.
+function holdsUnknown(ts: Types, t: i32, met: Set<i32>): boolean {
+  if t == UNKNOWN { return true }
+  if t < 0 || met.has(t) { return false }
+  met.add(t)
+  return typeAt(ts, structure(ts, t)).kids.some((k) => holdsUnknown(ts, k, met))
+}
+
+// The function types that can come into a module, with their keys, and by exported function those with one of its type
+// parameters in them (`byGeneric`): these come to that function alone, and may be at any type there. `by` is the
+// function with type parameters that is looked at, or "". `taken` and `given`: the types met on the way in and out.
+type Coming = {
+  w: Walk,
+  funcs: i32[],
+  keys: Set<string>,
+  byGeneric: Map<string, i32[]>,
+  by: string,
+  taken: Set<i32>,
+  given: Set<i32>,
+}
+
+// What comes into `m` by what its exports take and by what they hand out that can be written. A parameter with no
+// written type brings in nothing: each call knows the functions that it gives one.
+function comingInto(run: Run, m: Module, made: Map<i32, Instance[]>): Coming {
+  const c: Coming = {
+    w: newWalk(run, asideOf(m)),
+    funcs: [],
+    keys: Set(),
+    byGeneric: Map(),
+    by: "",
+    taken: Set(),
+    given: Set(),
+  }
+  const shown = shownBy(c.w, m, made, false)
+  for t in shown.gives { shows(c, t, false) }
+  for t in shown.lets { shows(c, t, true) }
+  for a in shown.answers {
+    if a.home === m { takes(c, a) }
+  }
+  return c
+}
+
+// Notes what comes in by the parameters of function `a`.
+function takes(c: Coming, a: Answer) {
+  const s = a.sig
+  if s == null { return }
+  const h = s.holes
+  if h == null {
+    for p in s.params { shows(c, p, true) }
+    shows(c, s.result, false)
+    return
+  }
+  // Each function has its own, though all type parameters are one type here.
+  const own: Coming = {
+    w: c.w,
+    funcs: c.funcs,
+    keys: c.keys,
+    byGeneric: c.byGeneric,
+    by: outermost(a.name),
+    taken: Set(),
+    given: Set(),
+  }
+  const any = h.types.map((_t) => UNKNOWN)
+  const at = signatureAt(c.w, a, any, a.node)
+  for p in at?.params ?? [] { shows(own, p, true) }
+  shows(own, at?.result ?? -1, false)
+  const w = newWalk(c.w.run, asideOf(a.home))
+  for name, k in h.names { w.i.types[name] = any[k] }
+  for k in 0 until h.names.length {
+    const bound = fnTpBoundOf(a.node, k)
+    if bound >= 0 { shows(own, writtenAt(w, bound), true) }
+  }
+}
+
+// Notes what comes in with a value of type `t0` that another module gives, or that it is given where not `isTaken`.
+// What both can write goes both ways, and so does what a function takes: whoever calls it gives that.
+function shows(c: Coming, t0: i32, isTaken: boolean) {
+  const { ts, opens } = c.w
+  const t = if t0 < 0 { t0 } else { given(opens, t0) }
+  const met = if isTaken { c.taken } else { c.given }
+  if t < 0 || met.has(t) { return }
+  met.add(t)
+  const n = typeAt(ts, structure(ts, t))
+  if n.form == "known" { return }
+  if n.form == "func" {
+    const last = n.kids.length - 1
+    if isTaken {
+      if c.by != "" && holdsUnknown(ts, t, Set()) {
+        const own = c.byGeneric[c.by] ?? []
+        own.push(t)
+        c.byGeneric[c.by] = own
+      } else {
+        c.funcs.push(t)
+        c.keys.add(typeKey(ts, t))
+      }
+    }
+    for k, i in n.kids {
+      shows(c, k, if i == last { isTaken } else { !isTaken })
+    }
+    return
+  }
+  // A module that is handed one may hand back another, whose fields it reads as those of the type inside.
+  if n.form == "new" { shows(c, bodyOf(ts, t), isTaken) }
+  const holds = n.form == "record" || isContainer(n)
+  for k, i in n.kids {
+    shows(c, k, isTaken)
+    if holds && !isFixed(n, i) { shows(c, k, !isTaken) }
+  }
+}
