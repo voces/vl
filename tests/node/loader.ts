@@ -15,6 +15,7 @@
 //      A module without the bulk helpers crosses the same values, a byte a call.
 //   8. A leading byte order mark is kept in every text the loader decodes.
 //   9. A string and a `u8[]` cross an extern both ways as copies, and a wrong answer is refused.
+//  10. A number of each width, a choice of written values, and each of these beside null cross exports and externs.
 //
 // @test-timing native
 
@@ -137,19 +138,11 @@ test("loader: a value outside its kind is refused by name", { skip: SKIP }, asyn
 
 test("loader: a type the module holds as a scalar but that is not one crosses as a token", { skip: SKIP }, async () => {
   const x = (await load(build(`
-export function isNull(b: boolean | null): boolean { return b == null }
-export function nul(f: boolean): boolean | null {
-  if f { return null }
-  return true
-}
-export function lit(s: "a" | "b"): string { return s }
-export function pick(f: boolean): "a" | "b" {
-  if f { return "a" }
-  return "b"
-}
+export function mix(f: boolean): "a" | 1 { return if f { "a" } else { 1 } }
+export function isA(v: "a" | 1): boolean { return v == "a" }
+export function wide(): "a" | 1 | 2 { return 2 }
 export function idb<T>(x: T): T { return x }
 print(idb(true))
-export function lit3(): "a" | "b" | "c" { return "c" }
 function inc(x: i32): i32 { return x + 1 }
 function dbl(x: i32): i32 { return x * 2 }
 export function mk(f: boolean) {
@@ -158,14 +151,11 @@ export function mk(f: boolean) {
 }
 export function same(f: (x: i32) => i32): i32 { return f(1) }
 `), { print: () => {} })).exports;
-  assertEq([x.isNull(x.nul(true)), x.isNull(x.nul(false))], [true, false], "boolean | null round trip");
-  assertEq(x.lit(x.pick(false)), "b", "a literal union round trip");
+  assertEq([x.isA(x.mix(true)), x.isA(x.mix(false))], [true, false], "a mixed choice round trip");
   assertEq(x.idb(true), true, "a generic export typed at its instance");
-  assertEq(x.isNull(null), true, "a raw null for boolean | null");
-  await refused("a raw number for a literal union", () => x.lit(2), "export `lit` argument 0");
-  await refused("a boolean | null token for a literal union", () => x.lit(x.nul(true)), "export `lit` argument 0");
-  await refused("a wider literal union's token", () => x.lit(x.lit3()), "export `lit` argument 0");
-  await refused("a literal-union token for boolean | null", () => x.isNull(x.pick(true)), "export `isNull` argument 0");
+  await refused("a raw value for a mixed choice", () => x.isA("a"), "export `isA` argument 0");
+  await refused("a wider mixed choice's token", () => x.isA(x.wide()), "export `isA` argument 0");
+  await refused("a function's token for a mixed choice", () => x.isA(x.mk(true)), "export `isA` argument 0");
 });
 
 test("loader: a literal text goes back in, and one that raw JavaScript made equals the program's own", { skip: SKIP }, async () => {
@@ -383,6 +373,7 @@ test("loader: no section loads raw; an unknown generation is refused; memory fol
   assertEq(raw.abi, null, "no section");
   assertEq(raw.exports.f(1), 2, "a raw export");
   assertEq(generationOf(bytes), 1, "a file with no text in an extern keeps the first generation");
+  assertEq(generationOf(build(`export function f(x: i32 | null): i32 | null { return x }`)), 2, "one with null beside a number doesn't");
   const future = Uint8Array.from(bytes);
   future[generationAt(future)] = 3;
   await refused("generation 3", () => load(future), "update `@voces/vl-runtime` (vl-abi generation 3; this loader reads 1 to 2)");
@@ -501,6 +492,62 @@ for (const flags of [[], ...(WASM_OPT ? [["-O"], ["-O3"]] : [])]) {
       await refused(has, () => vl.exports.again("a"), has);
     }
     await refused("bytes that are not UTF-8", () => vl.exports.broken(), "extern `say` argument 0: the module's string is not UTF-8");
+  });
+}
+
+/** For each type, its name in the program, a value, and values that don't fit it. */
+const ALONE: [string, unknown[], unknown[]][] = [
+  ["i8", [-128, 127], [128, 0.5, "1"]],
+  ["u8", [0, 255], [256, -1]],
+  ["i16", [-32768, 32767], [32768]],
+  ["u16", [0, 65535], [65536, 1n]],
+  ["i32", [-(2 ** 31), 7], [2 ** 31]],
+  ["u32", [0, 2 ** 32 - 1], [-1, 2 ** 32]],
+  ["i64", [-(2n ** 63n), 7n], [7, 2n ** 63n]],
+  ["u64", [0n, 2n ** 64n - 1n], [-1n, 1]],
+  ["f32", [0.5, -Infinity], ["1", 1n]],
+  ["f64", [0.1, NaN], [true]],
+  ["boolean", [true, false], ["true"]],
+  ["string", ["", "hé"], [5, new Uint8Array(1)]],
+  ["u8[]", [Uint8Array.of(), Uint8Array.of(1, 255)], ["a", [1]]],
+  ["Byte", [200], [256]],
+  ["Color", ["red", "blue"], ["green", 0]],
+  ["1 | 2 | 300", [1, 300], [3, "1", 1n]],
+  ["5000000000 | 6000000000", [5000000000n], [5000000000, 1n]],
+  ["true", [true], [false]],
+];
+
+for (const flags of [[], ...(WASM_OPT ? [["-O"], ["-O3"]] : [])]) {
+  test(`loader: each type crosses alone and beside null ${flags.join(" ")}`, { skip: SKIP }, async () => {
+    const types = ALONE.flatMap(([t, ok, bad]) => [
+      { t, ok, bad: [...bad, null, undefined] },
+      { t: `${t} | null`, ok: [...ok, null], bad: [...bad, undefined] },
+    ]);
+    const src = `type Color = "red" | "blue"\ntype Byte = u8\n` + types.map(({ t }, i) => `
+extern function host${i}(x: ${t}): ${t}
+export function own${i}(x: ${t}): ${t} { return x }
+export function both${i}(x: ${t}): ${t} { return host${i}(x) }
+`).join("") + `
+export function code(c: Color | null): i32 { return match c { "red" => 1, "blue" => 2, null => 3 } }
+`;
+    let give: (x: unknown) => unknown = (x) => x;
+    const externs = Object.fromEntries(types.map((_, i) => [`host${i}`, (x: unknown) => give(x)]));
+    const x = (await load(build(src, flags), { externs })).exports;
+    for (const [i, { t, ok, bad }] of types.entries()) {
+      for (const v of ok) {
+        give = (got) => (assertEq(got, v, `${t} to the host`), v);
+        assertEq(x[`own${i}`](v), v, `${t} through an export`);
+        assertEq(x[`both${i}`](v), v, `${t} through an extern`);
+      }
+      for (const v of bad) {
+        await refused(`${String(v)} for ${t}`, () => x[`own${i}`](v), `export \`own${i}\` argument 0: `);
+        give = () => v;
+        // An extern may answer a boolean as wasm has it.
+        await refused(`${String(v)} from the host for ${t}`, () => x[`both${i}`](ok[0]), `extern \`host${i}\` result: `);
+      }
+    }
+    assertEq(["red", "blue", null].map((c) => x.code(c)), [1, 2, 3], "a choice from the host is the program's own");
+    await refused("the values a choice has", () => x.code("green"), '"green" is not one of "blue", "red" or null');
   });
 }
 
