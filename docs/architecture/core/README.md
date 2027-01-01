@@ -128,9 +128,8 @@ as all of them, and it is `guarded` where a write through one would break what i
 A test then lets it go on as any member the union declares, and nowhere else its type doesn't go. A list or map whose elements are
 several members, in different lists or maps of the union, fits none of them ([T3.1a](../../spec/types.md#t3-1a)).
 
-**Hidden fields.** A slot of `{b}` may hold an `{a, b}`, and its type doesn't say so. It can go on
-into a union that names `a`, where a test finds it. No type can promise what such an `a` is, so two
-questions wait:
+**Hidden fields.** A slot of `{b}` may hold an `{a, b}`, and its type doesn't say so. It can go on into a union that
+names `a`, where a test finds it. No type can promise what such an `a` is, so two questions wait:
 
 - `brokenBy`: does this write of `a` break a value? One name writes what another reads at a narrower
   type: the value's own, or a slot's that was given it after a test. The value written decides, so a

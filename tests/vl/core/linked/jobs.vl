@@ -675,6 +675,97 @@ f(0)
   },
 )
 
+it(
+  "gives one answer for functions of a library that an importer puts at other types",
+  () => {
+    const lib = "
+export type A = (i32[]) => void
+export type B = (i32[]) => i32
+export function grow(l: i32[]): i32 { return l.push(3) }
+function runB(all: B[], l: i32[]) { for g in all { g(l) } }
+function runA(all: A[], l: i32[]) { for g in all { g(l) } }
+function made(): i32[] {
+  const l = [1, 2]
+  runB([(k) => k.length], l)
+  runA([(k) => { k.push(1) }], l)
+  return l
+}
+const T: readonly i32[] = made()
+export function f(x: i32[]): i32 {
+  let n = T[0]
+  runB([grow], [7])
+  runA([(l) => { n += l.length }], x)
+  return n
+}
+"
+    for more in [
+      "",
+      "const a: A[] = [grow]\na[0]([1])",
+      "const b: B[] = [(l) => l.length]\nconst a: A[] = [b[0]]\na[0]([1])",
+    ] {
+      const others: Map<string, string> = Map()
+      others["lib.vl"] = lib
+      const main = "import { A, B, f, grow } from \"./lib\"\nf([1])\n\{more}"
+      expect(jobsIn(main, "f", NONE, others)).toEqual(PASSES)
+    }
+  },
+)
+
+it("refuses a constant that a stored function gave", () => {
+  for of in [
+    [
+      "const hooks: (() => i32[])[] = [() => kept]",
+      "const T: readonly i32[] = hooks[0]()",
+    ],
+    ["const hooks: (() => i32[])[] = [() => kept]", "const T = hooks[0]()"],
+    ["const api: { get: () => i32[] } = { get: () => kept }", "const T = api.get()"],
+    [
+      "const hooks: ((i32[]) => i32[])[] = [(l) => l]",
+      "const T: readonly i32[] = hooks[0](kept)",
+    ],
+  ] {
+    expect(
+      constant(
+        ["const kept: i32[] = [1, 2]"].concat(of).concat(["kept[0] = 9"]),
+        "T[x]",
+      ),
+    ).toEqual(
+      "reads `T`, which other code may hold too",
+    )
+  }
+})
+
+it(
+  "does not take a type parameter for the type of the module that has its name",
+  () => {
+    for go in [
+      "function go(o: O): i32 { return o.pick(T) }",
+      "const go = (o: O) => o.pick(T)",
+    ] {
+      expect(
+        constant(
+          [
+            "type O = { n: i32 }",
+            "type E = { at: i32 }",
+            "const T: E[] = [{ at: 1 }]",
+            "function pick(self: O, l: E[]): i32 { return l[0].at }",
+            "function w<O>(v: O): i32 {",
+            "  \{go}",
+            "  return go(v)",
+            "}",
+            "print(w({ pick: (l: E[]) => {",
+            "  l[0].at = 9",
+            "  return 1",
+            "} }))",
+          ],
+        ),
+      ).toEqual(
+        "reads `T`, which its module may change or hand on",
+      )
+    }
+  },
+)
+
 // ── outputs ─────────────────────────────────────────────────────────────────
 
 const TILE = "type Tile = { n: i32 }"
@@ -776,6 +867,32 @@ it("refuses an output that could be told from a message", () => {
     ),
   ).toEqual(
     "form: `f` can't be a job: it hands out a function",
+  )
+})
+
+// A job that counts and does `act` in a callback, whose type is also that of the output.
+function counting(act: string): string {
+  return said(
+    [
+      "function each(l: i32[], g: (i32) => void) { for x in l { g(x) } }",
+      "function f(o: i32[], send: (i32) => void): i32 {",
+      "  let sum = 0",
+      "  each(o, (t) => {",
+      "    sum += t",
+      "    \{act}",
+      "  })",
+      "  return sum",
+      "}",
+      "f([1], (n) => {})",
+    ],
+    [1],
+  )
+}
+
+it("lets a callback count and send where both are of one type", () => {
+  expect(counting("send(sum)")).toEqual("a job")
+  expect(counting("o[0] = sum")).toEqual(
+    "shares: `f` can't be a job: it calls `each`, which calls a lambda, which changes the input",
   )
 })
 

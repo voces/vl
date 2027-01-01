@@ -26,11 +26,10 @@ Each finding has the functions that lead to it from the job, by the shortest way
 "`moveUnit` can't be a job: it calls `log`, which prints". Where the way ends in functions of std, only the first of
 those is named.
 
-**What runs.** `job_reach.vl:reachedBy` follows the calls from the job. A call through a function type could go to each function that
-stands at the type anywhere in the program. A job gets no function, holds no variable around it and reads no constant that has
-a function which could be written, so what it calls through a type is a function that its own code made. Code that makes one
-has its number (`Code.numbers`), its one object, or the instance that stands for it at the type among its calls. Only those
-are followed.
+**What runs.** `job_reach.vl:reachedBy` follows the calls from the job. A call through a function type could go to each
+function that stands at the type anywhere in the program. A job gets no function, holds no variable around it and reads no
+constant with a function that could be written, so what it calls through a type is a function that its own code put there.
+Code that puts one at a type has the instance that stands for it there among its calls, and only those are followed.
 
 **What code does.** `deedsOf` goes through the statements of each function that runs. `isKnown` lists the statements that
 are allowed, and `doneBy` has an arm for each kind of operation and none for the rest, so a new kind doesn't compile until it
@@ -48,7 +47,8 @@ level of the module that declares it, so no importer changes the answer for a li
 
 - It is a `const`. One that holds a number, a text, a boolean or `null` may be read.
 - Anything else has to be made by the module itself and be left nowhere else, by itself or in another object
-  (`effects.vl:keptAlone`). Where the top level gets functions out of a variable, each call through a type may keep what it gets.
+  (`effects.vl:keptAlone`). Where the top level gets functions out of a variable, each call through a type
+  may keep what it gets and give what others hold.
 - Then either its type lets nobody write it or anything in it, as `readonly i32[]` does, or nothing exports it and each
   mention of it only reads. A mention reads that leads to a number or a text, is walked by a `for`, gives a name to a part
   that is only read, or hands a part to a function that only reads that parameter. Names are all that is looked at, so
@@ -99,6 +99,8 @@ jobs and plants one act at a random place in what they run; the check has to fin
   that ran in place. Who runs jobs in place has to settle that; nothing is said of it here.
 - The elements of a list are one to `effects.vl`. A job that puts a part of its input into a list and then writes another
   element through the list is refused.
+- The fields of a parameter are told apart one level deep. A helper that counts in `m.s.at` while `m.s.o` is the input is
+  refused.
 - A map can't be filled at the top level and then be read. It has to be made by a function.
 - A constant that a function of the module gives away is refused, also where no caller writes to it. Its type has to be
   `readonly` at each level.
