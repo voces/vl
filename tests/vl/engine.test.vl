@@ -10,12 +10,13 @@
 
 import { fail, it } from "std:test"
 import { getEnv } from "std:env"
-import { IoError, pathExists } from "std:fs"
+import { parseI32 } from "std:fmt"
+import { IoError, listDir, pathExists } from "std:fs"
 import { EnvOverride, runProgram } from "std:process"
 import { decodeUtf8Lossy } from "std:utf8"
 import { dirname } from "std:path"
 import { sorted } from "std:array"
-import { endsWith, join, split, startsWith, trim } from "std:str"
+import { endsWith, join, replaceAll, split, startsWith, trim } from "std:str"
 import {
   env,
   makeDir,
@@ -476,21 +477,148 @@ it("vl run --engine: timers are called once the top level has ended", () => {
 
 // Tasks end, are cancelled and are listened to in any order, and do what the model beside them says.
 it("vl run --engine: random programs with tasks do as their model", () => {
+  const std = trialStd(scratchDir("engine-task"))
+  const model = readOrFail("tests/vl/support/task_model.vl")
+  writeOrFail(
+    std + "/task_model.vl",
+    replaceAll(model, "\"../../../std/work\"", "\"std:work\""),
+  )
   eachEngine("std:task", (engine: string, bin: string) => {
-    const r = run(
-      [
-        "run",
-        "--engine=" + engine,
-        "tests/vl/support/task_model.vl",
-        "--compiler",
-        env("VL_COMPILER_WASM"),
-      ],
-      [set(engineVar(engine), bin)],
-    )
-    expectEq("\{engine} exit code (stderr: \{r.err})", r.code, 0)
-    expectEq(engine + " stdout", r.out, "600 seeds, 10065 lines\n")
+    const got = trialRun(engine, bin, std, std + "/task_model.vl")
+    expectEq(engine + " stdout", got, "600 seeds, 10065 lines\n")
   })
 })
+
+// A std in `dir` with one module more, `std:trial`, whose tasks end in the order of a clock of their own.
+function trialStd(dir: string): string {
+  const to = dir + "/std"
+  makeDir(to)
+  const names = listDir(env("VL_STD"))
+  if names is IoError { fail("no std: " + names.msg) }
+  for n in names {
+    if endsWith(n, ".vl") {
+      writeOrFail(to + "/" + n, readOrFail(env("VL_STD") + "/" + n))
+    }
+  }
+  const idle = "export function isIdle(): boolean { return soon.length == 0 }\n"
+  writeOrFail(to + "/loop.vl", readOrFail(to + "/loop.vl") + idle)
+  writeOrFail(to + "/trial.vl", readOrFail("tests/vl/support/await/trial.txt"))
+  return to
+}
+
+// What program `file` prints on `engine`, with the std at `std`.
+function trialRun(
+  engine: string,
+  bin: string,
+  std: string,
+  file: string,
+): string {
+  const r = run(
+    [
+      "run",
+      "--engine=" + engine,
+      file,
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+    ],
+    [set(engineVar(engine), bin), set("VL_STD", std)],
+  )
+  expectEq("\{engine} exit code of \{file} (stderr: \{r.err})", r.code, 0)
+  return r.out
+}
+
+it("vl run --engine: functions with an `await` do as written", () => {
+  const dir = scratchDir("engine-await")
+  const std = trialStd(dir)
+  const parts = split(
+    readOrFail("tests/vl/support/await/written.txt"),
+    "// prints\n",
+  )
+  writeOrFail(dir + "/written.vl", parts[0])
+  const want = split(parts[1], "\n").map(
+    (l) => if l == "" { "" } else { l.slice(3, l.length) },
+  )
+  eachEngine("await", (engine: string, bin: string) => {
+    const got = trialRun(engine, bin, std, dir + "/written.vl")
+    expectEq(engine + " stdout", got, join(want, "\n"))
+  })
+})
+
+// Each program has waits anywhere in its statements, and its model knows the order of tasks, ends and cancels.
+it("vl run --engine: random programs with `await` do as their model", () => {
+  const dir = scratchDir("engine-await-random")
+  const std = trialStd(dir)
+  for kind in ["one", "several"] {
+    const to = dir + "/" + kind
+    makeDir(to)
+    const made = run(
+      [
+        "run",
+        "tests/vl/support/await/write.vl",
+        "--",
+        "1",
+        "40",
+        kind,
+        to,
+      ],
+      [],
+    )
+    expectEq("written (stderr: \{made.err})", made.code, 0)
+    eachEngine("await", (engine: string, bin: string) => {
+      const got = trialRun(engine, bin, std, to + "/live.vl")
+      expectEq("\{engine} \{kind}", got, readOrFail(to + "/want.txt"))
+    })
+  }
+})
+
+// Each statement that uses an old value is refused, and no other (E18.4).
+it(
+  "an old value is refused in random programs with `await`, and nothing else",
+  () => {
+    const dir = scratchDir("engine-await-old")
+    const std = trialStd(dir)
+    const made = run(
+      [
+        "run",
+        "tests/vl/support/await/write.vl",
+        "--",
+        "1000",
+        "60",
+        "one",
+        dir,
+        "marks",
+      ],
+      [],
+    )
+    expectEq("written (stderr: \{made.err})", made.code, 0)
+    const file = dir + "/live.vl"
+    const said = run(
+      ["check", file, "--compiler", env("VL_COMPILER_WASM")],
+      [set("VL_STD", std)],
+    )
+    const at: Set<i32> = Set()
+    let isOld = false
+    for l in split(said.out + said.err, "\n") {
+      if startsWith(l, "[") { isOld = l.includes("other code runs during") }
+      if startsWith(l, "[ERROR]") && !isOld { fail(l) }
+      const parts = split(l, ":")
+      const line = if isOld && startsWith(l, "  at ") { parseI32(parts[parts.length - 2]) } else { null }
+      if line is i32 { at.add(line) }
+    }
+    let marked = 0
+    const lines = split(readOrFail(file), "\n")
+    for l, i in lines {
+      const mark = if i == 0 { "" } else { lines[i - 1] }
+      const isAt = at.has(i + 1)
+      if mark == "// late 2" {
+        marked += 1
+        if !isAt { fail("not refused: " + l) }
+      }
+      if isAt && !startsWith(mark, "// late") { fail("refused: " + l) }
+    }
+    if marked < 5 { fail("only \{marked} statements with an old value") }
+  },
+)
 
 // STD2.7: each engine has a WebSocket of its own, and may use the network. Nothing listens on port 1.
 it("vl run --engine: a WebSocket that can't connect tells its end", () => {

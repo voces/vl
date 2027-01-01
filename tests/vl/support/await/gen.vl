@@ -1,0 +1,430 @@
+// Writes random functions that wait, in every place of a statement and under every kind of control.
+import { Exp, Fn, Stm, Var, anyWait, exp, odds, rnd, stm } from "./tree"
+
+const KINDS = ["i", "b", "f", "s", "l", "u", "o"]
+type Scope = {
+  vars: Var[],
+  fns: Fn[],
+  loops: string[],
+  blocks: string[],
+  fn: Fn,
+  multi: boolean,
+}
+let made = 0
+let prefix = ""
+let several = false
+export function several_(on: boolean) { several = on }
+
+function fresh(sc: Scope, ty: string, base: string): Var {
+  made += 1
+  const v: Var = { id: made, name: "\{base}\{made}", ty, cap: false }
+  sc.fn.vars.push(v)
+  return v
+}
+function inner(sc: Scope): Scope {
+  return {
+    vars: [...sc.vars],
+    fns: [...sc.fns],
+    loops: [...sc.loops],
+    blocks: [...sc.blocks],
+    fn: sc.fn,
+    multi: sc.multi,
+  }
+}
+function ofType(sc: Scope, ty: string): Var[] {
+  return sc.vars.filter((v) => v.ty == ty)
+}
+function anyOf<T>(xs: T[]): T { return xs[rnd(xs.length)] }
+
+function call(sc: Scope, f: Fn, deep: i32, waits: boolean): Exp {
+  const a = []
+  for p, i in f.ps {
+    a.push(
+      if i == 0 { if f.name == sc.fn.name { exp("add", "i", [exp("var", "i", [], v: sc.fn.ps[0]), exp("lit", "i", [], n: 4095)]) } else { exp("lit", "i", [], n: rnd(3)) } } else { gen(sc, p.ty, deep - 1, waits) },
+    )
+  }
+  return exp("call", "T" + f.ret, a, f: f)
+}
+function leaf(sc: Scope, ty: string): Exp {
+  const vs = ofType(sc, ty)
+  if vs.length > 0 && odds(80) { return exp("var", ty, [], v: anyOf(vs)) }
+  if ty == "i" && odds(25) { return exp("glob", "i", []) }
+  return exp("lit", ty, [], n: rnd(200), s: anyOf(["a", "bc", "", "xyz"]))
+}
+// An expression of type `ty`; `waits`: it may hold waits.
+export function gen(sc: Scope, ty: string, deep: i32, waits: boolean): Exp {
+  if deep <= 0 { return leaf(sc, ty) }
+  if waits && odds(30) {
+    const fs = sc.fns.filter((f) => f.ret == ty)
+    if fs.length > 0 {
+      return exp("wait", ty, [call(sc, anyOf(fs), deep, odds(40))])
+    }
+    if ty == "i" {
+      return exp(
+        "wait",
+        "i",
+        [
+          exp(
+            "call",
+            "Ti",
+            [gen(sc, "i", deep - 1, odds(30)), exp("lit", "i", [], n: rnd(4))],
+            s: "askI",
+          ),
+        ],
+      )
+    }
+    return exp(
+      "wait",
+      ty,
+      [exp("call", "T" + ty, [gen(sc, ty, deep - 1, odds(30))], s: "same")],
+    )
+  }
+  const ts = ofType(sc, "T" + ty)
+  if waits && ts.length > 0 && odds(50) {
+    return exp("got", ty, [], v: anyOf(ts))
+  }
+  if odds(14) {
+    return exp(
+      "if",
+      ty,
+      [
+        cond(sc, deep - 1, waits && odds(40)),
+        gen(sc, ty, deep - 1, waits),
+        gen(sc, ty, deep - 1, waits),
+      ],
+    )
+  }
+  if odds(8) {
+    return exp(
+      "sw",
+      ty,
+      [
+        gen(sc, "i", deep - 1, waits && odds(30)),
+        gen(sc, ty, deep - 1, waits),
+        gen(sc, ty, deep - 1, waits),
+        gen(sc, ty, deep - 1, waits),
+      ],
+    )
+  }
+  const d = deep - 1
+  if ty == "i" {
+    const ks = ofType(sc, "k")
+    if ks.length > 0 && odds(30) { return exp("bump", "i", [], v: anyOf(ks)) }
+    const r = rnd(5)
+    if r == 0 { return exp("len", "i", [gen(sc, "l", d, waits)]) }
+    if r == 1 { return exp("sum", "i", [gen(sc, "l", d, waits)]) }
+    return exp(
+      if r == 2 { "mul" } else { "add" },
+      "i",
+      [gen(sc, "i", d, waits), gen(sc, "i", d, waits)],
+    )
+  }
+  if ty == "b" {
+    return exp("badd", "b", [gen(sc, "b", d, waits), gen(sc, "b", d, waits)])
+  }
+  if ty == "f" {
+    return exp("fadd", "f", [gen(sc, "f", d, waits), gen(sc, "f", d, waits)])
+  }
+  if ty == "s" {
+    if odds(40) {
+      return exp("or", "s", [gen(sc, "o", d, waits), gen(sc, "s", d, waits)])
+    }
+    return exp("cat", "s", [gen(sc, "s", d, waits), str(sc, d, waits)])
+  }
+  if ty == "l" {
+    return exp("list", "l", [gen(sc, "i", d, waits), gen(sc, "i", d, waits)])
+  }
+  if ty == "u" {
+    return exp("uni", "u", [gen(sc, anyOf(["i", "s"]), d, waits)])
+  }
+  return if odds(60) { exp("opt", "o", [gen(sc, "s", d, waits)]) } else { leaf(sc, "o") }
+}
+function str(sc: Scope, deep: i32, waits: boolean): Exp {
+  const all = sc.vars.filter((v) => v.ty.length == 1 && v.ty != "k")
+  const ty = if all.length > 0 && odds(80) { anyOf(all).ty } else { anyOf(KINDS) }
+  return exp("str", "s", [gen(sc, ty, deep, waits)])
+}
+function cond(sc: Scope, deep: i32, waits: boolean): Exp {
+  const c = exp(
+    "lt",
+    "?",
+    [gen(sc, "i", deep, waits), gen(sc, "i", deep, waits)],
+  )
+  if odds(15) {
+    return exp(anyOf(["and", "or2"]), "?", [c, cond(sc, deep - 1, waits)])
+  }
+  return if odds(20) { exp("not", "?", [c]) } else { c }
+}
+
+function block(sc: Scope, n: i32, deep: i32): Stm[] {
+  const out = []
+  for _ in 0 until n {
+    const r = rnd(100)
+    const mine = sc.vars.filter(
+      (v) => v.ty.length == 1
+        && v.ty != "k"
+        && v.name[0] != "c".charCodeAt(0)
+        && v.name[0] != "p".charCodeAt(0),
+    )
+    if r < 22 {
+      const ty = anyOf(KINDS)
+      const e = gen(sc, ty, 2, odds(60))
+      const v = fresh(sc, ty, "v")
+      out.push(stm("let", v: v, e: e))
+      sc.vars.push(v)
+    } else if r < 34 && mine.length > 0 {
+      const v = anyOf(mine)
+      out.push(stm("set", v: v, e: gen(sc, v.ty, 2, odds(60))))
+    } else if r < 44 {
+      out.push(stm("print", e: str(sc, 2, odds(50)), n: rnd(1000)))
+    } else if r < 50 {
+      const ls = ofType(sc, "l")
+      if ls.length > 0 {
+        out.push(stm("push", v: anyOf(ls), e: gen(sc, "i", 2, odds(50))))
+      }
+    } else if r < 55 {
+      out.push(stm("gset", e: gen(sc, "i", 2, odds(40))))
+    } else if r < 60 {
+      const cs = mine.filter((v) => v.ty == "i")
+      if cs.length > 0 {
+        const c = anyOf(cs)
+        c.cap = true
+        const k = fresh(sc, "k", "k")
+        out.push(stm("clo", v: k, e: exp("var", "i", [], v: c), n: 1 + rnd(5)))
+        sc.vars.push(k)
+      }
+    } else if r < 68 && deep > 0 {
+      const e = cond(sc, 1, odds(40))
+      out.push(
+        stm(
+          "if",
+          e: e,
+          body: block(inner(sc), 1 + rnd(3), deep - 1),
+          els: if odds(50) { block(inner(sc), 1 + rnd(3), deep - 1) } else { [] },
+        ),
+      )
+    } else if r < 82 && deep > 0 {
+      made += 1
+      const label = "L\{made}"
+      const within = inner(sc)
+      within.loops.push(label)
+      const kind = rnd(3)
+      if kind == 0 {
+        const e = exp(
+          "add",
+          "i",
+          [
+            exp("lit", "i", [], n: 1 + rnd(3)),
+            exp("lit", "i", [], n: 0),
+          ],
+        )
+        const v = fresh(sc, "i", "c")
+        within.vars.push(v)
+        out.push(
+          stm(
+            "for",
+            v: v,
+            e: e,
+            body: block(within, 1 + rnd(4), deep - 1),
+            label: label,
+          ),
+        )
+      } else if kind == 1 {
+        const e = gen(sc, "l", 1, odds(50))
+        const v = fresh(sc, "i", "c")
+        within.vars.push(v)
+        out.push(
+          stm(
+            "each",
+            v: v,
+            e: e,
+            body: block(within, 1 + rnd(4), deep - 1),
+            label: label,
+          ),
+        )
+      } else {
+        // `while turns < n && …`, with a wait in the test at times.
+        const t = fresh(sc, "i", "c")
+        out.push(stm("let", v: t, e: exp("lit", "i", [], n: 0)))
+        const e = exp(
+          "and",
+          "?",
+          [
+            exp(
+              "lt",
+              "?",
+              [
+                exp("var", "i", [], v: t),
+                exp("lit", "i", [], n: 1 + rnd(3)),
+              ],
+            ),
+            cond(sc, 1, odds(50)),
+          ],
+        )
+        out.push(
+          stm(
+            "while",
+            v: t,
+            e: e,
+            body: block(within, 1 + rnd(4), deep - 1),
+            label: label,
+          ),
+        )
+      }
+    } else if r < 86 && deep > 0 {
+      made += 1
+      const label = "B\{made}"
+      const within = inner(sc)
+      within.blocks.push(label)
+      out.push(
+        stm("block", body: block(within, 1 + rnd(3), deep - 1), label: label),
+      )
+    } else if r < 90 && deep > 0 {
+      // An inner function that waits and shares variables.
+      const cs = mine.filter((v) => v.ty == "i")
+      if cs.length > 0 && sc.fn.caps.length == 0 {
+        const c = anyOf(cs)
+        c.cap = true
+        const f = func(
+          sc.fns.filter((h) => h.caps.length == 0),
+          anyOf(KINDS),
+          [c],
+          3,
+          1,
+        )
+        out.push(stm("fn", f: f))
+        sc.fns.push(f)
+      }
+    } else if r < 96 && sc.multi {
+      const ts = sc.vars.filter((v) => v.ty.length == 2)
+      const q = rnd(10)
+      if q < 5 && sc.fns.length > 0 || ts.length == 0 {
+        if sc.fns.length == 0 { continue }
+        const f = anyOf(sc.fns)
+        const e = call(sc, f, 1, false)
+        const v = fresh(sc, "T" + f.ret, "t")
+        out.push(stm("let", v: v, e: e))
+        sc.vars.push(v)
+      } else if q < 6 {
+        out.push(stm("cancel", v: anyOf(ts)))
+      } else if q < 8 {
+        out.push(stm("onend", v: anyOf(ts), n: rnd(1000)))
+      } else if q == 8 {
+        out.push(stm("cancelkept"))
+      } else {
+        const ints = ts.filter((v) => v.ty == "Ti")
+        if ints.length > 0 { out.push(stm("keep", v: anyOf(ints))) }
+      }
+    } else {
+      out.push(stm("do", e: gen(sc, "i", 2, true)))
+    }
+  }
+  // A way out at the end, as nothing may follow it.
+  if odds(25) && sc.loops.length + sc.blocks.length > 0 {
+    const all = [...sc.loops, ...sc.blocks]
+    const l = anyOf(all)
+    const onward = odds(50) && l[0] == "L".charCodeAt(0)
+    out.push(stm(if onward { "cont" } else { "brk" }, label: l))
+  } else if odds(8) {
+    out.push(stm("ret", e: gen(sc, sc.fn.ret, 2, odds(60))))
+  }
+  return out
+}
+function func(fns: Fn[], ret: string, caps: Var[], size: i32, deep: i32): Fn {
+  made += 1
+  const f: Fn = {
+    name: "\{prefix}f\{made}",
+    ps: [],
+    caps,
+    ret,
+    body: [],
+    vars: [...caps],
+    of: "",
+  }
+  const sc: Scope = {
+    vars: [...caps],
+    fns: [...fns],
+    loops: [],
+    blocks: [],
+    fn: f,
+    multi: several,
+  }
+  for i in 0 to rnd(3) {
+    const p = fresh(sc, if i == 0 { "i" } else { anyOf(KINDS) }, "p")
+    f.ps.push(p)
+    sc.vars.push(p)
+  }
+  const own = block(sc, size + rnd(size), deep)
+  f.body = own.filter((s) => s.k != "brk" && s.k != "cont" && s.k != "ret")
+  // It waits for itself, one less deep.
+  if odds(30) {
+    const at = rnd(f.body.length + 1)
+    const again = call(sc, f, 1, false)
+    const only = []
+    for p, i in f.ps {
+      only.push(if i == 0 { again.a[0] } else { exp("var", p.ty, [], v: p) })
+    }
+    const s = stm(
+      "if",
+      e: exp(
+        "lt",
+        "?",
+        [exp("lit", "i", [], n: 0), exp("var", "i", [], v: f.ps[0])],
+      ),
+      body: [
+        stm(
+          "print",
+          e: exp(
+            "str",
+            "s",
+            [exp("wait", ret, [exp("call", "T" + ret, only, f: f)])],
+          ),
+          n: 7,
+        ),
+      ],
+    )
+    f.body = [...f.body.slice(0, at), s, ...f.body.slice(at, f.body.length)]
+  }
+  const top: Scope = {
+    vars: sc.vars,
+    fns: [],
+    loops: [],
+    blocks: [],
+    fn: f,
+    multi: several,
+  }
+  f.body.push(stm("ret", e: gen(top, ret, 2, odds(50))))
+  // Each has an `await`, without which it gives no task.
+  if !anyWait(f.body) {
+    f.body = [
+      stm(
+        "do",
+        e: exp(
+          "wait",
+          "i",
+          [
+            exp(
+              "call",
+              "Ti",
+              [exp("lit", "i", [], n: 0), exp("lit", "i", [], n: 0)],
+              s: "askI",
+            ),
+          ],
+        ),
+      ),
+      ...f.body,
+    ]
+  }
+  return f
+}
+export type Program = { name: string, fns: Fn[], several: boolean }
+export function program(name: string, multi: boolean): Program {
+  prefix = name
+  made = 0
+  several = multi
+  const fns = []
+  for i in 0 until 2 + rnd(3) {
+    fns.push(func(fns, if i == 0 { "i" } else { anyOf(KINDS) }, [], 4, 3))
+  }
+  return { name, fns, several: multi }
+}

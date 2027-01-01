@@ -35,6 +35,7 @@ import {
   ShapeForm,
   StrLit,
   Unary,
+  isWaiting,
 } from "../ast"
 import { OImm, OStr, OVar, Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
 import { commonNumber, join, twinText, twinsIn } from "./joins"
@@ -92,9 +93,11 @@ import {
   Places,
   SETTLED,
   Shown,
+  Stale,
   Store,
   Tags,
   Takes,
+  UNLOST,
   Write,
   isStd,
   newInstance,
@@ -266,6 +269,7 @@ export function binding(
     words: -1,
     written: false,
     bare: false,
+    left: UNLOST,
     declared: -1,
     cell: "",
     constant: "",
@@ -519,6 +523,10 @@ export type Used = { at: i32, since: i32, ty: i32, over: string[] }
 // A node that runs or hands on a function, and the declaration of the variable that holds it.
 export type Held = { node: i32, of: i32 }
 
+// What the text says of calls by what tests left of their operands, by node as in `Walk.says`, or `LOST`. `on` while the
+// text is read so, and `lost` where that met a value of which it doesn't say what is left.
+export type Lefts = { says: Map<i32, i32>, on: boolean, lost: boolean }
+
 // The walk of one function's body, or of a module's top level. `again` says that
 // what the instance keeps between rounds changed on this one.
 export type Walk = {
@@ -569,6 +577,11 @@ export type Walk = {
   faults: Fault[],
   said: Said[],
   drops: Drop[],
+  stale: Stale[],
+  // By variable of the code of a function that waits, the variable of the program that it stands for.
+  readFrom: Map<i32, Binding>,
+  // The variables of the code that a name of the program has or had, and whether nothing assigns to it later.
+  named: Map<i32, boolean>,
   // As `Instance.typed`. `held`: the calls of a function out of a variable, and where one that gives nothing is handed on,
   // each with the variable. `mute`: the variables that got a function whose type says that it gives nothing. `idle`: the
   // lambdas at a place whose function type gives nothing as they are walked. One that has its type parameter from the
@@ -628,6 +641,8 @@ export type Walk = {
   // What the text says (`says.vl`): of what each call gives, by `factAt`; of the parameters of each lambda in the call
   // being walked; and of what a function gets that an argument names, where that is not the argument.
   says: Map<i32, i32>,
+  // The same by what tests left of the values that it is made of, where they took something off. Only a cast asks.
+  lefts: Lefts,
   takes: Map<i32, i32[]>,
   handed: Map<i32, i32>,
   // What is known of variables where the walk stands, the newest last.
@@ -827,6 +842,8 @@ export type Run = {
   asked: Map<i32, string[]>,
   // By node: the names that code in it assigns to (`free_names.vl:isAssigned`).
   assigned: Map<i32, Set<string>>,
+  // By block: the names around it that functions in it assign to (`free_names.vl:assignedInside`).
+  assignedInside: Map<i32, string[]>,
   // By name, the last count of written names that had it, and how many counts there are (`nulls.vl:endsOf`).
   counted: Map<string, i32>,
   counts: i32,
@@ -875,6 +892,10 @@ export type Run = {
   wideAt: (w: Walk, t: i32, node: i32) => i32,
   // Whether a plain `as` in the function that is walked asks what it hands back (`says.vl:isCasting`).
   isCasting: (w: Walk) => boolean,
+  // The same of function `decl` or one in it (`says.vl:castsIn`).
+  castsIn: (w: Walk, decl: i32) => boolean,
+  // `Binding.left` of variable `b` as a function that stands here reads it, with a type for `LOST` (`says.vl:handsLeft`).
+  handsLeft: (w: Walk, b: Binding) => i32,
   // The statements of a block, the last of them by the function given.
   block: (w: Walk, nodes: i32[], last: (s: i32) => void) => void,
   walk: (i: Instance) => void,
@@ -1079,6 +1100,9 @@ function madeWalk(run: Run, i: Instance): Walk {
     faults: [],
     said: [],
     drops: [],
+    stale: [],
+    readFrom: Map(),
+    named: Map(),
     typed: [],
     places: noPlaces(),
     held: [],
@@ -1110,6 +1134,7 @@ function madeWalk(run: Run, i: Instance): Walk {
     loose: [],
     sits: Map(),
     says: Map(),
+    lefts: { says: Map(), on: false, lost: false },
     takes: Map(),
     handed: Map(),
     known: newKnown(),
@@ -1219,6 +1244,13 @@ export function readOf(w: Walk, b: Binding, node: i32): Value {
       // One declared with no value is null until its first write, which each read comes after.
       op = w.run.narrowed(w, op, whole, b.ty)
     }
+  }
+  // One that this function doesn't assign may be assigned by the one around it.
+  if (!b.fixed || b.common >= 0)
+    && isWaiting(w.i.decl)
+    && op is OVar
+    && op.ov != b.slot {
+    w.readFrom[op.ov] = b
   }
   return {
     ty: b.ty,
@@ -2714,7 +2746,8 @@ function deliveredNow(
     && root != I64
   const lit = if written && (isNamed() || alone || isSeveral(w.ts, root)) { w.run.literalInto(w, v, if isNew(w.ts, to) { root } else { to }, node) } else { null }
   if lit != null { return lit }
-  if isNew(w.ts, to) && literal && !isSeveral(w.ts, root) {
+  const isApart = v.tree != null && kindOf(w.ts, root).form == "record"
+  if isNew(w.ts, to) && literal && !isApart && !isSeveral(w.ts, root) {
     return deliveredNow(w, v, root, node, slot, text)
   }
   if shapeOf(w.ts, v.ty) == NULL
@@ -3806,6 +3839,8 @@ export function bindingOf(w: Walk, name: string): Binding | null {
 // not told apart by it.
 export function seat(w: Walk, b: Binding, at: i32) {
   if b.slot < 0 { return }
+  // What a `match` looks at is no variable of the program.
+  if b.name != "match" { w.named[b.slot] = b.fixed }
   let over: Binding | null = null
   let k = w.bySlot[b.slot] ?? -1
   while k > at {

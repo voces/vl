@@ -5,13 +5,21 @@
 import {
   AsExpr,
   BinExpr,
+  Block,
   Call,
+  ForIn,
+  ForRange,
   FuncDecl,
   Ident,
+  IfStmt,
   LetDecl,
+  MatchExpr,
   Member,
   OptMember,
+  Param,
   STRICT_EQ_CODE,
+  WhileStmt,
+  tokStreamLen,
 } from "../ast"
 import { srcmapModOfTok } from "../srcmap"
 import { Around, holderOf, nodeOr } from "./around"
@@ -21,6 +29,7 @@ import {
   declOf,
   emptiedAt,
   homesOf,
+  namesIn,
   unreturned,
 } from "./advice"
 import { paramName } from "./name_words"
@@ -33,13 +42,19 @@ import {
   AskedName,
   AskedPart,
   AskedTakers,
+  AskedType,
 } from "./asked"
 import { Repair } from "./record"
+import { mayBeTask } from "./fits"
+import { showType } from "./shapes"
 import { Types, intText } from "./table"
 import {
   declNameTokOf,
+  nodeAt,
+  nodeChildren,
   nodeLastTok,
   nodeStartTok,
+  sourceOf,
   tokCol,
   tokKind,
   tokLine,
@@ -62,6 +77,13 @@ export function repairOf(
     const name = nameIn(asked.lacks.name)
     return importIn(text, name, homesOf(ts, asked.on, name, ix, a), true)
   }
+  if asked is AskedType && asked.q == "no task" {
+    return if mayBeTask(ts, asked.on) { null } else { unwaited(ix) }
+  }
+  if asked is AskedType && asked.q == "task exported" {
+    return resultOf(ix, showType(ts, asked.on))
+  }
+  if asked is AskedName && asked.q == "stale read" { return waitBefore(ix, a) }
   if asked is AskedName {
     return if asked.q == "cast" { castAt(ix, text) } else { null }
   }
@@ -100,6 +122,130 @@ export function repairOf(
     homesOf(ts, asked.on, asked.name, ix, a),
     true,
   )
+}
+
+// An edit that puts `text` in place of what stands from `from` to `to`, each a token and how far into it.
+function edit(from: i32, at: i32, to: i32, end: i32, text: string): string[][] {
+  return [
+    ["line", intText(tokLine(from))],
+    ["col", intText(tokCol(from) + at)],
+    ["endLine", intText(tokLine(to))],
+    ["endCol", intText(tokCol(to) + end)],
+    ["text", text],
+  ]
+}
+
+// What the `await` at `ix` stands before, or -1.
+function awaitedAt(ix: i32): i32 {
+  const n = nodeOr(ix)
+  const f = if n is Call { nodeOr(n.callFn) } else { null }
+  return if f is Member { f.memObj } else { -1 }
+}
+
+// The `await` at `ix` left out.
+function unwaited(ix: i32): Repair | null {
+  const from = nodeStartTok(ix)
+  const to = nodeStartTok(awaitedAt(ix))
+  return if from < 0 || to <= from { null } else { { code: "await-no-task", tok: -1, fields: edit(from, 0, to, 0, "") } }
+}
+
+// Result type `text` written for function `ix`, which waits and whose module has each name in it; `--fix` imports `Task`.
+function resultOf(ix: i32, text: string): Repair | null {
+  const d = nodeOr(ix)
+  if !(d is FuncDecl) || d.fnTyParams.length > 0 { return null }
+  const isTyped = d.fnParams.every((p) => {
+    const n = nodeOr(p)
+    return n is Param && n.parType >= 0
+  })
+  const from = nodeStartTok(ix)
+  const isKnown = namesIn(text).every((x) => x == "Task" || isNameIn(from, x))
+  const body = nodeOr(d.fnBody - 2)
+  if !(body is FuncDecl) { return null }
+  const to = nodeStartTok(body.fnBody) - 1
+  if !isTyped
+    || !isKnown
+    || text.includes("…")
+    || to < 0
+    || tokKind(to) != "RPAREN" {
+    return null
+  }
+  return {
+    code: "task-exported",
+    tok: -1,
+    fields: edit(to, 1, to, 1, ": " + text),
+  }
+}
+
+// The `await` at `ix` in a `const` on the line before, where it runs in any case and nothing before it in the
+// statement does more than read.
+function waitBefore(ix: i32, a: Around): Repair | null {
+  const over: Set<i32> = Set()
+  let top = ix
+  while true {
+    const up = a.up[top]
+    const n = nodeOr(up)
+    if n == null
+      || n is IfStmt | MatchExpr | WhileStmt | ForIn | ForRange | FuncDecl
+      || n is BinExpr && ["&&", "||", "??"].includes(n.binOp) && n.binLeft != top {
+      return null
+    }
+    if n is Block { break }
+    over.add(up)
+    top = up
+  }
+  const from = nodeStartTok(top)
+  const at = nodeStartTok(ix)
+  const isInline = from > 0 && tokLine(from - 1) == tokLine(from)
+  if from < 1
+    || at < from
+    || isInline && tokText(from - 1) != "{"
+    || callsBefore(top, at, over) {
+    return null
+  }
+  let name = "answer"
+  let k = 1
+  while isNameIn(at, name) {
+    k += 1
+    name = "answer" + intText(k)
+  }
+  const last = nodeLastTok(ix)
+  const end = tokText(last).length
+  const text = sourceOf(at).slice(tokStart(at), tokStart(last) + end)
+  let line = "const " + name + " = " + text + "\n"
+  // In a body on one line, the statement goes below it all.
+  const column = if isInline { tokCol(lineStart(from)) + 2 } else { tokCol(from) }
+  for _ in 0 until column { line += " " }
+  return {
+    code: "stale-read",
+    tok: -1,
+    fields: edit(from, 0, from, 0, line).concat(edit(at, 0, last, end, name)),
+  }
+}
+
+// The first token of the line of token `at`.
+function lineStart(at: i32): i32 {
+  let k = at
+  while k > 0 && tokLine(k - 1) == tokLine(at) { k -= 1 }
+  return k
+}
+
+// Whether code under `node` calls something before token `to`, other than `over`, the calls around it.
+function callsBefore(node: i32, to: i32, over: Set<i32>): boolean {
+  if node < 0 || nodeStartTok(node) >= to { return false }
+  if nodeAt(node) is Call && !over.has(node) { return true }
+  return nodeChildren(node).some((k) => callsBefore(k, to, over))
+}
+
+// Whether the module of token `at` has `name` anywhere.
+function isNameIn(at: i32, name: string): boolean {
+  const m = srcmapModOfTok(at)
+  let from = at
+  while from > 0 && srcmapModOfTok(from - 1) == m { from -= 1 }
+  for k in from until tokStreamLen() {
+    if srcmapModOfTok(k) != m { break }
+    if tokText(k) == name { return true }
+  }
+  return false
 }
 
 // The import of `name` from one of `homes`, where `text` says who exports it. Where several do, the person picks.

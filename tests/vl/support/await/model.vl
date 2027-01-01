@@ -1,0 +1,483 @@
+// What a program prints, by the design's rules: it runs the tree, with a stack of what is still to do, and a pause
+// leaves the stack. It knows nothing of pieces or records.
+import { Exp, Fn, Stm, Var, need } from "./tree"
+
+type Clo = { cell: Cell, by: i32 }
+export type V = {
+  k: string,
+  i: i32,
+  f: f64,
+  s: string,
+  l: i32[],
+  t: Job | null,
+  c: Clo | null,
+}
+type Cell = { v: V }
+type Env = Map<i32, Cell>
+// A task. `state`: 0 runs, 1 answered, 2 cancelled.
+type Job = {
+  state: i32,
+  v: V,
+  on: boolean,
+  asked: boolean,
+  next: Waiter[],
+  ends: i32[],
+  mark: boolean,
+  waitsOn: Job | null,
+  owned: Job[],
+}
+type Waiter = { job: Job, go: () => void }
+type Ctl = {
+  job: Job,
+  labels: Map<string, { brk: () => void, cont: () => void }>,
+  fns: Map<string, Env>,
+}
+
+let out: string[] = []
+let steps = 0
+let todo: (() => void)[] = []
+let ready: Waiter[] = []
+let outside: { at: i32, job: Job, v: V }[] = []
+let now = 0
+let g = 0
+let kept: Job | null = null
+const none: V = { k: "?", i: 0, f: 0.0, s: "", l: [], t: null, c: null }
+
+function val(
+  k: string,
+  i: i32 = 0,
+  f: f64 = 0.0,
+  s: string = "",
+  l: i32[] | null = null,
+  t: Job | null = null,
+  c: Clo | null = null,
+): V {
+  return { k, i, f, s, l: l ?? [], t, c }
+}
+function int(i: i32): V {
+  return { k: "i", i, f: 0.0, s: "", l: [], t: null, c: null }
+}
+function text(s: string): V {
+  return { k: "s", i: 0, f: 0.0, s, l: [], t: null, c: null }
+}
+function job(): Job {
+  return {
+    state: 0,
+    v: none,
+    on: false,
+    asked: false,
+    next: [],
+    ends: [],
+    mark: false,
+    waitsOn: null,
+    owned: [],
+  }
+}
+function shown(v: V): string {
+  if v.k == "s" { return v.s }
+  if v.k == "f" { return "\{v.f}" }
+  if v.k == "0" { return "null" }
+  if v.k == "l" { return "[" + v.l.map((x) => "\{x}").join(",") + "]" }
+  return "\{v.i}"
+}
+function runEnds(t: Job) {
+  const es = t.ends
+  t.ends = []
+  for e in es { out.push("end \{e}") }
+}
+function finish(t: Job, v: V) {
+  t.on = false
+  if t.asked {
+    drop(t)
+    return
+  }
+  if t.state != 0 { return }
+  t.state = 1
+  t.v = v
+  dropOwned(t)
+  runEnds(t)
+  for w in t.next { ready.push(w) }
+  t.next = []
+}
+function dropOwned(t: Job) {
+  const os = t.owned
+  t.owned = []
+  for o in os {
+    if !o.mark { cancel(o) }
+  }
+}
+function drop(t: Job): void {
+  if t.state != 0 { return }
+  t.on = false
+  t.state = 2
+  const on = t.waitsOn
+  t.waitsOn = null
+  if on != null && !on.mark { cancel(on) }
+  dropOwned(t)
+  runEnds(t)
+  const ws = t.next
+  t.next = []
+  for w in ws { drop(w.job) }
+}
+function cancel(t: Job) {
+  if t.state == 0 {
+    if t.on { t.asked = true } else { drop(t) }
+  }
+}
+function pause(c: Ctl, t: Job, then: (V) => void) {
+  const me = c.job
+  me.on = false
+  if me.asked || t.state == 2 {
+    me.asked = false
+    drop(me)
+    return
+  }
+  const w: Waiter = {
+    job: me,
+    go: () => {
+      me.on = true
+      me.waitsOn = null
+      then(t.v)
+    },
+  }
+  if t.state == 1 {
+    ready.push(w)
+  } else {
+    t.next.push(w)
+    me.waitsOn = t
+  }
+}
+// Calls `f`; `then` gets the task when `f` first pauses or ends.
+function begin(f: Fn, args: V[], home: Map<string, Env>, then: (V) => void) {
+  const env: Env = Map<i32, Cell>()
+  const from = home[f.name]
+  for c in f.caps {
+    if from != null { env[c.id] = need(from[c.id]) }
+  }
+  for p, i in f.ps { env[p.id] = { v: args[i] } }
+  const t = job()
+  t.on = true
+  const fns = Map<string, Env>()
+  if from != null { fns[f.name] = from }
+  const c: Ctl = {
+    job: t,
+    labels: Map<string, { brk: () => void, cont: () => void }>(),
+    fns,
+  }
+  const answer = val("T", t: t)
+  todo.push(() => { then(answer) })
+  run(f.body, 0, env, c, () => {})
+}
+function evs(
+  es: Exp[],
+  i: i32,
+  got: V[],
+  env: Env,
+  c: Ctl,
+  then: (V[]) => void,
+) {
+  if i == es.length {
+    then(got)
+    return
+  }
+  ev(es[i], env, c, (v) => { evs(es, i + 1, [...got, v], env, c, then) })
+}
+function ev(e: Exp, env: Env, c: Ctl, then: (V) => void) {
+  const k = e.k
+  if k == "lit" {
+    const t = e.ty
+    then(
+      if t == "i" { int(e.n) } else if t == "b" { val("b", i: e.n) } else if t == "f" { val("f", f: (e.n as f64) * 0.5) } else if t == "s" { text(e.s) } else if t == "l" { val("l", l: [e.n, 1]) } else if t == "u" { if e.n % 2 == 0 { int(e.n) } else { text(e.s) } } else { if e.n % 2 == 0 { val("0") } else { text(e.s) } },
+    )
+    return
+  }
+  if k == "var" {
+    then(need(env[need(e.v).id]).v)
+    return
+  }
+  if k == "glob" {
+    then(int(g))
+    return
+  }
+  if k == "bump" {
+    const f = need(need(env[need(e.v).id]).v.c)
+    const v = int((f.cell.v.i + f.by) & 4095)
+    f.cell.v = v
+    then(v)
+    return
+  }
+  if k == "if" {
+    ev(e.a[0], env, c, (x) => { ev(if x.i != 0 { e.a[1] } else { e.a[2] }, env, c, then) })
+    return
+  }
+  if k == "sw" {
+    ev(e.a[0], env, c, (x) => {
+      const at = x.i & 3
+      ev(
+        if at == 0 { e.a[1] } else if at == 1 { e.a[2] } else { e.a[3] },
+        env,
+        c,
+        then,
+      )
+    })
+    return
+  }
+  if k == "or" {
+    ev(e.a[0], env, c, (x) => {
+      if x.k == "0" { ev(e.a[1], env, c, then) } else { then(x) }
+    })
+    return
+  }
+  if k == "and" || k == "or2" {
+    ev(e.a[0], env, c, (x) => {
+      if (x.i != 0) == (k == "and") {
+        ev(e.a[1], env, c, then)
+      } else {
+        then(x)
+      }
+    })
+    return
+  }
+  if k == "got" {
+    pause(c, need(need(env[need(e.v).id]).v.t), then)
+    return
+  }
+  if k == "wait" {
+    ev(e.a[0], env, c, (x) => { pause(c, need(x.t), then) })
+    return
+  }
+  evs(e.a, 0, [], env, c, (a) => {
+    if k == "call" {
+      const f = e.f
+      if f != null {
+        begin(f, a, c.fns, then)
+        return
+      }
+      const t = job()
+      outside.push(
+        { at: now + (if e.s == "same" { 1 } else { a[1].i }), job: t, v: a[0] },
+      )
+      then(val("T", t: t))
+      return
+    }
+    then(
+      if k == "add" {
+        int((a[0].i + a[1].i) & 4095)
+      } else if k == "mul" {
+        int((a[0].i * a[1].i) & 4095)
+      } else if k == "badd" {
+        val("b", i: (a[0].i + a[1].i) & 255)
+      } else if k == "fadd" {
+        val("f", f: a[0].f * 0.5 + a[1].f)
+      } else if k == "cat" {
+        const s = a[0].s + "." + a[1].s
+        text(s.slice(0, if s.length < 24 { s.length } else { 24 }))
+      } else if k == "len" {
+        int(a[0].l.length)
+      } else if k == "sum" {
+        let n = 0
+        for x in a[0].l { n = (n * 3 + x) & 4095 }
+        int(n)
+      } else if k == "lt" {
+        int(if a[0].i < a[1].i { 1 } else { 0 })
+      } else if k == "not" {
+        int(1 - a[0].i)
+      } else if k == "list" {
+        val("l", l: [a[0].i, a[1].i, 5])
+      } else if k == "str" {
+        text(shown(a[0]))
+      } else {
+        a[0]
+      },
+    )
+  })
+}
+function run(b: Stm[], i: i32, env: Env, c: Ctl, then: () => void) {
+  steps += 1
+  if steps > 6000 {
+    todo = []
+    return
+  }
+  if i == b.length {
+    then()
+    return
+  }
+  const s = b[i]
+  const k = s.k
+  const next = () => { todo.push(() => { run(b, i + 1, env, c, then) }) }
+  const e = s.e
+  if k == "let" {
+    ev(need(e), env, c, (v) => {
+      const t = v.t
+      if t != null { c.job.owned.push(t) }
+      env[need(s.v).id] = { v }
+      next()
+    })
+  } else if k == "set" {
+    ev(need(e), env, c, (v) => {
+      need(env[need(s.v).id]).v = v
+      next()
+    })
+  } else if k == "print" {
+    ev(need(e), env, c, (v) => {
+      out.push("\{s.n} \{v.s}")
+      next()
+    })
+  } else if k == "push" {
+    const l = need(env[need(s.v).id]).v.l
+    ev(need(e), env, c, (v) => {
+      l.push(v.i)
+      next()
+    })
+  } else if k == "gset" {
+    ev(need(e), env, c, (v) => {
+      g = v.i
+      next()
+    })
+  } else if k == "do" {
+    ev(need(e), env, c, (_) => { next() })
+  } else if k == "clo" {
+    const cell = need(env[need(need(e).v).id])
+    env[need(s.v).id] = { v: val("k", c: { cell, by: s.n }) }
+    next()
+  } else if k == "fn" {
+    const at: Env = Map<i32, Cell>()
+    for v in need(s.f).caps { at[v.id] = need(env[v.id]) }
+    c.fns[need(s.f).name] = at
+    next()
+  } else if k == "if" {
+    ev(need(e), env, c, (v) => { run(if v.i != 0 { s.body } else { s.els }, 0, env, c, next) })
+  } else if k == "ret" {
+    ev(need(e), env, c, (v) => { finish(c.job, v) })
+  } else if k == "brk" {
+    need(c.labels[s.label]).brk()
+  } else if k == "cont" {
+    need(c.labels[s.label]).cont()
+  } else if k == "block" {
+    c.labels[s.label] = { brk: next, cont: next }
+    run(s.body, 0, env, c, next)
+  } else if k == "for" || k == "each" {
+    ev(need(e), env, c, (v) => {
+      const over = if k == "for" {
+        const l = []
+        for x in 0 until v.i { l.push(x) }
+        l
+      } else {
+        v.l.slice(0, if v.l.length < 4 { v.l.length } else { 4 })
+      }
+      turns(s, over, 0, env, c, next)
+    })
+  } else if k == "while" {
+    again(s, env, c, next)
+  } else if k == "cancel" {
+    cancel(need(need(env[need(s.v).id]).v.t))
+    next()
+  } else if k == "cancelkept" {
+    const t = kept
+    if t != null { cancel(t) }
+    next()
+  } else if k == "keep" {
+    kept = need(env[need(s.v).id]).v.t
+    const t = kept
+    if t != null { t.mark = true }
+    next()
+  } else if k == "onend" {
+    const t = need(need(env[need(s.v).id]).v.t)
+    if t.state == 0 { t.ends.push(s.n) } else { out.push("end \{s.n}") }
+    next()
+  }
+}
+function turns(
+  s: Stm,
+  over: i32[],
+  n: i32,
+  env: Env,
+  c: Ctl,
+  then: () => void,
+) {
+  if n >= over.length {
+    then()
+    return
+  }
+  const on = () => { todo.push(() => { turns(s, over, n + 1, env, c, then) }) }
+  env[need(s.v).id] = { v: int(over[n]) }
+  c.labels[s.label] = { brk: then, cont: on }
+  run(s.body, 0, env, c, on)
+}
+function again(s: Stm, env: Env, c: Ctl, then: () => void) {
+  ev(need(s.e), env, c, (v) => {
+    if v.i == 0 {
+      then()
+      return
+    }
+    const count = need(env[need(s.v).id])
+    count.v = int(count.v.i + 1)
+    const on = () => { todo.push(() => { again(s, env, c, then) }) }
+    c.labels[s.label] = { brk: then, cont: on }
+    run(s.body, 0, env, c, on)
+  })
+}
+// The lines that `fns` print when each is called, one after another or, with `together`, all at once. null: too long.
+export function answers(fns: Fn[], together: boolean): string[] | null {
+  out = []
+  steps = 0
+  ready = []
+  outside = []
+  now = 0
+  g = 0
+  kept = null
+  const tasks: Job[] = []
+  const calls = [...fns, ...fns]
+  for f, n in calls {
+    begin(f, f.ps.map((p) => sample(p, n)), Map<string, Env>(), (v) => { tasks.push(need(v.t)) })
+    unwind()
+    if !together {
+      drive()
+      if steps > 6000 { return null }
+      out.push("\{n}: \{shown(tasks[n].v)}")
+    }
+  }
+  drive()
+  if steps > 6000 { return null }
+  if together {
+    for t, n in tasks {
+      out.push(
+        "\{n}: \{t.state} \{if t.state == 1 { shown(t.v) } else { "-" }}",
+      )
+    }
+  }
+  out.push("g \{g}")
+  return out
+}
+// The argument for parameter `p` in the call numbered `n`.
+export function sample(p: Var, n: i32): V {
+  const t = p.ty
+  return if t == "i" { int(n % 3) } else if t == "b" { val("b", i: 250 + n % 6) } else if t == "f" { val("f", f: 1.5) } else if t == "s" { text("arg") } else if t == "l" { val("l", l: [n, 2, 3]) } else if t == "u" { if n % 2 == 0 { int(n) } else { text("un") } } else { if n % 2 == 0 { val("0") } else { text("op") } }
+}
+function unwind() {
+  while todo.length > 0 {
+    const f = todo.pop()
+    if f != null { f() }
+  }
+}
+function drive() {
+  while true {
+    unwind()
+    if steps > 6000 { return }
+    if ready.length > 0 {
+      const w = ready[0]
+      ready = ready.slice(1, ready.length)
+      if w.job.state == 0 { w.go() }
+      continue
+    }
+    if outside.length == 0 { return }
+    let first = 0
+    for o, i in outside {
+      if o.at < outside[first].at { first = i }
+    }
+    const o = outside[first]
+    outside = outside.filter((x) => x !== o)
+    if o.at > now { now = o.at }
+    finish(o.job, o.v)
+  }
+}

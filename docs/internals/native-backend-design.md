@@ -157,16 +157,14 @@ the end of the program, or by a pause of all threads.
 
 ```vl
 function addSize(address: string) {
-  const before = total
-  total = before + downloadSize(address) // waits
+  const size = await downloadSize(address) // other code runs until the answer is there
+  total += size
 }
 ```
 
-If another `addSize` runs during the wait, a result is lost. So nothing else runs unless the program started several
-tasks, and then only at a call that waits. Which functions may wait is inferred, shown by the editor on hover, and never
-written. Whether a waiting task keeps a stack of its own or its functions are cut into pieces is open; both are tried
-in step 14. In a browser JSPI pauses a call, but not one that JavaScript makes in the ordinary way; the inferred fact
-lets the compiler refuse that.
+A function that waits is cut into pieces on every target ([waiting.md](../architecture/core/waiting.md)). What it still needs
+goes into a record at an `await`, so a waiting function keeps no stack, and no host has to pause anything. The native
+program runs what can go on from the loop that also hands out its timers and connections.
 
 ### Collection and cleanup
 

@@ -1,0 +1,119 @@
+// Writes random programs with `await` and what they print by the model:
+//     vl run write.vl -- <seed> <count> <one|several> <folder> [marks]
+// `one` has one function run at a time, and `several` begins them all together. With `marks` nothing is run: each
+// statement that uses an old value (E18.4) has a comment before it.
+
+import { programArgs } from "std:args"
+import { parseI32 } from "std:fmt"
+import { writeTextFile } from "std:fs"
+import { Fn, need, reseed, spelled } from "./tree"
+import { program } from "./gen"
+import { answers, sample } from "./model"
+import { waiting } from "./text"
+import { all } from "./late"
+
+const COMMON = "type Cell = { c: i32 }
+const G: Cell = { c: 0 }
+function asU(x: i32 | string): i32 | string { return x }
+function asO(x: string | null): string | null { return x }
+function showi(x: i32): string { return \"\\{x}\" }
+function showb(x: u8): string { return \"\\{x}\" }
+function showf(x: f64): string { return \"\\{x}\" }
+function shows(x: string): string { return x }
+function showl(x: i32[]): string { return \"[\" + x.map((y) => \"\\{y}\").join(\",\") + \"]\" }
+function showu(x: i32 | string): string { return if x is string { x } else { \"\\{x}\" } }
+function showo(x: string | null): string { return x ?? \"null\" }
+function cat(a: string, b: string): string { const s = a + \".\" + b
+  return s.slice(0, if s.length < 24 { s.length } else { 24 }) }
+function sum(xs: i32[]): i32 { let n = 0
+  for x in xs { n = (n * 3 + x) & 4095 }
+  return n }
+function byIndex(xs: i32[], isLess: boolean): Map<i32, i32> { const m: Map<i32, i32> = Map()
+  if isLess { m[-1] = 7 }
+  for x, i in xs { m[i] = x }
+  m.delete(-1)
+  return m }
+function few(xs: i32[]): i32[] { return xs.slice(0, if xs.length < 4 { xs.length } else { 4 }) }
+function use(_x: i32) {}
+"
+const REAL = "const K: { t: Task<i32> | null } = { t: null }
+function cancelKept() { const t = K.t
+  if t != null { t.cancel() } }
+function askI(v: i32, d: i32): Task<i32> { return asked(v, d) }
+function state<T>(t: Task<T>): i32 { const a = t.answer()
+  return if a == \"running\" { 0 } else if a == \"cancelled\" { 2 } else { 1 } }
+function told<T>(t: Task<T>, show: (T) => string): string { const a = t.answer()
+  return if a is { value: T } { show(a.value) } else { \"-\" } }
+"
+const SAME = [
+  "function same<T>(v: T) { const r = await asked(v, 1)
+  return r }",
+  "function same<T>(v: T): Task<T> { return asked(v, 1) }",
+]
+function given(f: Fn, n: i32): string {
+  return f.ps
+    .map((p) => {
+      const v = sample(p, n)
+      return if p.ty == "b" { "(\{v.i} as% u8)" } else if p.ty == "l" { "[\{v.l.map((x) => "\{x}").join(", ")}]" } else if v.k == "s" { "\"\{v.s}\"" } else if v.k == "0" { "null" } else if v.k == "f" { "\{v.f}" } else { "\{v.i}" }
+    })
+    .join(", ")
+}
+const args = programArgs() as! string[]
+const first = need(parseI32(args[0]))
+const count = need(parseI32(args[1]))
+const multi = args[2] == "several"
+const marks = args.length > 4
+const want = []
+const live = [
+  "import { Task } from \"std:task\"
+import { asked, clear, start, then } from \"std:trial\"
+"
+    + COMMON
+    + REAL
+    + (if multi { SAME[1] } else { SAME[0] }),
+]
+let made = 0
+let at = first
+while made < count {
+  reseed(at)
+  const p = program("p\{at}_", multi)
+  all(p.fns, !marks)
+  const lines = if marks { [] } else { answers(p.fns, multi) }
+  at += 1
+  if lines == null || lines.length > 400 { continue }
+  made += 1
+  const head = "== \{at - 1}"
+  want.push(head)
+  for l in lines { want.push(l) }
+  const head_ = ["print(\"\{head}\")", "G.c = 0"]
+  const calls = [...p.fns, ...p.fns]
+  for f in p.fns {
+    for l in waiting(f) { live.push(l) }
+  }
+  live.push("function main_\{at}() {")
+  live.push("then(() => { \{head_.join("; ")}; clear(); K.t = null })")
+  for f, n in calls {
+    live.push("let r\{n}: Task<\{spelled(f.ret)}> | null = null")
+  }
+  const tell = (f: Fn, n: i32): string => "const t = r\{n}; if t != null { print(\"\{n}: \" + \{if multi { "\"\\{state(t)} \" + " } else { "" }}told(t, show\{f.ret})) }"
+  if multi {
+    live.push("then(() => {")
+    for f, n in calls { live.push("r\{n} = \{f.name}(\{given(f, n)})") }
+    live.push("})")
+  }
+  for f, n in calls {
+    const go = "r\{n} = \{f.name}(\{given(f, n)})"
+    if !multi {
+      live.push("then(() => { \{go} })")
+      live.push("then(() => { \{tell(f, n)} })")
+    }
+  }
+  if multi {
+    for f, n in calls { live.push("then(() => { \{tell(f, n)} })") }
+  }
+  live.push("then(() => { print(\"g \\{G.c}\") }) }")
+  live.push("main_\{at}()")
+}
+live.push("start()")
+writeTextFile("\{args[3]}/want.txt", want.join("\n") + "\n")
+writeTextFile("\{args[3]}/live.vl", live.join("\n") + "\n")

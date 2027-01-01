@@ -1,0 +1,63 @@
+// Where a function can't wait, and what an `await` can't wait for (E18.1, E18.2, E18.6).
+// @error-at 25:12 there is nothing to wait for: this is i32, not a `Task`
+// @error-at 26:12 this is Task<i32> | null, so there may be no task to wait for: test it before
+// @error-at 27:30 operator '+' is not defined for i32 and Task<i32> — write `await` before it for its answer
+// @error-at 28:9 operator '+' is not defined for i32 and Task<i32> | null — `b` may be `null` here: use it inside `if b != null { … }`
+// @error-at 30:32 a function with an `await` gives a task at once, and its answer later: write `Task<i32>` here
+// @error-at 31:16 this exported function has an `await`, so it gives its answer later: write `Task<i32[]>` as its result, so that other modules see it
+// @error-at 35:2 `bufferRelease` in a function with an `await` would take away what other code made during it: call it in a function that doesn't wait
+// @error-at 39:2 Job is a type of its own, made of a task's: wait for the task, as in `await (job as Task<i32>)`
+// @error-at 40:9 these are tasks of several types, Task<string> | Task<i32>: wait for each by itself
+// @error-at 42:37 return: expected Task<i32>, got 1
+// @error-at 48:22 this function has an `await`, so it gives its answer later, and its caller needs it at once: wait before, and use the answers here
+// @error-at 48:32 operator '+' is not defined for Task<i32> and i32 — write `await` before it for its answer
+// @error-at 49:28 this function has an `await`, so it gives its answer later, and its caller needs it at once: wait before, and use the answers here
+// @error-at 51:5 this compares a task, not its answer: write `await` before it
+// @error-at 52:8 print expects one scalar or string value (i32 | i64 | u32 | u64 | f32 | f64 | boolean | string), got Task<i32> — print the elements or fields individually, e.g. `print(xs[0])`, or see the whole value with `debug(x)` from "std:debug" — write `await` before it for its answer
+// @error-at 55:9 cannot infer a return type for 'later' — annotate a return type
+// @error-at 62:0 there is nothing to wait for: this is i32, not a `Task`
+import { Task } from "std:task"
+import { bufferMark, bufferRelease } from "std:buffer"
+import { parallel } from "std:thread"
+
+type Load = (i32) => Task<i32>
+function one() { return 1 }
+function none(t: Task<i32>, u: Task<i32> | null, load: Load) {
+  const a = await one()
+  const b = await u
+  const c = [1, 2].map((x) => x + load(x))
+  return await t + a + b + c.length
+}
+function written(t: Task<i32>): i32 { return await t }
+export function unwritten(t: Task<i32>) { return [await t] }
+function released(t: Task<i32>) {
+  const m = bufferMark()
+  await t
+  bufferRelease(m)
+}
+type Job = new Task<i32>
+function others(j: Job, t: Task<i32> | Task<string>) {
+  await j
+  return await t
+}
+function plain(): Task<i32> { return 1 }
+function main(t: Task<i32>, load: Load) {
+  plain().detach()
+  released(t).detach()
+  written(t)
+  none(t, null, load).detach()
+  print([1, 2].reduce((a, x) => a + await load(x), 0))
+  const big = [1, 2].filter((x) => await load(x) > 1)
+  print(big.length)
+  if t == 1 { print("one") }
+  print(t)
+}
+export function start(t: Task<i32>, load: Load) { main(t, load) }
+function later(_n: i32, _i: i32) { return await later(1, 2) }
+print(
+  parallel(2, 1, (n, i) => {
+    later(n, i).detach()
+    return i
+  }).length,
+)
+await one()

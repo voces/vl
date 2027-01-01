@@ -33,7 +33,14 @@ type Rec = {
 
 type Meta = { axis: string, variants: string }
 type Void = { bench: string, reason: string }
-type Var = { name: string, raw: f64 | null, net: f64 | null }
+// `main` is the time of `main.vl` on the same engine, and `isV8` whether that is Node's.
+type Var = {
+  name: string,
+  raw: f64 | null,
+  net: f64 | null,
+  main: f64 | null,
+  isV8: boolean,
+}
 type Fail = { config: string, status: string }
 type Noise = {
   runtime: string,
@@ -372,7 +379,7 @@ function flagsOf(
   // The idiomatic spelling against the fastest hand-spelling is a defect signal.
   const nets: f64[] = []
   for v in vars {
-    if v.net != null { nets.push(v.net) }
+    if v.net != null && !v.isV8 { nets.push(v.net) }
   }
   const bestv = minOf(nets)
   if (
@@ -442,8 +449,12 @@ function buildRow(b: string): Row {
   const vars: Var[] = []
   for v in split(meta.variants, " ") {
     if v.length > 0 {
-      const raw = med(b, "vl-" + v)
-      vars.push({ name: v, raw: raw, net: net(raw, "vl") })
+      const inNode = med(b, "v8-" + v)
+      const isV8 = inNode != null
+      const raw = inNode ?? med(b, "vl-" + v)
+      const own = if isV8 { "node" } else { "vl" }
+      const main = net(med(b, if isV8 { "v8-vl" } else { "vl" }), own)
+      vars.push({ name: v, raw, net: net(raw, own), main, isV8 })
     }
   }
   // min-of-N cross-check: less contaminated by a noisy neighbour, and the honest
@@ -467,7 +478,7 @@ function buildRow(b: string): Row {
     if pos(x) != 0.0 { cands.push(pos(x)) }
   }
   for v in vars {
-    if pos(v.net) != 0.0 { cands.push(pos(v.net)) }
+    if pos(v.net) != 0.0 && !v.isV8 { cands.push(pos(v.net)) }
   }
   const flags = flagsOf(b, vlRust, netVl, netO, netO3, vars)
   startupFlag(rawRust, "rust", "rust", flags)
@@ -930,7 +941,7 @@ function main(args: readonly string[]) {
   for r in rows {
     for v in sorted(r.vars, varLess) {
       L.push(
-        "| \{r.bench} | \{f(r.netVl, 1)} | \{v.name} | \{f(v.net, 1)} | \{f(ratio(r.netVl, v.net), 2)} |",
+        "| \{r.bench} | \{f(v.main, 1)} | \{v.name}\{if v.isV8 { " (V8, -O)" } else { "" }} | \{f(v.net, 1)} | \{f(ratio(v.main, v.net), 2)} |",
       )
     }
   }

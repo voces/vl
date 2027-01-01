@@ -112,6 +112,16 @@ export function typeofNames(decl: i32): string[] {
   return out
 }
 
+// The names that the functions inside block `node` assign to and that neither they nor a block between declares.
+export function assignedInside(run: Run, node: i32): string[] {
+  const had = run.assignedInside[node]
+  if had != null { return had }
+  const out: string[] = []
+  for k in nodeChildren(node) { addFree(k, [], out, "assigns") }
+  run.assignedInside[node] = out
+  return out
+}
+
 // Whether a function, a block or a loop at or under `node` that holds token `tok` declares `name`: a loop also for
 // what it runs over.
 export function declaresAround(node: i32, tok: i32, name: string): boolean {
@@ -122,11 +132,23 @@ export function declaresAround(node: i32, tok: i32, name: string): boolean {
     || nodeChildren(node).some((k) => declaresAround(k, tok, name))
 }
 
-type Which = "all" | "reads" | "uses" | "methods" | "typeof"
+// Stands among the names that are declared around a node for the function that it is in.
+const INSIDE = "=>"
+
+type Which = "all" | "reads" | "uses" | "methods" | "typeof" | "assigns"
 
 function addFree(node: i32, own: string[], out: string[], which: Which) {
   if node < 0 { return }
   const n = nodeAt(node)
+  if which == "assigns" && n is BinExpr && n.binOp == "=" {
+    const to = nodeAt(bare(n.binLeft))
+    if to is Ident
+      && own.includes(INSIDE)
+      && !own.includes(to.identName)
+      && !out.includes(to.identName) {
+      out.push(to.identName)
+    }
+  }
   if (which == "reads" || which == "uses")
     && n is BinExpr
     && n.binOp == "="
@@ -144,6 +166,7 @@ function addFree(node: i32, own: string[], out: string[], which: Which) {
   if n is Ident {
     if which != "methods"
       && which != "typeof"
+      && which != "assigns"
       && !own.includes(n.identName)
       && !out.includes(n.identName) {
       out.push(n.identName)
@@ -169,7 +192,7 @@ function addFree(node: i32, own: string[], out: string[], which: Which) {
     if n is MatchExpr {
       for p in n.matchPats { addFree(p, own, out, which) }
     }
-  } else if n is MatchExpr && which != "methods" {
+  } else if n is MatchExpr && which != "methods" && which != "assigns" {
     // A pattern may be the name of a constant.
     for p in n.matchPats {
       const q = if p < 0 { null } else { nodeAt(p) }
@@ -183,6 +206,7 @@ function addFree(node: i32, own: string[], out: string[], which: Which) {
   const opens = n is FuncDecl || n is Block || n is ForRange || n is ForIn
   const inner = if opens { own.slice(0, own.length) } else { own }
   if opens { inner.push(...namesOf(n)) }
+  if n is FuncDecl && which == "assigns" { inner.push(INSIDE) }
   if n is ForRange {
     for k in [n.frFrom, n.frTo, n.frStep] { addFree(k, own, out, which) }
     return addFree(n.frBody, inner, out, which)
