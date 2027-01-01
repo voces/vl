@@ -354,6 +354,7 @@ std calls once the top-level code has ended, one call at a time.
 | `std:stats` | median, percentiles and the like for a list of `f64` |
 | `std:str` | string operations that are not built in |
 | `std:test` | writing tests in VL, run by `vl test` |
+| `std:thread` | loops whose calls may run on several threads at once ([STD3.16](#std3-16)) |
 | `std:time` | the host's clock, and one that never goes back |
 | `std:timer` | functions that are called later |
 | `std:utf16` | strings as UTF-16 code units, and back |
@@ -558,3 +559,60 @@ The changes can also be a variable or a parameter without a type.
 > would have alone. So it may be refused where its field has another: `"b"` for `"a" | "b"`, `1` for a `u8`, `[1]` for an
 > `f64[]`, a record for a `new` type, or a whole record with `1` for an `f64` or an `i32 | null`. Write it in the call of
 > `clone`, `with` or `assign` itself, or give it its type first.
+
+### <a id="std3-16"></a>**STD3.16** What a job of `std:thread` may do
+
+`parallel` and `parallelInto` call a function, the job, which may run on another thread. The result of
+a job rests only on its input, its number and constants. So neither it nor a function that it calls may:
+
+- write to the input, or to a variable outside the job;
+- read a `let` of a module, or a `const` with a list, map, set or record that other code could write to;
+- print, read a clock or a file, or call the host in any other way;
+- ask whether an object of the input is one that a constant holds, by `===` or in an identity map, as it never is in a copy.
+
+The input and the result hold no function, and a job that is a lambda uses no variable of the function around it. Otherwise a
+job is a function as any other: it changes what it made, passes lambdas that use its variables to other functions, calls
+itself, and calls `parallel`:
+
+```vl
+import { parallel } from "std:thread"
+
+const LIMIT = 10
+const scores = [[3, 12], [7, 8, 20]]
+const tops = parallel(scores.length, scores, (all, i) => {
+  const low = all[i].filter((x) => x < LIMIT + i)
+  low.push(i)
+  return low
+})
+print("\{tops[0].length} \{tops[1].length}") // prints 2 3
+```
+
+A call with any other function is refused, and the message says what the job does:
+
+```vl
+import { parallel } from "std:thread"
+
+let bonus = 0
+bonus += 1
+function score(points: readonly i32[], i: i32): i32 { return points[i] + bonus }
+print(parallel(2, [3, 4], score)[0]) // refused: `score` can't be a job: it reads `bonus`, which can change
+```
+
+The call has to name the function or hold a lambda. A value of a written function type is refused, since it may be any
+function:
+
+```vl
+import { parallel } from "std:thread"
+
+function total(job: (i32, i32) => i32): i32 {
+  let sum = 0
+  for x in parallel(3, 1, job) { sum += x } // refused: a job has to be a function that the call names
+  return sum
+}
+print(total((q, i) => q + i))
+```
+
+A function of yours can pass a job on if its parameter for the job has no type, or one with type parameters. Each call of it
+is then checked by itself.
+
+> Status: partial: some functions that only calculate are refused, among them those that use `std:regex`.

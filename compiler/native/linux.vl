@@ -1,4 +1,4 @@
-// What a program without a host does in place of one, on x86-64 Linux: the functions beneath `std:fs`, `std:process`,
+// What a program without a host does in place of one, on Linux: the functions beneath `std:fs`, `std:process`,
 // `std:env`, `std:args`, `std:io`, `std:time` and `std:random`. A native build adds this file to the program as module
 // `std:native/linux`, and a call of the host's `__fs_read__` becomes one of `fs_read` here. Each answers what
 // `scripts/vl-host/src/main.rs` does: a failure as WASI's number below 0, or as no bytes with the number in `errno`.
@@ -9,15 +9,12 @@
 import { reversed } from "std:array"
 import { Utf8Error, decodeUtf8 } from "std:utf8"
 
-// The system's calls by their numbers.
+// The system's calls by their numbers on x86-64, and what else is another number there than on other processors
+// (`system.vl:forProcessor`).
 const READ = 0
 const WRITE = 1
-const OPEN = 2
 const CLOSE = 3
-const STAT = 4
 const FSTAT = 5
-const LSTAT = 6
-const POLL = 7
 const LSEEK = 8
 const SIGACTION = 13
 const SIGPROCMASK = 14
@@ -37,12 +34,6 @@ const KILL = 62
 const FCNTL = 72
 const GETCWD = 79
 const TRUNCATE = 76
-const RENAME = 82
-const MKDIR = 83
-const RMDIR = 84
-const UNLINK = 87
-const READLINK = 89
-const CHMOD = 90
 const GETUID = 102
 const PTRACE = 101
 const GETEUID = 107
@@ -53,11 +44,17 @@ const GETDENTS64 = 217
 const SCHED_GETAFFINITY = 204
 const CLOCK_GETTIME = 228
 const EXIT_GROUP = 231
-const EPOLL_WAIT = 232
 const EPOLL_CTL = 233
 const OPENAT = 257
+const MKDIRAT = 258
+const FSTATAT = 262
 const UNLINKAT = 263
+const RENAMEAT = 264
+const READLINKAT = 267
+const FCHMODAT = 268
+const PPOLL = 271
 const UTIMENSAT = 280
+const EPOLL_PWAIT = 281
 const ACCEPT4 = 288
 const EPOLL_CREATE1 = 291
 const PIPE2 = 293
@@ -67,7 +64,11 @@ const MEMFD_CREATE = 319
 const EXECVEAT = 322
 const PIDFD_OPEN = 434
 
-// How `OPEN` opens: for writing, making the file, emptying it, at its end, only a directory, no link; and always so that
+// The folder that the paths of `...AT` begin in: the one this program runs in.
+const HERE: i64 = -100
+const REMOVES_FOLDER: i64 = 512
+
+// How `OPENAT` opens: for writing, making the file, emptying it, at its end, only a directory, no link; and always so that
 // a program that is started doesn't get it.
 const O_WRONLY = 1
 const O_RDWR = 2
@@ -254,18 +255,18 @@ function named(path: u8[]): u8[] | null {
   return out
 }
 
-// Call `n` on `path`, or on both paths; a path that no file has is an invalid argument.
+// Call `n` on `path`; one that no file has is an invalid argument.
 function onPath(n: i32, path: u8[], x: i64 = 0, y: i64 = 0): i64 {
   const p = named(path)
-  return if p == null { -L_EINVAL } else { sys(n, __bytes_address__(p), x, y) }
+  return if p == null { -L_EINVAL } else { sys(n, HERE, __bytes_address__(p), x, y) }
 }
 
 function openFile(path: u8[], how: i32): i64 {
-  return onPath(OPEN, path, (how | O_CLOEXEC) as i64, 0o666)
+  return onPath(OPENAT, path, (how | O_CLOEXEC) as i64, 0o666)
 }
 function close(fd: i64) { const _ = __system__(CLOSE, fd, 0, 0, 0, 0, 0) }
 
-// What the system says of a file (`struct stat`), in `into`: call `n`, on `path`.
+// What the system says of a file (`struct stat`), in `into`: `how` is `OF_LINK` for a link itself.
 const STAT_BYTES = 144
 const AT_INODE = 8
 const AT_MODE = 24
@@ -273,9 +274,10 @@ const AT_OWNER = 28
 const AT_SIZE = 48
 const AT_MODIFIED = 88
 const AT_CHANGED = 104
-function stat(n: i32, path: u8[], into: u8[]): i64 {
+const OF_LINK = 0x100
+function stat(how: i32, path: u8[], into: u8[]): i64 {
   const p = named(path)
-  return if p == null { -L_EINVAL } else { sys(n, __bytes_address__(p), __bytes_address__(into)) }
+  return if p == null { -L_EINVAL } else { sys(FSTATAT, HERE, __bytes_address__(p), __bytes_address__(into), how as i64) }
 }
 function isDir(s: u8[]): boolean {
   return (word(s, AT_MODE) & 0o170000) == 0o040000
@@ -286,7 +288,7 @@ function isPlain(s: u8[]): boolean {
 
 function kindOf(path: u8[]): i64 {
   const s = zeros(STAT_BYTES)
-  const r = stat(STAT, path, s)
+  const r = stat(0, path, s)
   return if r < 0 { r } else if isDir(s) { 1 } else { 0 }
 }
 
@@ -297,7 +299,7 @@ export function fs_stat(path: u8[]): i32 {
 
 export function fs_size(path: u8[]): i64 {
   const s = zeros(STAT_BYTES)
-  const r = stat(STAT, path, s)
+  const r = stat(0, path, s)
   if r < 0 { return answerOf(r) as i64 }
   if isDir(s) { return answer(EISDIR) as i64 }
   errno = 0
@@ -306,7 +308,7 @@ export function fs_size(path: u8[]): i64 {
 
 export function fs_meta(path: u8[]): u8[] {
   const s = zeros(STAT_BYTES)
-  const r = stat(STAT, path, s)
+  const r = stat(0, path, s)
   if r < 0 { return noBytes(codeOf(r)) }
   errno = 0
   const out = zeros(40)
@@ -501,10 +503,10 @@ export function fs_write_from(
 }
 
 export function fs_unlink(path: u8[]): i32 {
-  const r = onPath(UNLINK, path)
+  const r = onPath(UNLINKAT, path)
   if r >= 0 { return answer(0) }
   const s = zeros(STAT_BYTES)
-  const dir = stat(LSTAT, path, s) == 0 && isDir(s)
+  const dir = stat(OF_LINK, path, s) == 0 && isDir(s)
   return if dir { answer(EISDIR) } else { answerOf(r) }
 }
 
@@ -512,7 +514,9 @@ export function fs_rename(path: u8[], to: u8[]): i32 {
   const p = named(path)
   const q = named(to)
   if p == null || q == null { return answer(EINVAL) }
-  return answerOf(sys(RENAME, __bytes_address__(p), __bytes_address__(q)))
+  return answerOf(
+    sys(RENAMEAT, HERE, __bytes_address__(p), HERE, __bytes_address__(q)),
+  )
 }
 
 // ── directories ──────────────────────────────────────────────────────────────
@@ -592,7 +596,7 @@ export function makeDirs(path: u8[], mode: i32): i32 {
   let up = true
   while n > 0 {
     const here = joined(parts, n, isRoot)
-    const r = onPath(MKDIR, here, mode as i64)
+    const r = onPath(MKDIRAT, here, mode as i64)
     if up && r == -L_ENOENT && n > 1 {
       n -= 1
       continue
@@ -635,7 +639,13 @@ function realPath(path: u8[]): u8[] | i64 {
     out.push(part)
     const p = named(joined(out, out.length, true)) ?? []
     const buf = zeros(4096)
-    const n = sys(READLINK, __bytes_address__(p), __bytes_address__(buf), 4096)
+    const n = sys(
+      READLINKAT,
+      HERE,
+      __bytes_address__(p),
+      __bytes_address__(buf),
+      4096,
+    )
     // An invalid argument is what is no link.
     if n == -L_EINVAL { continue }
     if n < 0 { return n }
@@ -710,7 +720,9 @@ function empty(fd: i64): i64 {
       const sub = sys(OPENAT, fd, __bytes_address__(p), how)
       if sub >= 0 {
         bad = empty(sub)
-        if bad == 0 { bad = sys(UNLINKAT, fd, __bytes_address__(p), 512) }
+        if bad == 0 {
+          bad = sys(UNLINKAT, fd, __bytes_address__(p), REMOVES_FOLDER)
+        }
       } else if sub == -L_ENOTDIR || sub == -40 {
         bad = sys(UNLINKAT, fd, __bytes_address__(p), 0)
       } else {
@@ -731,7 +743,7 @@ export function fs_rmtree(path: u8[]): i32 {
   while end > 1 && path[end - 1] == '/' { end -= 1 }
   const p = path.slice(0, end)
   const s = zeros(STAT_BYTES)
-  const r = stat(LSTAT, p, s)
+  const r = stat(OF_LINK, p, s)
   if r < 0 { return answerOf(r) }
   if !isDir(s) { return answer(ENOTDIR) }
   const real = realPath(p)
@@ -740,7 +752,9 @@ export function fs_rmtree(path: u8[]): i32 {
   const fd = openFile(p, O_DIRECTORY | O_NOFOLLOW)
   if fd < 0 { return answerOf(fd) }
   const bad = empty(fd)
-  return answerOf(if bad < 0 { bad } else { onPath(RMDIR, p) })
+  return answerOf(
+    if bad < 0 { bad } else { onPath(UNLINKAT, p, REMOVES_FOLDER) },
+  )
 }
 
 function isUtf8(b: u8[]): boolean { return !(decodeUtf8(b) is Utf8Error) }
@@ -762,7 +776,7 @@ export function fs_temp_dir(prefix: u8[]): u8[] {
     for x in random {
       path.push(digits[x as i32 >> 4] as% u8, digits[x as i32 & 15] as% u8)
     }
-    const r = onPath(MKDIR, path, 0o700)
+    const r = onPath(MKDIRAT, path, 0o700)
     if r >= 0 {
       errno = 0
       return path
@@ -1041,7 +1055,7 @@ function exchange(to: i64, input: u8[], from: i64[]): u8[][] | i64 {
         fd & 0xffffffff | (if i == 0 { 4 } else { 1 }) as i64 << 32,
       )
     }
-    const ready = sys(POLL, __bytes_address__(asks), 3, -1)
+    const ready = sys(PPOLL, __bytes_address__(asks), 3)
     if ready < 0 {
       for fd in open {
         if fd >= 0 { close(fd) }
@@ -1106,7 +1120,7 @@ export function proc_spawn(
   for i in [0, 3, 5] { close(pipes[i]) }
   const bad = if pid < 0 { pid } else { long(block, 0) }
   const status = zeros(4)
-  const used = zeros(STAT_BYTES)
+  const used = zeros(USED_BYTES)
   if bad < 0 {
     for i in [1, 2, 4] { close(pipes[i]) }
     if pid > 0 { const _ = sys(WAIT4, pid) }
@@ -1130,6 +1144,9 @@ export function proc_spawn(
     + long(used, 24)
   return answer(0) + exitCode(word(status, 0))
 }
+
+// What the system says a program used (`struct rusage`).
+const USED_BYTES = 144
 
 // The exit code of a program that ended as `how` says; as a shell says it of one that a signal ended.
 function exitCode(how: i32): i32 {
@@ -1168,7 +1185,7 @@ export function processors(): i32 {
 }
 
 // Lets the file at `path` be started as a program.
-export function letRun(path: u8[]): i64 { return onPath(CHMOD, path, 0o755) }
+export function letRun(path: u8[]): i64 { return onPath(FCHMODAT, path, 0o755) }
 
 // What the system says of the file that `path` names, links followed: `mode` has its kind and rights, and the times are
 // in nanoseconds since 1970.
@@ -1183,7 +1200,7 @@ export type FileFacts = {
 }
 export function factsOf(path: u8[]): FileFacts | null {
   const s = zeros(STAT_BYTES)
-  if stat(STAT, path, s) < 0 { return null }
+  if stat(0, path, s) < 0 { return null }
   return {
     device: long(s, 0),
     inode: long(s, AT_INODE),
@@ -1201,8 +1218,8 @@ export function userId(): i32 { return sys(GETEUID) as% i32 }
 // Whether `path` names a plain file, links followed, or nothing at all.
 export function kindAt(path: u8[]): "plain" | "none" | "other" {
   const s = zeros(STAT_BYTES)
-  if stat(LSTAT, path, s) < 0 { return "none" }
-  return if stat(STAT, path, s) == 0 && isPlain(s) { "plain" } else { "other" }
+  if stat(OF_LINK, path, s) < 0 { return "none" }
+  return if stat(0, path, s) == 0 && isPlain(s) { "plain" } else { "other" }
 }
 
 // Gives the file at `path` the length `n`: 0, or WASI's number below 0.
@@ -1356,12 +1373,10 @@ export function endsWithin(process: i64, millis: i64): i64 {
   // Its number, then that it is to be read, which it can be once the program has ended.
   const about = zeros(8)
   putLong(about, 0, fd | 1 << 32)
-  const r = sys(
-    POLL,
-    __bytes_address__(about),
-    1,
-    if millis < 0 { 0 } else if millis > 0x7fffffff { 0x7fffffff } else { millis },
-  )
+  const time = zeros(16)
+  const most = if millis > 0x7fffffff { 0x7fffffff } else { millis }
+  if most > 0 { putNanos(time, most * 1000000) }
+  const r = sys(PPOLL, __bytes_address__(about), 1, __bytes_address__(time))
   close(fd)
   return r
 }
@@ -1443,6 +1458,12 @@ export function stateOf(process: i64, waits: boolean): i32 {
 }
 export function codeOfState(how: i32): i32 { return exitCode(how) }
 
+// Puts a time in `time` as the system reads one: seconds, and nanoseconds besides.
+function putNanos(time: u8[], nanos: i64) {
+  putLong(time, 0, nanos ~/ 1000000000)
+  putLong(time, 8, nanos % 1000000000)
+}
+
 // What `stateOf` says of a program of `startWatched` once it has ended or stopped, or -1 where `monotonicNanos` says
 // `until` before that.
 export function stateBy(process: i64, until: i64): i32 {
@@ -1452,8 +1473,7 @@ export function stateBy(process: i64, until: i64): i32 {
     const how = stateOf(process, false)
     const left = until - monotonicNanos()
     if how >= 0 || left <= 0 { return how }
-    putLong(time, 0, left ~/ 1000000000)
-    putLong(time, 8, left % 1000000000)
+    putNanos(time, left)
     sys(SIGTIMEDWAIT, __bytes_address__(set), 0, __bytes_address__(time), 8)
   }
 }
@@ -1531,7 +1551,7 @@ function withAddress(n: i32, fd: i64, a: u8[]): i64 {
 // Whether the path of `a` is a socket that no program listens at.
 function isLeft(a: u8[]): boolean {
   const s = zeros(STAT_BYTES)
-  const isSocket = stat(LSTAT, a.slice(2, a.length - 1), s) == 0
+  const isSocket = stat(OF_LINK, a.slice(2, a.length - 1), s) == 0
     && (word(s, AT_MODE) & 0o170000) == 0o140000
   if !isSocket { return false }
   const fd = sys(SOCKET, 1, STREAM)
@@ -1549,7 +1569,7 @@ export function net_listen(at: u8[], port: i32): i32 {
   if port >= 0 { turnOn(fd, 1, 2) }
   let r = withAddress(BIND, fd, a)
   if r == -L_EADDRINUSE && port < 0 && isLeft(a) {
-    onPath(UNLINK, at)
+    onPath(UNLINKAT, at)
     r = withAddress(BIND, fd, a)
   }
   if r == 0 { r = sys(LISTEN, fd, 4096) }
@@ -1564,7 +1584,7 @@ export function net_listen(at: u8[], port: i32): i32 {
 // The inode of what `path` names, or -1.
 function inodeOf(path: u8[]): i64 {
   const s = zeros(STAT_BYTES)
-  return if stat(LSTAT, path, s) < 0 { -1 } else { long(s, AT_INODE) }
+  return if stat(OF_LINK, path, s) < 0 { -1 } else { long(s, AT_INODE) }
 }
 
 export function net_port(fd: i32): i32 {
@@ -1638,7 +1658,7 @@ export function net_close(fd: i32, path: u8[]): i32 {
   for k in 0 to n {
     if k % 2 == 1 || listeners[k] != fd as i64 { continue }
     // Another file may have taken its place.
-    if inodeOf(path) == listeners[k + 1] { onPath(UNLINK, path) }
+    if inodeOf(path) == listeners[k + 1] { onPath(UNLINKAT, path) }
     listeners[k] = listeners[n]
     listeners[k + 1] = listeners[n + 1]
     listeners.pop()
@@ -1649,6 +1669,10 @@ export function net_close(fd: i32, path: u8[]): i32 {
   return 0
 }
 
+// What the system says of a socket: four bytes of what there is, and the tag.
+const EVENT_BYTES = 12
+const AT_TAG = 4
+
 // What tells of sockets, or the system's number below 0.
 function pollHere(): i64 {
   if poll < 0 { poll = sys(EPOLL_CREATE1, O_CLOEXEC) }
@@ -1656,9 +1680,9 @@ function pollHere(): i64 {
 }
 
 export function net_watch(fd: i32, had: i32, asks: i32, tag: i64): i32 {
-  const e = zeros(12)
+  const e = zeros(EVENT_BYTES)
   e[0] = asks as% u8
-  putLong(e, 4, tag)
+  putLong(e, AT_TAG, tag)
   const how: i64 = if had == 0 { 1 } else if asks == 0 { 2 } else { 3 }
   const p = pollHere()
   if p < 0 { return counted(p) }
@@ -1666,11 +1690,11 @@ export function net_watch(fd: i32, had: i32, asks: i32, tag: i64): i32 {
 }
 
 export function net_wait(into: u8[], millis: i64): i32 {
-  const most = (into.length ~/ 12) as i64
+  const most = (into.length ~/ EVENT_BYTES) as i64
   const p = pollHere()
   if p < 0 { stop("vl: cannot wait for sockets or timers", p) }
   const r = __system__(
-    EPOLL_WAIT,
+    EPOLL_PWAIT,
     p,
     __bytes_address__(into),
     most,
@@ -1678,6 +1702,12 @@ export function net_wait(into: u8[], millis: i64): i32 {
     0,
     0,
   )
+  // Std has the tag right behind the four bytes.
+  for k in 0 until (if EVENT_BYTES == 12 || r < 0 { 0 } else { r as% i32 }) {
+    const at = k * EVENT_BYTES
+    __array_copy__(into, 12 * k, into, at, 4)
+    __array_copy__(into, 12 * k + 4, into, at + AT_TAG, 8)
+  }
   // A signal ends it early.
   return if r == -L_EINTR { 0 } else { counted(r) }
 }

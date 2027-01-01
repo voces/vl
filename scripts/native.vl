@@ -1,8 +1,8 @@
-// Compiles programs to x86-64 Linux files by `compiler/native/`, and compares them with what wasmtime makes of them.
+// Compiles programs to Linux files for x86-64, or with `--arm64` for 64-bit ARM, by `compiler/native/`, and compares them with what wasmtime makes of them.
 // Kind: tool
 //
-//     vl run scripts/native.vl -- build <file.vl> <out>
-//     vl run scripts/native.vl -- [--moves] [--sizes 8+4|8+8] grade [<k>/<n>] [<dir>]
+//     vl run scripts/native.vl -- [--arm64] build <file.vl> <out>
+//     vl run scripts/native.vl -- [--arm64] [--moves] [--sizes 8+4|8+8] grade [<k>/<n>] [<dir>]
 //
 // `grade` takes the `k`-th of every `n` files under `<dir>` (tests/cases), runs each program that both compile, and
 // compares output, exit code and the reason of a trap. It prints each that differs, then how many there are of a kind
@@ -36,12 +36,19 @@ import { closedProgram, keepClosed } from "../compiler/core_build"
 import { Shape, shapeOf } from "../compiler/native/collect"
 import { SMALL_SIZES } from "../compiler/native/layout"
 import { Native, nativeFile } from "../compiler/native/program"
+import { ARM64 } from "../compiler/native/arm64_machine"
+import { forProcessor } from "../compiler/native/system"
+import { X64 } from "../compiler/native/x64_machine"
 import { die, vlFilesIn } from "./lib/common"
 import { makeTempDir } from "./lib/corpus"
 
 // `--moves` has every object move whenever a new one is made, and `--sizes 8+4` or `8+8` gives headers and references
 // other sizes.
 const shape: Shape = shapeOf(SMALL_SIZES, false)
+
+let machine = X64
+// What an emulated program is started by, where the processor is another one.
+let by: string[] = []
 
 const VL = "scripts/vl-host/target/release/vl"
 
@@ -53,7 +60,11 @@ function compiled(file: string, folder: string | null = null): Native | null {
   const commit = (key: string, path: string) => {
     const src = readTextFile(path)
     if src is string {
-      modCommitStr(key, src, 1)
+      modCommitStr(
+        key,
+        if key == SYSTEM_MODULE { forProcessor(machine, src) } else { src },
+        1,
+      )
     } else {
       modCommitStr(key, "", 0)
     }
@@ -68,7 +79,7 @@ function compiled(file: string, folder: string | null = null): Native | null {
   }
   if compileSrc() != 0 { return null }
   const p = closedProgram()
-  return if p == null { null } else { nativeFile(p, true, shape, false, folder) }
+  return if p == null { null } else { nativeFile(p, true, shape, false, folder, machine) }
 }
 
 // The folder of `file`, which the names in the program's lines count from.
@@ -156,7 +167,7 @@ function grade(files: string[]) {
       continue
     }
     writeFile(exe, n.file)
-    const own = ran([exe])
+    const own = ran([...by, exe])
     const theirs = ran([VL, "run", f, "--compiler", seed])
     const what = if own.out != theirs.out { "output" } else if own.code != theirs.code { "exit code \{own.code}, not \{theirs.code}" } else if own.trap != theirs.trap { "trap `\{own.trap}`, not `\{theirs.trap}`" } else if !hasAll(own.frames, theirs.frames) { "frames `\{own.frames.join(", ")}`, not `\{theirs.frames.join(", ")}`" } else { "" }
     if what != "" {
@@ -179,6 +190,11 @@ function grade(files: string[]) {
 const given = programArgs()
 if !(given is string[]) { die("native: no arguments", 2) }
 let args: string[] = given
+if args.length > 0 && args[0] == "--arm64" {
+  machine = ARM64
+  by = ["qemu-aarch64-static", "-cpu", "cortex-a53"]
+  args = args.slice(1, args.length)
+}
 if args.length > 0 && args[0] == "--moves" {
   shape.moves = true
   args = args.slice(1, args.length)
