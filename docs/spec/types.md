@@ -617,9 +617,19 @@ function f(n: i32, u: i32 | f64) {
 f(-1, 2.5)
 ```
 
+**As an argument for a type parameter**, a number is read for the type that the parameter gets, which can come
+from the place of the call ([functions.md §T9.6b](functions.md#t9-6b)). Where the type of a parameter is a union
+of several number types, the rule for unions above holds:
+
+```vl
+import { toString } from "std:fmt"
+
+print(toString(0xFFFFFFFF)) // refused: 0xFFFFFFFF may stand for its bits or its digits in i32 | i64 | boolean | f64 | f32
+```
+
 > Why: You write hex when you mean bits, so `const k: i32 = 0xb81a1aaa` needs no cast.
 
-> Status: partial: in a calculation at a small integer type, and in the count of a constant's shift, the digits count. `>>>` of a negative number, as in `-0x10 >>> 60`, is accepted where this rule refuses it if the count is 32 or more, or the number does not fit an `i32`. These read the number as if nothing were asked for: `{ x: 0xFFFFFFFF }` as an `{ x: i32 } | { x: f64 }`; a direct call of `toString` from `std:fmt`; a number in a branch on the left of `??`. `[x] == [0xFFFFFFFF]` for an `x: 1 | 4294967295` is false where `x == 0xFFFFFFFF` is true. After `x == -1` for an `x: -1 | i64`, `0xFFFFFFFFFFFFFFFF` is refused, beside `==` and as a pattern.
+> Status: partial: in a calculation at a small integer type, and in the count of a constant's shift, the digits count. `>>>` of a negative number, as in `-0x10 >>> 60`, is accepted where this rule refuses it if the count is 32 or more, or the number does not fit an `i32`. These read the number as if nothing were asked for: `{ x: 0xFFFFFFFF }` as an `{ x: i32 } | { x: f64 }`; a number in a branch or a call on the left of `??`; a number that only a lambda gives for a type parameter, as in `run(() => 0xFFFFFFFF, l)` for an `i64` `l`. `[x] == [0xFFFFFFFF]` for an `x: 1 | 4294967295` is false where `x == 0xFFFFFFFF` is true. After `x == -1` for an `x: -1 | i64`, `0xFFFFFFFFFFFFFFFF` is refused, beside `==` and as a pattern.
 
 ### <a id="t2-4"></a>**T2.4** Constants
 
@@ -1307,7 +1317,7 @@ Arithmetic on such a union is in [expressions.md](expressions.md).
 > `(a + b) / 2` does. With one rule for every form, rewriting `??` as an `if` never changes what a
 > program prints.
 
-> Status: partial: a float literal that `f32` cannot hold is refused beside an `f32` where no type is asked for. A new list whose literals have no common type, such as `[0x8000000000000000, 2.5]`, is refused. A hexadecimal number that the `f32` beside it cannot hold is refused at an `f64` or `f64 | null` where it meets a literal such as `2.5` before the `f32`, and at `f64 | null` where it meets another whole literal before it. In an `if`, `match` or `??` that is an argument for a type parameter, as in `id(l, if c { k } else { 0xFFFFFFFF })` for an `i64` `l`, it is read as if no type were asked for. So is one given for a type parameter that only the place of the result decides. In a new list, or in the returns of a function, with a typed `i32` `n` and a literal such as `2.5`, a decimal number that needs an `i64` takes its type by its position, and `0x8000000000000000` is refused. Where no type is asked for, a hexadecimal number in an inner join of only literals is read by what stands beside the inner join, so `if c { 2.5 } else if d { 1 } else { 0xFFFFFFFF }` can be 4294967295 and not -1. Beside a typed `f32` or `f64`, where a union with a float and another number type is asked for, a whole number that does not fit `i32` can take one member in a list and another in an `if`: `[d, 0xFFFFFFFF]` as an `(i64 | f64)[]` holds an `f64` for an `f64` `d`, and the same `if` gives an `i64`. In a list with a type asked for, a literal beside a typed value and a float literal takes the typed value's type, so `[n, 2.5, 7]` as an `(i32 | f64)[]` has an `i32` 7 for an `i32` `n`. Where a type is asked for and a join and the join inside it hold only literals, each literal takes its own member, so `const v: i32 | f64 = if c { 1 } else if d { 2 } else { 2.5 }` can be an `i32`.
+> Status: partial: a float literal that `f32` cannot hold is refused beside an `f32` where no type is asked for. A new list whose literals have no common type, such as `[0x8000000000000000, 2.5]`, is refused. A hexadecimal number that the `f32` beside it cannot hold is refused at an `f64` or `f64 | null` where it meets a literal such as `2.5` before the `f32`, and at `f64 | null` where it meets another whole literal before it. In a new list, or in the returns of a function, with a typed `i32` `n` and a literal such as `2.5`, a decimal number that needs an `i64` takes its type by its position, and `0x8000000000000000` is refused. Where no type is asked for, a hexadecimal number in an inner join of only literals is read by what stands beside the inner join, so `if c { 2.5 } else if d { 1 } else { 0xFFFFFFFF }` can be 4294967295 and not -1. Beside a typed `f32` or `f64`, where a union with a float and another number type is asked for, a whole number that does not fit `i32` can take one member in a list and another in an `if`: `[d, 0xFFFFFFFF]` as an `(i64 | f64)[]` holds an `f64` for an `f64` `d`, and the same `if` gives an `i64`. In a list with a type asked for, a literal beside a typed value and a float literal takes the typed value's type, so `[n, 2.5, 7]` as an `(i32 | f64)[]` has an `i32` 7 for an `i32` `n`. Where a type is asked for and a join and the join inside it hold only literals, each literal takes its own member, so `const v: i32 | f64 = if c { 1 } else if d { 2 } else { 2.5 }` can be an `i32`.
 
 ### <a id="t3-7"></a>**T3.7** Operators on literal types
 

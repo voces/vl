@@ -22,6 +22,7 @@ reads it.
 | which records the program makes | `compiler/core/records.vl:newRecord`, by `storage.vl:makesOne` | `writes.vl:broken` |
 | as which member a record comes to a place | `compiler/core/storage.vl:pairsFresh`, and `values.vl:comesAs` past a test | `writes.vl:readTwice` |
 | the code of such a read | `compiler/core/unit.vl:partOf`, `compiler/core/boxes.vl:crossed` | every read of a field of several layouts |
+| which stored numbers such a read converts | `compiler/core/boxes.vl:widening`, by `fits.vl:widens` | `unit.vl:partOf`, `boxes.vl:present`, `widened` |
 | whether a read asks which member a record is that fits two | `compiler/core/writes.vl:readTwice` | `writes.vl:brokenWrites` |
 | whether a write is one of a `readonly` field | `compiler/core/records.vl:writeField`, `compiler/core/grants.vl:isUnwritable` for a type parameter | `exprs.vl` |
 | what a bound names, and which of it is only read | `compiler/core/grants.vl:grantsOf` | `grants.vl:grantOf`, `isUnwritable`, `writtenPast` |
@@ -34,6 +35,9 @@ reads it.
   fields does ([containers](containers.md)). The function that reads the field knows the layout, so it can convert a
   number, put a value in a box or take `null` as any reference that may be null. `standsInPart` allows what
   `boxes.vl:crossed` has code for: a list or a map in the field goes where it would as an element of a `readonly` list.
+- The function that writes such a field has no code for a layout that stores it in another rep, and stops there. No
+  write comes to a layout that stores the field narrower: only `__fill__` writes one, in a record that has just been made
+  and so stores each field at its type ([kinds](kinds.md)).
 - In a box, a number takes the box's one number type. With two that it could be, nothing says which, and it is refused.
   A `readonly` field may hold a narrower number than it says, so it doesn't go to one with two number types either
   (`fits.vl:losesNumber`). Refused too is a number that the record stores beside other types (`i32 | null` read as
