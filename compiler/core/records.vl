@@ -59,6 +59,7 @@ import {
   asTaken,
   eachWay,
   landsAs,
+  literalOf,
   narrowedTo,
   putAs,
   viewed,
@@ -66,7 +67,15 @@ import {
 import { isRun } from "./consts"
 import { textOf } from "./place_words"
 import { deliver } from "./deliver"
-import { NO, isOtherNumber, kindOf, knownAs, ownOf, stands } from "./fits"
+import {
+  NO,
+  isOtherNumber,
+  kindOf,
+  knownAs,
+  numeralAlone,
+  ownOf,
+  stands,
+} from "./fits"
 import {
   BY_IDENTITY,
   I32,
@@ -79,6 +88,7 @@ import {
   VOID,
   intText,
   keyedNamed,
+  sortOf,
   typeAt,
 } from "./table"
 import { isPlace } from "./tops"
@@ -112,7 +122,7 @@ import {
   unbuilt,
 } from "./values"
 import { asKnown, nullValue } from "./nulls"
-import { testOf, untold, writtenType } from "./tests"
+import { literalAt, testOf, untold } from "./tests"
 import { callHasTyArgs, nodeAt, tokCol, tokLine } from "./tree"
 
 // Whether a field of type `t` may be null, or never is anything else.
@@ -180,9 +190,9 @@ export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
   loosen(w, node)
   const place = raisedTo(w, node) ?? want
   const alone = builtAt(w, place, "record")
-  const one = if alone < 0 { onlyOne(w, n, place, ["asIs", "made"]) } else { alone }
+  const one = if alone < 0 { onlyOne(w, n, place, ["asIs", "made", "wider"]) } else { alone }
   // Once that is refused, it is one of the member that takes it when uses have said what is open there.
-  const taker = if one == NEVER { onlyOne(w, n, place, ["open"]) } else { NEVER }
+  const taker = if one == NEVER { onlyOne(w, n, place, ["open", "wider"]) } else { NEVER }
   if taker > NEVER { w.opens.takes.wanted = true }
   const open = if w.opens.takes.on { taker } else { NEVER }
   const to = if one != NEVER { one } else if open != NEVER { open } else { -1 }
@@ -268,7 +278,7 @@ export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
     at: [factAt(w, node)],
     lists: [],
     held: heldIn(w, vs, names),
-    parts: partsIn(w, vs, names),
+    parts: partsIn(w, vs, names, exact),
     ty: recordOf(
       w.ts,
       names.mapIndexed(
@@ -566,9 +576,25 @@ function onlyOne(w: Walk, n: ObjLit, t: i32, ways: OneBy[]): i32 {
   return NEVER
 }
 
-// How a literal may be of the type that a field has: as it is, made at a nominal type or a wider one, or made where a
-// part that has no type yet may be of any.
-type OneBy = "asIs" | "made" | "open"
+// How a literal may be of the type that a field has: as it is, made at a nominal type or a wider one, a number that may
+// still give the field a wider type, or made where a part that has no type yet may be of any.
+type OneBy = "asIs" | "made" | "wider" | "open"
+
+// Whether `lit` holds a number that no literal type names.
+function holdsNumeral(ts: Types, lit: i32): boolean {
+  return membersOf(ts, lit).some((k) => sortOf(ts, k) == "numeral")
+}
+
+// `lit` with the type that each number in it has by itself.
+function aloneIn(ts: Types, lit: i32): i32 {
+  return unionOf(
+    ts,
+    membersOf(ts, lit).map((k) => {
+      const n = typeAt(ts, k)
+      return if n.form == "numeral" { numeralAlone(n) } else { k }
+    }),
+  )
+}
 
 // The member of `t` that `onlyOne` finds for fields of types `said`, or -1, or `NEVER` where none has them.
 function oneFor(
@@ -586,7 +612,7 @@ function oneFor(
       const lit = said[name]
       const at = if by == "open" { asAny(w.opens, y.kids[i]) } else { y.kids[i] }
       return if lit == null { isNullable(w.ts, at) } else { lit < 0
-        || (if by == "asIs" { stands(w.ts, lit, at, "value") != NO } else { deliver(w.ts, lit, at, true).how != "refused" }) }
+        || (if by == "asIs" { stands(w.ts, aloneIn(w.ts, lit), at, "value") != NO } else if by == "wider" && holdsNumeral(w.ts, lit) { true } else { deliver(w.ts, lit, at, true).how != "refused" }) }
     })
     if !may.includes(false) { all.push(m) }
   }
@@ -630,7 +656,10 @@ function saidAt(w: Walk, node: i32): i32 {
     return if n.blkStmts.length == 1 { saidAt(w, n.blkStmts[0]) } else { -1 }
   }
   const ways = waysOf(n)
-  if ways.length == 0 { return writtenType(w, node) }
+  if ways.length == 0 {
+    const v = literalAt(w, node)
+    return if v == null { -1 } else { literalOf(w.ts, v) }
+  }
   const all = ways.map((at) => saidAt(w, at))
   return if all.includes(-1) { -1 } else { unionOf(w.ts, all) }
 }

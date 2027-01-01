@@ -260,10 +260,12 @@ print(pick(true)(1)) // refused: argument 1: expected string, got 1
 
 > Status: partial: a call through a union of annotated function types whose parameters differ is refused as
 > "not built yet: a call of a value", unless one of the types is one that all the others can be used as.
-> A function from a place annotated with a wider type, such as one that gives a `string` in a variable of type
-> `(x: i32) => string | null`, may be tested as that wider type in an annotated union or a list:
-> `is (x: i32) => string` is then false. In a record field, in an annotated list or beside only `null`, that
-> test is refused as "not built yet: a test between two function types".
+> A function that a test shows to be of a narrower type than its place is called at the place's type, and refused where
+> the narrower type is expected, as "not built yet: a value that only a test shows to be of the type its place asks for".
+> In a union that names the tested type itself, a function put there as another member is none of it: `u is S` is false for
+> a `u: W | S` that got a `W`. A copy of `u` made past the test is an `S` if the function fits it. A test of `u` for an `S`
+> that a test or an assignment before it ruled out is refused, as is a test between two function types in a record or a
+> list that is tested as a whole, as "not built yet".
 > For a parameter `f: (x: T) => (y: i32) => R`, `(x) => () => x` is refused, and `(x) => (_) => x` is not.
 > A lambda that leaves parameters out is refused if only its unwritten result tells apart members of a union that take
 > different numbers of parameters. A written result picks one: `(): string => "s"`.
@@ -1915,9 +1917,10 @@ print(fill(7, { a: 0, b: 0 }).b) // prints 7
 - a walk whose body holds a lambda or a nested function;
 - a label on the walk. A walk is not a loop: `break` and `continue` in it act on the loop around it, and
   are refused if there is none;
-- `r.[f] = v` for a field whose type has a function type anywhere in it.
+- building a record with `let r: T` and `r.[f] = v` ([statements.md §S2.3a](statements.md#s2-3a)) if a field's type has
+  a function type anywhere in it.
 
-Reading such a field, or building one with `{ for field f: F in T: … }`, is accepted:
+Reading such a field, or building the record with `{ for field f: F in T: … }`, is accepted:
 
 ```vl
 function sum<T>(x: T): i32 {

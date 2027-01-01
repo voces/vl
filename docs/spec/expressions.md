@@ -1540,8 +1540,8 @@ print(box(w: 3, 2)) // prints 32
 
 ### <a id="e11-3"></a>**E11.3** Default values
 
-A default value is a literal, a `const` at the top level of a module, or `__callsite__`
-([E11.3b](#e11-3b)). It is evaluated for each call.
+A default value is a literal, a `const` at the top level of a module, or `__callsite__`. It is
+evaluated for each call.
 
 ```vl
 const SEP = "-"
@@ -1606,22 +1606,6 @@ const f: (a: i32, b?: i32) => i32 = two // refused: `f`: expected (a: i32, b?: i
 > for every call, so the function itself can fill them in.
 
 > Status: partial: a function type cannot be written with `b?: T`, so the last two examples are refused with a parse error.
-
-### <a id="e11-3b"></a>**E11.3b** Where a function was called
-
-With the default `__callsite__`, a parameter tells the function where it was called. Its type is
-`{ file: string, line: i32, col: i32 }`. If the type also has a field `arg: string`, that is the source text of the
-argument written first, or of what is before the dot in `x.f()`:
-
-```vl
-function check(ok: boolean, at: { file: string, line: i32, col: i32, arg: string } = __callsite__): string {
-  return if ok { "ok" } else { "line \{at.line}: \{at.arg} is false" }
-}
-const n = 3
-print(check(n > 4)) // prints line 5: n > 4 is false
-```
-
-`arg` is on one line and without comments, and `""` if there is no argument.
 
 ### <a id="e11-4"></a>**E11.4** Methods
 

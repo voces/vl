@@ -17,8 +17,23 @@ import {
   getDeclPropOf,
 } from "../ast"
 import { nodeAt } from "./tree"
-import { Answer, Import, Module, Signature, hasHole, startOf } from "./record"
-import { argumentOf, membersOf, same, shapeMembers, shapeOf } from "./shapes"
+import {
+  Answer,
+  Import,
+  Module,
+  Signature,
+  hasHole,
+  noteAsk,
+  startOf,
+} from "./record"
+import {
+  argumentOf,
+  membersOf,
+  same,
+  shapeMembers,
+  shapeOf,
+  typeText,
+} from "./shapes"
 import {
   BOOL,
   NEVER,
@@ -28,6 +43,7 @@ import {
   intText,
   isOneForm,
   keyedName,
+  orderBy,
   typeAt,
 } from "./table"
 import { answerOf, passedOn, publicOf } from "./tops"
@@ -136,33 +152,62 @@ export function rendererOf(w: Walk, t: i32): Answer | null {
 }
 
 // The `toString` of a union, anywhere in the program, whose members are all among those of union `t` and with every
-// member of `of`, or null. A union in another one keeps no name, so its members say which it is. Of several it is that
-// of the first module by key.
+// member of `of`, or null. A union in another one keeps no name, so its members say which it is, `null` aside, which a
+// test may have ruled out. Of several it is that of the first module by key.
 export function rendererWithin(w: Walk, t: i32, of: i32): Answer | null {
-  const all = shapeMembers(w.ts, shapeOf(w.ts, knownAs(w.ts, t)))
-  const asked = shapeMembers(w.ts, shapeOf(w.ts, knownAs(w.ts, of)))
+  const all = unionShapes(w, t)
   if all.length < 2 { return null }
+  noteAsk(w.run.all, w.i, "texts", w.m.key, "", null)
+  const asked = unionShapes(w, of)
   let first: Answer | null = null
-  for key, m in w.run.modules {
-    if first != null && first.home.key < key { continue }
-    for a in meaningsIn(w, m, "toString") {
-      const part = unionWritten(w, m, a)
-      if part.length > 1
-        && part.every((k) => all.includes(k))
-        && asked.every((k) => part.includes(k)) {
-        first = a
-      }
-    }
+  for a in unionTexts(w, w.run.modules.keys()) {
+    const part = textShapes(w, a)
+    const some = part.filter((k) => k != NULL)
+    const isIn = some.length > 1
+      && some.every((k) => all.includes(k))
+      && asked.every((k) => part.includes(k))
+    if isIn && (first == null || a.home.key < first.home.key) { first = a }
   }
   return first
 }
 
-// The members of the type that function `a` writes if it is a `toString` of module `m`, or none.
-function unionWritten(w: Walk, m: Module, a: Answer): i32[] {
-  const s = a.sig
-  if a.home.key != m.key || s == null || s.holes != null { return [] }
-  if s.params.length != 1 || !s.self || s.params[0] < 0 { return [] }
-  return shapeMembers(w.ts, shapeOf(w.ts, s.params[0]))
+function unionShapes(w: Walk, t: i32): i32[] {
+  return shapeMembers(w.ts, shapeOf(w.ts, knownAs(w.ts, t)))
+}
+
+// The members of what `toString` `a` writes.
+function textShapes(w: Walk, a: Answer): i32[] {
+  return unionShapes(w, a.sig?.params[0] ?? NEVER)
+}
+
+// The `toString`s of unions that the modules `keys` declare.
+function unionTexts(w: Walk, keys: string[]): Answer[] {
+  const out: Answer[] = []
+  for key in keys {
+    const m = w.run.modules[key]
+    for a in (if m == null { [] } else { meaningsIn(w, m, "toString") }) {
+      const s = a.sig
+      if a.home.key != key
+        || s == null
+        || s.holes != null
+        || s.params.length != 1
+        || !s.self
+        || s.params[0] < 0 {
+        continue
+      }
+      if textShapes(w, a).length > 1 { out.push(a) }
+    }
+  }
+  return out
+}
+
+// What `rendererWithin` rests on: each union of the program with a `toString`, and its module.
+export function unionTextsSay(w: Walk): string {
+  const all = unionTexts(w, w.run.modules.keys()).map(
+    (a) => a.home.key + " " + typeText(w.ts, a.sig?.params[0] ?? NEVER),
+  )
+  all.orderBy((a, b) => a < b)
+  return all.join("\n")
 }
 
 // The declared type that the name of `t` is another name for, or -1.
@@ -212,12 +257,11 @@ export function unionRenderers(
     if m == null || seen.includes(key) { continue }
     seen.push(key)
     for _name, x in m.imports { todo.push(x.key) }
-    for a in meaningsIn(w, m, "toString") {
-      const part = unionWritten(w, m, a)
-      if part.length < 2 || !part.every((k) => all.includes(k)) { continue }
-      if part.length < all.length { parts.push(a) }
-      else if lost { whole.push(a) }
-    }
+  }
+  for a in unionTexts(w, seen) {
+    const part = textShapes(w, a)
+    if !part.every((k) => all.includes(k)) { continue }
+    if part.length < all.length { parts.push(a) } else if lost { whole.push(a) }
   }
   return { whole, parts }
 }

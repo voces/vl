@@ -72,16 +72,47 @@ print(simulate(4, (done) => print(done)))
 
 ## Types that cross
 
-Parameters and results may be `i32`, `i64`, `f32`, `f64` or `boolean`. A `boolean` crosses as
-an `i32` holding 0 or 1. A string, list or record does not cross, because a host cannot read
-or build one:
+Parameters and results may be `i32`, `i64`, `f32`, `f64`, `boolean`, `string` or `u8[]`:
 
 ```vl
-extern function show(s: string): void // refused: cannot cross a host boundary
+extern function ask(question: string): string
+extern function save(name: string, data: readonly u8[]): boolean
+
+export function saveNote() {
+  save("note.txt", ask("What is the note?").bytes())
+}
 ```
 
-To pass bytes, pass a `Buf`'s `base` and `length` as two `i32`s. The host reads the bytes
-through the module's exported `memory`.
+A string and a `u8[]` are copied, so neither side sees what the other changes later. Write
+`readonly u8[]` for a parameter, and the function also takes a list that you may only read.
+
+No other type crosses. Pass a record or another list as text, with `toJson` and `fromJson` from
+`std:json`:
+
+```vl
+import { JsonError, fromJson, toJson } from "std:json"
+
+type Unit = { name: string, hp: i32 }
+extern function draw(units: string): void
+extern function load(id: i32): string
+
+export function show(id: i32) {
+  const unit = fromJson<Unit>(load(id))
+  if unit is JsonError { return }
+  const text = [unit].toJson()
+  if !(text is JsonError) { draw(text) }
+}
+```
+
+```vl
+extern function draw(units: i32[]): void // refused: cannot cross a host boundary
+```
+
+To share many bytes without a copy, pass a `Buf`'s `base` and `length` as two `i32`s. The host
+reads the bytes through the module's exported `memory`.
+
+A host function cannot answer later. When a JavaScript function returns a promise, the loader makes
+the call fail, unless the extern is `: void`: then the promise is ignored.
 
 ## The return type is required
 
@@ -142,21 +173,28 @@ const vl = await load(bytes, {
   externs: {
     drawRect: (x, y, w, h) => ctx.fillRect(x, y, w, h),
     log: (code) => console.log(code), // `: void`, so the return value is ignored
+    ask: (question) => prompt(question) ?? "", // a JS string in, and one out
+    save: (name, data) => store(name, data), // `data` is a Uint8Array
   },
 });
 vl.exports.shout("hi"); // a `string` parameter takes a JS string, and a `string` result is one
 ```
 
-How an export's values cross:
+How the values of exports and externs cross:
 
 * An `i64` is a `BigInt`.
 * A `boolean` is `true` or `false`.
 * A `string` is a JS string.
 * A `u8[]` is a `Uint8Array`.
-* Any other value (a record, a list) is an opaque object you can pass back to the same instance.
+* Any other value of an export (a record, a list) is an opaque object you can pass back to the same instance.
 
 The loader refuses, by name, a value outside its type. Examples are an `i32` argument of `1.5`,
-or a string holding a lone surrogate.
+an extern that returns `null` for a `string`, a string holding a lone surrogate, such as half an emoji,
+or a string of the program that is not valid UTF-8. The call throws a `VlLoadError`, and `load`
+rejects with it when the program's top level made the call.
+
+A module whose externs take or return a `string` or a `u8[]` needs version 0.2.0 or later of the
+loader. An older one refuses to load it and names the `vl-abi generation`: update the package.
 
 `nowMillis`, `monotonicNanos` and `entropyU64` have defaults, so a program using `std:time` or
 `std:random` runs without passing them.
@@ -174,11 +212,12 @@ await load(bytes, {
 
 `vl.memory.u8()` is a view that follows the memory when it grows.
 
-`vl build --dts app.d.ts` writes a TypeScript declaration with three parts:
+`vl build --dts app.d.ts` writes a TypeScript declaration with four parts:
 
 * `VlApi`: the exports as `load` gives them;
+* `VlExterns`: the `externs` that `load` takes;
 * `VlExports`: the raw wasm exports;
-* `VlImports`: the imports.
+* `VlImports`: the raw wasm imports.
 
 **Without the loader.** A compiled module has two import namespaces:
 
@@ -186,7 +225,9 @@ await load(bytes, {
 * `imports` holds the `__print_*__` functions that `print` calls, and `__trap_flush__`.
 
 `WebAssembly.Module.imports(module)` lists the ones this module needs. At this level a string, a
-list or a record is an opaque reference, and a `boolean` is 0 or 1.
+list or a record is an opaque reference, and a `boolean` is 0 or 1. A module whose externs take or
+return a `string` or a `u8[]` exports the `__vl_*__` functions that read and build one. `VlExports`
+lists them.
 
 **Wire up `__trap_flush__` to see why a module trapped.** A failed runtime check, such as a failed
 `as!` cast, sends its reason one byte at a time to `__print_char__`, calls `__trap_flush__` and
@@ -206,6 +247,11 @@ them either way:
 * pass one instance's exports as the other's `extern` imports;
 * use `wasm-merge` (below).
 
+Link only numbers and booleans this way. Two units can hold a `string` or a `u8[]` in different
+wasm types, and then the link fails. If the types match, the link works, but both units share one
+list, so a change in one shows in the other. Load both with the loader instead, and pass
+`vl.exports` of the one as the `externs` of the other. It copies each value.
+
 ## `extern let` and `extern const` — globals the host owns
 
 A module can also import a wasm **global**: `extern let` for a mutable one, `extern const` for
@@ -221,8 +267,8 @@ print(rax)
 ```
 
 Every read and write goes straight to the imported global. If the host or another unit
-changes it between two reads, the second read sees the new value. The types that cross are
-the same as for an `extern function`. Functions and globals share the `extern` namespace, so
+changes it between two reads, the second read sees the new value. The type is `i32`,
+`i64`, `f32`, `f64` or `boolean`. Functions and globals share the `extern` namespace, so
 one name cannot be both. If two modules declare the same global, they must agree on the type
 and on `let` versus `const`.
 
