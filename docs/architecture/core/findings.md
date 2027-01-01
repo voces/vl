@@ -35,11 +35,13 @@ one away. No such walk relies on the type of a variable with no written type tha
 (`stored.vl:isUnsaid`): one that a stored function assigns, or one that holds parts and that another function may get to,
 which may be by another name, is unknown wherever it is read, and so is all that is computed from it. So is a list or map,
 other than one written out whole and never assigned again, as the type of one that begins empty says nothing of an unknown
-value put in. An operation with an operand of which nothing is known gives an unknown value, whatever
-makes it, in any walk at unknown types (`exprs.vl:expr`, by `Walk.gone`), unless another operand gives nothing or waits for what a call in a ring gives. So no finding in a stored function rests on which callers there are. What
-is found in other functions rests on none of this. A `let` that may be null and is assigned is unknown there, too, and in
+value put in. So no finding in a stored function rests on which callers there are. What is found in other functions rests on none of this. A `let` that may be null and is assigned is unknown there, too, and in
 any walk at unknown types, as a path that the walk doesn't follow may store in it. These walks share no instance with the
 others (`Instances.probes`), so they have no part in what is built or refused.
+
+In every walk, an operation that has no type since nothing is known of one of its operands gives an unknown value, not none
+(`exprs.vl:expr`, by `Walk.gone`), or an `if` with such an arm beside a `null` would always be null. It gives none where another
+operand does, or waits for what a call in a ring gives.
 
 A finding about a `??`, a `?.` or a `!` is marked from that operator (`findings.vl:operatorOf`), not from its operand,
 which may begin lines above. Of `a ?? b ?? c` where `a` is never null, one finding at the first `??` tells of all
@@ -253,8 +255,9 @@ The cases of `tests/cases/` name theirs with `@hint`, `@info` and `@warning`.
   a variable that one assigns is unknown whatever it is assigned: `count ?? 1` beside a stored `() => { count += 1 }`.
 - A function that something calls is judged by its callers, though a stored function that nothing calls may give a variable that
   it reads another type: with `get` called and `set` not, `get: () => d != true` is told beside `set: (v) => { d = v }`.
-- Nothing is found in the stored functions of a statement of the top level where one takes more than 64 walks, and mistakes
-  are looked for in the first 64 of each (`uncalled.vl:mayWalk`).
+- Nothing is found in the stored functions of a statement of the top level where one takes more than 64 walks.
+- In a stored function with type parameters that nothing calls, a mistake that rests on one of them (`return x - "a"` for an
+  `x: U`) is told once something calls it, as in any function that nothing calls.
 - In a stored function that nothing calls, nothing is found that rests on a value with parts where any function is written
   inside the stored one, or on a list or map that isn't written out whole there, such as `[n]` or one that a call gives.
 - Which stored functions nothing calls, and what they may change, is asked in two places: `uncalled.vl:walkStored` tells the

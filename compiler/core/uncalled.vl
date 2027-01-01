@@ -7,6 +7,7 @@ import { closeBody, local, openBody } from "./code"
 import { assignsIn, freeNames } from "./free_names"
 import { calledLocal, captured, passedTo } from "./functions"
 import { signatureAt } from "./generics"
+import { STEPS } from "./growth"
 import { handedFacts } from "./handed_facts"
 import { anyOpen } from "./opens"
 import { hasParts } from "./nulls"
@@ -99,7 +100,8 @@ export function walkAlone(w: Walk, b: Binding, node: i32) {
 
 // Calls each function value that the functions `own` of module `m` make and nothing calls (`Instance.values`) as itself,
 // and adds its instance to `out`: what is wrong in it is wrong. `still` asks until no variable changes its type.
-// A mistake counts wherever one walk makes it, so those past the limit of `mayWalk` are left out.
+// One whose walk makes it again, at a type that may be larger each time, is walked that way `STEPS` times at most, and no
+// more than `mayWalk` lets it: what is wrong there at all types is found by then.
 export function walkStored(
   run: Run,
   m: Module,
@@ -111,6 +113,8 @@ export function walkStored(
   const from = reachedFrom(run, own).filter((i) => i.home === m)
   const done: Set<i32> = Set()
   const walks: Map<i32, i32> = Map()
+  // For each of `from`, the functions whose walks here led to it.
+  const ways: i32[][] = from.map((_i) => [])
   let at = 0
   while at < from.length {
     for t in from[at].values {
@@ -126,7 +130,7 @@ export function walkStored(
         // Its place refused it, and so is wrong about its types.
         || from[at].faults.some((f) => f.at.node == a.node)
         || !isSaidWhole(w, a.node, a.around, [])
-        || !mayWalk(walks, a.node) {
+        || !mayComeBack(walks, ways[at], a.node) {
         continue
       }
       const x = still(() => valueAt(newWalk(run, startOf(m)), a, t))
@@ -140,7 +144,10 @@ export function walkStored(
       run.asSelf.add(x.key)
       out.push(x)
       for i in all {
-        if i.home === m && !from.some((f) => f === i) { from.push(i) }
+        if i.home === m && !from.some((f) => f === i) {
+          from.push(i)
+          ways.push([...ways[at], a.node])
+        }
       }
     }
     at += 1
@@ -174,8 +181,13 @@ function isSaidWhole(
   })
 }
 
-// How many walks of one stored function are made: a function that it makes may make it again at a larger type without end,
-// and where each of a chain of functions makes several of the next, the walks double at every step.
+// Whether function `decl` may be walked for a value that the walks of `way` led to. One that isn't among them always may.
+function mayComeBack(walks: Map<i32, i32>, way: i32[], decl: i32): boolean {
+  const met = way.filter((d) => d == decl).length
+  return met == 0 || met < STEPS && mayWalk(walks, decl)
+}
+
+// How many walks `mayWalk` lets one function have: where each walk leads to several, they double at every step.
 const MOST_WALKS = 64
 
 // Whether stored function `decl` may be walked once more, which `walks` counts.
