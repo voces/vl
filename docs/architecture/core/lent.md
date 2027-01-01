@@ -172,6 +172,8 @@ the caller's for a value of its own, and a function value that does what another
   what the call gave a type parameter, or if two types of the text are one in the call; and, where a type argument is
   a union, if nothing is said of the value. So is one of a value of which nothing is said in a lambda inside a
   function or lambda that has a parameter without a type.
+- A function inside another has an instance for each set of what tests left of the variables around it, so one that calls
+  itself below a test of each of ten has about a thousand, and takes seconds to build.
 - A failed plain `as` of a field of a `new` type with type arguments, or of a variable without a type that holds a
   call's result, asks the types of the call, as the text says nothing there: one call gives null where another gives the
   value.
