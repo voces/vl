@@ -1058,12 +1058,12 @@ The JavaScript loader makes the copy. The call also fails if a string is not val
 §T1.7](types.md#t1-7)). Two programs that are linked without the loader can share the list, so pass only numbers and
 booleans between them, without a choice or `| null`, which nothing checks there.
 
-> Why: Every host has numbers, text, bytes and some form of null of its own, so these can be copied. It has nothing that
+> Why: Every host has numbers, text, bytes and some form of null of its own, which can be copied, but nothing that
 > matches a record of VL. A JavaScript function that forgets its `return` gives `undefined`, so taking that for `null`
 > would hide the mistake. A `new` type is refused because the host could make a value of it that no `as` in the program
 > allowed.
 
-> Status: partial: a type that uses `typeof` is refused in an `extern`.
+> Status: partial: a type that uses `typeof` is refused in an `extern` as not built yet.
 
 ### <a id="m8-3"></a>**M8.3** `extern let` and `extern const`
 
@@ -1089,3 +1089,5 @@ extern let counter: i64 = 0 // refused: `extern let counter` has no initializer
 ```
 
 `vl run` takes the values from `--extern counter=5`.
+
+> Status: partial: a type that uses `typeof` is refused here too.

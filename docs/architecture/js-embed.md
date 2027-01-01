@@ -252,6 +252,7 @@ vl.instance;               // the raw instance
 
 - A record, another list and a union of several types don't cross an extern.
 - An extern's type that uses `typeof` is refused as not built yet: externs are declared before the values of their module.
+  Reading those types where a function's signature is read removes this.
 - A `boolean` extern global is checked when the module loads. A later write by the host to a
   mutable one is not checked, because the JS API cannot tell a mutable `WebAssembly.Global` from an
   immutable one.
