@@ -94,9 +94,84 @@ export function blockBytes(g: Gen): i64 {
     + (ENTRY * BLOCK_PAGES) as i64 * g.shape.most as i64
 }
 
-// What the flags say: `cc` holds. After a compare of floats `nan` says what a NaN, which sets the parity flag, answers
-// where `cc` alone would say otherwise.
-export type Test = { cc: i32, nan: boolean | null }
+// What an operation reads: a place, or a constant by its bits.
+export type Bits = { bits: i64 }
+export type Source = Place | Bits
+
+export type Ask = "eq"
+  | "ne"
+  | "lt"
+  | "ltu"
+  | "le"
+  | "leu"
+  | "gt"
+  | "gtu"
+  | "ge"
+  | "geu"
+// A question that code can branch on: how `x` and `y` of kind `kind` compare, or whether the object of reference `object`
+// has a type with a number from `first` to `last`. A NaN differs from everything, and is neither less nor greater.
+export type Compare = { asks: Ask, x: Source, y: Source, kind: RegKind }
+export type TypeIs = { object: Source, first: i32, last: i32 }
+export type Test = Compare | TypeIs
+
+export type Division = "div" | "divu" | "rem" | "remu"
+export type WholeOp = "add"
+  | "sub"
+  | "mul"
+  | "and"
+  | "or"
+  | "xor"
+  | "shl"
+  | "shr"
+  | "shru"
+  | "rotl"
+  | "rotr"
+  | "min"
+  | "max"
+  | Division
+// `low8` to `low32` read that many low bits as a signed number.
+export type WholeOne = "neg"
+  | "abs"
+  | "clz"
+  | "ctz"
+  | "popcnt"
+  | "low8"
+  | "low16"
+  | "low32"
+export type FloatOp = "add" | "sub" | "mul" | "div" | "min" | "max" | "copysign"
+export type FloatOne = "neg"
+  | "abs"
+  | "ceil"
+  | "floor"
+  | "trunc"
+  | "nearest"
+  | "sqrt"
+
+// A processor: one function for each operation, by what it means. Each reads its operands wherever they are before it
+// writes its target, which may be the place of one of them, and changes scratch registers only. Nothing that it leaves
+// behind, such as flags, is for another one.
+export type Machine = {
+  // Goes to label `to` where `t` answers `want`; and puts the answer at `to`, 0 or 1.
+  goIf: (g: Gen, t: Test, want: boolean, to: i32) => void,
+  setIf: (g: Gen, t: Test, to: Place) => void,
+  // Whole numbers of kind `kind`. A shift counts modulo the kind's bits. A division by zero traps, and so does the least
+  // number by -1, whose remainder is 0.
+  whole: (g: Gen, op: WholeOp, x: Source, y: Source, kind: RegKind, to: Place) => void,
+  wholeOne: (g: Gen, op: WholeOne, x: Source, kind: RegKind, to: Place) => void,
+  // `min` and `max` give a NaN where one is, and have -0 below 0. `nearest` rounds a half to the even number.
+  float: (g: Gen, op: FloatOp, x: Source, y: Source, kind: RegKind, to: Place) => void,
+  floatOne: (g: Gen, op: FloatOne, x: Source, kind: RegKind, to: Place) => void,
+  // The float in register `from`, of kind `src`, as one of the other kind in register `to`.
+  resize: (g: Gen, to: i32, from: i32, src: RegKind) => void,
+  // An i32 as an i64.
+  widen: (g: Gen, x: Source, signed: boolean, to: Place) => void,
+  // The float of kind `dst` nearest to a whole number.
+  toFloat: (g: Gen, x: Source, src: RegKind, signed: boolean, dst: RegKind, to: Place) => void,
+  // A float cut to a whole number of 64 bits where `wide`, or 32. Where it doesn't fit, `toWhole` traps, and `toNearest`
+  // gives the nearest one, or 0 for a NaN.
+  toWhole: (g: Gen, x: Source, src: RegKind, signed: boolean, wide: boolean, to: Place) => void,
+  toNearest: (g: Gen, x: Source, src: RegKind, signed: boolean, wide: boolean, to: Place) => void,
+}
 
 export type Trap = { text: string, label: i32 }
 // The code of a function that calls the one of trap `text` from a place (`Asm.place`), so that it is known there.
@@ -104,6 +179,7 @@ export type Stop = { text: string, at: i32, label: i32 }
 
 export type Gen = {
   a: Asm,
+  m: Machine,
   p: Closed,
   // By number, each function that has code here, and the label of each one called. `todo` are still to be written.
   fns: Map<i32, IrFn>,
@@ -484,6 +560,38 @@ export function moveAll(a: Asm, ms: Move[]) {
       (x) => if x.mvFrom != null && isSame(x.mvFrom, cut) { { mvTo: x.mvTo, mvFrom: wait, mvBits: x.mvBits, mvKind: x.mvKind } } else { x },
     )
   }
+}
+
+// Operand `o` for an operation of `Machine`.
+export function sourceOf(g: Gen, fn: Fn, o: Opnd): Source {
+  return match o {
+    OVar => placeOf(g, fn, o.ov)
+    OImm => ({ bits: o.oiBits })
+    OStr => ({ bits: textBits(g, o) })
+  }
+}
+
+// Puts `from`, of kind `kind`, at `to`.
+export function move(a: Asm, to: Place, from: Source, kind: RegKind) {
+  if from is Bits {
+    movBits(a, to, kind, from.bits)
+  } else {
+    movKind(a, to, from, kind)
+  }
+}
+
+// `x` in a register: its own, or scratch register `t`.
+export function regFrom(a: Asm, x: Source, kind: RegKind, t: i32): i32 {
+  if x is i32 { return x }
+  move(a, t, x, kind)
+  return t
+}
+
+// `x` as a place to read, with a constant in scratch register `t`.
+export function placeFrom(a: Asm, x: Source, kind: RegKind, t: i32): Place {
+  if !(x is Bits) { return x }
+  move(a, t, x, kind)
+  return t
 }
 
 // Operand `o` in a register: its own, or scratch register `t`.

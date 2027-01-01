@@ -16,11 +16,11 @@ import {
   ROOM_END,
   RegKind,
   SLOTS,
+  Source,
   Test,
   XMM1,
   fnLabel,
   handsOver,
-  inPlace,
   inReg,
   inSse,
   isReg,
@@ -35,13 +35,13 @@ import {
   placeOf,
   refuse,
   slotsOf,
+  sourceOf,
   textBits,
   trapTo,
 } from "./gen"
 import { youngEnd } from "./collect"
 import { FLOAT_SAVED, SAVED, argHomes, lastsIn } from "./homes"
 import {
-  HEAD_BITS,
   LARGEST,
   STEP,
   STEP_BITS,
@@ -53,7 +53,6 @@ import { Mem, Place, tagPlace } from "./machine"
 import {
   CC_A,
   CC_AE,
-  CC_BE,
   CC_E,
   CMP,
   LEA,
@@ -77,8 +76,6 @@ import {
   RCX,
   RDX,
   RSP,
-  SHR,
-  SUB,
   TEST,
   bind,
   call as callTo,
@@ -90,7 +87,6 @@ import {
   memAt,
   movImm,
   newLabel,
-  shift,
   stand,
   storeImm,
   storeImm8,
@@ -448,38 +444,25 @@ export function writeSlow(g: Gen, fn: Fn) {
 
 // ── types ────────────────────────────────────────────────────────────────────
 
-// Asks whether the object that register `r` refers to is a `heap`; null is none, since the heap starts with a 0.
-function isA(g: Gen, r: i32, heap: i32): Test {
-  const a = g.a
+// Whether the object of `object` is a `heap`; null is none, since the heap starts with a 0.
+function isA(g: Gen, object: Source, heap: i32): Test {
   const ns = numbersOf(g.table, heap)
   if ns == null || ns[0] > ns[1] {
     refuse(g, "a test for no type")
-    return { cc: CC_E, nan: null }
+    return { object, first: 0, last: 0 }
   }
-  ins(a, MOV, false, RCX, inObject(r, 0))
-  shift(a, SHR, false, RCX, HEAD_BITS)
-  if ns[0] == ns[1] {
-    insImm(a, CMP, false, RCX, ns[0])
-    return { cc: CC_E, nan: null }
-  }
-  insImm(a, SUB, false, RCX, ns[0])
-  insImm(a, CMP, false, RCX, ns[1] - ns[0])
-  return { cc: CC_BE, nan: null }
+  return { object, first: ns[0], last: ns[1] }
 }
 
-// Sets the flags for the boolean that `r` gives of references, or answers null where it is no test.
+// The test for the boolean that `r` gives of references, or null where it is none.
 export function refTest(g: Gen, fn: Fn, r: RRawOp): Test | null {
   const x = r.rwArgs
-  if r.rwOp == "ref.test" { return isA(g, inReg(g, fn, x[0], RAX), r.rwHeap) }
-  if r.rwOp == "ref.eq" {
-    ins(g.a, CMP, true, inReg(g, fn, x[0], RAX), inPlace(g, fn, x[1], RCX))
-  } else if r.rwOp == "ref.is_null" {
-    const o = inReg(g, fn, x[0], RAX)
-    ins(g.a, TEST, true, o, o)
-  } else {
-    return null
+  return match r.rwOp {
+    "ref.test" => isA(g, sourceOf(g, fn, x[0]), r.rwHeap)
+    "ref.eq" => ({ asks: "eq", x: sourceOf(g, fn, x[0]), y: sourceOf(g, fn, x[1]), kind: "ref" })
+    "ref.is_null" => ({ asks: "eq", x: sourceOf(g, fn, x[0]), y: { bits: 0 }, kind: "ref" })
+    _ => null
   }
-  return { cc: CC_E, nan: null }
 }
 
 // Puts the value of the operation `r` on references at `to`.
@@ -501,7 +484,7 @@ export function rawRef(g: Gen, fn: Fn, r: RRawOp, to: Place) {
         ins(a, TEST, true, o, o)
         jcc(a, CC_E, fine)
       }
-      jcc(a, isA(g, o, r.rwHeap).cc ^ 1, trapTo(g, BAD_CAST))
+      g.m.goIf(g, isA(g, o, r.rwHeap), false, trapTo(g, BAD_CAST))
       bind(a, fine)
       mov(a, to, o)
     }
