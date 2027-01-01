@@ -947,7 +947,11 @@ function hostSockets(to) {
       const why = /** @type {any} */ (e).message;
       if (typeof why === "string") s.why = why;
     };
-    ws.onclose = (e) => over(id, e.code, e.reason || (e.code === 1006 ? s.why : ""));
+    // Deno gives 0 for a connection that failed, where the standard has 1006.
+    ws.onclose = (e) => {
+      const code = e.code || 1006;
+      over(id, code, e.reason || (code === 1006 ? s.why : ""));
+    };
   };
   /** @template T @param {() => T} f @returns {T} */
   const row = (f) => {

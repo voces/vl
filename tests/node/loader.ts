@@ -848,6 +848,31 @@ for (const flags of [[], ...(WASM_OPT ? [["-O3"]] : [])]) {
   });
 }
 
+test("loader: a socket that the host ends with the code 0 has failed, and says why", { skip: SKIP }, async () => {
+  const own = globalThis.WebSocket;
+  class Failing {
+    readyState = 0;
+    onerror = (_: unknown) => {};
+    onclose = (_: unknown) => {};
+    constructor() {
+      setTimeout(() => {
+        this.readyState = 3;
+        this.onerror({ message: "refused" });
+        this.onclose({ code: 0, reason: "" });
+      }, 0);
+    }
+  }
+  const lines: string[] = [];
+  try {
+    (globalThis as { WebSocket: unknown }).WebSocket = Failing;
+    const bytes = build(`import { connect } from "std:websocket"\nconnect("ws://a/", (_) => ({ close: (c) => { print("\\{c.code} \\{c.reason}") } }))\n`);
+    await (await load(bytes, { print: (s: string) => lines.push(s) })).ended;
+  } finally {
+    globalThis.WebSocket = own;
+  }
+  assertEq(lines, ["1006 refused"], "what `close` gets");
+});
+
 test("loader: a program without timers has ended once it is loaded", { skip: SKIP }, async () => {
   const vl = await load(build("print(1)\n"), { print: () => {} });
   await vl.ended;
