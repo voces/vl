@@ -234,6 +234,9 @@ With another message:
   arm leaves v8 unwritten" once a `match` has three such calls. With two the program builds and never ends:
   `function getU(n: i32): U { return match n { 0 => get<A>(n), 1 => get<A>(n), _ => get<C>(n) } }`, where
   `get<T>` gives `getU(n)` for a `T` that fits `type U = A | C`.
+- `vl check` doesn't end on an exported value with a function in a record or list that makes the value again at a larger type:
+  `export const s = mk(1)` for `function mk<T>(x: T) { return { f: () => mk([x]) } }`. The host's view of `s` has each function at a
+  written type, whose result is a record with the next (`stands.vl:standsAt`). Without the `export`, or with the function alone, it ends.
 - `type T = A & {` with a line break after the brace doesn't parse: "expected an identifier but found end of line". A
   name for each side works.
 - A function with an optional parameter, handed to a type parameter whose bound lists function types, is of the shorter one:
