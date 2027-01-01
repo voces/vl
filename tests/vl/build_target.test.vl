@@ -1,9 +1,9 @@
-// `vl build --target=linux-x64` as the working seed reads it: which lines it refuses, and that this compiler, which
+// `vl build --target=` as the working seed reads it: which lines it refuses, and that this compiler, which
 // has no machine code, says so. What it makes is graded in tests/vl-seed/native_target.test.vl.
 
-import { expect, it, toEqual } from "std:test"
-import { pathExists } from "std:fs"
-import { includes } from "std:str"
+import { expect, fail, it, toEqual } from "std:test"
+import { pathExists, readFile } from "std:fs"
+import { includes, split, startsWith } from "std:str"
 import { decodeUtf8Lossy } from "std:utf8"
 import { env, runIn, scratchDir, vl, writeIn } from "./support/harness"
 
@@ -24,7 +24,11 @@ it(
   "a line that names another target, or a flag about modules, is refused",
   () => {
     const dir = scratchDir("build-target-lines")
-    refuses(dir, ["--target=mac"], "`--target=linux-x64` is the one target")
+    refuses(
+      dir,
+      ["--target=mac"],
+      "the targets are `linux-x64` and `linux-arm64`",
+    )
     refuses(dir, ["--target"], "`--target` takes its value after `=`")
     for flag in ["--wat", "--dts", "--shared-memory=2", "--heap-base=2048"] {
       const flags = if flag == "--dts" { [flag, "a.d.ts"] } else { [flag] }
@@ -62,6 +66,113 @@ it(
   "a compiler without machine code says that it makes no native programs",
   () => {
     const dir = scratchDir("build-target-none")
-    refuses(dir, [TARGET], "this compiler makes no native programs")
+    for t in ["linux-x64", "linux-arm64"] {
+      refuses(dir, ["--target=\{t}"], "this compiler makes no native programs")
+    }
+  },
+)
+
+// What `vl build` with `flag` says of `src`, after its exit code.
+function built(dir: string, src: string, flag: string): string {
+  const file = writeIn(dir, "host.vl", src)
+  const r = vl(
+    [
+      "build",
+      file,
+      "-o",
+      dir + "/host.wasm",
+      "--concise",
+      flag,
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+    ],
+  )
+  return "\{r.code} \{decodeUtf8Lossy(r.stderr)}"
+}
+
+// Each target refuses `src`, at `place` and with `words`, and a build without one doesn't.
+function lacks(src: string, place: string, words: string) {
+  const dir = scratchDir("build-target-lacks")
+  for target in ["browser", "node"] {
+    const said = built(dir, src, "--target=" + target)
+    if !startsWith(said, "1 ")
+      || !said.includes("host.vl: error [" + place)
+      || !said.includes(words) {
+      fail("--target=\{target}: want \{place} \{words}, got \{said}")
+    }
+  }
+  expect(built(dir, src, "--names").slice(0, 2)).toEqual("0 ")
+}
+
+it("a target refuses a call whose module the host lacks, where it is", () => {
+  lacks(
+    "import { readTextFile } from \"std:fs\"\nfunction load(): string {\n  const t = readTextFile(\"a\")\n  return if t is string { t } else { \"\" }\n}\nprint(load())\n",
+    "3:13",
+    "`readTextFile` needs `std:fs`, which",
+  )
+  lacks(
+    "import { serve, text } from \"std:http\"\nserve({ port: 8080, request: (_) => text(\"a\") })\n",
+    "2:1]",
+    "`serve` of `std:http` needs `std:net`",
+  )
+})
+
+it("a target names every such call, one in a generic function once", () => {
+  const dir = scratchDir("build-target-every")
+  const src = "import { removeFile, removeTree } from \"std:fs\"\nfunction gone<T>(v: T): T {\n  removeFile(\"a\")\n  return v\n}\nprint(gone(1))\nprint(gone(\"b\"))\nremoveTree(\"c\")\n"
+  const said = built(dir, src, "--target=browser")
+  expect(split(said, "host.vl: error [").length).toEqual(3)
+  expect(said.includes("[3:3]") && said.includes("[8:1]")).toEqual(true)
+})
+
+it("a target refuses a function of std that is handed on", () => {
+  lacks(
+    "import { removeFile } from \"std:fs\"\nconst all = [\"a\"].map(removeFile)\nprint(all.length)\n",
+    "2:13",
+    "`removeFile` needs `std:fs`",
+  )
+})
+
+it("a target takes what the loader gives, in the same bytes", () => {
+  const dir = scratchDir("build-target-takes")
+  const src = "import { every } from \"std:timer\"\nimport { readTextFile } from \"std:fs\"\nimport { stderr, writeLine } from \"std:io\"\nfunction unused() { print(readTextFile(\"a\") is string) }\nstderr.writeLine(\"a\")\nevery(10, (t) => { t.cancel() })\n"
+  const wasm = (flag: string): u8[] => {
+    expect(built(dir, src, flag).slice(0, 2)).toEqual("0 ")
+    const b = readFile(dir + "/host.wasm")
+    return if b is u8[] { b } else { fail(b.msg) }
+  }
+  const plain = wasm("--root=.")
+  for target in ["browser", "node"] {
+    expect(wasm("--target=" + target) == plain).toEqual(true)
+  }
+})
+
+// How many errors a build of `src` for Node has, and the text of them.
+function errors(src: string): string {
+  const said = built(scratchDir("build-target-errors"), src, "--target=node")
+  return "\{split(said, "error [").length - 1} \{said}"
+}
+
+it("a callback that needs the host is the one error, not what takes it", () => {
+  const said = errors(
+    "import { removeFile } from \"std:fs\"\nimport { after } from \"std:timer\"\nafter(1, () => {\n  removeFile(\"a\")\n})\n",
+  )
+  expect(said.slice(0, 2)).toEqual("1 ")
+  expect(said.includes("error [4:3] `removeFile`")).toEqual(true)
+})
+
+it("an `extern` with the name of a host function is the program's own", () => {
+  const src = "extern function __fs_errno__(): i32\nprint(__fs_errno__())\n"
+  expect(errors(src).slice(0, 4)).toEqual("0 0 ")
+})
+
+it(
+  "the advice for Node is true of `std:wasm`, which `--engine=node` lacks",
+  () => {
+    const said = errors(
+      "import { compileWasm } from \"std:wasm\"\nprint(compileWasm([1 as! u8]) is string)\n",
+    )
+    expect(said.slice(0, 2)).toEqual("1 ")
+    expect(said.includes("`vl run` provides it")).toEqual(true)
   },
 )

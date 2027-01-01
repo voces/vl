@@ -1,62 +1,61 @@
 // Linux as the generated code reaches it: the calls that `linux.vl` is written on (`machine_sigs.vl:SYSTEM_CALLS`).
-import { mapIndexed } from "std:array"
-import { RCall } from "../ir"
+import { inObject } from "./layout"
 import { START_AT } from "./collect"
-import { Fn, Gen, inReg, mov, moveAll, moveOf, refuse } from "./gen"
-import { getPart, inObject } from "./objects"
-import { Place } from "./machine"
+import { Fn, Gen, inReg, moveAll, moveOf, refuse } from "./gen"
+import { getPart } from "./objects"
+import { NONE, Place } from "./machine"
 import { rawAt } from "./memory"
 import {
-  ADD,
+  A0,
+  A1,
+  A2,
+  A3,
+  A4,
   Asm,
-  CC_E,
-  CC_NE,
-  CC_S,
-  CMP,
-  LEA,
-  MOV,
-  MOVZX8,
-  R10,
-  R12,
-  R13,
-  R15,
-  R8,
-  R9,
-  RAX,
-  RBX,
-  RCX,
-  RDI,
-  RDX,
-  RSI,
-  RSP,
-  SUB,
-  TEST,
+  Machine,
+  S0,
+  S1,
+  S2,
+  STACK,
+  T0,
+  T1,
+  T2,
+  THREAD,
   bind,
-  call as callTo,
+  callOf,
+  change,
+  changeBy,
+  does,
   enter,
-  ins,
-  insImm,
-  jcc,
-  jmp,
   memAt,
+  mov,
+  movBits,
   movImm,
   newLabel,
-  pop,
-  push,
-  ret,
-  storeImm,
-  syscall,
+  read32,
   system,
-} from "./x64"
+  whenIs,
+} from "./asm"
+import { mapIndexed } from "std:array"
+import { join } from "std:str"
+import { i32ToStr } from "../ast"
+import { RCall } from "../ir"
+
+// The text of `linux.vl` for the processor of `m`, whose value each of its constants has that `m.linux` names.
+export function forProcessor(m: Machine, text: string): string {
+  const lines = text.split("\n")
+  for c in m.linux {
+    const head = "const " + c.name + " = "
+    const at = lines.findIndex((l) => l.startsWith(head))
+    // It names one that is not there.
+    if at < 0 { __trap__() }
+    lines[at] = head + i32ToStr(c.value)
+  }
+  return join(lines, "\n")
+}
 
 // Clone, wait until the child has started its program or ended, and tell when it ends: `CLONE_VM`, `CLONE_VFORK`, `SIGCHLD`.
 const AS_VFORK = 0x4111
-const SYS_SIGACTION = 13
-const SYS_DUP2 = 33
-const SYS_CLONE = 56
-const SYS_EXECVE = 59
-const SYS_EXIT = 60
-const SYS_CHDIR = 80
 
 // Writes the call `r` of the system's `name`, whose value goes to `to`; false where it is none of these.
 export function systemCall(
@@ -70,59 +69,59 @@ export function systemCall(
   const x = r.caArgs
   match name {
     "__system__" => {
-      const at = [RAX, RDI, RSI, RDX, R10, R8, R9]
+      const at = [T0, A0, A1, T2, A4, A2, A3]
       moveAll(a, at.mapIndexed((p, i) => moveOf(g, fn, p, x[i])))
-      syscall(a)
+      a.m.system(a)
     }
     "__bytes_address__" => bytesAddress(g, fn, r)
     "__memory_address__" => {
       // A program without raw memory has no position to ask for.
       if g.p.memory == null {
-        movImm(a, RAX, 0)
+        movImm(a, T0, 0)
       } else {
-        ins(a, MOV, false, RAX, inReg(g, fn, x[0], RAX))
-        ins(a, LEA, true, RAX, rawAt(RAX, 0))
+        read32(a, T0, inReg(g, fn, x[0], T0))
+        a.m.address(a, T0, rawAt(T0, 0))
       }
     }
-    "__byte_at__" => ins(a, MOVZX8, false, RAX, memAt(inReg(g, fn, x[0], RAX), 0))
-    "__start_address__" => mov(a, RAX, memAt(R15, START_AT))
-    "__send_prints__" => callTo(a, g.runtime.flush, 0)
-    "__send_all__" => callTo(a, g.runtime.sendAll, 0)
+    "__byte_at__" => a.m.read(a, "i8", memAt(inReg(g, fn, x[0], T0), 0), 0, T0)
+    "__start_address__" => mov(a, T0, memAt(THREAD, START_AT))
+    "__send_prints__" => callOf(a, g.runtime.flush, 0)
+    "__send_all__" => callOf(a, g.runtime.sendAll, 0)
     "__start_program__" => {
       bytesAddress(g, fn, r)
-      push(a, RAX)
-      const at = [RSI, RDX, R8]
+      a.m.push(a, T0)
+      const at = [A1, T2, A2]
       moveAll(a, at.mapIndexed((p, i) => moveOf(g, fn, p, x[i + 1])))
-      pop(a, RDI)
-      callTo(a, g.runtime.startProgram, 0)
+      a.m.pop(a, A0)
+      callOf(a, g.runtime.startProgram, 0)
     }
     _ => {
       return false
     }
   }
-  if to != null { mov(a, to, RAX) }
+  if to != null { mov(a, to, T0) }
   return true
 }
 
-// Puts the address of the first of the bytes that `r` is given in rax.
+// Puts the address of the first of the bytes that `r` is given in `T0`.
 function bytesAddress(g: Gen, fn: Fn, r: RCall) {
   const s = g.p.strings
   const l = if s == null { null } else { g.table.layouts[s.bytes] }
   if l == null { return refuse(g, "a list of bytes") }
-  getPart(g, fn, r.caArgs[0], null, 0, RAX)
-  ins(g.a, LEA, true, RAX, inObject(RAX, l.size))
+  getPart(g, fn, r.caArgs[0], null, 0, T0)
+  g.a.m.address(g.a, T0, inObject(T0, l.size))
 }
 
-// Does with a write to a pipe that nobody reads what the four words on the stack say (`struct sigaction`). It loses r10.
+// Does with a write to a pipe that nobody reads what the four words on the stack say (`struct sigaction`). It loses `A4`.
 export function setPipes(a: Asm) {
-  movImm(a, RDI, 13)
-  mov(a, RSI, RSP)
-  movImm(a, RDX, 0)
-  movImm(a, R10, 8)
-  system(a, SYS_SIGACTION)
+  movImm(a, A0, 13)
+  mov(a, A1, STACK)
+  movImm(a, T2, 0)
+  movImm(a, A4, 8)
+  system(a, a.m.calls.sigaction)
 }
 
-// Writes the code of `Runtime.startProgram`: rdi is the address of the block (`linux.vl:startBlock`), and rsi, rdx and r8
+// Writes the code of `Runtime.startProgram`: `A0` is the address of the block (`linux.vl:startBlock`), and `A1`, `T2` and `A2`
 // the files that the program gets as its standard streams. The child runs on this program's memory and stack until its
 // own program starts, so it writes only below it, and says in the block's first word why it can't start one.
 export function writeStartProgram(g: Gen) {
@@ -135,74 +134,65 @@ export function writeStartProgram(g: Gen) {
   const none = newLabel(a)
   const failed = newLabel(a)
   enter(a, g.runtime.startProgram, "__start_program__")
-  push(a, RBX)
-  mov(a, RBX, RDI)
-  mov(a, R9, RSI)
-  mov(a, R10, RDX)
+  a.m.push(a, S0)
+  mov(a, S0, A0)
+  mov(a, A3, A1)
+  mov(a, A4, T2)
   // Each word but the first becomes an address.
-  mov(a, RCX, memAt(RBX, 0))
+  mov(a, T1, memAt(S0, 0))
   bind(a, top)
-  insImm(a, SUB, true, RCX, 1)
-  jcc(a, CC_E, ready)
-  const at: Place = { base: RBX, index: RCX, scale: 3, disp: 0 }
-  mov(a, RAX, at)
-  ins(a, TEST, true, RAX, RAX)
-  jcc(a, CC_E, top)
-  ins(a, ADD, true, RAX, RBX)
-  mov(a, at, RAX)
-  jmp(a, top)
+  a.m.take(a, T1, 1, "eq", ready)
+  const at: Place = { base: S0, index: T1, scale: 3, disp: 0 }
+  mov(a, T0, at)
+  whenIs(a, T0, "eq", 0, top)
+  change(a, "add", T0, S0)
+  mov(a, at, T0)
+  a.m.jump(a, top)
   bind(a, ready)
-  storeImm(a, true, memAt(RBX, 0), 0)
-  movImm(a, RDI, AS_VFORK)
-  movImm(a, RSI, 0)
-  system(a, SYS_CLONE)
-  ins(a, TEST, true, RAX, RAX)
-  jcc(a, CC_E, child)
-  pop(a, RBX)
-  ret(a)
+  movBits(a, memAt(S0, 0), "i64", 0)
+  movImm(a, A0, AS_VFORK)
+  movImm(a, A1, 0)
+  system(a, a.m.calls.clone)
+  whenIs(a, T0, "eq", 0, child)
+  a.m.pop(a, S0)
+  a.m.giveBack(a)
   bind(a, child)
-  mov(a, R12, R10)
+  mov(a, S1, A4)
   // Below this program's stack, which it leaves alone until the child is gone.
-  movImm(a, RAX, 0)
-  for _i in 0 until 4 { push(a, RAX) }
+  movImm(a, T0, 0)
+  for _i in 0 until 4 { a.m.push(a, T0) }
   setPipes(a)
-  for fd, i in [R9, R12, R8] {
-    mov(a, RDI, fd)
-    movImm(a, RSI, i as i64)
-    system(a, SYS_DUP2)
-    ins(a, TEST, true, RAX, RAX)
-    jcc(a, CC_S, failed)
+  for fd, i in [A3, S1, A2] {
+    mov(a, A0, fd)
+    movImm(a, A1, i as i64)
+    a.m.sameFile(a)
+    a.m.goIf(a, { isBelow0: T0 }, true, failed)
   }
-  mov(a, RDI, memAt(RBX, 8))
-  ins(a, TEST, true, RDI, RDI)
-  jcc(a, CC_E, inDir)
-  system(a, SYS_CHDIR)
-  ins(a, TEST, true, RAX, RAX)
-  jcc(a, CC_S, failed)
+  mov(a, A0, memAt(S0, 8))
+  whenIs(a, A0, "eq", 0, inDir)
+  system(a, a.m.calls.chdir)
+  a.m.goIf(a, { isBelow0: T0 }, true, failed)
   bind(a, inDir)
-  ins(a, LEA, true, R12, memAt(RBX, 32))
+  a.m.address(a, S1, memAt(S0, 32))
   // Where no file is there, that is why; or else that one may not be run.
-  movImm(a, R13, -2)
+  movImm(a, S2, -2)
   bind(a, next)
-  mov(a, RDI, memAt(R12, 0))
-  ins(a, TEST, true, RDI, RDI)
-  jcc(a, CC_E, none)
-  mov(a, RSI, memAt(RBX, 16))
-  mov(a, RDX, memAt(RBX, 24))
-  system(a, SYS_EXECVE)
-  insImm(a, ADD, true, R12, 8)
-  for no in [-2, -20] {
-    insImm(a, CMP, true, RAX, no)
-    jcc(a, CC_E, next)
-  }
-  insImm(a, CMP, true, RAX, -13)
-  jcc(a, CC_NE, failed)
-  mov(a, R13, RAX)
-  jmp(a, next)
+  mov(a, A0, memAt(S1, 0))
+  whenIs(a, A0, "eq", 0, none)
+  mov(a, A1, memAt(S0, 16))
+  mov(a, T2, memAt(S0, 24))
+  system(a, a.m.calls.execve)
+  changeBy(a, "add", S1, 8)
+  for no in [-2, -20] { whenIs(a, T0, "eq", no, next) }
+  whenIs(a, T0, "ne", -13, failed)
+  mov(a, S2, T0)
+  a.m.jump(a, next)
   bind(a, none)
-  mov(a, RAX, R13)
+  mov(a, T0, S2)
   bind(a, failed)
-  mov(a, memAt(RBX, 0), RAX)
-  movImm(a, RDI, 127)
-  system(a, SYS_EXIT)
+  mov(a, memAt(S0, 0), T0)
+  movImm(a, A0, 127)
+  system(a, a.m.calls.exit)
+  // The call never comes back.
+  does(a, "stop", NONE, NONE, 0)
 }

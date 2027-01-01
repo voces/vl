@@ -14,14 +14,14 @@ import { literalTree } from "./consts"
 import { ANYTHING } from "./through_writes"
 import { ovOf } from "../ir"
 import { fieldOf } from "./joins"
-import { FITS, holdsFunc, kindOf, knownAs, tests } from "./fits"
+import { FITS, kindOf, knownAs, tests } from "./fits"
 import { toldAt, within } from "./kinds"
 import { typeAt } from "./tops"
 import { newRecord, readField, recordNode } from "./records"
 import { inOrder, intoSlot } from "./lists"
 import { isNew, membersOf, same } from "./shapes"
 import { slotType } from "./types"
-import { joinVar } from "./code"
+import { joinVar, stmt } from "./code"
 import { COPY, Instance } from "./record"
 import { I32, NEVER, STR, UNKNOWN, VOID, intText } from "./table"
 import {
@@ -37,6 +37,7 @@ import {
   fault,
   goneBy,
   isGone,
+  lasting,
   noValue,
   placeName,
   plain,
@@ -223,11 +224,6 @@ export function walkedRecord(w: Walk, n: ShapeForm, node: i32): Value {
   let gone = false
   const whole = eachPart(w, n, node, (c) => {
     of = c.of
-    if holdsFunc(w.ts, c.ty) {
-      fault(w, node, { q: "walked function", on: c.ty, name: c.name })
-      gone = true
-      return
-    }
     const v = w.run.expr(w, n.shB, c.ty)
     if v.ty == VOID { fault(w, n.shB, { q: "novalue" }) }
     if v.ty == VOID || isGone(v.ty) { gone = true }
@@ -237,9 +233,8 @@ export function walkedRecord(w: Walk, n: ShapeForm, node: i32): Value {
     slots.push(recordNode(w, c.of)?.kids[c.index] ?? c.ty)
   })
   if !whole || gone { return noValue() }
-  if of == NEVER {
-    return unbuilt(w, node, "a record of a type without fields")
-  }
+  // A type without fields has no turn that says it.
+  if of == NEVER { of = toldAt(w, typeAt(w, n.shA), node, false) ?? NEVER }
   const fields = inOrder(
     w,
     vs,
@@ -296,6 +291,31 @@ export function walkedPlace(w: Walk, n: ShapeForm): Member | null {
     return null
   }
   return { memObj: n.shA, memProp: c.name, pos: n.pos }
+}
+
+// `__fill__(x.[f], v)`, at `node`, whose arguments are `to` and `from`: the field of a record that the caller has just made is `v`.
+// It takes a `readonly` field too, and ends no fact: `x` is new and of the very type that it has there, so no other place
+// stores a field of it narrower, and the program has not seen it yet.
+export function filledField(w: Walk, to: i32, from: i32, node: i32): Value {
+  const t = nodeAt(to)
+  const f = if t is ShapeForm { walkedPlace(w, t) } else { null }
+  const x = if f == null { noValue() } else { w.run.expr(w, f.memObj, -1) }
+  const r = if f == null || isGone(x.ty) { null } else { recordNode(w, x.ty) }
+  const at = if f == null || r == null { -1 } else { r.names.indexOf(f.memProp) }
+  if f == null || r == null || at < 0 {
+    w.run.expr(w, from, -1)
+    return noValue()
+  }
+  const rec = lasting(w, x.op)
+  const v = intoSlot(
+    w,
+    w.run.expr(w, from, fieldOf(w.ts, x.ty, f.memProp)),
+    r.kids[at],
+    from,
+  )
+  w.b.node = node
+  stmt(w.b, { sfV: rec, sfIx: at, sfSrc: v })
+  return plain(VOID, ovOf(-1))
 }
 
 // `f.name` or `f.index`, where `of` names the field of a walk, or null.

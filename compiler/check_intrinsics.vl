@@ -18,6 +18,35 @@ export function nameIsDunder(name: string) {
 // `__without_new__(x)` is `x` as what its `new` type is made of.
 export const OWN_TEXT = "__own_text__"
 export const WITHOUT_NEW = "__without_new__"
+// `__copies__(x)` is a record with a field for each type of record, list, map or set in `x` whose values may be in two
+// places of it: an empty `IdentityMap` for such values and their copies, or for a type of list a record of the field's
+// number `at` and an empty list `kept`. It is null where there is no such type. `__copies_of__<T>(copies)` is the field
+// for `T`, or null where there is none.
+export const COPIES = "__copies__"
+export const COPIES_OF = "__copies_of__"
+// `__room__(xs)` is how many elements list `xs` has room for, and `__set_room__(xs, n)` says another number in its
+// place. Where that is negative the list grows at the next push.
+export const ROOM = "__room__"
+export const SET_ROOM = "__set_room__"
+// `__fill__(r.[f], v)` sets a field of record `r`, which the caller has just made and shown to nobody, also a `readonly` one.
+export const FILL = "__fill__"
+// `__job__(f)` asks for `f`, which the function around it has called, to be a job (docs/architecture/core/jobs.md). It is whether
+// the job could tell its input from a copy of it. `__job_keeps__(f)` asks the same, and is whether what the job gives may hold
+// an object that the job hasn't made in that call. Each can only be the condition of an `if` without an `else`.
+export const JOB = "__job__"
+export const JOB_KEEPS = "__job_keeps__"
+// All of these.
+export const STD_INTRINSICS = [
+  OWN_TEXT,
+  WITHOUT_NEW,
+  COPIES,
+  COPIES_OF,
+  ROOM,
+  SET_ROOM,
+  FILL,
+  JOB,
+  JOB_KEEPS,
+]
 
 // The intrinsic names the emitter dispatches on at the call site, by name, before it looks up a
 // declaration: each lowers to instructions inline. A user function of one of these names never
@@ -35,7 +64,7 @@ export function nameIsEmitterIntrinsic(name: string) {
   if name == "__str_from_bytes__" { return true }
   if name == "__str_take_bytes__" { return true }
   if name == "__str_index_of__" { return true }
-  if [OWN_TEXT, WITHOUT_NEW].includes(name) { return true }
+  if STD_INTRINSICS.includes(name) { return true }
   // The load-width matrix and the two memory-size ops, lowered inline the same way — reserved
   // the same day they acquired an emitter arm, per this function's own rule.
   if nameIsMemLoadIntrinsic(name) { return true }
@@ -671,8 +700,8 @@ export function memOffsetLexValue(t: string): i64 {
 // ── the host floor: one ordered table, every reader derives from it ──────────
 
 // One row per host-floor import: its name, its signature, and `memory` if the host reads or writes linear memory by address,
-// `native` if only a program without a host has the function, or `loader` if only the JavaScript loader does. Append-only,
-// since inserting a row would move every later import's wasm index. A parameter is `u8[]`, `readonly u8[]`, `i64` or
+// `native` if only a program without a host has the function, `loader` if only the JavaScript loader does, or `everywhere`
+// if that loader and every other host do. Append-only, since inserting a row would move every later import's wasm index. A parameter is `u8[]`, `readonly u8[]`, `i64` or
 // `i32`; a result is one of those or `void`, which the checker reads as `never`.
 const FS_FLOOR: string[] = [
   "__fs_read__", "(u8[]) => u8[]", "",
@@ -713,12 +742,12 @@ const FS_FLOOR: string[] = [
   "__proc_id__", "() => i32", "",
   // The linear-memory bytes `[addr, addr + len)` on standard stream `fd` (1 stdout, 2 stderr); 0,
   // or -errno, and -EBADF for any other `fd`. A failure on stdout ends the program (STD3.6).
-  "__io_write__", "(i32, i32, i32) => i32", "",
+  "__io_write__", "(i32, i32, i32) => i32", "everywhere",
   // Up to `cap` bytes of standard stream `fd` into `[addr, addr + cap)`: the count, 0 at the end of
   // input or for any `fd` but 0. A read error ends the program (STD3.7).
-  "__io_read__", "(i32, i32, i32) => i32", "",
+  "__io_read__", "(i32, i32, i32) => i32", "everywhere",
   // 1 when standard stream `fd` is a terminal, else 0.
-  "__io_terminal__", "(i32) => i32", "",
+  "__io_terminal__", "(i32) => i32", "everywhere",
   // `std:wasm`'s guest rows: a handle, or -1 with the reason in the `__wasm_error__` cell, which is
   // empty after a row that succeeded, else a kind byte (0 a misuse) and the message. Arguments
   // cross as little-endian `i32`s, names and text as UTF-8.
@@ -791,6 +820,16 @@ export function fsIntrinsicNameAt(k: i32): string { return fsFloorCell(k, 0) }
 // Whether only the JavaScript loader serves slot `k`.
 export function fsIsLoaders(k: i32): boolean {
   return fsFloorCell(k, 2) == "loader"
+}
+
+// Whether that loader serves slot `k`, in a page and in Node.
+export function fsLoaderServes(k: i32): boolean {
+  return fsIsLoaders(k) || fsFloorCell(k, 2) == "everywhere"
+}
+
+// Whether only a native program has slot `k`.
+export function fsIsNative(k: i32): boolean {
+  return fsFloorCell(k, 2) == "native"
 }
 
 // Slot `k`'s signature, `(params) => result`, or "" for a slot out of range.

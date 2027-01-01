@@ -7,8 +7,10 @@ import { i32le } from "std:bytes"
 import { getEnv } from "std:env"
 import { parseI32, parseI64 } from "std:fmt"
 import {
+  IoResult,
   appendTextFile,
   ensureDir,
+  errnoName,
   pathExists,
   readFile,
   readTextFile,
@@ -51,6 +53,7 @@ import {
   entropyU64,
   factsOf,
   goOn,
+  kindAt,
   letRun,
   makeDirs,
   newFile,
@@ -58,6 +61,7 @@ import {
   pause,
   processors,
   programName,
+  setLength,
   sharedErrors,
   startBeside,
   startHere,
@@ -67,6 +71,7 @@ import {
   variables,
 } from "../../compiler/native/linux"
 import { Native } from "../../compiler/native/program"
+import { X64 } from "../../compiler/native/x64_machine"
 import { spFold, spJoin, spParent } from "../../compiler/src_paths"
 import {
   EXIT_CACHE_MISMATCH,
@@ -84,6 +89,7 @@ import {
   dropScratch,
   fault,
   finish,
+  isSwitchedOn,
   lookUpKept,
   must,
   noteStd,
@@ -207,7 +213,7 @@ function unserved(flag: string): never {
 
 // The program that was compiled, or why there is none.
 function program(): Native | NoProgram {
-  return machineCode(inColor, null, (names) => {
+  return machineCode(X64, inColor, null, (names) => {
     const x = names.find((x) => x.startsWith("extern "))
     return if x == null { null } else { notProvided(x.slice(7, x.length)) }
   })
@@ -679,6 +685,22 @@ function ofContainer(name: string): i64 | null {
   return if text is IoError { null } else { parseI64(trim(text)) }
 }
 
+// Under `$VL_TEST_TRACE=1`, how many programs at most do `phase` at once.
+function traceWorkers(phase: string, n: i32) {
+  if isSwitchedOn("VL_TEST_TRACE") {
+    stderr.writeLine("vl-test-trace workers phase=\{phase} n=\{n}")
+  }
+}
+// Under it also, when `phase` of file `at` began and, as this is called, ended, in microseconds of this program's time.
+function traceEnd(phase: string, at: i32, from: i64) {
+  if !isSwitchedOn("VL_TEST_TRACE") { return }
+  const us = (t: i64) => (t - started) ~/ 1000
+  const to = us(monotonicNanos())
+  stderr.writeLine(
+    "vl-test-trace \{phase} file=\{at} start_us=\{us(from)} end_us=\{to}",
+  )
+}
+
 // Compiles every file with `flags`, and runs its program as often as a test ends it.
 function runAll(flags: string[]) {
   const jobs = jobsAtOnce()
@@ -686,23 +708,30 @@ function runAll(flags: string[]) {
   // This program's own flags for the run are of no use to one that makes machine code.
   const own = flags.filter((f) => f == "--concise" || f.startsWith("--color="))
   const waiting: Job[] = []
+  traceWorkers("compile", min(most, files.length))
+  traceWorkers("run", min(jobs, files.length))
   let next = 0
   let compiling = 0
   while true {
     while running.length < jobs {
       const ready = waiting.pop()
       if ready != null {
+        const from = monotonicNanos()
         running[startTests(ready)] = (code) => {
+          traceEnd("run", files.indexOf(ready.file), from)
           const again = readReport(ready, code)
           if again >= 0 { waiting.push(jobOf(ready.file, again)) }
         }
       } else if next < files.length && compiling < most {
         const file = files[next]
+        const at = next
         next += 1
         compiling += 1
+        const from = monotonicNanos()
         const argv = ["test", ...own, ...roots, file.path]
         compileOrTake(file.exe, argv, true, (said, code) => {
           compiling -= 1
+          traceEnd("compile", at, from)
           file.why = whyNone(file.path, file.exe, said, code)
           if file.why == null { waiting.push(jobOf(file, 0)) }
         })
@@ -1241,6 +1270,7 @@ function checkAll(owed: string) {
     for _ in checkRoots { cliCheckPooled({ status: 1, text: "" }) }
     return
   }
+  traceWorkers("check", most)
   const list = scratchFile()
   const text = join(checkRoots.map((r) => "\{r.fromDir}\{r.path}\0"), "")
   const bad = writeFile(list, text.bytes())
@@ -1317,6 +1347,13 @@ function isPlain(path: string): boolean {
     || (f.mode & 0o170000) == 0o040000
 }
 
+// Gives plain file `path` the length `n`.
+function cutTo(path: string, n: i32): IoResult {
+  const r = setLength(path.bytes(), n)
+  if r == 0 { return null }
+  return { code: -r, msg: "\{path}: \{errnoName(-r)}" }
+}
+
 keepBy({ factsOf, userId, makeDirs, touch, variables, random: entropyU64 })
 serveCommand(
   {
@@ -1327,6 +1364,9 @@ serveCommand(
     start: startAgain,
     runModule,
     isPlain,
+    kindOf: (path) => kindAt(path.bytes()),
+    setLength: cutTo,
+    processors,
     isCopy: copiesAt != "" || checksSome != "",
     serve,
     done,

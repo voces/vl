@@ -3,7 +3,14 @@
 
 import { ownFunctions } from "./own_records"
 import { replaceAll } from "std:str"
-import { asAny, given, givenAlone, givenSoFar, openFunctions } from "./opens"
+import {
+  asAny,
+  given,
+  givenAlone,
+  givenSoFar,
+  isOpen,
+  openFunctions,
+} from "./opens"
 import {
   ArrayLit,
   BinExpr,
@@ -39,16 +46,20 @@ import {
   partMade,
   partsIn,
   rightSide,
+  setsTake,
   writtenPart,
 } from "./lists"
 import {
   allMembers,
   baseIn,
+  blind,
   erased,
   isBox,
+  isNew,
   leftOut,
   literalBase,
   membersOf,
+  rootOf,
   same,
   shapeOf,
   unionOf,
@@ -69,6 +80,8 @@ import { textOf } from "./place_words"
 import { deliver } from "./deliver"
 import {
   NO,
+  holdsFunc,
+  kindOf,
   knownAs,
   madeKind,
   numeralAlone,
@@ -78,6 +91,7 @@ import {
   stands,
 } from "./fits"
 import {
+  BY_IDENTITY,
   I32,
   NEVER,
   NULL,
@@ -86,14 +100,18 @@ import {
   Types,
   UNKNOWN,
   VOID,
+  intText,
   keyedNamed,
   sortOf,
   typeAt,
 } from "./table"
 import { isPlace } from "./tops"
+import { AskedFit } from "./asked"
 import { tokOf } from "./record"
-import { recordOf, slotType } from "./types"
+import { partKey, repeatedParts } from "./repeats"
+import { heldAt, listOf, mapOf, recordOf, slotType } from "./types"
 import {
+  BY_NAME,
   Value,
   Walk,
   asDeclared,
@@ -295,6 +313,305 @@ export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
     ) },
   }
   return v
+}
+
+// The changes `node` that a call of `std:copy` has for a value of type `t`. Where they go `inPlace`, into the record that is
+// there, they replace none of its `readonly` fields.
+export function changesFor(
+  w: Walk,
+  node: i32,
+  t: i32,
+  inPlace: boolean,
+): Value {
+  // There is none to write into: std tells it.
+  if inPlace && recordIn(w, t) == null { return w.run.expr(w, node, -1) }
+  const v = changesAt(w, node, t, "", inPlace)
+  if recordIn(w, t) != null || !saysType(w, v.ty) || v.ty == VOID { return v }
+  return plain(heldAt(w.ts, t), intoSlot(w, v, t, node))
+}
+
+// The same, or a part of them, for field `of`, "" for the whole value. This alone decides whether a change is merged: one
+// that replaces what is there is what a slot of type `t` holds, and a record that is merged lacks a field of it, or has a part that is merged
+// (STD3.15). The record for a whole value is always merged.
+function changesAt(
+  w: Walk,
+  node: i32,
+  t: i32,
+  of: string,
+  inPlace: boolean,
+): Value {
+  const n = nodeAt(bare(node))
+  const own = recordIn(w, t)
+  if own == null { return w.run.expr(w, node, t) }
+  if !(n is ObjLit) {
+    return changesOf(w, w.run.expr(w, node, -1), node, t, of, inPlace)
+  }
+  const p: Changed = {
+    inPlace,
+    names: [],
+    types: [],
+    nodes: [],
+    vs: [],
+    marks: [],
+  }
+  let known = true
+  for f in n.objFields {
+    const init = nodeAt(f)
+    if !(init is FieldInit) { return unbuilt(w, f, "a spread") }
+    const name = init.fiName
+    const at = own.names.indexOf(name)
+    if at < 0 { fault(w, f, { q: "extra", on: t, name }) }
+    const v = if at < 0 { w.run.expr(w, init.fiValue, -1) } else { changesAt(w, init.fiValue, own.kids[at], name, inPlace) }
+    if v.ty == VOID { fault(w, init.fiValue, { q: "novalue" }) }
+    if at < 0 || isGone(v.ty) || v.ty == VOID || p.names.includes(name) {
+      known = false
+      continue
+    }
+    addChange(
+      w,
+      p,
+      name,
+      if isMoved(n, own) && !isNamed(v) { inVariable(w, v) } else { v },
+      own.kids[at],
+      init.fiValue,
+    )
+  }
+  return if known { changed(w, p, node, t, of, isMoved(n, own)) } else { noValue() }
+}
+
+// The fields that changes name, with the type that each has in them.
+type Changed = {
+  inPlace: boolean,
+  names: string[],
+  types: i32[],
+  nodes: i32[],
+  vs: Value[],
+  marks: i32[],
+}
+
+// Adds change `v` of field `name`, which holds a `t`.
+function addChange(
+  w: Walk,
+  p: Changed,
+  name: string,
+  v: Value,
+  t: i32,
+  node: i32,
+) {
+  p.names.push(name)
+  p.types.push(
+    if recordIn(w, t) == null || v.ty == heldAt(w.ts, t) { t } else { v.ty },
+  )
+  p.nodes.push(node)
+  p.vs.push(v)
+  p.marks.push(w.b.at.length)
+}
+
+// The changes `p` as one value: a `t` where they give all of it, or a record with the fields that they name.
+function changed(
+  w: Walk,
+  p: Changed,
+  node: i32,
+  t: i32,
+  of: string,
+  moved: boolean,
+): Value {
+  const own = recordIn(w, t)
+  const isAll = of != ""
+    && own != null
+    && p.names.length == own.names.length
+    && !p.names.some(
+    (name) => p.types[p.names.indexOf(name)] != own.kids[own.names.indexOf(name)],
+  )
+  // Merged into the record that is there, they can't replace a `readonly` field of it.
+  const fixed = if isAll || own == null || !p.inPlace { [] } else { p.names.filter((name) => {
+    const at = own.names.indexOf(name)
+    return own.marks[at] && p.types[p.names.indexOf(name)] == own.kids[at]
+  }) }
+  for name in fixed {
+    fault(w, p.nodes[p.names.indexOf(name)], { q: "read-only", on: t, name })
+  }
+  if fixed.length > 0 { return noValue() }
+  const ty = if isAll { rootOf(w.ts, t) } else { recordOf(
+    w.ts,
+    p.names.mapIndexed((name, i) => ({ name, ty: p.types[i], readonly_: false })),
+  ) }
+  const made = recordNode(w, ty)
+  if made == null { return noValue() }
+  const give = (v: Value, k: i32) => intoSlot(w, v, p.types[k], p.nodes[k])
+  const taken = if moved { anyOrder(w, p.vs, p.marks, give) } else { inOrder(w, p.vs, p.marks, give) }
+  w.b.node = node
+  return plain(
+    if isAll { t } else { ty },
+    newRecord(
+      w,
+      ty,
+      made.names.map((name) => taken[p.names.indexOf(name)]),
+    ),
+  )
+}
+
+// `changesAt` for changes that are a value, `v` of `node`. Of a nominal type, it is no part of another.
+export function changesOf(
+  w: Walk,
+  v: Value,
+  node: i32,
+  t: i32,
+  of: string,
+  inPlace: boolean,
+): Value {
+  if isGone(v.ty) || v.ty == UNKNOWN || v.ty == VOID { return v }
+  const own = recordIn(w, t)
+  const n = recordIn(w, v.ty)
+  if own == null
+    || n == null
+    || of != "" && givesAll(w, v.ty, t)
+    || isNew(w.ts, knownAs(w.ts, v.ty)) && !same(w.ts, v.ty, t) {
+    return replacing(w, v, node, t, of)
+  }
+  const x = plain(v.ty, lasting(w, v.op))
+  const p: Changed = {
+    inPlace,
+    names: [],
+    types: [],
+    nodes: [],
+    vs: [],
+    marks: [],
+  }
+  for name in n.names {
+    const at = own.names.indexOf(name)
+    if at < 0 {
+      fault(w, node, { q: "member", on: t, name })
+      continue
+    }
+    const f = changesOf(
+      w,
+      readField(w, x, name, node),
+      node,
+      own.kids[at],
+      name,
+      inPlace,
+    )
+    if isGone(f.ty) { continue }
+    addChange(w, p, name, inVariable(w, f), own.kids[at], node)
+  }
+  return if p.names.length == n.names.length { changed(w, p, node, t, of, true) } else { noValue() }
+}
+
+// `v` as the whole `t` that field `of` holds from then on, by the rules of any place of type `t`.
+function replacing(w: Walk, v: Value, node: i32, t: i32, of: string): Value {
+  const name = if of == "" { "" } else { "field `" + of + "`" }
+  const isIn = isOpen(w.opens, v.ty)
+    || deliver(w.ts, v.ty, t, false).how != "refused"
+  // A field whose own functions are known by their names takes one more, from the next round on.
+  if !isIn && holdsFunc(w.ts, t) && blind(w.ts, v.ty) == blind(w.ts, t) {
+    setsTake(w, t, v.ty)
+    return unbuilt(w, node, BY_NAME)
+  }
+  // What is written out just before still takes the type of its place, unless it has a nominal type already. Why another
+  // record doesn't is told there.
+  const isRecord = recordIn(w, t) != null && recordIn(w, v.ty) != null
+  if isIn
+    || (if v.made == null { isRecord } else { !isNew(w.ts, knownAs(w.ts, v.ty)) }) {
+    const faults = w.faults.length
+    const o = intoSlot(w, v, t, node)
+    for f in w.faults.slice(faults) {
+      const a = f.asked
+      if a is AskedFit && a.q == "expected" && a.name == "" {
+        f.asked = { q: a.q, to: a.to, from: a.from, name }
+      }
+    }
+    return if w.faults.length > faults { noValue() } else { plain(heldAt(w.ts, t), o) }
+  }
+  fault(w, node, { q: "expected", to: t, from: v.ty, name })
+  return noValue()
+}
+
+// Whether a record of type `got` has every field of a `t`, and so has each record in it that could be merged.
+function givesAll(w: Walk, got: i32, t: i32): boolean {
+  const own = recordIn(w, t)
+  const n = recordIn(w, got)
+  return own == null
+    || n == null
+    || own.names.every((name) => {
+    const k = n.names.indexOf(name)
+    return k >= 0 && givesAll(w, n.kids[k], own.kids[own.names.indexOf(name)])
+  })
+}
+
+// Whether `t` is known.
+export function saysType(w: Walk, t: i32): boolean {
+  return !isGone(t) && t != UNKNOWN && !isOpen(w.opens, t)
+}
+
+// What `__copies__` gives for a value of type `t`, at `node`.
+export function noCopies(w: Walk, t: i32, node: i32): Value {
+  const of = repeatedParts(w.ts, t)
+  if of.length == 0 { return nullValue() }
+  const fields: NewField[] = []
+  const vs: Opnd[] = []
+  for r, i in of {
+    const made = if kindOf(w.ts, r).form == "list" { noLists(w, r, i) } else { noneOf(w, r) }
+    fields.push({ name: "of" + intText(i), ty: made.ty, readonly_: false })
+    vs.push(made.op)
+  }
+  w.b.node = node
+  return newOf(w, fields, vs)
+}
+
+type NewField = { name: string, ty: i32, readonly_: boolean }
+
+// A new record of `fields`, each with its one of `vs`.
+function newOf(w: Walk, fields: NewField[], vs: Opnd[]): Value {
+  const ty = recordOf(w.ts, fields)
+  const names = recordNode(w, ty)?.names ?? []
+  const all = fields.map((f) => f.name)
+  return plain(ty, newRecord(w, ty, names.map((name) => vs[all.indexOf(name)])))
+}
+
+function noLists(w: Walk, r: i32, at: i32): Value {
+  const ty = listOf(w.ts, r, false)
+  const kept = let_(w.b, ty, { mlElems: [], mlIter: false })
+  return newOf(
+    w,
+    [
+      { name: "at", ty: I32, readonly_: false },
+      { name: "kept", ty, readonly_: false },
+    ],
+    [imm(I32, at), kept],
+  )
+}
+
+function noneOf(w: Walk, r: i32): Value {
+  const n = recordNode(w, r)
+  // The key is only looked for, so it can be a record whose fields hold less than those of `r`.
+  const key = if n == null { r } else { recordOf(
+    w.ts,
+    n.names.mapIndexed((name, k) => ({ name, ty: n.kids[k], readonly_: true })),
+  ) }
+  const ty = mapOf(w.ts, key, r, false, BY_IDENTITY)
+  return plain(ty, let_(w.b, ty, { mnEmpty: true }))
+}
+
+// What `__copies_of__` gives for type `t` of `copies`, which `noCopies` made: the field for the values that
+// `repeatedParts` counts as of one type with `t`.
+export function copiesOf(w: Walk, copies: Value, t: i32): Value {
+  const n = recordNode(w, copies.ty)
+  if n == null { return nullValue() }
+  for k, i in n.kids {
+    const f = kindOf(w.ts, k)
+    const at = f.names.indexOf("kept")
+    const of = if f.form == "map" { f.kids[1] } else if at >= 0 { kindOf(w.ts, f.kids[at]).kids[0] } else { -1 }
+    if of >= 0 && partKey(w.ts, of) == partKey(w.ts, t) {
+      return plain(k, let_(w.b, k, { gfV: copies.op, gfIx: i }))
+    }
+  }
+  return nullValue()
+}
+
+// The record that a `t` is, whose fields changes can name, or null where they give a whole `t`.
+function recordIn(w: Walk, t: i32): TypeNode | null {
+  return if membersOf(w.ts, t).length == 1 { recordNode(w, rootOf(w.ts, t)) } else { null }
 }
 
 // Notes the records written in the literal at `node`, where uses gave that its type.

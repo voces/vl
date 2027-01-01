@@ -3,6 +3,7 @@
 import { replaceAll } from "std:str"
 import { expect, fail, it } from "std:test"
 import { readTextFile } from "std:fs"
+import { shownName } from "../../../../compiler/core/early"
 import { answers, asked, jobsIn } from "../../support/jobs"
 import { ACTS, jobProgram } from "../../support/job_programs"
 
@@ -434,6 +435,39 @@ f(\"a\")
   )
 })
 
+it("passes a job that copies with std:copy, also a clone that marks", () => {
+  const p = asked(
+    "
+import { assign, clone, with } from \"std:copy\"
+type Unit = { n: i32, tags: i32[], m: Map<string, i32> }
+type Two = { a: i32[], b: i32[] }
+function cloned(u: Unit): Unit { return u.clone({ n: 2 }) }
+function withNew(u: Unit): Unit { return u.with({ n: 2 }) }
+function written(u: Unit) { u.assign({ n: 2 }) }
+function ownWritten(u: Unit): Unit {
+  const own = u.clone()
+  own.assign({ n: 2 })
+  return own
+}
+function marked(t: Two): Two { return t.clone() }
+const unit: Unit = { n: 1, tags: [1], m: Map() }
+cloned(unit)
+withNew(unit)
+written(unit)
+ownWritten(unit)
+marked({ a: [1], b: [2] })
+",
+  )
+  for name in ["cloned", "withNew", "ownWritten", "marked"] {
+    expect(answers(p, name)).toEqual(PASSES)
+  }
+  expect(answers(p, "written")).toEqual(
+    [
+      "shares: `written` can't be a job: it calls `assign`, which changes the input",
+    ],
+  )
+})
+
 it("passes each function of std:math", () => {
   const of: Map<string, i32> = Map()
   for line in textOf("std/math.vl").split("\n") {
@@ -470,6 +504,112 @@ it(
     }
   },
 )
+
+// ── what std:thread copies ──────────────────────────────────────────────────
+
+// Whether the input of `job` is copied, and whether its results are, when `std:thread` runs it over `input`.
+function copied(job: string): string {
+  const p = asked(
+    "
+import { parallel } from \"std:thread\"
+type P = { x: i32 }
+type Q = { x: i32, y: i32 }
+type In = { ps: P[], one: P, text: string }
+const wide: Q = { x: 1, y: 2 }
+const input: In = { ps: [{ x: 1 }], one: wide, text: \"a\" }
+print(parallel(2, input, \{job}).length)
+",
+  )
+  const own = p.jobs.run.all.list.filter((i) => i.home.key == "std:thread")
+  const runs = (name: string): boolean => own.some((i) => {
+    return shownName(i) == name
+      && own.some((by) => by.code.calls.some((c) => c.key == i.key))
+  })
+  expect(runs("each")).toEqual(true)
+  return "\{runs("onCopy")} \{runs("copies")}"
+}
+
+it("copies only for a job that could show that there is no copy", () => {
+  const all: { job: string, is: string }[] = [
+    {
+      job: "(q, i) => q.ps.length + i",
+      is: "false false",
+    },
+    {
+      job: "(q, i) => ({ x: q.one.x + i })",
+      is: "false false",
+    },
+    {
+      job: "(q, i) => [q.one.x, i]",
+      is: "false false",
+    },
+    {
+      job: "(q, i) => ({ text: q.text, all: [{ n: i }] })",
+      is: "false false",
+    },
+    {
+      job: "(q, i) => q.ps.map((p) => p.x + i)",
+      is: "false false",
+    },
+    {
+      job: "(q, _i) => q.one",
+      is: "false true",
+    },
+    {
+      job: "(q, _i) => [q.one]",
+      is: "false true",
+    },
+    {
+      job: "(q, _i) => q.ps.slice(0)",
+      is: "false true",
+    },
+    {
+      job: "(_q, i): P => { const w = { x: i, y: 2 }\n return w }",
+      is: "false true",
+    },
+    {
+      job: "(q, _i) => q.one === q.ps[0]",
+      is: "false false",
+    },
+    {
+      job: "(q, _i) => q.one == q.ps[0]",
+      is: "true false",
+    },
+    {
+      job: "(q, _i) => q.ps.includes(q.one)",
+      is: "true false",
+    },
+  ]
+  for c in all {
+    expect("\{c.job}: \{copied(c.job)}").toEqual("\{c.job}: \{c.is}")
+  }
+})
+
+it("copies for a `===` only where one object may be two in a copy", () => {
+  // Whether a job that compares two of its input's records, at `types`, gets a copy.
+  const asks = (types: string, lines: string, more: string): string => {
+    const p = asked(
+      "
+import { parallel } from \"std:thread\"
+type P = { x: i32 }
+type Q = { x: i32, y: i32 }
+\{lines}
+const q: Q = { x: 1, y: 2 }
+const input: \{types} = { l: q, r: q, u: q }
+print(parallel(2, input, (q, i) => \{more}).length)
+",
+    )
+    const own = p.jobs.run.all.list.filter((i) => i.home.key == "std:thread")
+    return "\{own.some((i) => shownName(i) == "parallel" && i.code.calls.some((c) => c.key.includes("onCopy")))}"
+  }
+  const same = "{ l: P, r: P, u: P }"
+  expect(asks(same, "", "q.l === q.r")).toEqual("false")
+  expect(asks("{ l: P, r: P, u: Q }", "", "q.l === q.r")).toEqual("true")
+  expect(asks("{ l: P, r: P, u: Q }", "", "q.l.x + i")).toEqual("false")
+  const fixed = "const FIXED: readonly { readonly x: i32 }[] = [{ x: 1 }]"
+  expect(asks(same, fixed, "q.l === q.r && FIXED[0].x == i")).toEqual("false")
+  expect(asks(same, fixed, "q.l.x + FIXED[0].x")).toEqual("false")
+})
 
 // ── constants ───────────────────────────────────────────────────────────────
 
