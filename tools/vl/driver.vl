@@ -48,12 +48,15 @@ import {
   cliExitCode,
   cliListed,
   cliNext,
+  cliResultPush,
   cliRunFields,
+  cliValidateCommit,
 } from "../../compiler/cli"
 import { argsWantsHelp } from "../../compiler/cli_args"
 import { EMBEDDED_STD } from "../../compiler/cli_build"
 import { coreIsNew } from "../../compiler/core_build"
 import {
+  builtChunks,
   cwdCommit,
   cwdPush,
   modRootCommit,
@@ -83,6 +86,7 @@ import {
 } from "./compile_cache"
 import { carriedStd } from "./std_carried"
 import { stdHash, stdTree } from "./std_tree"
+import { invalid } from "./wasm_valid"
 
 // How a build of this program runs others (`native.vl`). Its functions end the run or give why they can't.
 export type Programs = {
@@ -159,8 +163,14 @@ export function stop(why: string, code: i32 = 1): never {
 
 export function finish(code: i32): never {
   if programs != null { programs.leave() }
-  if scratch != "" { removeTree(scratch) }
+  dropScratch()
   exit(code)
+}
+
+// Removes the temporary files made so far.
+export function dropScratch() {
+  if scratch != "" { removeTree(scratch) }
+  scratch = ""
 }
 
 export function pathOrStop(r: string | IoError): string {
@@ -435,15 +445,87 @@ function answerStdin() {
   }
 }
 
-// A build's module and the steps of its `-O` chain (`of` names who judges) go unjudged, as with
-// `--no-validate`. A check rests on the answer, so it stops.
-function answerVerdict(of: string) {
-  if of != "engine" && of != "parser" {
+// The module that the last compile made, empty for a program that runs as machine code.
+function builtModule(): u8[] {
+  const bytes = []
+  for c in builtChunks() {
+    for x in c.b { bytes.push(x) }
+  }
+  return bytes
+}
+
+// Why `module` isn't valid, or null, by the rules of wasm (`wasm_valid.vl`) and with no engine. A build asks about its finished module what it asked about the compiled one, and
+// without `-O` they are the same bytes.
+function verdictOn(module: u8[]): string | null {
+  if judged != module {
+    verdict = invalid(module)
+    judged = module
+  }
+  return verdict
+}
+// The last module judged, and what was said of it.
+let judged: u8[] = []
+let verdict = invalid([])
+
+function answerVerdictOn(module: u8[], bytes: u8[]) {
+  const why = verdictOn(module)
+  for c in why ?? "" { cliResultPush(c) }
+  cliValidateCommit(if why == null { 1 } else { 0 })
+  cliAnswer(true, "", bytes)
+}
+
+// A build's module and the steps of its `-O` chain (`of` names who judges) come with the question. A check asks about
+// the module that it compiled.
+function answerVerdict(of: string, module: u8[]) {
+  const isCheck = of != "engine" && of != "parser"
+  if isCheck && getEnv("VL_CHECK_KEEP_MODULES") != null {
     stop(
-      "this asks an engine for a verdict, and this build of the compiler has none",
+      "$VL_CHECK_KEEP_MODULES is not served by this build of the compiler",
+      2,
     )
   }
-  cliAnswer(true, "", [])
+  const asked = if !isCheck { module } else { withFault(builtModule()) }
+  answerVerdictOn(asked, [])
+}
+
+// What `$VL_FAULT_INJECT` names, "" for nothing: a fault to plant in each compiled module, so that tests see what a command
+// does with one that isn't valid.
+export const fault = envOr("VL_FAULT_INJECT", "")
+
+// Runs the checkout's `scripts/fault-inject.vl` with `args`, and stops with what it says against them.
+function runFault(args: string[]) {
+  const script = (if stdDir == "" { cwd } else { stdDir.dirname() }).joinPath(
+    "scripts/fault-inject.vl",
+  )
+  if pathKind(script) != "file" {
+    stop("$VL_FAULT_INJECT needs the checkout's scripts/fault-inject.vl")
+  }
+  const own = pathOrStop(realPath("/proc/self/exe"))
+  const ran = runProgram(
+    own,
+    ["run", script, "--", ...args],
+    env: [{ name: "VL_FAULT_INJECT", value: null }],
+  )
+  if ran is IoError { stop(ran.msg) }
+  if ran.code == 0 { return }
+  const said = trim(decodeUtf8Lossy(ran.stdout))
+  const err = trim(decodeUtf8Lossy(ran.stderr))
+  stderr.writeLine(
+    if said == "" { "Error: vl: scripts/fault-inject.vl failed: \{err}" } else { "Error: \{said}" },
+  )
+  finish(1)
+}
+
+// `module` with the fault that is asked for, if any.
+function withFault(module: u8[]): u8[] {
+  if fault == "" { return module }
+  const from = scratchFile()
+  const to = scratchFile()
+  must(writeFile(from, module))
+  runFault([fault, from, to])
+  const bytes = readFile(to)
+  if bytes is IoError { stop(bytes.msg) }
+  return bytes
 }
 
 // The fields of a `vl run`, with all arguments of the program.
@@ -451,8 +533,8 @@ function runFields(run: string): string[] {
   return [...split(run, "\0"), ...behindDash]
 }
 
-// A compile ended, with `rc` 0 where it went well. The program of a `vl run` runs, and goes unjudged like a module of
-// `vl build`, as with `--no-validate`.
+// A compile ended, with `rc` 0 where it went well. The program of a `vl run` runs, and a module is judged while the
+// compiler still knows which function wrote which bytes.
 function answerCompiled(rc: string) {
   const run = cliRunFields()
   if programs != null && run != null && rc == "0" {
@@ -462,7 +544,12 @@ function answerCompiled(rc: string) {
       (program) => keepRun(program, run),
     )
   }
-  cliAnswer(true, "", [])
+  const module = if isServed || rc != "0" { [] } else { builtModule() }
+  if module.length == 0 {
+    cliAnswer(true, "", [])
+    return
+  }
+  answerVerdictOn(module, if fault == "" { [] } else { withFault(module) })
 }
 
 // Whether the program of a `vl run` is done with before the compiler is.
@@ -516,7 +603,7 @@ function serve(cmd: i32) {
     }
     5 => warn(ask.data)
     6 => answerStdin()
-    10 => answerVerdict(ask.data)
+    10 => answerVerdict(ask.data, ask.bytes)
     7 | 8 | 9 | 11 | 12 | 13 | 14 | 15 | 19 | 28 => {
       if programs == null {
         stop("this build of the compiler runs no programs", 2)
@@ -869,6 +956,7 @@ function serveLine(by: Programs | null, all: string[]): i32 {
   for a in ownArgs {
     if a.startsWith("--root=") { rootFlag = absolute(a.slice(7, a.length)) }
   }
+  if fault != "" { runFault([fault]) }
   const argv = argvOf(all)
   isBuild = ["build", "run"].includes(argv[0])
   if by != null && by.isCopy {
