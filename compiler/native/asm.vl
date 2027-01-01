@@ -1,5 +1,6 @@
 // The code of a program while it is written, whatever the processor: its bytes, labels and places in the source, the way
 // back from each byte (`follow`), and the operations that a processor has for all others to use (`Machine`).
+import { Section } from "./elf"
 import { Does, Mem, NONE, Place, Step, regOf } from "./machine"
 
 // The registers, by what the code uses them for; each processor says which of its own they are. Code that is written out
@@ -128,8 +129,9 @@ export type Constant = { name: string, value: i32 }
 // they write their target, which may be the place of one of them, and change scratch registers only.
 export type Machine = {
   calls: SystemCalls,
-  // What constants of `linux.vl` are on this processor, where that is not what the file says.
-  linux: readonly Constant[],
+  // What constants of `linux.vl` are on this processor, where that is not what the file says; null on a system that is
+  // not Linux.
+  linux: readonly Constant[] | null,
   // Puts `from`, of kind `kind`, at `to`, with no meaning in the upper bytes where it has four. Callers of this, `read` and `write` may
   // keep values in scratch registers other than `T0`, `T3` and `F1`, and in those where one place is a register of the kind.
   move: (a: Asm, to: Place, from: Source, kind: RegKind) => void,
@@ -225,9 +227,11 @@ export type Machine = {
   checkProcessor: (a: Asm, bad: i32) => void,
   needed: string,
   debug: DebugNumbers,
-  // What an ELF file says: the processor's number, and the largest page that a system for it has.
-  elf: i32,
-  page: i32,
+  // Writes what the operations call, if anything, behind the last function; and what has to stand behind all else.
+  finish: (a: Asm) => void,
+  close: (a: Asm) => void,
+  // The program's file: `code` with its first instruction at byte `start`, and the sections for tools, if there are any.
+  file: (code: u8[], start: i32, tools: Section[] | null) => u8[],
   // Fills in the distance to byte `to` at `f`, or answers false where that is too far.
   aim: (code: u8[], f: Fix, to: i32) => boolean,
 }
@@ -249,6 +253,8 @@ export type SystemCalls = {
   execve: i32,
   exit: i32,
   chdir: i32,
+  // How `mmap` is asked for private memory of no file.
+  privately: i32,
 }
 
 // A place in the code, at `at`, that holds the distance to a label from the place `from`.
@@ -281,6 +287,8 @@ export type Asm = {
   traps: Trap[],
   // Those of the function that is written now, or null for the code of `start.vl`, which its callers stand for.
   stops: Stop[] | null,
+  // The labels of what `Machine.finish` and `close` write, as the processor counts them.
+  own: i32[],
   // What the program needs and nothing here writes.
   refused: Set<string>,
 }
@@ -321,6 +329,7 @@ export function newAsm(m: Machine, isFar: boolean = false): Asm {
     torn: "",
     traps: [],
     stops: null,
+    own: [],
     refused: Set(),
   }
 }
