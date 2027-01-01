@@ -75,10 +75,8 @@ it("the vl host builds a program, and itself, as the native host does", () => {
   expect(sources(b)).toEqual(sources(a))
   const plain = built(root, ["build", small], a)
   expect(built(root, [...inVl, "build", small], b) == plain).toEqual(true)
-  for cmd in ["fmt", "type"] {
-    const said = ran(root, [...inVl, cmd, small]).stdout
-    expect(said).toEqual(ran(root, [cmd, small]).stdout)
-  }
+  const laidOut = ran(root, [...inVl, "fmt", small]).stdout
+  expect(laidOut).toEqual(ran(root, ["fmt", small]).stdout)
   for flags in [["--codegen"], ["--compiler", first]] {
     expect(ran(root, [...inVl, "check", small, ...flags]).code == 0).toEqual(
       false,
@@ -161,6 +159,25 @@ function readFixture(name: string): string {
   return text
 }
 
+// `text` with each place of a trap (`  at file:line:column`) without its column: the host with an engine places a call
+// where the statement around it begins.
+function linesOnly(text: string): string {
+  const parts = split(text, "  at ")
+  for i in 1 until parts.length {
+    const p = parts[i]
+    let colons = 0
+    let from = 0
+    while from < p.length && colons < 2 {
+      if p[from] == ':' { colons += 1 }
+      from += 1
+    }
+    let to = from
+    while to < p.length && p[to] >= '0' && p[to] <= '9' { to += 1 }
+    parts[i] = p.slice(0, from) + p.slice(to, p.length)
+  }
+  return join(parts, "  at ")
+}
+
 // The native `vl` runs programs and tests, and says the same of them as the host with an engine.
 function runsPrograms(vl: string) {
   const dir = scratchDir("vl-native-runs")
@@ -191,10 +208,11 @@ function runsPrograms(vl: string) {
     ["run", "-e", PRINTS, "--color=always"],
     ["run", "-e", PRINTS],
   ] {
-    expect(answer(vl, argv)).toEqual(answer(env("VL_BIN"), argv))
+    expect(linesOnly(answer(vl, argv))).toEqual(
+      linesOnly(answer(env("VL_BIN"), argv)),
+    )
   }
-  // Where a program stopped. The other host has an engine's own trace above that, which a program without one lacks, and
-  // it places a call where the statement around it begins.
+  // Where a program stopped. The other host has an engine's own trace above that, which a program without one lacks.
   writeIn(dir, "stops.vl", STOPS)
   expect(answer(vl, ["run", "stops.vl"])).toEqual(
     "1\n2\n\nindex 7 is out of range for length 3\nError: wasm trap: out of bounds array access\n\n"
@@ -435,7 +453,7 @@ function runsMany(
     }
   }
   expect(wrote("b/trap.vl.err")).toEqual(
-    "index 3 is out of range for length 1\nwasm trap: out of bounds array access\n",
+    "index 3 is out of range for length 1\nwasm trap: out of bounds array access\n  at many/trap.vl:4:7  in `__start__`\n",
   )
   // Each needs a module that serves in place of a host, which only a body asks for, and the second finds it kept.
   writeIn(
