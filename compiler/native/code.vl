@@ -51,6 +51,7 @@ import {
   does,
   enter,
   inSse,
+  isOver,
   memAt,
   movBits,
   newLabel,
@@ -136,7 +137,7 @@ import {
   SReturn,
   SSetField,
   STrap,
-  irBodyLeaves,
+  irPushBodies,
   ovOf,
 } from "../ir"
 import { irDuOf, irDuUses } from "../ir_defuse"
@@ -453,7 +454,8 @@ function ifElse(g: Gen, fn: Fn, n: SIf, t: Test) {
   const past = newLabel(a)
   if n.siElse.length == 0
     && n.siThen.length > 0
-    && isRare(fn.f.irNodes[n.siThen[0]]) {
+    && isRare(fn.f.irNodes[n.siThen[0]])
+    && !branchesOut(fn, n.siThen) {
     const open = [...fn.open]
     g.a.m.goIf(
       g.a,
@@ -462,7 +464,7 @@ function ifElse(g: Gen, fn: Fn, n: SIf, t: Test) {
       behind(g, fn, () => {
         fn.open = open
         body(g, fn, n.siThen)
-        if !irBodyLeaves(fn.f, n.siThen) { a.m.jump(a, past) }
+        if !isOver(a) { a.m.jump(a, past) }
       }),
     )
     return bind(a, past)
@@ -476,11 +478,11 @@ function ifElse(g: Gen, fn: Fn, n: SIf, t: Test) {
     const other = newLabel(a)
     g.a.m.goIf(g.a, t, false, other)
     body(g, fn, n.siThen)
-    if !irBodyLeaves(fn.f, n.siThen) { a.m.jump(a, past) }
+    if !isOver(a) { a.m.jump(a, past) }
     bind(a, other)
   }
   body(g, fn, n.siElse)
-  bind(a, past)
+  if !isOver(a, past) { bind(a, past) }
 }
 
 function switchOn(g: Gen, fn: Fn, n: SIntSwitch) {
@@ -508,16 +510,32 @@ function switchOn(g: Gen, fn: Fn, n: SIntSwitch) {
   for b, k in n.isArms {
     bind(a, arms[k])
     body(g, fn, b)
-    if !irBodyLeaves(fn.f, b) { a.m.jump(a, past) }
+    if !isOver(a) { a.m.jump(a, past) }
   }
   bind(a, other)
   body(g, fn, n.isElse)
-  bind(a, past)
+  if !isOver(a, past) { bind(a, past) }
 }
 
+// Whether `ids` or a body in them goes to a label around them. Written behind the function, that would come too late for
+// `isOver`, which knows the branches written so far.
+function branchesOut(fn: Fn, ids: i32[]): boolean {
+  const bodies = [ids]
+  while true {
+    const b = bodies.pop()
+    if b == null { return false }
+    for id in b {
+      const n = fn.f.irNodes[id]
+      if n is SBr && openAt(fn, n.brLabel) != null { return true }
+      irPushBodies(fn.f, id, bodies, [])
+    }
+  }
+}
+
+// Writes the statements `ids`, up to one that ends the code.
 function body(g: Gen, fn: Fn, ids: i32[]) {
   let i = 0
-  while i < ids.length {
+  while i < ids.length && !isOver(g.a) {
     const next = if i + 1 < ids.length { fn.f.irNodes[ids[i + 1]] } else { null }
     const n = fn.f.irNodes[ids[i]]
     fn.now = ids[i]
@@ -604,7 +622,7 @@ function statement(g: Gen, fn: Fn, n: IrNode) {
       fn.open.push({ of: n.bkLabel, to: past, out: n.bkOut, turn: null })
       body(g, fn, n.bkBody)
       fn.open.pop()
-      bind(a, past)
+      if !isOver(a, past) { bind(a, past) }
     }
     SLoop => {
       const top = newLabel(a)
@@ -760,7 +778,7 @@ export function writeFn(g: Gen, at: i32, f: IrFn) {
     }
   }
   body(g, fn, f.irBody)
-  if !irBodyLeaves(f, f.irBody) { leave(g, fn) }
+  if !isOver(a) { leave(g, fn) }
   writeSlow(g, fn)
   if g.checks {
     const refs = fn.varKinds.map((k) => k == "ref")
