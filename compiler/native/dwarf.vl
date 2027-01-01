@@ -1,0 +1,545 @@
+// What debuggers and profilers read of a program: the names of its functions as ELF symbols, and in version 4 of DWARF its
+// lines, its functions with the copies of others in them, and how to find the caller of a function at each byte. Which
+// values its variables have is not told.
+import { mapIndexed } from "std:array"
+import { i32ToStr } from "../ast"
+import { putSleb, putUleb } from "../wasm_names"
+import { putBits } from "./constants"
+import { Section } from "./elf"
+import { CodeMap, Spot, Stretch, lastFrom } from "./map"
+import { BY_FRAME, NO_CALLER } from "./x64"
+
+const SHT_PROGBITS = 1
+const SHT_SYMTAB = 2
+const SHT_STRTAB = 3
+const ALLOC_RUN = 6
+
+// The tags of DWARF's entries.
+const TAG_UNIT = 0x11
+const TAG_FUNCTION = 0x2e
+const TAG_COPY = 0x1d
+// The parts of entries, each with the number of its form in the low byte.
+const NAME = 0x030e
+const LINES = 0x1017
+const LOW = 0x1101
+const HIGH = 0x120f
+const LANGUAGE = 0x130b
+const FOLDER = 0x1b08
+const INLINE = 0x200b
+const PRODUCER = 0x2508
+const ORIGIN = 0x3113
+const DECL_FILE = 0x3a0f
+const DECL_LINE = 0x3b0f
+const RANGES = 0x5517
+const CALL_COLUMN = 0x570f
+const CALL_FILE = 0x580f
+const CALL_LINE = 0x590f
+// A tool shows a value by the rules of a language that it knows.
+const C99 = 0x0c
+
+// The kinds of entries by their numbers, from 1 on: the tag, whether entries inside may follow, and the parts.
+type Kind = { tag: i32, holds: i32, parts: i32[] }
+const CALL = [ORIGIN, CALL_FILE, CALL_LINE, CALL_COLUMN]
+const KINDS: readonly Kind[] = [
+  {
+    tag: TAG_UNIT,
+    holds: 1,
+    parts: [PRODUCER, LANGUAGE, NAME, FOLDER, LOW, HIGH, LINES],
+  },
+  // What copies and the function itself have in common.
+  { tag: TAG_FUNCTION, holds: 0, parts: [NAME, DECL_FILE, DECL_LINE, INLINE] },
+  { tag: TAG_FUNCTION, holds: 1, parts: [ORIGIN, LOW, HIGH] },
+  { tag: TAG_COPY, holds: 1, parts: [...CALL, LOW, HIGH] },
+  { tag: TAG_COPY, holds: 1, parts: [...CALL, RANGES] },
+]
+const UNIT = 1
+const SHARED = 2
+const FUNCTION = 3
+const COPY_WHOLE = 4
+const COPY_PARTS = 5
+
+function putText(out: u8[], text: string) {
+  for x in text.bytes() { out.push(x) }
+  out.push(0)
+}
+// Overwrites the four bytes of `out` at `at`.
+function setWord(out: u8[], at: i32, x: i32) {
+  for k in 0 until 4 { out[at + k] = (x >> (8 * k)) as% u8 }
+}
+
+// Texts that are each there once, behind an empty one, by where they begin.
+type Texts = { bytes: u8[], at: Map<string, i32> }
+function newTexts(): Texts { return { bytes: [0], at: Map() } }
+function textAt(t: Texts, text: string): i32 {
+  if text == "" { return 0 }
+  const had = t.at[text]
+  if had != null { return had }
+  const at = t.bytes.length
+  t.at[text] = at
+  putText(t.bytes, text)
+  return at
+}
+
+// The files of the source, numbered from 1.
+type Files = { names: string[], at: Map<string, i32> }
+function fileAt(f: Files, name: string): i32 {
+  const had = f.at[name]
+  if had != null { return had }
+  f.names.push(name)
+  f.at[name] = f.names.length
+  return f.names.length
+}
+
+// The sections of the program whose code `m` tells of, and stands at address `base` in a part of memory of `size` bytes.
+// `folder` is where its files are.
+export function debugSections(
+  m: CodeMap,
+  base: i64,
+  size: i32,
+  folder: string,
+): Section[] {
+  const texts = newTexts()
+  const homes = homesOf(m)
+  const files: Files = { names: [], at: Map() }
+  const names = newTexts()
+  const symbols = symbolsOf(m, base, names)
+  const ranges: u8[] = []
+  const info = infoOf(m, base, folder, homes, texts, files, ranges)
+  const lines = linesOf(m, base, homes, files)
+  const plain = (name: string, bytes: u8[]): Section => ({
+    name,
+    kind: SHT_PROGBITS,
+    flags: 0,
+    at: 0,
+    size: 0,
+    bytes,
+    link: 0,
+    info: 0,
+    each: 0,
+  })
+  return [
+    {
+      name: ".text",
+      kind: SHT_PROGBITS,
+      flags: ALLOC_RUN,
+      at: base,
+      size: m.end,
+      bytes: null,
+      link: 0,
+      info: 0,
+      each: 0,
+    },
+    {
+      name: ".rodata",
+      kind: SHT_PROGBITS,
+      flags: 2,
+      at: base + m.end as i64,
+      size: size - m.end,
+      bytes: null,
+      link: 0,
+      info: 0,
+      each: 0,
+    },
+    {
+      name: ".symtab",
+      kind: SHT_SYMTAB,
+      flags: 0,
+      at: 0,
+      size: 0,
+      bytes: symbols,
+      link: 4,
+      // All of them are the file's own.
+      info: symbols.length ~/ SYMBOL,
+      each: SYMBOL,
+    },
+    {
+      name: ".strtab",
+      kind: SHT_STRTAB,
+      flags: 0,
+      at: 0,
+      size: 0,
+      bytes: names.bytes,
+      link: 0,
+      info: 0,
+      each: 0,
+    },
+    plain(".debug_abbrev", kindsOf()),
+    plain(".debug_info", info),
+    plain(".debug_ranges", ranges),
+    plain(".debug_str", texts.bytes),
+    plain(".debug_line", lines),
+    plain(".debug_frame", framesOf(m, base)),
+  ]
+}
+
+const SYMBOL = 24
+
+function symbolsOf(m: CodeMap, base: i64, names: Texts): u8[] {
+  const out: u8[] = []
+  putBits(out, 0, SYMBOL)
+  for s in m.stretches {
+    putBits(out, textAt(names, s.name) as i64, 4)
+    // A function of the first section.
+    putBits(out, 2, 2)
+    putBits(out, 1, 2)
+    putBits(out, base + s.from as i64, 8)
+    putBits(out, (s.to - s.from) as i64, 8)
+  }
+  return out
+}
+
+function kindsOf(): u8[] {
+  const out: u8[] = []
+  for k, i in KINDS {
+    putUleb(out, i + 1)
+    putUleb(out, k.tag)
+    out.push(k.holds as% u8)
+    for x in k.parts {
+      putUleb(out, x >> 8)
+      putUleb(out, x & 255)
+    }
+    out.push(0)
+    out.push(0)
+  }
+  out.push(0)
+  return out
+}
+
+// ── functions ────────────────────────────────────────────────────────────────
+
+// The code of a function in the one that is written, or of a copy in it: the call that a copy stands for, the parts of its
+// code from one byte until another, and the copies inside.
+type Copy = { fn: i32, call: Spot | null, parts: i32[], inside: Copy[] }
+
+// By place, the first of the places in the same copy of the same function.
+function homesOf(m: CodeMap): i32[] {
+  const firsts: Map<string, i32> = Map()
+  return m.spots.mapIndexed((p, i) => {
+    const key = i32ToStr(p.fn) + " " + i32ToStr(p.up)
+    const had = firsts[key]
+    if had != null { return had }
+    firsts[key] = i
+    return i
+  })
+}
+
+// The code of stretch `s` as a tree of copies. Each part of a copy is one of all those around it too.
+function copiesIn(m: CodeMap, homes: i32[], s: Stretch): Copy {
+  const none: Copy = {
+    fn: m.spots[s.place].fn,
+    call: null,
+    parts: [],
+    inside: [],
+  }
+  const copies: Map<i32, Copy> = Map()
+  let i = lastFrom(m.runs.length, s.from, (k) => m.runs[k].from)
+  if i < 0 { i = 0 }
+  while i < m.runs.length && m.runs[i].from < s.to {
+    const r = m.runs[i]
+    const end = if i + 1 < m.runs.length { m.runs[i + 1].from } else { m.end }
+    const from = if r.from < s.from { s.from } else { r.from }
+    const to = if end > s.to { s.to } else { end }
+    i += 1
+    let at = r.at
+    let made: Copy | null = null
+    while at > 0 && to > from {
+      const p = m.spots[at]
+      const had = copies[homes[at]]
+      const c = had
+        ?? {
+        fn: p.fn,
+        call: if p.up > 0 { m.spots[p.up] } else { null },
+        parts: [],
+        inside: [],
+      }
+      if had == null { copies[homes[at]] = c }
+      if made != null { c.inside.push(made) }
+      made = if had == null { c } else { null }
+      const n = c.parts.length
+      if n > 0 && c.parts[n - 1] == from {
+        c.parts[n - 1] = to
+      } else {
+        c.parts.push(from, to)
+      }
+      at = p.up
+    }
+  }
+  return copies[homes[s.place]] ?? none
+}
+
+function infoOf(
+  m: CodeMap,
+  base: i64,
+  folder: string,
+  homes: i32[],
+  texts: Texts,
+  files: Files,
+  ranges: u8[],
+): u8[] {
+  const out: u8[] = []
+  // The size, set at the end, the version, where `KINDS` stands, and the size of an address.
+  putBits(out, 0, 4)
+  putBits(out, 4, 2)
+  putBits(out, 0, 4)
+  out.push(8)
+  out.push(UNIT)
+  putText(out, "vl")
+  out.push(C99)
+  const main = m.spots.find((p) => p.declFile != "")
+  putBits(out, textAt(texts, main?.declFile ?? "") as i64, 4)
+  putText(out, folder)
+  putBits(out, base, 8)
+  putUleb(out, m.end)
+  putBits(out, 0, 4)
+  // Where the entry of each function begins, by its number.
+  const shared: Map<i32, i32> = Map()
+  for p in m.spots {
+    if p.fn < 0 || shared.has(p.fn) { continue }
+    shared[p.fn] = out.length
+    out.push(SHARED)
+    putBits(out, textAt(texts, p.name) as i64, 4)
+    putUleb(out, if p.declLine == 0 { 0 } else { fileAt(files, p.declFile) })
+    putUleb(out, p.declLine)
+    // Copied where the compiler chose to.
+    out.push(1)
+  }
+  const span = (from: i32, to: i32) => {
+    putBits(out, base + from as i64, 8)
+    putUleb(out, to - from)
+  }
+  const putCopies = (list: Copy[]) => {
+    for c in list {
+      const call = c.call ?? m.spots[0]
+      const isWhole = c.parts.length == 2
+      out.push(if isWhole { COPY_WHOLE } else { COPY_PARTS })
+      putBits(out, (shared[c.fn] ?? 0) as i64, 4)
+      putUleb(out, if call.line == 0 { 0 } else { fileAt(files, call.file) })
+      putUleb(out, call.line)
+      putUleb(out, call.col)
+      if isWhole {
+        span(c.parts[0], c.parts[1])
+      } else {
+        putBits(out, ranges.length as i64, 4)
+        // They count from the unit's own start.
+        for x in c.parts { putBits(ranges, x as i64, 8) }
+        putBits(ranges, 0, 16)
+      }
+      putCopies(c.inside)
+      out.push(0)
+    }
+  }
+  for s in m.stretches {
+    if s.place == 0 { continue }
+    out.push(FUNCTION)
+    putBits(out, (shared[m.spots[s.place].fn] ?? 0) as i64, 4)
+    span(s.from, s.to)
+    putCopies(copiesIn(m, homes, s).inside)
+    out.push(0)
+  }
+  out.push(0)
+  setWord(out, 0, out.length - 4)
+  return out
+}
+
+// ── lines ────────────────────────────────────────────────────────────────────
+
+// A row of the lines moves on by at most this many at once, down by 5 and up by 8, and by as many bytes as fit beside that.
+const LINE_LEAST = -5
+const LINE_STEPS = 14
+const FIRST_OP = 13
+const OP_ROW = 1
+const OP_BYTES = 2
+const OP_LINE = 3
+const OP_FILE = 4
+const OP_COLUMN = 5
+const OP_BODY = 10
+
+function linesOf(m: CodeMap, base: i64, homes: i32[], files: Files): u8[] {
+  const code: u8[] = []
+  // A sequence of rows goes up to code that has no line, and the next begins behind that.
+  let isOpen = false
+  let byte = 0
+  let line = 1
+  let col = 0
+  let file = 1
+  const close = (at: i32) => {
+    if !isOpen { return }
+    code.push(OP_BYTES)
+    putUleb(code, at - byte)
+    for x in [0, 1, 1] { code.push(x as% u8) }
+    isOpen = false
+  }
+  const row = (at: i32, spot: i32) => {
+    const p = m.spots[spot]
+    if p.line == 0 { return close(at) }
+    if !isOpen {
+      isOpen = true
+      for x in [0, 9, 2] { code.push(x as% u8) }
+      putBits(code, base + at as i64, 8)
+      byte = at
+      line = 1
+      col = 0
+      file = 1
+    }
+    const to = fileAt(files, p.file)
+    if to != file {
+      code.push(OP_FILE)
+      putUleb(code, to)
+      file = to
+    }
+    if p.col != col {
+      code.push(OP_COLUMN)
+      putUleb(code, p.col)
+      col = p.col
+    }
+    const down = p.line - line
+    const on = at - byte
+    const op = down - LINE_LEAST + LINE_STEPS * on + FIRST_OP
+    if down >= LINE_LEAST
+      && down < LINE_LEAST + LINE_STEPS
+      && on < 32
+      && op < 256 {
+      code.push(op as% u8)
+    } else {
+      if on > 0 {
+        code.push(OP_BYTES)
+        putUleb(code, on)
+      }
+      if down != 0 {
+        code.push(OP_LINE)
+        putSleb(code, down)
+      }
+      code.push(OP_ROW)
+    }
+    byte = at
+    line = p.line
+  }
+  // A debugger stops in a function behind the code that makes its frame.
+  const bodies = m.stretches.filter((s) => s.place > 0 && s.body > s.from)
+  let next = 0
+  const until = (end: i32) => {
+    while next < bodies.length && bodies[next].body < end {
+      const s = bodies[next]
+      next += 1
+      code.push(OP_BODY)
+      row(s.body, s.place)
+    }
+  }
+  // A copy begins with a row for its call, so that a debugger can stop at a line that has no code but the copy's. `inside`
+  // names the copies around the last row.
+  let inside: i32[] = []
+  const calls = (at: i32, spot: i32) => {
+    const now: i32[] = []
+    let p = spot
+    while m.spots[p].up > 0 {
+      now.push(homes[p])
+      p = m.spots[p].up
+    }
+    now.reverse()
+    for home in now {
+      if !inside.includes(home) { row(at, m.spots[home].up) }
+    }
+    inside = now
+  }
+  for r in m.runs {
+    if r.from >= m.end { break }
+    until(r.from)
+    if next < bodies.length && bodies[next].body == r.from {
+      next += 1
+      code.push(OP_BODY)
+    }
+    calls(r.from, r.at)
+    row(r.from, r.at)
+  }
+  until(m.end)
+  close(m.end)
+  const head: u8[] = []
+  // How long an instruction is at least and how many go together, and that each row begins a statement.
+  for x in [1, 1, 1, LINE_LEAST, LINE_STEPS, FIRST_OP] { head.push(x as% u8) }
+  // How many numbers follow each operation.
+  for x in [0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1] { head.push(x as% u8) }
+  // No folders but the unit's own.
+  head.push(0)
+  for name in files.names {
+    putText(head, name)
+    putBits(head, 0, 3)
+  }
+  head.push(0)
+  const out: u8[] = []
+  putBits(out, (6 + head.length + code.length) as i64, 4)
+  putBits(out, 4, 2)
+  putBits(out, head.length as i64, 4)
+  for x in head { out.push(x) }
+  for x in code { out.push(x) }
+  return out
+}
+
+// ── callers ──────────────────────────────────────────────────────────────────
+
+const RSP_NUMBER = 7
+const RBP_NUMBER = 6
+const RETURN_NUMBER = 16
+
+// How to find the caller of each function at each byte, by the rules of its code.
+function framesOf(m: CodeMap, base: i64): u8[] {
+  const out: u8[] = []
+  // What holds as a function starts: only the return address stands between the stack pointer and its caller's stack.
+  putEntry(
+    out,
+    -1,
+    [1, 0, 1, 0x78, RETURN_NUMBER, 0x0c, RSP_NUMBER, 8, 0x80 | RETURN_NUMBER, 1],
+  )
+  for s in m.stretches {
+    if s.to == s.from { continue }
+    const x: u8[] = []
+    putBits(x, base + s.from as i64, 8)
+    putBits(x, (s.to - s.from) as i64, 8)
+    let at = s.from
+    let rule = 8
+    let i = lastFrom(m.rules.length, s.from, (k) => m.rules[k].from)
+    if i < 0 { i = 0 }
+    while i < m.rules.length && m.rules[i].from < s.to {
+      const r = m.rules[i]
+      i += 1
+      if r.at == rule { continue }
+      if r.from > at {
+        // Goes on by one byte's number, or by two's or four.
+        const on = r.from - at
+        if on < 64 {
+          x.push((0x40 | on) as% u8)
+        } else if on < 65536 {
+          x.push(3)
+          putBits(x, on as i64, 2)
+        } else {
+          x.push(4)
+          putBits(x, on as i64, 4)
+        }
+        at = r.from
+      }
+      if r.at == NO_CALLER {
+        for b in [0x07, RETURN_NUMBER] { x.push(b as% u8) }
+      } else if r.at == BY_FRAME {
+        for b in [0x0c, RBP_NUMBER, 16, 0x80 | RBP_NUMBER, 2] {
+          x.push(b as% u8)
+        }
+      } else {
+        for b in [0x0c, RSP_NUMBER] { x.push(b as% u8) }
+        putUleb(x, r.at)
+        // rbp is the caller's own.
+        if rule == BY_FRAME { x.push((0xc0 | RBP_NUMBER) as% u8) }
+      }
+      rule = r.at
+    }
+    putEntry(out, 0, x.map((b) => b as i32))
+  }
+  return out
+}
+
+// Puts an entry of that table, which begins with `id`, filled up to whole addresses.
+function putEntry(out: u8[], id: i32, bytes: readonly i32[]) {
+  const n = (bytes.length + 8 + 7) & -8
+  putBits(out, (n - 4) as i64, 4)
+  putBits(out, id as i64, 4)
+  for b in bytes { out.push(b as% u8) }
+  for _i in bytes.length + 8 until n { out.push(0) }
+}

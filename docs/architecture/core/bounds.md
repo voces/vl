@@ -68,6 +68,9 @@ bound names another: `() => 1` at `<T: () => f64>`, whose result would be read a
 
 ## Gaps
 
+- Refused: a list written in the call for `U[]` with `<U: S>`, where `S` has an `f32` field and the elements write both a whole
+  number and one with a fraction there, `f([{ x: 1.5 }, { x: 2 }])`. `x: 2.0` works. So is a list that begins empty, is
+  given to such a call and gets its elements later. The step that removes it: `madeAt` takes the elements before they meet.
 - Refused: a function that is read out of a `T` into a variable or a new record and then goes into a `T`, where the bound's type
   for it holds `T` and has other types than the function: `const h = t.g; t.g = h`, `const r = { n: 1, g: t.g }` given as a
   `T`. The type argument keeps the function, and the variable has the bound's type. A value of a named type is taken, and so

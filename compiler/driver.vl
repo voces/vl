@@ -709,6 +709,7 @@ export function setOptimized(on: i32): i32 {
 }
 
 // A module that serves what a host would, and whether one that has the word `name`, which may be `extern`, needs it.
+// What is kept of a text has the answer by `key`, so each `key` has one `serves`.
 export type HostModule = { key: string, serves: (name: string) => boolean }
 
 // Has each later build bring those modules along for the modules that need them.
@@ -2851,7 +2852,10 @@ export function modExportNamesOf(src: string): string[] | null {
 }
 
 function modScan(drv: Driver, key: string, src: string): ModFile {
-  const known = core(drv).outline(key, src)
+  const had = core(drv).outline(key, src)
+  // One that a build with other host modules left doesn't say whether the bodies ask for these.
+  const known = if had != null
+    && drv.hosts.every((h) => had.homes.hosts.some((x) => x.key == h.key)) { had } else { null }
   const r = tokenize(src, if known == null { null } else { known.gaps })
   const toks = r.tokens
   const clean = r.diags.length == 0
@@ -2864,7 +2868,7 @@ function modScan(drv: Driver, key: string, src: string): ModFile {
     toks: if clean { toks } else { null },
     docs: if clean { docLinesIn(r.comments) } else { [] },
     known,
-    homes: { holes: false, may: 0, sure: 0 },
+    homes: { holes: false, may: 0, sure: 0, hosts: [] },
   }
   let depth = 0
   let sawTplHole = false
@@ -2923,7 +2927,10 @@ function modScan(drv: Driver, key: string, src: string): ModFile {
   // no-pollution mechanism.
   if known == null {
     const sure = if wantHome == 0 { 0 } else { homeSureMask(toks) }
-    file.homes = { holes: sawTplHole, may: wantHome, sure }
+    const hosts = drv.hosts.map(
+      (h) => ({ key: h.key, asks: toks.some((t) => asksHost(h, t)) }),
+    )
+    file.homes = { holes: sawTplHole, may: wantHome, sure, hosts }
   } else {
     file.homes = known.homes
   }
@@ -2931,7 +2938,8 @@ function modScan(drv: Driver, key: string, src: string): ModFile {
     modInjectEdge(file, TPL_RENDER_MODULE, 1)
   }
   for host in drv.hosts {
-    if key != host.key && toks.some((t) => asksHost(host, t)) {
+    if key != host.key
+      && file.homes.hosts.some((x) => x.key == host.key && x.asks) {
       modInjectEdge(file, host.key, 1)
     }
   }
@@ -3348,8 +3356,11 @@ function modVisit(drv: Driver, m: i32, depth: i32): i32 {
         }
       } else {
         const d = modIndexOfKey(drv.graph, key)
-        // A module in place of a host is no program's to name; the row that brings it along stands nowhere.
-        const isHosts = r.specEnd > 0 && drv.hosts.some((h) => h.key == key)
+        // A module in place of a host is no program's to name, only another such one's; the row that brings it along
+        // stands nowhere.
+        const isHosts = r.specEnd > 0
+          && drv.hosts.some((h) => h.key == key)
+          && !drv.hosts.some((h) => h.key == mods[m].key)
         if d >= 0 && !mods[d].held && !isHosts {
         } else if d < 0
           || !mods[d].found
@@ -3629,7 +3640,7 @@ function modSkim(drv: Driver, m: i32): i32 {
   const clean = file != null
     && P.diags.length == open[4]
     && now[24] + now[25] == externs
-  const homes = if file == null { { holes: false, may: 0, sure: 0 } } else { file.homes }
+  const homes = if file == null { { holes: false, may: 0, sure: 0, hosts: [] } } else { file.homes }
   drv.load.skims.push(
     {
       open,
