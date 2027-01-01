@@ -171,8 +171,10 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
   runs says what is used.
 - A walk that goes by what a dropped one learnt: what a receiver is used for is known before the walk that counts begins.
 - Two arms that disagree and aren't refused, also where the value is one of several or an arm is in a function that is
-  called, or kept as a value there: `usedIn` and `apartIn` both compare by `usedInArm`. A module's own value is a gap, and a
-  `let` that gets a function in each of the arms.
+  called, or kept as a value there: `usedIn` and `apartIn` both compare by `usedInArm`. Gaps
+  names the ways for which this doesn't hold.
+- A use past the arms that counts as one and gives no type: once no test shows a part, what decides it outside is told to it
+  (`opens.vl:tellIn`).
 - Two arms that agree and are refused, since their tests name the part through different holders.
 
 ## How it is checked
@@ -187,6 +189,10 @@ in records, are compared with outputs worked out from the rule.
   `if b is { v: i32[] } { const c: i32[] = b.v; c.push(1) }`, and what reads the list as strings then gets numbers or
   stops. `b.v.push(1)` is "not built yet". The step that removes it: records that share the tested fields are told apart
   before one is read.
+- Past an arm that returns, or in its `else`, a value is one of the other types alone, so a use there says nothing of the
+  list: `if b is { v: i32[] } { print(7); return }` and then `take(b)`, for a parameter `{ v: string[] } | { k: string }`
+  and a `b` that is `{ v: [] }` or `{ k: "s" }`, prints 7. The step that removes it: a place tells the members that a test
+  took out of a value, too.
 - For a union in a field, `r.w` of type `{ v: T[], n: i32 } | { v: string[], z: string } | null`, a test that a record
   with an open list and one without may both pass shows nothing. Past
   `if r is { w: { v: i32[], n: i32 } } { } else if r is { w: { v: string[], z: string } } { } else { return }`, where
