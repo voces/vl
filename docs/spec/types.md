@@ -212,11 +212,23 @@ function call<T>(f: () => T): T { return f() }
 call(() => print(5)) // prints 5
 ```
 
-- `void` is not `null`, and nothing can hold it. There is no `void[]`, no `void | T`, and no `void`
+- A function that returns nothing can be used where the result may be `null`. Its result is `null` there. This also
+  holds where a type parameter stands for the result as a member of a union:
+
+```vl
+type Undone = new { why: string }
+let saved = 0
+function attempt<T>(f: () => T): T | Undone { return f() }
+const r = attempt(() => { saved += 1 }) // `r` is a `null | Undone`
+print(r is Undone) // prints false
+```
+
+- `void` itself is not `null`, and nothing can hold it. There is no `void[]`, no `void | T`, and no `void`
   field or map value.
 
 > Why: Because a type parameter can be `void`, moving a lambda into a named function never breaks a
-> call. `void` is not `null`, because `T | null` already means a value that may be missing.
+> call. A function that returns nothing gives `null` only where `null` is asked for, so a forgotten
+> `return` is still an error wherever a value is needed.
 
 ### <a id="t1-5"></a>**T1.5** `never`: functions that do not return
 
