@@ -19,6 +19,7 @@ import {
   works,
 } from "./joins"
 import {
+  ARM,
   Made,
   Part,
   becomes,
@@ -188,6 +189,7 @@ import {
   isFixed,
   isZeroAt,
   literalTree,
+  namedTree,
   needsTwoWidths,
   noConstant,
   opTree,
@@ -307,6 +309,7 @@ import {
   isEmptyList,
   isFunction,
   isGone,
+  isLoose,
   isNum,
   isOfConstants,
   isTemp,
@@ -328,6 +331,7 @@ import {
   namesMeeting,
   narrowed,
   noValue,
+  noteShared,
   nothing,
   nullable,
   numberAt,
@@ -565,6 +569,11 @@ export function expr(w: Walk, node: i32, want: i32): Value {
   if takesParts(node) && !isPassed { twinsMeet(w, v.ty, node) }
   if !isLooked { goesOn(w, v, node) }
   if v.tick < 0 { v.tick = w.tick }
+  const e = w.run.exact
+  if e != null && e.of === w.i {
+    e.types[node] = v.ty
+    if v.tree == null { e.trees.delete(node) } else { e.trees[node] = v.tree }
+  }
   const h = heard(w)
   if h != null {
     h.types[node] = ownType(v.tree, v.ty)
@@ -758,6 +767,8 @@ function asMachine(w: Walk, a: Answer, name: string): Answer {
 function readName(w: Walk, n: Ident, node: i32): Value {
   hearNear(w, node)
   const b = bindingOf(w, n.identName)
+  const exact = asExact(w, n, node, b)
+  if exact != null { return nameOf(constant(exact, true)) }
   if b == null {
     if w.m.twice.has(n.identName) { return goneBy([UNKNOWN]) }
     const a = asMachine(w, answerOf(w, w.m, n.identName), n.identName)
@@ -797,6 +808,26 @@ function readName(w: Walk, n: Ident, node: i32): Value {
     if b.parts != null { return noValue() }
   }
   return atTypeArgs(w, readNamed(w, b, node), node)
+}
+
+// The constant as which the walk of `Run.exact` reads name `n` of variable `b`, or null.
+function asExact(w: Walk, n: Ident, node: i32, b: Binding | null): Tree | null {
+  const e = w.run.exact
+  if e == null || e.of !== w.i { return null }
+  const at = if b == null { answerOf(w, w.m, n.identName).node } else { b.node }
+  if w.run.cells[at]?.narrow[at] == true { e.drifts = true }
+  // A `const` with no annotation that begins with one of them is a constant too.
+  const d = if at < 0 { null } else { nodeAt(at) }
+  const t = if d is LetDecl && isLoose(d) || e.exact.has(at) { e.first[at] } else { null }
+  if t == null {
+    if b != null { noteShared(w, b) }
+    // One of the module that no name here stands for yet.
+    if b == null && d is LetDecl && d.letType < 0 { e.shares = true }
+    return null
+  }
+  if e.exact.length == 0 { return null }
+  e.reads[node] = at
+  return namedTree(t)
 }
 
 // `v`, which a name stands for.
@@ -955,6 +986,11 @@ function addsNull(w: Walk, b: Binding, v: Value, node: i32): boolean {
 // Stores `v`, the value of `node`, in binding `b`; the value of the assignment where it is `used`.
 function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
   if v.ty == VOID { fault(w, node, { q: "novalue" }) }
+  const e = w.run.exact
+  if e != null {
+    e.stored.add(b.node)
+    noteShared(w, b)
+  }
   if !b.written { asOwn(w, v, node) }
   // A null out of a variable has the parts of the record that the variable may hold later.
   if v.named >= 0 && isOpen(w.opens, b.ty) {
@@ -2896,8 +2932,8 @@ function besideWritten(
   const isNewL = isMadeHere(l)
   const isNewR = isMadeHere(r)
   const areNew = isNewL && isNewR
-  const ls = if areNew { partsByName(l) } else { [] }
-  const rs = if areNew { partsByName(r) } else { [] }
+  const ls = if areNew { partsByName(w.ts, l) } else { [] }
+  const rs = if areNew { partsByName(w.ts, r) } else { [] }
   const clash = clashOf(w, ls, rs)
   if clash != null {
     if clash.length == 0 {
@@ -2933,6 +2969,10 @@ function besideWritten(
   if right != null && right.isNext { return { l, r: right.v, byValue: true } }
   let left = if isNewL && !isTypedL { madeNext(w, l, r, n.binLeft) } else { null }
   if left != null && left.isNext { return { l: left.v, r, byValue: true } }
+  if [left?.o, right?.o].some((o) => o != null && o.how == "untold") {
+    unbuilt(w, node, "an equality of these types")
+    return null
+  }
   if isTypedL { left = { v: l, o: right?.o, isNext: false } }
   if isTypedR { right = { v: r, o: left?.o, isNext: false } }
   // One that is made as the other side has it says enough.
@@ -3033,7 +3073,7 @@ function refusedByNames(
 function isMadeHere(v: Value): boolean {
   if v.read != null { return false }
   if v.arms != null { return !v.arms.some((m) => m.named) }
-  return if v.made == null { v.constants } else { !v.made.named }
+  return if v.made == null { v.constants != null } else { !v.made.named }
 }
 
 // Whether `a` or `b` has a nominal type in it.
@@ -3041,22 +3081,27 @@ function holdsNew(ts: Types, a: i32, b: i32): boolean {
   return [a, b].some((t) => !same(ts, basesIn(ts, t), t))
 }
 
-// A part of a new list or record with no parts of its own, and the `path` to it.
-type Leaf = { path: string, part: Part }
+// A part of a new list or record with no parts of its own, and the `path` to it, whichever arms it is in. It `isOne` of
+// several where an arm of a choice, or an element beside others, has it in it: another may have no such part.
+type Leaf = { path: string, part: Part, isOne: boolean }
 
-function partsByName(v: Value): Leaf[] {
+function partsByName(ts: Types, v: Value): Leaf[] {
   const out: Leaf[] = []
+  const isOne = membersOf(ts, v.ty).length > 1 || (v.arms ?? []).length > 1
   for m in v.arms ?? (if v.made == null { [] } else { [v.made] }) {
-    addByName(out, m.parts ?? [], "")
+    addByName(out, m.parts ?? [], "", isOne)
   }
   return out
 }
 
-function addByName(out: Leaf[], parts: Part[], path: string) {
+function addByName(out: Leaf[], parts: Part[], path: string, isOne: boolean) {
   for p in parts {
-    const at = path + "." + p.name
-    if p.parts.length == 0 { out.push({ path: at, part: p }) }
-    addByName(out, p.parts, at)
+    const isArm = p.name == ARM
+    const isAny = isOne || isArm
+    // With its length before it, no name holds the end of another path.
+    const at = if isArm { path } else { path + intText(p.name.length) + "." + p.name }
+    if p.parts.length == 0 { out.push({ path: at, part: p, isOne: isAny }) }
+    addByName(out, p.parts, at, isAny || p.name == "" && parts.length > 1)
   }
 }
 
@@ -3066,6 +3111,7 @@ function addByName(out: Leaf[], parts: Part[], path: string) {
 function clashOf(w: Walk, ls: Leaf[], rs: Leaf[]): i32[] | null {
   if !ls.concat(rs).some((l) => l.part.also >= 0) { return null }
   for l in ls {
+    const here = ls.concat(rs).filter((p) => p.path == l.path)
     const own = ls.filter((p) => p.path == l.path).map((p) => p.part)
     const met = rs.filter((p) => p.path == l.path).map((p) => p.part)
     if own.some(
@@ -3076,13 +3122,20 @@ function clashOf(w: Walk, ls: Leaf[], rs: Leaf[]): i32[] | null {
     const all = own.concat(met)
     const clash = own.some((p) => met.some((q) => areOfOthers(w, p, q)))
     if !clash { continue }
-    if all.some((p) => p.also < 0 && !hasType(p))
-      || own.some((p) => met.some((q) => haveCommon(w.ts, ownName(p), ownName(q)))) {
+    if here.some((p) => p.isOne)
+      || all.some((p) => p.also < 0 && !hasType(p))
+      || own.some((p) => met.some((q) => mayShare(w, p, q))) {
       return []
     }
     return [ownName(own[0]), ownName(met[0])]
   }
   return null
+}
+
+// Whether `p` and `q` may be equal, by their names or as what a test took them for.
+function mayShare(w: Walk, p: Part, q: Part): boolean {
+  return haveCommon(w.ts, ownName(p), ownName(q))
+    || !areOfOthers(w, p, q) && haveCommon(w.ts, p.ty, q.ty)
 }
 
 // The type of a part by its name.
@@ -3159,7 +3212,7 @@ function madeNext(
   const rest = membersOf(w.ts, v.ty).filter(
     (m) => kindOf(w.ts, m).kids.length == 0 && kindOf(w.ts, m).form != "record",
   )
-  const others = if rest.length == 0 { NEVER } else if v.constants { besideConstants(w.ts, unionOf(w.ts, rest), other.ty).told } else { unionOf(w.ts, rest) }
+  const others = if rest.length == 0 { NEVER } else if v.constants != null { besideConstants(w.ts, unionOf(w.ts, rest), other.ty).told } else { unionOf(w.ts, rest) }
   const met = unionOf(w.ts, os.map((o) => o.at).concat(rest))
   // Beside a value of its base, one of a nominal type is made as that.
   const hasTwins = holdsTwins(w.ts, met)

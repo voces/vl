@@ -38,7 +38,7 @@ import {
 } from "./code"
 import { Tree, isRun, waysOf, withParts } from "./consts"
 import { asKnown, bumpElement, stillKnown } from "./nulls"
-import { namesElement } from "./overlaps"
+import { namesElement, overlap } from "./overlaps"
 import { OpenType } from "./record"
 import { elementOf, keyOf } from "./joins"
 import { areApart, areOneEach, isGeneric } from "./known_funcs"
@@ -48,6 +48,7 @@ import {
   blind,
   erased,
   isBox,
+  isNew,
   membersOf,
   same,
   shapeOf,
@@ -576,7 +577,7 @@ function valuesOf(w: Walk, v: Value, name: string, exact: i32): Part[] | null {
   const m = v.made
   const arms = armsMade(w, v) ?? (if m == null { [] } else { [m] })
   if arms.length == 0 {
-    return if v.called { one("constants", partMade(w, v)) } else if v.constants { one("constants", v.ty) } else { one("fixed", v.ty) }
+    return if v.called { one("constants", partMade(w, v)) } else if v.constants == null { one("fixed", v.ty) } else { eachOrigin(w, v, (comes, ty) => partAs(w, v, name, comes, ty, exact)) }
   }
   const all: Part[] = []
   for arm in arms {
@@ -613,6 +614,51 @@ function valuesOf(w: Walk, v: Value, name: string, exact: i32): Part[] | null {
     )
   }
   return all
+}
+
+// Whether `m` is a list or a record, or another type with parts, of no nominal type.
+function isNameless(ts: Types, m: i32): boolean {
+  return !isNew(ts, m) && kindOf(ts, m).form != "prim"
+}
+
+// Adds to `all` the lists and records of no nominal type that one of `arms` reads, or that have something in them which it
+// does not write out.
+function addRead(w: Walk, arms: Value[], all: i32[]) {
+  for x in arms {
+    if x.constants != null {
+      addRead(w, x.constants, all)
+    } else if !isPlain(w, x) {
+      for m in membersOf(w.ts, x.ty) {
+        if isNameless(w.ts, m) { all.push(m) }
+      }
+    }
+  }
+}
+
+// The parts that `one` makes of `v`, a choice with constants in it. Nothing that is stored says which arm gave a list or a
+// record, so that one is `either` where it may be stored as one that an arm reads is.
+function eachOrigin(
+  w: Walk,
+  v: Value,
+  one: (comes: Origin, ty: i32) => Part,
+): Part[] {
+  const ts = w.ts
+  const ms = membersOf(ts, v.ty)
+  const held = ms.filter((m) => isNameless(ts, m))
+  const read: i32[] = []
+  if held.length > 0 { addRead(w, v.constants ?? [], read) }
+  if read.length == 0 { return [one("constants", v.ty)] }
+  const either: i32[] = []
+  for k in if held.length == 1 { [] } else { read } {
+    const near = held.filter((m) => overlap(ts, k, m, true).how != "apart")
+    const to = if near.length > 0 { near } else { held.filter((m) => deliver(ts, k, m, false).how != "refused") }
+    for m in to { either.push(m) }
+  }
+  const isEither = (m: i32) => held.length == 1 && m == held[0] || either.includes(m)
+  const rest = ms.filter((m) => !isEither(m))
+  const out = [one("either", unionOf(ts, ms.filter(isEither)))]
+  if rest.length > 0 { out.push(one("constants", unionOf(ts, rest))) }
+  return out
 }
 
 // Adds `parts`, those of what is at `name`, to `all`.

@@ -3,7 +3,7 @@
 // at every stop its answers must equal those of a server that has just opened the same text.
 // Speaks the protocol over stdio to the bundled server, as an editor does.
 
-import { build } from "esbuild";
+import { build, stop } from "esbuild";
 import { type ChildProcess, spawn } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -36,8 +36,9 @@ before(async () => {
     banner: { js: "import{createRequire}from'node:module';const require=createRequire(import.meta.url);" },
   });
 });
-after(() => {
+after(async () => {
   for (const p of running) p.kill("SIGKILL");
+  await stop();
   rmSync(dir, { recursive: true, force: true });
 });
 

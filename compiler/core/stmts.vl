@@ -91,7 +91,13 @@ import {
 import { findsChain } from "./chains"
 import { findsCutAssign } from "./cuts"
 import { findsReads } from "./lint_facts"
-import { findsWritten, gotAlone, gotShared, isDropped } from "./redundant"
+import {
+  findsWritten,
+  gotAlone,
+  gotShared,
+  isDropped,
+  readsByPlace,
+} from "./redundant"
 import { findsArms } from "./dead_tests"
 import {
   findsTail,
@@ -127,7 +133,14 @@ import {
   when,
 } from "./code"
 import { isSpread } from "./build_lists"
-import { Tree, constAt, isFixed, literalTree, namedTree } from "./consts"
+import {
+  Tree,
+  aloneType,
+  constAt,
+  isFixed,
+  literalTree,
+  namedTree,
+} from "./consts"
 import { handToCell, knowHanded } from "./handed_facts"
 import {
   Answer,
@@ -307,6 +320,7 @@ import {
   badConstant,
   bare,
   beside,
+  besideFact,
   binding,
   bindingOf,
   bringIn,
@@ -328,6 +342,7 @@ import {
   isApart,
   isFunction,
   isGone,
+  isLoose,
   isNum,
   isShared,
   isUncallable,
@@ -356,6 +371,7 @@ import {
   unbuilt,
   unseat,
 } from "./values"
+import { hasUntyped, numbersIn } from "./written_numbers"
 import {
   DISCARD,
   isDiscard,
@@ -853,6 +869,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
   const v = expr(w, n.letInit, written)
   if self != null { w.kept = [] }
   if !common { findsWritten(w, n, node, written) }
+  beginsExact(w, node, v, written, common)
   if v.ty == VOID { fault(w, node, { q: "novalue" }) }
   keepsTask(w, n, node, v, written)
   // A type parameter that stands for a function is its signature here, and the variable holds the function that
@@ -1060,6 +1077,34 @@ function keepsTask(w: Walk, n: LetDecl, node: i32, v: Value, ty: i32) {
   }
 }
 
+// Notes the constant that the variable declared at `node`, of written type `written` or -1, begins with, for the walk that asks
+// (`Run.exact`). One that has another type without its annotation is no candidate. `common` says that functions share it.
+function beginsExact(
+  w: Walk,
+  node: i32,
+  v: Value,
+  written: i32,
+  common: boolean,
+) {
+  const e = w.run.exact
+  const d = nodeAt(node)
+  if e == null || e.of !== w.i || !(d is LetDecl) { return }
+  const t = v.tree
+  const isSame = t != null
+    && isFixed(t)
+    && (written < 0 || same(w.ts, aloneType(t), written))
+  if t != null && isSame { e.first[node] = t } else { e.first.delete(node) }
+  if !isSame && d.letKw == "let" && readsByPlace(w, d.letInit, true, Set()) {
+    e.chosen.add(node)
+  }
+  if common
+    && written < 0
+    && !(isSame && isLoose(d))
+    && hasUntyped(numbersIn(w, v)) {
+    e.places[besideFact(d.letInit)] = -1
+  }
+}
+
 // Declares `b`, a variable of the module that functions share, and stores what it begins with.
 function declareShared(w: Walk, n: LetDecl, node: i32, b: Binding) {
   if n.letInit < 0 {
@@ -1089,6 +1134,13 @@ function declareShared(w: Walk, n: LetDecl, node: i32, b: Binding) {
   )
   if b.written { findsWritten(w, n, node, slotType(w.ts, b.ty)) }
   keepsTask(w, n, node, v, if b.written { b.ty } else { -1 })
+  beginsExact(
+    w,
+    node,
+    v,
+    if b.written { slotType(w.ts, b.ty) } else { -1 },
+    true,
+  )
   if !b.written || dropped { asOwn(w, v, n.letInit) }
   if dropped { gotShared(w, node, v) }
   bind(w, b)

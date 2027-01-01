@@ -581,3 +581,4 @@ useK(top)`,
 };
 
 await main();
+await esbuild.stop();
