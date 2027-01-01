@@ -54,6 +54,7 @@ After **every** edit to `compiler/*.vl`, run `scripts/refresh-compiler.sh --quic
 - **Second to merge**: when a chapter that shares a file with yours lands first, merge master, rebuild, and rerun your checks before `READY`.
 - **Owner-locked surfaces** (`AGENTS.md`) stay untouched unless the brief carries the owner's approval.
 - **Check the caps early**: `vl run scripts/check-health-caps.vl`. It reports compiler lines, which have no cap; code that supersedes other code still deletes it.
+- **Repairs stay small**: ideally a repair adds few lines, in the compiler and in tests. Look for the cause that several faults share before adding code for one.
 - **Testing a repair**: one random-program check for the rule, and one or two readable examples in `tests/cases/`. Extend the rule's generator if it has one, so that it makes programs like the one that failed; the programs for the first review come from it too. A later fault of the same rule widens that check and gets no pile of cases of its own.
 - **No vacuous tests or silent-to-loud dodges**: every new `@run` test asserts `@log` or `@trap`, and turning a miscompile into *"not yet supported by codegen"* does not close a bug.
 

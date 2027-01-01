@@ -35,6 +35,8 @@ Scheduled runs can come from more than one account. If the last scorecard is und
    git diff --shortstat <last>..origin/master -- compiler/ tests/ scripts/ docs/ .github/
    REPO=voces/vl scripts/fuel-series.sh <last> origin/master   # compile cost: fuel of the compiler's own build
    ```
+   Split the new `compiler/` lines into features and repairs, by what each PR says it does. The split is information and blocks nothing.
+
    Count the silent wrong answers too: the rows of that table under "First to repair" in `docs/internals/core-open-work.md`.
 4. **The six failure modes**:
    - **A. Additive co-producers and half-migrations**: did `compiler/` grow without deleting the code that the new code supersedes? Were module-level `let` globals or fallback arms added? Judge by net `compiler/` lines. A move between files is neither a deletion nor growth; a move labeled as a deletion is a finding.
@@ -63,7 +65,7 @@ Scheduled runs can come from more than one account. If the last scorecard is und
 ## VL Supervisor Scorecard (<YYYY-MM-DD HH:MM PT>, <N> PRs audited: <old_sha>..<new_sha>)
 - **Verdict**: <HEALTHY | WATCH | STOP-THE-LINE>
 - **Repo size**: <tracked_files> files (<delta> this window)
-- **Compiler size**: <compiler_loc> lines across <compiler_files> files (<delta> this window)
+- **Compiler size**: <compiler_loc> lines across <compiler_files> files (<delta> this window: features <delta>, repairs <delta>)
 - **Speed and CI**: fast check <X.X>s | compile cost <delta %> | CI workflows <W> (<delta>)
 - **Right answers**: silent wrong answers <N> (last three audits: <N>, <N>, <N>) | oracle agreement: <clean / N issues>
 - **Governance and reviews**: locked surfaces <clean / BREACH> | reviewer grades <all passing / MISSING or FAILING, with the PRs>
