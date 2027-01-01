@@ -22,6 +22,7 @@ what they can (`joins.vl:split`), and one look at the value answers the rest (`l
 | how a value is held at another type | `compiler/core/unions.vl:restored` | every delivery and every read at what a test showed |
 | the member a number written out goes to | `compiler/core/unions.vl:landsAs`; beside `==` `tests.vl:landsOn`, which asks it before a `new` type is opened | deliveries; `toldBy` and `pair` for what `==` gives, `equalTells` for what it shows |
 | what an arm of a choice in a new list or record gives: written out, read, or either | `compiler/core/lists.vl:eachOrigin`, in `Part.comes` | `beside.vl:one`, `exprs.vl:clashOf` |
+| which types `==` has each arm of a choice of new values made at | `compiler/core/values.vl:madeInstead`, in `Instance.compared` | `isTold`, by which two arms stay apart (`exprs.vl:metNow`) |
 | which records of a union a new one may be | `compiler/core/deliver.vl:contenders`, `tornBetween` where several are left; for a value made elsewhere, which is of no nominal type, `usualIn` | `landRecord`, `isBetween` for values that meet (after `records.vl:onlyOne`), the message of `values.vl:tornAt` |
 | whether two types can hold one value | `compiler/core/tests.vl:haveCommon`, by what a place knows each as | `equalSeveral`, `exprs.vl:namesApart`, `areShownApart` |
 | whether two members are one type when the program runs | `compiler/core/joins.vl:twinsIn` | written unions, `values.vl:twinsMeet` for values |
@@ -74,12 +75,11 @@ around, the arm is skipped. A list that nothing gave an element type yet passes 
 none sets a parameter (`text_keys.vl:textKeys`). Any other test, as of a field, reads it itself. Where a text that is asked
 for shares its hash with another, each test reads the length, and the few units where texts of that length differ.
 
-**Lists and maps of several types.** Several types of list in one value are read, counted and walked at each
-type in turn where a box tells them apart, and as one `readonly` list of all their elements' types where storage
-does not (`lists.vl:asOne`). A string beside them gives its bytes to an index and its code points to a loop
-(`lists.vl:isMixed`, `stmts.vl:eitherAt`). `maps.vl:isMaps` does the same for a walk over several types of map,
-or of set, and `maps.vl:severalMethod` for their methods, which take one key type. A write goes into each of
-the types ([containers](containers.md), "Writes").
+**Lists and maps of several types.** Several types of list in one value are read, counted and walked at each type in turn where
+a box tells them apart, and as one `readonly` list of all their elements' types where storage does not (`lists.vl:asOne`). A
+string beside them gives its bytes to an index and its code points to a loop (`lists.vl:isMixed`, `stmts.vl:eitherAt`).
+`maps.vl:isMaps` does the same for a walk over several types of map, or of set, and `maps.vl:severalMethod` for their methods,
+which take one key type. A write goes into each of the types ([containers](containers.md), "Writes").
 
 A generic function whose parameter is a list, map or set of a type parameter is called for each member in an arm of its own
 (`calls.vl:runEach`, `unions.vl:byContainer`, [T9.9](../../spec/functions.md#t9-9)), with the arguments made once, before
@@ -129,12 +129,13 @@ values, then new lists and records, then constants. A constant takes the type th
 beside an `i64`, a float or several number types is the number it spells (`joints.vl:asSpelled`,
 [T3.6](../../spec/types.md#t3-6)). A number whose type widens to another arm's takes that one, unless an arm is a union of both
 (`joins.vl:joinSet`). Two new records of the same fields that no literal tells apart ([new-record-tags.md](new-record-tags.md))
-are one record of their fields' joins. A record that exists keeps its type, so beside one that doesn't go to that type it makes
-a union (`exprs.vl:severalOf`, [T4.10](../../spec/records.md#t4-10)). A new record goes to its place as the place's type, and to
-a union as the member whose fields and literals are the only ones to take it, or the only one of those with all of its fields,
-or with those alone (`records.vl:onlyOne`). One that would mix the fields of several members there goes to the first that has
-all of its own, and one that the union as a whole doesn't take goes to a member only where exactly one takes it
-(`made.vl:madeAt`). One that is a member and not another only by a field that it leaves out, or whose fields go to no one
+are one record of their fields' joins, unless `==` has each made at a type of its other side (`values.vl:isTold`). A record
+that exists keeps its type: beside one that doesn't go to it, it makes a union (`severalOf`,
+[T4.10](../../spec/records.md#t4-10)). A new record goes to its place as the place's type, and to a union as the one member
+that takes its fields and literals, or the only such with all of its fields, or with those alone (`records.vl:onlyOne`); those
+that take the lists and records written out in it come first. One that would mix the fields of several members there goes to
+the first that has all of its own, and one that the union as a whole doesn't take goes to a member only where exactly one takes
+it (`made.vl:madeAt`). One that is a member and not another only by a field that it leaves out, or whose fields go to no one
 member, is refused (`deliver.vl:isTorn`). `joints.vl:armValue` reads each radix constant of a join as the union reads it alone
 (`unions.vl:readFor`) before anything meets it, and gives one of more than 32 bits the type of its member there. At a number
 type, `exprs.vl:chosen` does. A list in a spread has its place's type. A constant goes to a union with several nominal members
@@ -169,9 +170,7 @@ and so is `N[] | string[]`. Two types share a value where each of their parts do
 signatures are the same without names (`shares`, by `table.vl:solve`, so types that hold each other are judged by what
 they hold in the end), and the union is refused where such a `new` type is on the way to one (`hasName`).
 
-- Values that meet: the one function that says what type two values have together asks (`exprs.vl:armType`, which is
-  `Run.meet`): list elements, a function's results and what leaves a loop go through it. A choice asks once its arms
-  have their place's type.
+- Values that meet: all ask `exprs.vl:armType` (`Run.meet`), a choice once its arms have their place's type.
 - A part read from one of several records, lists or maps, and what a method gives for each of them. `exprs.vl:expr` asks
   of every such expression, but not of one that the expression around it only reads a part of: `v.ids.length` is
   right where `v.ids` is an `Id[]` or a `string[]`, and so is a test for null, `v.id == null`. Any other comparison and
@@ -221,6 +220,7 @@ arm may give a number, a text or a `boolean` of no `new` type, all of the choice
 - A radix constant read by its neighbours in a join at a union (`joints.vl:readAt`) or a number type (`exprs.vl:chosen`).
 - A new record that is one member by the order they are written in, or in a join and not in a place: both refuse by `contenders`.
 - A `==` that gives an answer for one member and shows another: both take `tests.vl:landsOn`.
+- A choice that is two types for `==` and one for a join, round after round: `isTold` reads only what `madeInstead` noted.
 - A mistyped literal, or constant of one, that widens the literal types in a list beside it, if the result has no `T`.
 - A value of the base that gets a `new` type in a new record or list: `meetsNew` asks `Made.parts` where two get a type.
 - A union that a meeting or a read makes of a `new` type and its base: `expr`, `armType`, `boundBy`, `asTyped` ask for it.
