@@ -34,6 +34,7 @@ Scheduled runs can come from more than one account. If the last scorecard is und
    git log --oneline --shortstat <last>..origin/master
    git diff --shortstat <last>..origin/master -- compiler/ tests/ scripts/ docs/ .github/
    REPO=voces/vl scripts/fuel-series.sh <last> origin/master   # compile cost: fuel of the compiler's own build
+   vl run scripts/ci-minutes.vl -- <yesterday, UTC>            # CI time beside its goals
    ```
    Split the new `compiler/` lines into features and repairs, by what each PR says it does. The split is information and blocks nothing.
 
@@ -66,7 +67,7 @@ Scheduled runs can come from more than one account. If the last scorecard is und
 - **Verdict**: <HEALTHY | WATCH | STOP-THE-LINE>
 - **Repo size**: <tracked_files> files (<delta> this window)
 - **Compiler size**: <compiler_loc> lines across <compiler_files> files (<delta> this window: features <delta>, repairs <delta>)
-- **Speed and CI**: fast check <X.X>s | compile cost <delta %> | CI workflows <W> (<delta>)
+- **Speed and CI**: fast check <X.X>s | compile cost <delta %> | CI minutes per PR <M>, a push <m:ss> at most for nine of ten (goals in `ci-minutes.vl`)
 - **Right answers**: silent wrong answers <N> (last three audits: <N>, <N>, <N>) | oracle agreement: <clean / N issues>
 - **Governance and reviews**: locked surfaces <clean / BREACH> | reviewer grades <all passing / MISSING or FAILING, with the PRs>
 - **Bloat and slop**: <1 to 2 plain sentences: did agents simplify and delete, or bolt on workarounds and test fluff?>

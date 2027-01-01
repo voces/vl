@@ -319,7 +319,7 @@ natively where `$VL_NATIVE` names a driver (`scripts/build-native.vl` builds one
 
 | command | lacks | files |
 |---|---|---|
-| `vl run`, `vl test` | `std:wasm` | 10 |
+| `vl run`, `vl test` | `std:wasm` | 2 |
 | `vl run` | `--profile=perf`, `=jitdump` and `=lines`, `--profile` of a module | 2 |
 | `vl run` | a module to plant `$VL_FAULT_INJECT`'s fault in, as the program is machine code | 3 |
 | `vl --version` | the host's ABI and hash, and the seed, of which it has none | 3 |

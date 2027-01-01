@@ -2,7 +2,7 @@
 // write it where the bound doesn't name it as `readonly` (T4.9, T9.2). A function with a bound is walked at its own type
 // parameters for this, whatever calls it (`module.vl:walkUnknown`).
 
-import { includes, mapIndexed, some } from "std:array"
+import { find, includes, mapIndexed, some } from "std:array"
 import {
   FuncDecl,
   TS_ISECT,
@@ -67,6 +67,14 @@ export function grantOf(
     },
   )
   return noValue()
+}
+
+// The types of what part `name` of `t`, which `grantOf` takes, is called with by its bound.
+export function wantedBy(w: Walk, t: i32, name: string): i32[] {
+  const p = grantsOf(w, t)?.parts.find((p) => p.name == name)
+  if p == null { return [] }
+  const f = if p.method { null } else { funcAt(w.ts, p.ty) }
+  return if f == null { p.takes } else { f.kids.slice(0, f.kids.length - 1) }
 }
 
 // Whether `t` is a type parameter as `grantOf` takes one, whose bound names field `name` as `readonly`. A write
@@ -177,10 +185,17 @@ function addGranted(w: Walk, decl: i32, at: i32, out: Granted[]) {
       }
       const method = tsKindAt(kid) == TS_METHOD
       const tree = tsKidAt(kid, if method { tsKidN(kid) - 1 } else { 0 })
+      const takes: i32[] = []
+      if method {
+        for i in 0 until tsKidN(kid) - 1 {
+          takes.push(partAt(w, decl, tsKidAt(kid, i)))
+        }
+      }
       out.push(
         {
           name: tsTextAt(kid),
           ty: partAt(w, decl, fieldType(tree)),
+          takes,
           method,
           readonly_: isReadonlyField(tree),
         },
@@ -191,6 +206,8 @@ function addGranted(w: Walk, decl: i32, at: i32, out: Granted[]) {
   const n = kindOf(w.ts, partAt(w, decl, at))
   if n.form != "record" { return }
   for name, i in n.names {
-    out.push({ name, ty: n.kids[i], method: false, readonly_: n.marks[i] })
+    out.push(
+      { name, ty: n.kids[i], takes: [], method: false, readonly_: n.marks[i] },
+    )
   }
 }

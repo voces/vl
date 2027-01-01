@@ -36,10 +36,12 @@ literal begins and that only its name reaches (`nulls.vl:notesAlone`). A functio
 own for this (`Instance.asText`). A call that hands in a function that writes nothing gets the same answer as one whose
 function writes: the value, if the place is of a union.
 
-A method or an operator of a mark runs as the ordinary call of each function that it can mean, with the arguments as they
-are and a receiver of the type that the function takes (`readings.vl:mayMean`). If that is one function, the use gives
-what that call gives. Of several functions, and of an operator, which the language has too, it gives a union if one of
-them alone gives a union, and else a mark, as no single call of it finds one.
+A method or an operator of a mark runs as the ordinary call of each function that it can mean, with a receiver of the
+type that the function takes (`readings.vl:mayMean`). Each argument is walked at the type of its place there, or at that
+which the bound of a type parameter writes (`grants.vl:wantedBy`), and one that is or holds a mark goes to any place
+(`values.vl:deliveredNow`). If that is one function, the use gives what that call gives. A function that doesn't take the
+arguments isn't meant where another one does. Of several that do, and of an operator, which the language has too, the
+use gives a union if one of them alone gives a union, and else a mark, as no single call of it finds one.
 
 The walk reaches what a call may run: each arm of a `match` on a marked type (`idle.vl:isIdle`), the body of a loop over
 a mark or over its fields or members, and a function value that nothing in the text calls, as something unknown may
@@ -185,7 +187,8 @@ the caller's for a value of its own, and a function value that does what another
   module below has a public name, whatever that takes.
 - A plain `as` that fails is refused as not built in a lambda without a parameter type that no place says and no function
   around it or `const` of the module holds (`f = (x) => x as i32`), and where one instance stands for readings with
-  different answers: for two values that one inner function gives below different tests, and for a function inside a generic
+  different answers: for two values that one inner function gives below different tests, for
+  a lambda that two methods of a mark take at different types, and for a function inside a generic
   inner one that is called at two types (`mk<V>(x: V)` that gives `() => x as i32`). The key of an instance says that the place of its lambda had a function type
   (`functions.vl:PLACED`).
 - A compound write through a mark (`k.v += 1.0`) ends a test of every field of that name, as nothing says what type its
