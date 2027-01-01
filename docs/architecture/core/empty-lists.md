@@ -161,7 +161,8 @@ which stays when an argument's part gets its type.
 **What a variable of the module holds outlives every walk.** So a part in it is the module's too: one that belongs to a
 walk or to its caller becomes one of the variable's (`opens.vl:outliving`). A caller whose argument or asked result had
 that part joins its own to it (`toldBy`, `hearsOuts`), and a call that gives such a variable gives the part itself
-(`resultAt`), so a use of any of them says it of all.
+(`resultAt`), so a use of any of them says it of all. One that holds functions stays apart: the place that the call's value
+goes to says what type they have there.
 
 Each `typeof` of a variable has the type that the round before found, so a row of lists that take each other's type
 settles one list after another, and a ring of them never does. In a row other variables grow after each round or two, so
@@ -200,6 +201,9 @@ that type and becomes what gave it.
 
 ## Gaps
 
+- A list in a list or record that functions share, which holds functions with no written types and is changed through a call
+  that gives it back, as `give()[0].push({ f: (a) => a * 2 })` with `const rows = [[{ f: inc }]]`, is not built yet: the call's
+  value and the variable have parts of their own (`opens.vl:resultAt`).
 - A record made from a guarded read of a list that heard only null can have a field that may be null: `opens.vl:rise`
   takes null out of what the part beside it hears at the top alone.
 - An arm that leaves by a call that gives `never`, an endless loop or a `match` whose arms all leave counts as one
