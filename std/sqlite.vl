@@ -1,0 +1,388 @@
+// `std:sqlite` — trial.
+import { zeroBytes } from "std:bytes"
+import { __f64bits__ as f64bits, __f64fromBits__ as f64fromBits } from "vl:intrinsics"
+import { libraryOf, stackOf } from "std:native/tls"
+
+// The text of a statement. Text in quotes is one; text that the program puts together is not.
+export type Sql = new string
+
+export type SqlErrorKind = "busy" | "constraint" | "statement" | "values" | "row" | "library" | "other"
+export type SqlError = new { kind: SqlErrorKind, code: i32, msg: string }
+export type Changes = { rows: i32, lastId: i64 }
+
+type Stmt = { at: i64, names: string[], columns: string[], isBusy: boolean }
+export type Database = new {
+  at: i64,
+  kept: Map<string, Stmt>,
+  depth: i32,
+  failed: SqlError | null,
+  isUndone: boolean,
+}
+
+const names = [
+  "sqlite3_open_v2", "sqlite3_close_v2", "sqlite3_errmsg", "sqlite3_extended_errcode", "sqlite3_prepare_v2",
+  "sqlite3_finalize", "sqlite3_step", "sqlite3_reset", "sqlite3_bind_null", "sqlite3_bind_int64",
+  "sqlite3_bind_double", "sqlite3_bind_text", "sqlite3_bind_blob", "sqlite3_column_type", "sqlite3_column_int64",
+  "sqlite3_column_double", "sqlite3_column_text", "sqlite3_column_blob", "sqlite3_column_bytes", "sqlite3_changes",
+  "sqlite3_last_insert_rowid", "sqlite3_bind_parameter_count", "sqlite3_bind_parameter_name", "sqlite3_column_count",
+  "sqlite3_column_name", "sqlite3_busy_timeout", "memcpy", "strlen", "sqlite3_clear_bindings", "sqlite3_exec",
+]
+const OPEN = 0
+const CLOSE = 1
+const MESSAGE = 2
+const CODE = 3
+const PREPARE = 4
+const FINALIZE = 5
+const STEP = 6
+const RESET = 7
+const PUT_NULL = 8
+const PUT_WHOLE = 9
+const PUT_FLOAT = 10
+const PUT_TEXT = 11
+const PUT_BLOB = 12
+const KIND = 13
+const WHOLE = 14
+const FLOAT = 15
+const TEXT = 16
+const BLOB = 17
+const SIZE = 18
+const CHANGES = 19
+const LAST = 20
+const PLACES = 21
+const PLACE_NAME = 22
+const COLUMNS = 23
+const COLUMN_NAME = 24
+const PATIENCE = 25
+const COPY = 26
+const LENGTH = 27
+const FORGET = 28
+const SCRIPT = 29
+
+let f: i64[] = []
+let stack: i64 = 0
+const cell = zeroBytes(8)
+const rest = zeroBytes(8)
+function held(b: u8[]): i64 {
+  let at: i64 = 0
+  for k in 0 until 8 { at = at | b[k] as i64 << (8 * k) }
+  return at
+}
+
+function c(k: i32, a: i64 = 0, b: i64 = 0, d: i64 = 0, e: i64 = 0, g: i64 = 0): i64 {
+  return __call_c__(f[k], a, b, d, e, g, stack)
+}
+// The `f64` that C gave last.
+function float(): f64 {
+  let v: i64 = 0
+  for k in 0 until 8 { v = v | __byte_at__(stack + 24 + k as i64) as i64 << (8 * k) }
+  return f64fromBits(v)
+}
+function copied(at: i64, n: i32): u8[] {
+  const b = zeroBytes(n)
+  if n > 0 { c(COPY, __bytes_address__(b), at, n as i64) }
+  return b
+}
+function textFrom(at: i64, n: i32): string { return __str_take_bytes__(copied(at, n), n) }
+function textOf(at: i64): string {
+  return if at == 0 { "" } else { textFrom(at, c(LENGTH, at) as% i32) }
+}
+
+function wrong(kind: SqlErrorKind, msg: string): SqlError {
+  return { kind, code: 0, msg } as SqlError
+}
+function told(at: i64): SqlError {
+  const code = c(CODE, at) as% i32
+  const low = code & 255
+  const kind: SqlErrorKind = if low == 5 || low == 6 { "busy" } else if low == 19 { "constraint" } else if low == 1 { "statement" } else { "other" }
+  return { kind, code, msg: textOf(c(MESSAGE, at)) } as SqlError
+}
+
+export function openDatabase(path: string, readOnly: boolean = false, library: string = "libsqlite3.so.0"): Database | SqlError {
+  if f.length == 0 {
+    const all = libraryOf([library], names)
+    if all is string {
+      return wrong("library", "`std:sqlite` needs the system's SQLite, which isn't there: install it, for example with `apt-get install libsqlite3-0` or `apk add sqlite-libs`")
+    }
+    f = all
+    stack = stackOf()
+  }
+  const b: u8[] = [...path.bytes(), 0]
+  // No lock for threads: only one calls.
+  const rc = c(OPEN, __bytes_address__(b), __bytes_address__(cell), if readOnly { 0x8001 } else { 0x8006 }, 0) as% i32
+  let at: i64 = 0
+  for k in 0 until 8 { at = at | cell[k] as i64 << (8 * k) }
+  if rc != 0 {
+    const e = told(at)
+    c(CLOSE, at)
+    return { kind: e.kind, code: e.code, msg: "\{path}: \{e.msg}" } as SqlError
+  }
+  const kept: Map<string, Stmt> = Map()
+  const failed: SqlError | null = null
+  const db = { at, kept, depth: 0, failed, isUndone: false } as Database
+  c(PATIENCE, at, 5000)
+  const e = db.run("pragma foreign_keys = on")
+  if e is SqlError { return e }
+  if !readOnly {
+    const w = db.run("pragma journal_mode = wal")
+    if w is SqlError { return w }
+  }
+  return db
+}
+
+export function close(self: Database) {
+  for _, s in self.kept { c(FINALIZE, s.at) }
+  self.kept.clear()
+  c(CLOSE, self.at)
+  self.at = 0
+}
+
+function prepared(db: Database, sql: string): Stmt | SqlError {
+  if db.at == 0 { return wrong("other", "the database is closed") }
+  const had = db.kept[sql]
+  if had != null && !had.isBusy { return had }
+  const b: u8[] = [...sql.bytes(), 0]
+  const rc = c(PREPARE, db.at, __bytes_address__(b), b.length as i64, __bytes_address__(cell), __bytes_address__(rest))
+  if rc as% i32 != 0 { return told(db.at) }
+  const at = held(cell)
+  if at == 0 { return wrong("statement", "no statement") }
+  const tail = (held(rest) - __bytes_address__(b)) as% i32
+  const left = b.slice(tail, b.length)
+  c(PREPARE, db.at, __bytes_address__(left), left.length as i64, __bytes_address__(cell), __bytes_address__(rest))
+  const second = held(cell)
+  c(FINALIZE, second)
+  if second != 0 {
+    c(FINALIZE, at)
+    return wrong("statement", "more than one statement: use `runScript`")
+  }
+  const s: Stmt = { at, names: [], columns: [], isBusy: false }
+  for i in 1 to c(PLACES, at) as% i32 { s.names.push(textOf(c(PLACE_NAME, at, i as i64))) }
+  for i in 0 until c(COLUMNS, at) as% i32 { s.columns.push(textOf(c(COLUMN_NAME, at, i as i64))) }
+  db.kept[sql] = s
+  return s
+}
+
+function put<V>(s: i64, i: i32, v: V) {
+  const at = i as i64
+  match V {
+    null => { c(PUT_NULL, s, at) }
+    boolean => { c(PUT_WHOLE, s, at, if v { 1 } else { 0 }) }
+    i32 | i64 => { c(PUT_WHOLE, s, at, v) }
+    f64 => { c(PUT_FLOAT, s, at, f64bits(v)) }
+    string => {
+      const b = v.bytes()
+      c(PUT_TEXT, s, at, __bytes_address__(b), b.length as i64, -1)
+    }
+    readonly u8[] => { c(PUT_BLOB, s, at, __bytes_address__(v), v.length as i64, -1) }
+    union => {
+      for member M in V {
+        if v is M {
+          put<M>(s, i, v)
+          return
+        }
+      }
+    }
+    _ => refuse "a value for SQLite is a string, a number, a boolean, bytes or `null`"
+  }
+}
+
+function bind<P>(s: Stmt, values: P): SqlError | null {
+  const n = s.names.length
+  let given = 0
+  match P {
+    null => {}
+    (infer E)[] => {
+      if values.length == n {
+        for v, i in values { put<E>(s.at, i + 1, v) }
+      }
+      given = values.length
+    }
+    record => {
+      for field g: G in P {
+        let hit = false
+        for name, i in s.names {
+          if name.length == g.name.length + 1 && name.slice(1, name.length) == g.name {
+            put<G>(s.at, i + 1, values.[g])
+            hit = true
+            given += 1
+          }
+        }
+        if !hit { return wrong("values", "the statement has no `:\{g.name}`") }
+      }
+    }
+    _ => refuse "values are a list for `?` or a record for `:name`"
+  }
+  if given != n { return wrong("values", "the statement takes \{n} values and got \{given}") }
+  return null
+}
+
+const KINDS = ["", "a whole number", "a number", "text", "bytes", "null"]
+
+// Column `i` as an `F`; `bad` gets what it is where it doesn't fit.
+function column<F>(s: i64, i: i32, bad: { msg: string | null }): F | null {
+  const at = i as i64
+  const kind = c(KIND, s, at) as% i32
+  return match F {
+    (infer U) | null => if kind == 5 { null } else { column<U>(s, i, bad) }
+    boolean => {
+      const v = if kind == 1 { c(WHOLE, s, at) } else { 2 }
+      if v == 0 || v == 1 { return v == 1 }
+      return misfit(bad, "a boolean, 0 or 1", kind)
+    }
+    i64 => if kind == 1 { c(WHOLE, s, at) } else { misfit(bad, "a whole number", kind) }
+    i32 => {
+      if kind != 1 { return misfit(bad, "a whole number", kind) }
+      const v = c(WHOLE, s, at)
+      if v is F { return v }
+      const n = v as? i32
+      if n != null { return n }
+      bad.msg = "\{v} doesn't fit an `i32`"
+      return null
+    }
+    f64 => {
+      if kind != 1 && kind != 2 { return misfit(bad, "a number", kind) }
+      c(FLOAT, s, at)
+      return float()
+    }
+    string => {
+      if kind != 3 { return misfit(bad, "text", kind) }
+      const t = textFrom(c(TEXT, s, at), c(SIZE, s, at) as% i32)
+      if t is F { return t }
+      bad.msg = "\"\{t}\" is none of the field's values"
+      return null
+    }
+    u8[] => {
+      if kind != 4 { return misfit(bad, "bytes", kind) }
+      const from = c(BLOB, s, at)
+      return copied(from, c(SIZE, s, at) as% i32)
+    }
+    _ => refuse "a column is read as a string, a number, a boolean, `u8[]` or one of these or `null`"
+  }
+}
+function misfit(bad: { msg: string | null }, want: string, kind: i32): null {
+  bad.msg = "expected \{want}, found \{KINDS[kind]}"
+  return null
+}
+
+function rowOf<T>(s: Stmt, at: i32[], bad: { msg: string | null }): T | null {
+  return match T {
+    record => {
+      let r: T
+      for field g: F in T {
+        if bad.msg == null {
+          const v = column<F>(s.at, at[g.index], bad)
+          if bad.msg != null { bad.msg = "column `\{g.name}`: \{bad.msg}" }
+          if v is F { r.[g] = v }
+        }
+      }
+      return finish r
+    }
+    _ => column<T>(s.at, 0, bad)
+  }
+}
+
+// Where the field of each name is, for a record `T`.
+function places<T>(s: Stmt): i32[] | SqlError {
+  const at: i32[] = []
+  match T {
+    record => {
+      for field g: F in T {
+        const k = s.columns.indexOf(g.name)
+        if k < 0 { return wrong("row", "the statement gives no column `\{g.name}`") }
+        at.push(k)
+      }
+    }
+    _ => { if s.columns.length != 1 { return wrong("row", "one value is read from \{s.columns.length} columns") } }
+  }
+  return at
+}
+
+function rows<T, P>(db: Database, sql: string, values: P, most: i32): T[] | SqlError {
+  if db.failed != null { return db.failed }
+  const s = prepared(db, sql)
+  if s is SqlError { return failed(db, s) }
+  const e = bind<P>(s, values)
+  if e != null { return failed(db, e) }
+  const at = places<T>(s)
+  if at is SqlError { return failed(db, at) }
+  const out: T[] = []
+  const bad: { msg: string | null } = { msg: null }
+  while out.length < most {
+    const rc = c(STEP, s.at) as% i32
+    if rc == 101 { break }
+    if rc != 100 {
+      const e = told(db.at)
+      c(RESET, s.at)
+      return failed(db, e)
+    }
+    const r = rowOf<T>(s, at, bad)
+    if bad.msg != null {
+      c(RESET, s.at)
+      return failed(db, wrong("row", bad.msg))
+    }
+    if r is T { out.push(r) }
+  }
+  c(RESET, s.at)
+  return out
+}
+
+// In a transaction the first error is kept: nothing after it runs, and all is undone.
+function failed(db: Database, e: SqlError): SqlError {
+  if db.depth > 0 && db.failed == null { db.failed = e }
+  return e
+}
+
+export function all<T, P>(self: Database, sql: Sql, values: P = null): T[] | SqlError {
+  return rows<T, P>(self, sql as string, values, 2147483647)
+}
+export function first<T, P>(self: Database, sql: Sql, values: P = null): T | null | SqlError {
+  const r = rows<T, P>(self, sql as string, values, 1)
+  if r is SqlError { return r }
+  return if r.length == 0 { null } else { r[0] }
+}
+export function run<P>(self: Database, sql: Sql, values: P = null): Changes | SqlError {
+  if self.failed != null { return self.failed }
+  const s = prepared(self, sql as string)
+  if s is SqlError { return failed(self, s) }
+  const e = bind<P>(s, values)
+  if e != null { return failed(self, e) }
+  let rc = 100
+  while rc == 100 { rc = c(STEP, s.at) as% i32 }
+  const wrongly = if rc == 101 { null } else { told(self.at) }
+  c(RESET, s.at)
+  if wrongly != null { return failed(self, wrongly) }
+  return { rows: c(CHANGES, self.at) as% i32, lastId: c(LAST, self.at) }
+}
+
+export function runScript(self: Database, sql: Sql): SqlError | null {
+  if self.failed != null { return self.failed }
+  const b: u8[] = [...(sql as string).bytes(), 0]
+  if c(SCRIPT, self.at, __bytes_address__(b)) as% i32 != 0 { return failed(self, told(self.at)) }
+  return null
+}
+
+export function rollback(self: Database) { self.isUndone = true }
+
+export function transaction<R>(self: Database, f: () => R): R | SqlError {
+  if self.depth > 0 {
+    return f()
+  }
+  const e = self.run("begin immediate")
+  if e is SqlError { return e }
+  self.depth = 1
+  self.failed = null
+  self.isUndone = false
+  const r = f()
+  const why = self.failed
+  self.depth = 0
+  self.failed = null
+  if why != null || self.isUndone {
+    self.run("rollback")
+    return why ?? r
+  }
+  const done = self.run("commit")
+  if done is SqlError {
+    self.run("rollback")
+    return done
+  }
+  return r
+}
