@@ -140,7 +140,7 @@ known at `F` may go on to a type whose parameters are part of `F`'s where its ow
 
 A place written at `F` knows its function by itself only where `F` changes nothing that the function takes or gives
 (`stands.vl:staysKnown`): a choice, a record or a result may bring it together with the plain function, and forget
-`F`. Else the place knows `F` alone. A lambda takes the parameter types that its place says, so it stays known there,
+`F`. A record that it gives may be one that came out of a place, as a call through `F` gives it so too. Else the place knows `F` alone. A lambda takes the parameter types that its place says, so it stays known there,
 as does one in a call of a function with type parameters (`calls.vl:placedArgument`): the call counts what it writes.
 
 A function of which only its type `F` is known, or whose way through `F` changes a value, goes to another
