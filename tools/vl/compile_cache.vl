@@ -57,7 +57,7 @@ const MANIFEST_MAGIC = "VLCM1"
 const RESULT_MAGIC = "VLCR0001"
 const SECOND: i64 = 1000000000
 
-// Variables that change no result: the cache's own, and how many programs run at once.
+// Variables that change no result: the cache's own, and how many programs run at once (but see `isKeyed`).
 const INERT = [
   "VL_CACHE_DIR", "VL_CACHE_MAX_MB", "VL_COMPILE_CACHE",
   "VL_COMPILE_CACHE_TRACE", "VL_COMPILE_CACHE_VERIFY", "VL_COMPILE_GC_BUDGET",
@@ -256,8 +256,13 @@ export function noteReads(text: string | null) {
 // ── actions ──────────────────────────────────────────────────────────────────
 
 export type Action = { key: u8[], folder: string, tag: string }
-// A result that was kept: whether it is to be compared with a new one.
-export type Found = { bytes: u8[], key: string, isChecked: boolean }
+// A result that was kept, by what it was told, and whether it is to be compared with a new one.
+export type Found = {
+  bytes: u8[],
+  key: string,
+  reads: Reads,
+  isChecked: boolean,
+}
 
 function feed(into: u8[], part: u8[]) {
   for k in 0 until 8 { into.push((part.length as i64 >> (8 * k)) as% u8) }
@@ -280,6 +285,16 @@ function isNewBuild(): boolean {
   return b == null || nowMillis() * 1000000 < b.changed + 2 * SECOND
 }
 
+// Whether `v` is part of an action's name. A `$VL_JOBS` that is no number of jobs changes what is said.
+function isKeyed(v: Variable): boolean {
+  if v.name == "VL_JOBS" {
+    return (parseI64(trim(valueOf("VL_JOBS"))) ?? 0) < 1
+  }
+  return (v.name.startsWith("VL_") || v.name.startsWith("BINARYEN_"))
+    && !INERT.includes(v.name)
+    && !HARNESS.includes(v.name)
+}
+
 // The compile of `kind` that `parts` tell all about that is known before it starts, or null where nothing is kept.
 export function actionOf(kind: string, parts: string[]): Action | null {
   if system == null { return null }
@@ -300,10 +315,7 @@ export function actionOf(kind: string, parts: string[]): Action | null {
   const text = []
   for p in [MANIFEST_MAGIC, "native " + kind, own] { feed(text, p.bytes()) }
   for v in variables() {
-    const isKeyed = v.name.startsWith("VL_") || v.name.startsWith("BINARYEN_")
-    if isKeyed && !INERT.includes(v.name) && !HARNESS.includes(v.name) {
-      feed(text, v.entry)
-    }
+    if isKeyed(v) { feed(text, v.entry) }
   }
   // No variable begins so, and each part stands behind its length.
   feed(text, [])
@@ -328,7 +340,8 @@ function manifest(a: Action): Reads[] {
   return readsIn(text.slice(head.length, text.length)) ?? []
 }
 
-// What was kept of `a`, where each fact that it was told has the same digest still, as `ask` says.
+// What was kept of `a`, where each fact that it was told has the same digest still, as `ask` says. It may ask about files
+// that the program doesn't read any more, so `ask` only answers: it ends nothing and says nothing.
 export function lookUp(a: Action, ask: (key: string) => string): Found | null {
   const found = kept(a, ask)
   trace(a.tag + (if found == null { "miss" } else { "hit" }))
@@ -364,7 +377,9 @@ function kept(a: Action, ask: (key: string) => string): Found | null {
     }
     use(manifestOf(a))
     use(resultOf(a, key))
-    return { bytes, key, isChecked: false }
+    // Who takes it rests on the same facts.
+    for fact, digest in r.told { noteRead(fact, digest) }
+    return { bytes, key, reads: r, isChecked: false }
   }
   return null
 }

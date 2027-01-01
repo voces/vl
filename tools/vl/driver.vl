@@ -24,6 +24,7 @@ import {
   realPath,
   removeFile,
   removeTree,
+  stat,
   writeFile,
 } from "std:fs"
 import {
@@ -190,10 +191,11 @@ const NAMES_IN = "\0dir:"
 const REAL_OF = "\0real:"
 const TOOL = "\0spawn:"
 
-// The digest of fact `key` as it is now. What this program carries is no fact: it stands for its build.
-export function askAgain(key: string): string {
+// The digest of fact `key` as it is now (`compile_cache.vl:lookUp`). What this program carries is no fact: it stands for its build.
+function askAgain(key: string): string {
   if key.startsWith(ROOT_OF) {
-    return digestOf(rootOf(key.slice(ROOT_OF.length, key.length)).bytes())
+    const root = rootOf(key.slice(ROOT_OF.length, key.length))
+    return if root is { wrong: string } { UNSURE } else { digestOf(root.dir.bytes()) }
   }
   if key.startsWith(NAMES_IN) {
     return digestOfNames(namesIn(key.slice(NAMES_IN.length, key.length)))
@@ -205,7 +207,6 @@ export function askAgain(key: string): string {
   if key.startsWith(TOOL) {
     return digestOfTool(key.slice(TOOL.length, key.length))
   }
-  if key.startsWith("std:") { noteStd() }
   const path = pathOf(key)
   return if isPlain(path) { digestOfText(readFile(path)) } else { UNSURE }
 }
@@ -235,7 +236,7 @@ function digestOfNames(
 // another. That of the npm package `binaryen` is one file, which the package names.
 function digestOfTool(tool: string): string {
   const exe = exeOf(tool)
-  const real = realPath(foundIn(exe))
+  const real = realPath(exe)
   if real is IoError { return ABSENT }
   const bytes = readFile(real)
   if bytes is IoError { return UNSURE }
@@ -254,33 +255,28 @@ function versionOf(exe: string, real: string): string {
   const said = runProgram(exe, ["--version"])
   return if said is IoError { "" } else { "\{said.code} \{decodeUtf8Lossy(said.stdout)}" }
 }
-// The path that `exe` is started from: itself, or the first of that name on `$PATH`.
-function foundIn(exe: string): string {
-  if exe.includes("/") { return exe }
-  for dir in split(envOr("PATH", "/bin:/usr/bin"), ":") {
-    const path = "\{if dir == "" { "." } else { dir }}/\{exe}"
-    if pathKind(path) == "file" { return path }
-  }
-  return exe
-}
 
-// Whether `dir` marks a project's root (M3.7): a `vl.json`, which must be empty, or a `.git`.
-function marksRoot(dir: string): boolean {
-  const manifest = readTextFile(dir.joinPath("vl.json"))
+// Whether `dir` marks a project's root (M3.7): a `vl.json`, which must be empty, or a `.git`. It is the path of a `vl.json`
+// that says anything.
+function marksRoot(dir: string): boolean | string {
+  const path = dir.joinPath("vl.json")
+  const manifest = if isPlain(path) { readTextFile(path) } else { null }
   if manifest is string {
-    if trim(manifest) == "" { return true }
-    stop("\{dir.joinPath("vl.json")} marks a project root and must be empty")
+    return if trim(manifest) == "" { true } else { path }
   }
   return pathExists(dir.joinPath(".git")) == true
 }
 
-// The nearest directory above module `key` that marks a project's root, else `--root`'s.
-function rootOf(key: string): string {
+// The nearest directory above module `key` that marks a project's root, else `--root`'s. It is the path of a `vl.json` that
+// says anything where that stands nearer.
+function rootOf(key: string): { dir: string } | { wrong: string } {
   let dir = absolute(key).dirname()
   while true {
-    if marksRoot(dir) { return dir }
+    const marks = marksRoot(dir)
+    if marks is string { return { wrong: marks } }
+    if marks { return { dir } }
     const up = dir.dirname()
-    if up == dir { return rootFlag }
+    if up == dir { return { dir: rootFlag } }
     dir = up
   }
 }
@@ -315,9 +311,12 @@ function answerFile(key: string) {
     return
   }
   const root = rootOf(key)
-  if isReading() { noteRead(ROOT_OF + key, digestOf(root.bytes())) }
+  if root is { wrong: string } {
+    stop("\{root.wrong} marks a project root and must be empty")
+  }
+  if isReading() { noteRead(ROOT_OF + key, digestOf(root.dir.bytes())) }
   for c in key { modRootKeyPush(c) }
-  for c in root { modRootDirPush(c) }
+  for c in root.dir { modRootDirPush(c) }
   modRootCommit()
   answerText(key)
 }
@@ -374,12 +373,22 @@ function answerList(path: string) {
   cliListed(names)
 }
 
-// The program that `tool` is.
+// The path of the program that `tool` is, or its name where there is none. What is found here is what runs, so its digest
+// is that of what ran.
 function exeOf(tool: string): string {
-  return envOr(
+  const exe = envOr(
     if tool == "wasm-opt" { "VL_WASM_OPT" } else { "VL_WASM_DIS" },
     tool,
   )
+  if exe.includes("/") { return exe }
+  for dir in split(envOr("PATH", "/bin:/usr/bin"), ":") {
+    const path = "\{if dir == "" { "." } else { dir }}/\{exe}"
+    const s = stat(path)
+    if !(s is IoError) && s.kind == "file" && (s.mode & 0o111) != 0 {
+      return path
+    }
+  }
+  return exe
 }
 
 function answerTool(tool: string, argv: string) {
@@ -502,10 +511,7 @@ function serve(cmd: i32) {
       stdout.write(ask.data)
       keepEvent(SAYS, [ask.data.bytes()])
     }
-    5 => {
-      stderr.writeLine(ask.data)
-      keepEvent(WARNS, [ask.data.bytes()])
-    }
+    5 => warn(ask.data)
     6 => answerStdin()
     10 => answerVerdict(ask.data)
     7 | 8 | 9 | 11 | 12 | 13 | 14 | 15 | 19 | 28 => {
@@ -628,6 +634,22 @@ function keepWrite(event: i32, path: string, bytes: u8[]) {
   if !isScratch(path) { keepEvent(event, [path.bytes(), bytes]) }
 }
 
+// Says a line on stderr, which a kept run says again.
+export function warn(text: string) {
+  stderr.writeLine(text)
+  keepEvent(WARNS, [text.bytes()])
+}
+
+// What was kept of `action`. A compile that read `std` from `$VL_STD` said so, and one that is not made says it here.
+export function lookUpKept(action: Action): Found | null {
+  const found = lookUp(action, askAgain)
+  if found == null || found.isChecked { return found }
+  for key, _digest in found.reads.told {
+    if key.startsWith("std:") { noteStd() }
+  }
+  return found
+}
+
 // What is known of a compile before it starts: its command line `argv`, and where it runs and finds `std`.
 export function partsOf(argv: string[]): string[] {
   return [join(argv, "\0"), stdDir, cwd]
@@ -637,7 +659,7 @@ export function partsOf(argv: string[]): string[] {
 function beginSession(argv: string[]): Found | null {
   const action = actionOf(argv[0], partsOf(argv))
   if action == null { return null }
-  const found = lookUp(action, askAgain)
+  const found = lookUpKept(action)
   if found != null && !found.isChecked { return found }
   session = { action, found, reads: beginReads(), events: [] }
   return null
@@ -701,7 +723,7 @@ function lookUpStep(ask: CliAsk) {
     ask.path,
     [...partsOf([ask.data]), digestOf(ask.bytes)],
   )
-  const found = if action == null { null } else { lookUp(action, askAgain) }
+  const found = if action == null { null } else { lookUpKept(action) }
   if found != null && !found.isChecked {
     cliAnswer(true, "", found.bytes)
     return

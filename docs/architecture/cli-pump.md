@@ -15,7 +15,8 @@ none: `--compiler`, `--root`, and a `vl run`'s `--`, after which every argument 
 
 A command compiled by a host path that differs from the seed's; a flag one side accepts and the
 other ignores; a build flag that one command that runs a program takes and another drops; `vl run`, a `--batch` case and `vl build` compiling one file differently; a root that traps the
-compiler in a worker losing another root's record.
+compiler in a worker losing another root's record; under `tools/vl/native.vl`, a kept result that outlives a change of
+anything it was made from, also by way of another kept result.
 
 ## Interface
 
@@ -41,9 +42,14 @@ compiler in a worker losing another root's record.
   doesn't import it refuses the flag. Such a build neither reads nor leaves the kept records of its modules
   (`compiler/core_build.vl:keepClosed`). The host marks the file it writes as one that can be run.
 - **A second host.** `tools/vl/driver.vl` serves `vl build`, `check`, `fmt`, `seed`, `std`, `addr2line` and
-  every help screen from `std`, in one program with the compiler. It has no cache. It is the compiler, so it names
+  every help screen from `std`, in one program with the compiler. It is the compiler, so it names
   no seed, and it carries `std` (`tools/vl/std_carried.vl`), so it is one file. `tools/vl/native.vl`
   is its build that runs programs: `driver.vl:Programs` is all that the two builds differ by.
+- **Its kept results** (`tools/vl/compile_cache.vl`). A kept result is served only where every fact that its compile was
+  told, of a file, a folder, a tool or by way of another kept result, has the same digest again. Each fact has a key:
+  `driver.vl` notes it as the compiler is told it (`noteRead`), and `driver.vl:askAgain` asks for it anew, without ending
+  or saying anything. What a lookup rests on is noted for whatever takes its result (`compile_cache.vl:kept`). Readers:
+  `driver.vl:beginSession` (a whole command), `lookUpStep` (`-O`), and `native.vl:compileOrTake` (a test file, a case).
 - **A run's program.** `CMD_RUN` ends the session with the module built, or with the entry as it was
   read when that is a prebuilt module. The host runs it once the compiler is dropped (`serve_run`).
   `tools/vl/native.vl` makes machine code instead at the end of the compile, and gets a module only for an engine.
@@ -88,6 +94,8 @@ compiler in a worker losing another root's record.
   compile, check and run at once, `$VL_JOBS`, how many cases compile before they run, and going on behind a test or a
   file that ended the program. The Rust host's copy goes with that host. `native.vl` and `native/tests.vl` also
   apply `-t` themselves, until the compiler hands the driver its plan (`cli.vl:cliTestPlanRun`).
+- `tools/vl/compile_cache.vl` has a copy of the cache's rules: which variables count, where the folder is, what is removed
+  from it, and the form of its files. The Rust host's copy (`compile_cache.rs`) goes with that host.
 - `tools/vl/engine.vl` finds an engine, reads what a module needs and starts it as `js_engine.rs` does. The Rust copy
   goes with that host.
 - `pump_session` refuses build flags for a seed that exports `setMemoryPages`, which leaves them to the host. It goes
