@@ -221,6 +221,9 @@ To find where a program spends its time:
 4. In the Call Tree tab, invert the call stack to see the functions that take the most samples.
 5. Change the hot function and run step 1 again to compare.
 
+`vl run -O main.vl --profile=lines` prints a report by source line instead: the time, the objects
+made there with their sizes, and why a list of records is not stored flat.
+
 `--profile=perf` serves Linux `perf` instead; [`docs/cli.md`](../cli.md) has the details. For a
 module you ship, build with `--names` so that any profiler shows function names instead of
 `wasm-function[N]`. The names are kept through `-O` and `-O3`.
