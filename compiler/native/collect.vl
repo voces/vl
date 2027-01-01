@@ -46,8 +46,7 @@ export const FIRST_LIMIT = 16 * BLOCK
 // Without `short` it is as much as it left, up to this.
 const MOST_EQUAL = 128 * BLOCK
 // The blocks that new objects fill before a collection, and how many times that the area for them has. They may fill more
-// where a collection would have much to do for little: four times what the stack takes, which each one reads, and eight
-// times what the last one copied.
+// where a collection would have much to do for little: eight times what the last one copied.
 const YOUNG = 4
 const AREA = 8
 // The fewest steps of a hole that is used again, and the most of an object that goes to one. Larger ones go to blocks of
@@ -128,7 +127,18 @@ const SIZES = 17
 const LAST_WIDES_AT = WIDES_AT + 8 * (SIZES - 1)
 // The room for objects from `LEAST_MIDDLE` to `MOST_IN_HOLE` steps.
 const MIDDLE_AT = WIDES_AT + 8 * SIZES
-export const AFTER_WORDS = MIDDLE_AT + 40
+// A frame that has run since the last collection may refer to new objects, and the others can't. So a collection leaves a
+// watch in the stack: the return address of one frame becomes that of `Runtime.left`, `WATCH_AT`, and `BACK_AT` keeps its
+// own, 0 where there is no watch. Whoever returns there has the watch moved on (`LEFT`).
+export const BACK_AT = MIDDLE_AT + 40
+export const WATCH_AT = BACK_AT + 8
+// The innermost frame that the marking under way has still to read, 0 for none, and where it goes on. It has not run since
+// the marking began.
+const UNREAD_AT = WATCH_AT + 8
+const UNREAD_BACK_AT = UNREAD_AT + 8
+export const AFTER_WORDS = UNREAD_BACK_AT + 8
+// How many frames the watch is away from the innermost one, and how many are read at once.
+const FRAMES = 64
 
 // The phases of a marking: the bits are cleared, in steps, until the next collection of new objects begins the marking, and
 // then the objects without a bit are freed.
@@ -138,9 +148,10 @@ const CLEARED = 2
 export const MARKING = 3
 const SWEEPING = 4
 // With `short`: a step of marking is as long as `STEP_WORK` says, where looking through a block for its bits counts as
-// `BLOCK_WORK`, and one is due for each `CHUNK` steps that become old. `PIECE` bytes of an array are read at once.
+// `BLOCK_WORK` and a frame as `FRAME_WORK`, and one is due for each `CHUNK` steps that become old. `PIECE` bytes of an array are read at once.
 const STEP_WORK = 5000
 const BLOCK_WORK = 1000
+const FRAME_WORK = 30
 const CHUNK_BITS = 11
 const CHUNK = 1 << CHUNK_BITS
 const PIECE = 1024
@@ -182,6 +193,7 @@ const FITS = FULL + 11
 const ROOTS = FULL + 12
 const STEP_ON = FULL + 13
 const CHECK = FULL + 14
+export const LEFT = FULL + 15
 
 // ── how its functions are written ────────────────────────────────────────────
 
@@ -663,32 +675,42 @@ export function collector(
       () => listed(w, at, let_(w, plus(w, type_, 4)), each),
     )
   }
-  // And of every one in the frames from `frame` on, which goes on at `back`, and in the module's variables.
-  const roots = (w: Write, t: OVar, frame: OVar, back: OVar, each: (at: OVar) => void) => {
-    while_(w, () => asks(w, "ne", frame, 0), () => {
-      const code = let_(w, op(w, "sub", back, load(w, t, CODE_AT)))
-      const lo = let_(w, load(w, t, SITES_AT))
-      const hi = let_(w, load(w, t, SITES_END_AT))
-      // The last place that isn't behind `code` is `code` itself.
-      while_(w, () => asks(w, "gt", op(w, "sub", hi, lo), 8), () => {
-        const half = op(w, "shru", op(w, "sub", hi, lo), 4)
-        const mid = let_(w, plus(w, lo, op(w, "shl", half, 3)))
-        if_(
-          w,
-          asks(w, "le", load(w, mid, 0, LOAD_U32), code),
-          () => set(w, lo, mid),
-          () => set(w, hi, mid),
-        )
-      })
-      const known = asks(w, "eq", load(w, lo, 0, LOAD_U32), code)
-      if_(w, known, () => {}, () => stmt(w, { tpWhy: 0 }))
-      const place = times(w, load(w, lo, 4, LOAD_U32), 4)
-      listed(w, frame, let_(w, plus(w, load(w, t, LISTS_AT), place)), each)
-      set(w, back, load(w, frame, 8))
-      set(w, frame, load(w, frame))
+  // And of every one in the frame `frame`, which goes on at `back`.
+  const inFrame = (w: Write, t: OVar, frame: OVar, back: OVar, each: (at: OVar) => void) => {
+    const code = let_(w, op(w, "sub", back, load(w, t, CODE_AT)))
+    const lo = let_(w, load(w, t, SITES_AT))
+    const hi = let_(w, load(w, t, SITES_END_AT))
+    // The last place that isn't behind `code` is `code` itself.
+    while_(w, () => asks(w, "gt", op(w, "sub", hi, lo), 8), () => {
+      const half = op(w, "shru", op(w, "sub", hi, lo), 4)
+      const mid = let_(w, plus(w, lo, op(w, "shl", half, 3)))
+      if_(
+        w,
+        asks(w, "le", load(w, mid, 0, LOAD_U32), code),
+        () => set(w, lo, mid),
+        () => set(w, hi, mid),
+      )
     })
-    // The variables' list is the first.
-    listed(w, t, let_(w, load(w, t, LISTS_AT)), each)
+    const known = asks(w, "eq", load(w, lo, 0, LOAD_U32), code)
+    if_(w, known, () => {}, () => stmt(w, { tpWhy: 0 }))
+    const place = times(w, load(w, lo, 4, LOAD_U32), 4)
+    listed(w, frame, let_(w, plus(w, load(w, t, LISTS_AT), place)), each)
+  }
+  // And of every one in the module's variables, whose list is the first.
+  const inVariables = (w: Write, t: OVar, each: (at: OVar) => void) => listed(w, t, let_(w, load(w, t, LISTS_AT)), each)
+  // Objects that stay new would be in frames that don't run.
+  const watches = !s.moves
+  const few = if tests { 2 } else { FRAMES }
+  // Whether the caller of `frame`, which goes on at `back`, is behind the watch.
+  const isWatched = (w: Write, t: OVar, back: OVar): Opnd => asks(w, "eq", back, load(w, t, WATCH_AT))
+  // From `frame` to its caller.
+  const goUp = (w: Write, frame: OVar, back: OVar) => {
+    set(w, back, load(w, frame, 8))
+    set(w, frame, load(w, frame))
+  }
+  const watch = (w: Write, t: OVar, frame: OVar) => {
+    store(w, t, BACK_AT, load(w, frame, 8))
+    store(w, frame, 8, load(w, t, WATCH_AT))
   }
 
   // The new place of the new object at `ref`, which it is copied to if that wasn't done.
@@ -852,10 +874,37 @@ export function collector(
         () => store(w, p, 0, call(w, COPY, [t, load(w, p, 0, loadRef)], true), storeRef),
       )
     })
-    roots(w, t, frame, back, (at) => {
+    const move = (at: OVar) => {
       moveOne(w, t, at, LOAD, STORE)
       follow()
+    }
+    const count = let_(w, 0)
+    const far = let_(w, 0)
+    while_(w, () => asks(w, "ne", frame, 0), () => {
+      inFrame(w, t, frame, back, move)
+      if watches {
+        set(w, count, plus(w, count, 1))
+        if_(w, asks(w, "eq", count, few), () => set(w, far, frame))
+      }
+      const at = let_(w, frame)
+      goUp(w, frame, back)
+      if watches {
+        if_(w, isWatched(w, t, back), () => {
+          store(w, at, 8, load(w, t, BACK_AT))
+          if_(w, asks(w, "eq", far, 0), () => set(w, far, at))
+          set(w, frame, 0)
+        })
+      }
     })
+    if watches {
+      // The outermost frame has no caller to watch.
+      if_(
+        w,
+        asks(w, "ne", far, 0),
+        () => if_(w, asks(w, "ne", load(w, far), 0), () => watch(w, t, far)),
+      )
+    }
+    inVariables(w, t, move)
     // The marks say which parts of old objects and constants may refer to new ones.
     const noted = let_(w, load(w, t, NOTED_AT))
     const notedEnd = let_(w, load(w, t, NOTED_END_AT))
@@ -947,8 +996,49 @@ export function collector(
     store(w, t, CONST_AT, constantsFrom(s))
     const end = let_(w, load(w, t, TODO_END_AT))
     const reach = reacher(w, t, end)
-    roots(w, t, x[1], x[2], (at) => reach(at, LOAD))
+    const frame = x[1]
+    const back = x[2]
+    store(w, t, UNREAD_AT, 0)
+    while_(w, () => asks(w, "ne", frame, 0), () => {
+      inFrame(w, t, frame, back, (at) => reach(at, LOAD))
+      goUp(w, frame, back)
+      if watches {
+        if_(w, isWatched(w, t, back), () => {
+          store(w, t, UNREAD_AT, frame)
+          store(w, t, UNREAD_BACK_AT, load(w, t, BACK_AT))
+          set(w, frame, 0)
+        })
+      }
+    })
+    inVariables(w, t, (at) => reach(at, LOAD))
     store(w, t, TODO_END_AT, end)
+  })
+
+  // Called where the watch is come upon, with the frame that runs again and where it goes on. The next ones may run too,
+  // so a marking reads them first, and the watch moves behind them.
+  write(LEFT, "left", 3, false, (w, x) => {
+    const t = x[0]
+    const frame = x[1]
+    const back = x[2]
+    const end = let_(w, load(w, t, TODO_END_AT))
+    const reach = reacher(w, t, end)
+    const unread = let_(w, load(w, t, UNREAD_AT))
+    const at = let_(w, 0)
+    const n = let_(w, few)
+    while_(w, () => asks(w, "ne", n, 0), () => {
+      if_(w, asks(w, "eq", frame, unread), () => {
+        inFrame(w, t, frame, back, (p) => reach(p, LOAD))
+        set(w, unread, load(w, frame))
+        store(w, t, UNREAD_AT, unread)
+        store(w, t, UNREAD_BACK_AT, load(w, frame, 8))
+      })
+      set(w, at, frame)
+      goUp(w, frame, back)
+      set(w, n, op(w, "sub", n, 1))
+      if_(w, asks(w, "eq", frame, 0), () => set(w, n, 0))
+    })
+    store(w, t, TODO_END_AT, end)
+    if_(w, asks(w, "ne", frame, 0), () => watch(w, t, at))
   })
 
   // Marks for as long as `left` lasts. The objects on the list are read, and then the constants that may refer to one.
@@ -965,6 +1055,20 @@ export function collector(
     const pop = (): OVar => {
       set(w, end, op(w, "sub", end, 8))
       return let_(w, load(w, end))
+    }
+    const frames = () => {
+      const frame = let_(w, load(w, t, UNREAD_AT))
+      const back = let_(w, load(w, t, UNREAD_BACK_AT))
+      const n = let_(w, few)
+      while_(w, () => asks(w, "ne", n, 0), () => {
+        inFrame(w, t, frame, back, (at) => reach(at, LOAD))
+        goUp(w, frame, back)
+        set(w, left, op(w, "sub", left, FRAME_WORK))
+        set(w, n, op(w, "sub", n, 1))
+        if_(w, asks(w, "eq", frame, 0), () => set(w, n, 0))
+      })
+      store(w, t, UNREAD_AT, frame)
+      store(w, t, UNREAD_BACK_AT, back)
     }
     const constant = () => {
       const c = let_(w, load(w, t, CONST_AT))
@@ -999,82 +1103,87 @@ export function collector(
     while_(
       w,
       () => asks(w, "gt", left, 0),
-      () => if_(w, asks(w, "eq", end, todo), constant, () => {
-        const ref = pop()
-        const p = let_(w, 0)
-        const stop = let_(w, 0)
-        if_(
-          w,
-          asks(w, "lt", ref, 0),
-          () => {
-            set(w, p, op(w, "sub", 0, ref))
-            set(w, stop, pop())
-          },
-          () => {
-            const at = let_(w, plus(w, heap, op(w, "shl", ref, STEP_BITS)))
-            const head = let_(w, load(w, at, 0, LOAD_U32))
-            const type_ = typeAt(w, t, head)
-            const word = let_(w, load(w, type_, 0, LOAD_U32))
-            set(w, left, op(w, "sub", left, 4))
-            // Of a large object the first bit is enough.
-            if_(w, hasBit(w, head, HEAD_STAYS), () => {}, () => {
-              const steps = stepsOf(w, at, type_, word)
-              const off = let_(w, op(w, "and", ref, 63))
+      () => if_(
+        w,
+        asks(w, "eq", end, todo),
+        () => if_(w, asks(w, "ne", load(w, t, UNREAD_AT), 0), frames, constant),
+        () => {
+          const ref = pop()
+          const p = let_(w, 0)
+          const stop = let_(w, 0)
+          if_(
+            w,
+            asks(w, "lt", ref, 0),
+            () => {
+              set(w, p, op(w, "sub", 0, ref))
+              set(w, stop, pop())
+            },
+            () => {
+              const at = let_(w, plus(w, heap, op(w, "shl", ref, STEP_BITS)))
+              const head = let_(w, load(w, at, 0, LOAD_U32))
+              const type_ = typeAt(w, t, head)
+              const word = let_(w, load(w, type_, 0, LOAD_U32))
+              set(w, left, op(w, "sub", left, 4))
+              // Of a large object the first bit is enough.
+              if_(w, hasBit(w, head, HEAD_STAYS), () => {}, () => {
+                const steps = stepsOf(w, at, type_, word)
+                const off = let_(w, op(w, "and", ref, 63))
+                if_(
+                  w,
+                  asks(w, "le", plus(w, off, steps), 64),
+                  () => {
+                    const a = let_(
+                      w,
+                      plus(
+                        w,
+                        live,
+                        op(w, "shl", op(w, "shru", ref, 6), 3),
+                      ),
+                    )
+                    const bits = op(
+                      w,
+                      "shl",
+                      op(w, "shru", -1, op(w, "sub", 64, steps)),
+                      off,
+                    )
+                    store(w, a, 0, op(w, "or", load(w, a), bits))
+                  },
+                  () => { call(w, LIVES, [t, ref, steps], false) },
+                )
+              })
               if_(
                 w,
-                asks(w, "le", plus(w, off, steps), 64),
+                hasBit(w, word, 1),
+                () => if_(w, hasBit(w, word, WORD_REFS), () => {
+                  const n = lengthOf(w, at, type_)
+                  set(w, p, plus(w, at, elementAt(w, word, 0)))
+                  set(w, stop, plus(w, at, elementAt(w, word, n)))
+                }),
                 () => {
-                  const a = let_(
-                    w,
-                    plus(
-                      w,
-                      live,
-                      op(w, "shl", op(w, "shru", ref, 6), 3),
-                    ),
-                  )
-                  const bits = op(
-                    w,
-                    "shl",
-                    op(w, "shru", -1, op(w, "sub", 64, steps)),
-                    off,
-                  )
-                  store(w, a, 0, op(w, "or", load(w, a), bits))
+                  const list = let_(w, plus(w, type_, 4))
+                  set(w, left, op(w, "sub", left, load(w, list, 0, LOAD_U32)))
+                  listed(w, at, list, (p) => reach(p, loadRef))
                 },
-                () => { call(w, LIVES, [t, ref, steps], false) },
               )
+            },
+          )
+          // A long array is read in pieces. The rest of one is on the list by its end and, below 0, its address.
+          if_(w, asks(w, "ne", p, stop), () => {
+            const size = let_(w, op(w, "sub", stop, p))
+            if_(w, asks(w, "gt", size, PIECE), () => {
+              push(stop)
+              set(w, stop, plus(w, p, PIECE))
+              push(op(w, "sub", 0, stop))
+              set(w, size, PIECE)
             })
-            if_(
-              w,
-              hasBit(w, word, 1),
-              () => if_(w, hasBit(w, word, WORD_REFS), () => {
-                const n = lengthOf(w, at, type_)
-                set(w, p, plus(w, at, elementAt(w, word, 0)))
-                set(w, stop, plus(w, at, elementAt(w, word, n)))
-              }),
-              () => {
-                const list = let_(w, plus(w, type_, 4))
-                set(w, left, op(w, "sub", left, load(w, list, 0, LOAD_U32)))
-                listed(w, at, list, (p) => reach(p, loadRef))
-              },
-            )
-          },
-        )
-        // A long array is read in pieces. The rest of one is on the list by its end and, below 0, its address.
-        if_(w, asks(w, "ne", p, stop), () => {
-          const size = let_(w, op(w, "sub", stop, p))
-          if_(w, asks(w, "gt", size, PIECE), () => {
-            push(stop)
-            set(w, stop, plus(w, p, PIECE))
-            push(op(w, "sub", 0, stop))
-            set(w, size, PIECE)
+            set(w, left, op(w, "sub", left, op(w, "shru", size, 2)))
+            while_(w, () => asks(w, "lt", p, stop), () => {
+              reach(p, loadRef)
+              set(w, p, plus(w, p, s.sizes.ref))
+            })
           })
-          set(w, left, op(w, "sub", left, op(w, "shru", size, 2)))
-          while_(w, () => asks(w, "lt", p, stop), () => {
-            reach(p, loadRef)
-            set(w, p, plus(w, p, s.sizes.ref))
-          })
-        })
-      }),
+        },
+      ),
     )
     store(w, t, TODO_END_AT, end)
   }
@@ -1301,7 +1410,14 @@ export function collector(
         inside(w, at, type_, word, (p) => see(p, loadRef))
         return stepsOf(w, at, type_, word)
       }
-      roots(w, t, x[1], x[2], (p) => see(p, LOAD))
+      const frame = x[1]
+      const back = x[2]
+      while_(w, () => asks(w, "ne", frame, 0), () => {
+        inFrame(w, t, frame, back, (p) => see(p, LOAD))
+        goUp(w, frame, back)
+        if_(w, isWatched(w, t, back), () => set(w, back, load(w, t, BACK_AT)))
+      })
+      inVariables(w, t, (p) => see(p, LOAD))
       const c = let_(w, constantsFrom(s))
       while_(w, () => asks(w, "lt", c, load(w, t, WALKED_END_AT)), () => {
         set(w, c, plus(w, c, read(let_(w, address(w, t, c)))))
@@ -1364,8 +1480,8 @@ export function collector(
       const due = let_(w, 0)
       if !s.short { if_(w, isDue(), () => set(w, due, 1)) }
       collect()
-      // Four times the stack or eight times what the last one copied, but the area at most.
-      const room = let_(w, op(w, "shru", op(w, "sub", t, frame), STEP_BITS - 2))
+      // Eight times what the last one copied, but the area at most.
+      const room = let_(w, 0)
       if s.short {
         starts()
         const more = plus(w, op(w, "shru", load(w, t, KEPT_AT), CHUNK_BITS), 1)

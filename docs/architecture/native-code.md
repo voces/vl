@@ -167,14 +167,13 @@ made, or that a call of one of those made, is still open.
   their distance from `FRAME`. A reference that lives over a call has a slot. Where there is no room, code behind the
   function saves the registers in slots of its own, so the usual way costs a compare and a branch.
 - **Collector.** `compiler/native/collect.vl` is Logical IR over addresses, which the generator writes like any other
-  function. The heap is up to 32 GB. It begins with an area of 32 MiB for new objects, of which 4 MiB are used, or four
-  times what the stack takes, since each collection reads the whole stack, or eight times what the last one copied.
-  Then come the constants, and
-  then the old objects in blocks of 32 pages of 32 KiB. A collection of new objects copies all of them that are reachable
+  function. The heap is up to 32 GB. It begins with an area of 32 MiB for new objects, of which 4 MiB are used, or
+  eight times what the last one copied. Then come the constants, and then the old objects in blocks of 32 pages of 32 KiB. A collection of new objects copies all of them that are reachable
   to the old ones, so the area is empty after each. It starts from the frames, the variables and the marks, and follows
   the first reference of a record first and then those of what it refers to, so what a program reads in that order lies in
   it. What an array refers to is copied all at once and lies side by side. Texts and other arrays without references go to
-  blocks of their own, as records are often read without them.
+  blocks of their own, as records are often read without them. Of the stack it reads only the frames that ran since the last one, as no other can refer to a new object:
+  it leaves a watch 64 frames up, where the return address becomes that of `Runtime.left`, which moves the watch on and goes where the program wanted to (`WATCH_AT`, `LEFT`).
 - **Old objects** never move. When those that came since the last time take half as many steps as it left (without `Shape.short` as many, up to 128 MiB), and 16 blocks at
   least, `collect.vl:MARK` runs right behind a collection of new objects, while there are none. From the frames, the
   variables and the constants it sets a live bit for each step (8 bytes) of what is reachable. Then it frees each block
@@ -186,7 +185,7 @@ made, or that a call of one of those made, is still open.
   pauses are as long as 512 KiB of new objects take to copy and one step to do. Programs have it unless `--gc=throughput` asks for the other, and `vl` itself doesn't. The steps clear the
   live bits, mark, and then free. One is due for each 16 KiB that became old, and an object for which `ROOM` finds room does as many of them as it is
   large by the same measure, one at least. A large array counts as old at once: it does its own too, but for eight that may wait. An object is kept by these rules:
-  1. Marking begins right behind a collection of new objects, so there are none (`ROOTS`), with the frames and variables.
+  1. Marking begins right behind a collection of new objects, so there are none (`ROOTS`), with the variables and the frames up to the watch. The others are read in steps, or before one of them runs again (`LEFT`).
   2. While it lasts, a write to an old object or a constant first puts what stood there on the list of objects to read (`arrays.vl:writeShade`), whatever it writes, null too; a copy or a fill does so for all it overwrites (`writeSeveral`).
   3. What becomes old while others are marked or freed gets its live bits at once (`COPY`, `NEW_BLOCK`, `ROOM`), as
      does the room left of the block being filled, or it goes to a hole of a block that was already looked through.
@@ -344,7 +343,7 @@ one doesn't, a trap names the statement around it. A function that finds no room
 can't be written, that ends the program and not the trap. A program that begins without a standard stream may get a file
 in its place. A debugger shows no values of variables. Under `--profile`, a program that a
 signal ends gives 128 and the signal's number. A profile has the innermost 1,000 functions of a stack, so in a deeper
-recursion the outermost ones have too few samples under `incl%`. With `Shape.short` a pause is longer where the stack is deep (9 ms at 100,000 calls), where a large array is made
+recursion the outermost ones have too few samples under `incl%`. While the watch is in the stack, a debugger shows only the calls up to it. With `Shape.short` a pause is longer where thousands of calls were made since the last one (2 ms for 20,000), where a large array is made
 (8 ms for 8 MB), and near the heap's end. A program that keeps replacing lists of some KB takes up to four times what is alive, most of it what dies while the marking is under way. Memory that a collection
 freed is kept for the program and not given back to the system. A recursion goes deeper than under wasmtime before it traps. The
 stages are in [`native-backend-design.md`](../internals/native-backend-design.md).
