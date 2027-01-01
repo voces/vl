@@ -45,7 +45,7 @@ vl.memory?.u8(); // the current byte view of the module's memory, re-made after 
 - Any other value is opaque, as an export's result and as a field or an element: a map, a set, a function, a number of a
   `new` type, a `flat type` record, and a union of several types, such as `i32 | string`, `1 | "a"` or two records. JS
   gets an object without fields, which can be passed back only to the instance that returned it. A `null` in such a
-  union may be one too.
+  union is `null`, in both directions.
 - The program's top level runs after the instance exists, so an extern it calls can read
   `memory`. `codeOffsetDelta` is how far that moved every code offset in a trap's stack.
 - The std host floor (`std:fs`, `std:process`, `std:env`, `std:args`, `std:wasm`) is not provided:

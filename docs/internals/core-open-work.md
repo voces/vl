@@ -26,13 +26,13 @@ Those of hexadecimal numbers and of literals in a join are in the last table of 
 | in a union of two records, an arm that only looks into a list that nothing decided gives it the tested type (T6.1a) | `if b is N<boolean> { print(b.v.length) }`, then `if b is N<string> { print("s") }`, for `const b = mk()`, `type N<T> = { v: T[] }` and `mk<T>(): N<T> \| { z: string }` that gives an empty one: the first arm runs, the second doesn't. Refused where the second looks into the list or writes to it | write the type of `b` |
 | a test for a `new` type at `T \| null` or `T \| string`, where a call left `T` open, is false for a value in a list or a union (N2.2) | `xs[0] is N<i32 \| null>` for `const xs = [mk()]` and `mk<T>(): N<T \| null>` | `const xs: N<i32 \| null>[] = [mk()]` |
 | a test for a `new` type whose arguments a call left open is false where it holds another with the argument in its name alone, or a function that takes it and may be missing (N2.2) | `mk() is N<i32>` for `type Id<T> = new i32`, `type N<T> = new { v: T[], next: Id<T> }`, or `new { v: T[], f: ((x: T) => i32) \| null }` with a null | `const b: N<i32> = mk()` |
+| `has` through a wider `readonly` view looks for a number written in place as the set's own number type, not as the one that the view gives it ([T7.3](../spec/records.md#t7-3)): `maps.vl:hasEach` | `r.has(1)` for `r: readonly Set<i64 \| string \| i32>`, over a `Set<i64 \| string>` with an `i64` 1, is true, and false over a set of the wider type | a set made at the wider type |
 
 ### Crashes of the program or the compiler
 
 | What | Example | What to write |
 |---|---|---|
 | a read of a list or map in a record past a test for another element type stops the program, where the record stands beside another ([N2.2a](../spec/narrowing.md#n2-2a)). Alone or beside null it works. The part is read as the tested type alone there, without the type of its field | `if x is { l: i32[] } { print(x.l.length) }` for an `x: { l: (i32 \| null)[] } \| { b: i32 }`. So with `(i32 \| string)[]`, `(null \| boolean)[]`, a `Map`, a `match` and a `for` | test the record first, then its field: `if x is A { if x.l is i32[] { … } }` |
-| the compiler stops at a `Set` or `Map` whose keys are of a `new` union with a record or a list inside ([E3.1](../spec/expressions.md#e3-1)): `equals.vl:kidOf` | `s.add({ y: 1 } as M)` for a `Set<M>`, `type M = new ({ x: i32 } \| { y: i32 })`; `m.has(["a"])` for keys of `new (readonly S[] \| S)` | the union without `new` |
 | the compiler stops with a fault of its own at `==` of a choice of two new records and a union whose records have a number and a text in one field ([E3.1](../spec/expressions.md#e3-1)) | `(if c { { k: 2.5, v: 2 } } else { { k: "a", v: 1 } }) == x` for `x: { k: f64, v: i32 } \| { k: string, v: i32 }` | `const y: X = if …`, `y == x` |
 | two functions that only ever call each other, one of them generic, stop the compiler with "an arm leaves v8 unwritten" once a `match` has three such calls. With two the program builds and never ends | `function getU(n: i32): U { return match n { 0 => get<A>(n), 1 => get<A>(n), _ => get<C>(n) } }`, where `get<T>` gives `getU(n)`, `type U = A \| C` | a way out of the recursion |
 | a program stops at a field that is null, read by a name kept past a test, where a write by another name put the null there. With `a: i32 \| null` it runs | `const r = o.n` past `o is { n: { a: i32 } }`, then `r.a`, for `o: { n: Wide } \| { b: i32 }`, `type Wide = { a: Id \| null, t: i32 }` | read `o.n.a` before the write |
@@ -80,8 +80,14 @@ the owner, who may change the rule instead.
   loop: `for i in 0 until 2 { r.b = i }` on a `let r: V` for `flat type V = { b: u8 }`
   (`compiler/core/build_records.vl:isWider` takes the `i32` of its variable for a second type). `std:json`'s `fromJson`
   relies on it to refuse such a field: taken, a 300 in the text would be read as 44, so it needs a check of its own first.
+- Gaps of type parameters in a union ([T9.6c](../spec/functions.md#t9-6c)), each in its `Status:` line: a function that leaves
+  a parameter out, or a literal beside it, at `T | ((prev: T) => T)`; a union of function types alone; an `i32[] | string[]`
+  at `T | T[]`; members that say an `i64` and an `f64`, of which the call takes one; a literal `0.5`, or
+  a place of `f64`, where the first member says an `i32` and the next one an `f64`; a
+  bound that only the next member's type meets. The error for a call whose members say
+  different types names one member, and not that there is a choice.
 - A record at `P | D<T>` for `D<T> = { v: i32, t: T }`, where `T` has to be wider than the type of its field: `both(d,
-  1.5)` for a `D<i32>` or `both(d, null)` ([T9.6](../spec/functions.md#t9-6)). A record written as the argument itself
+  1.5)` for a `D<i32>` or `both(d, null)` ([T9.6c](../spec/functions.md#t9-6c)). A record written as the argument itself
   is made at a wider number type. One inside a list or another record is not, nor does it keep its texts: `f([{ v: 1, k:
   "c", t: 2 }])` for `(P | C<T>)[]` with `k: "c"` in `C<T>` needs `f<i32>(…)`.
 - A record that has the fields of such a `D<T>` and fits it at no type is not taken as a `P`: `{ v: i32, a: i32, b:
@@ -219,6 +225,9 @@ With another message:
 
 ## Faults
 
+- `vl check` doesn't end on an exported value with a function in a record or list that makes the value again at a larger type:
+  `export const s = mk(1)` for `function mk<T>(x: T) { return { f: () => mk([x]) } }`. The host's view of `s` has each function at a
+  written type, whose result is a record with the next (`stands.vl:standsAt`). Without the `export`, or with the function alone, it ends.
 - A function with an optional parameter, handed to a type parameter whose bound lists function types, is of the shorter one:
   `ap(opt)` for `function ap<T: F>(f: T)`, `type F = ((a: i32) => i32) | ((a: i32, b: i32) => i32)` and
   `function opt(a: i32, b?: i32): i32`. By [T9.13](../spec/functions.md#t9-13) it is of neither and refused. A `f: F` takes

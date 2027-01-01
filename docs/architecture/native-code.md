@@ -31,6 +31,8 @@ a place that has two is not made (`Asm.torn`).
   displacement have one writer. The shapes with a constant, a digit or a label are functions beside it.
 - **Labels.** A branch, a call, a jump table and the address of a constant (`leaLabel`) name labels.
   `compiler/native/x64.vl:link` fills in each as a distance at the end and refuses a label with no place.
+- **ARM.** `compiler/native/arm64.vl` has the instructions of 64-bit ARM as numbers, each operand held to its bits.
+  No program is made of them. `tests/vl/native/arm64.test.vl` compares them with GNU's assembler.
 - **The file.** `compiler/native/elf.vl:elfFile` takes the parts of memory, with their bytes and rights, and writes a
   static file that Linux loads at any address. It knows no instruction. A program has one part, which nothing writes to:
   the code, then what the module's variables begin with, then the texts. Those could run as code, which nothing jumps
@@ -71,6 +73,10 @@ a place that has two is not made (`Asm.torn`).
   `compiler/native/frames.vl:calls` alone says which statements change the other registers, and `helperOf` there which
   operation calls a shared helper. The homes, the space for arguments and the lists of references all ask them, and a
   call that they don't name is a mistake where it is written (`callFn`).
+- **Placement.** `compiler/native/x64.vl:toLine` alone fills up to a line of the processor's cache, 64 bytes.
+  `compiler/native/code.vl` asks it before each function and before the place where a loop's branch back goes, so that the
+  speed of both depends little on the code before them. The runtime's routines, the loops inside one operation and a
+  function that goes on in itself at its end stand where they fall.
 - **Operations.** Those of `compiler/native/numbers.vl` read their operands wherever they are, work in registers that
   hold no variable (rax, rcx, rdx, r11, xmm0, xmm1, xmm15), and write their target last. A signed
   division or remainder by a constant from 2 to 2^30 is a multiplication by its reciprocal, 32 and 64 bits wide.
