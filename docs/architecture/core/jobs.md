@@ -174,6 +174,7 @@ they leave no objects for the collector.
 | which calls ask for a job | `compiler/core/job_calls.vl:jobAnswers` | `program.vl` |
 | does the job need a copy | `compiler/core/job_copies.vl:readsAlike`, `compiler/core/job_copies.vl:givesNew` | `job_calls.vl` |
 | may a helper run the job | `compiler/core/job_copies.vl:canBeSent` | `job_calls.vl` |
+| where is the function of a type declared | `compiler/core/functions.vl:placeOf` | `job_calls.vl`, `jobs.vl`, `program.vl` |
 | may a job read this variable | `compiler/core/job_constants.vl:whyNotRead` | `jobs.vl` |
 | what runs | `compiler/core/job_reach.vl:reachedBy` | `jobs.vl`, `job_constants.vl` |
 | what does it change, which objects does it compare, and what did the module keep to itself | `compiler/core/effects.vl:changeOf`, `compiler/core/effects.vl:meetOf`, `compiler/core/effects.vl:keptAlone` | `jobs.vl`, `job_constants.vl` |
