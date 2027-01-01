@@ -25,7 +25,7 @@ const names = [
   "sqlite3_bind_double", "sqlite3_bind_text", "sqlite3_bind_blob", "sqlite3_column_type", "sqlite3_column_int64",
   "sqlite3_column_double", "sqlite3_column_text", "sqlite3_column_blob", "sqlite3_column_bytes", "sqlite3_changes",
   "sqlite3_last_insert_rowid", "sqlite3_bind_parameter_count", "sqlite3_bind_parameter_name", "sqlite3_column_count",
-  "sqlite3_column_name", "sqlite3_busy_timeout", "memcpy", "strlen", "sqlite3_clear_bindings", "sqlite3_exec",
+  "sqlite3_column_name", "sqlite3_busy_timeout", "memcpy", "strlen", "sqlite3_clear_bindings", "sqlite3_exec", "pthread_create", "pthread_tryjoin_np", "timer_create", "timer_settime", "timer_delete",
 ]
 const OPEN = 0
 const CLOSE = 1
@@ -57,6 +57,11 @@ const COPY = 26
 const LENGTH = 27
 const FORGET = 28
 const SCRIPT = 29
+const NEW_THREAD = 30
+const JOIN = 31
+const NEW_TIMER = 32
+const SET_TIMER = 33
+const END_TIMER = 34
 
 let f: i64[] = []
 let stack: i64 = 0
@@ -385,4 +390,41 @@ export function transaction<R>(self: Database, f: () => R): R | SqlError {
     return done
   }
   return r
+}
+
+// Trial: the first step of `sql` on a thread of the C library, which runs no vl code.
+type Aside = { s: Stmt, thread: i64 }
+export function stepAside(self: Database, sql: Sql): Aside | SqlError {
+  const s = prepared(self, sql as string)
+  if s is SqlError { return s }
+  const rc = c(NEW_THREAD, __bytes_address__(cell), 0, f[STEP], s.at) as% i32
+  if rc != 0 { return wrong("other", "no thread: \{rc}") }
+  return { s, thread: held(cell) }
+}
+// What it gave, or null while it runs.
+export function asideDone(self: Aside): i64 | null {
+  if c(JOIN, self.thread, __bytes_address__(cell)) as% i32 != 0 { return null }
+  const rc = held(cell) as% i32
+  const v = if rc == 100 { c(WHOLE, self.s.at, 0) } else { -rc as i64 }
+  c(RESET, self.s.at)
+  return v
+}
+// Trial: `sql` is broken off after `ms`, by a timer of the C library that calls `sqlite3_interrupt`.
+export function firstWithin(self: Database, sql: Sql, ms: i32): i64 | SqlError {
+  const all = libraryOf(["libsqlite3.so.0"], ["sqlite3_interrupt"])
+  if all is string { return wrong("library", all) }
+  const event = zeroBytes(64)
+  const time = zeroBytes(32)
+  for k in 0 until 8 {
+    event[k] = (self.at >> (8 * k) & 255) as% u8
+    event[16 + k] = (all[0] >> (8 * k) & 255) as% u8
+    time[24 + k] = ((ms as i64 * 1000000) >> (8 * k) & 255) as% u8
+  }
+  event[12] = 2
+  if c(NEW_TIMER, 1, __bytes_address__(event), __bytes_address__(cell)) as% i32 != 0 { return wrong("other", "no timer") }
+  const timer = held(cell)
+  c(SET_TIMER, timer, 0, __bytes_address__(time), 0)
+  const r = self.first<i64>(sql)
+  c(END_TIMER, timer)
+  return if r is SqlError { r } else { r ?? 0 }
 }
