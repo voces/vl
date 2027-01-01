@@ -220,7 +220,7 @@ arm may give a number, a text or a `boolean` of no `new` type, all of the choice
 - A radix constant read by its neighbours in a join at a union (`joints.vl:readAt`) or a number type (`exprs.vl:chosen`).
 - A new record that is one member by the order they are written in, or in a join and not in a place: both refuse by `contenders`.
 - A `==` that gives an answer for one member and shows another: both take `tests.vl:landsOn`.
-- A choice that is two types for `==` and one for a join, round after round: `isTold` reads only what `madeInstead` noted.
+- A choice that is two types for `==` and one for a join, where `==` names no literal type: `isTold` reads what `==` noted.
 - A mistyped literal, or constant of one, that widens the literal types in a list beside it, if the result has no `T`.
 - A value of the base that gets a `new` type in a new record or list: `meetsNew` asks `Made.parts` where two get a type.
 - A union that a meeting or a read makes of a `new` type and its base: `expr`, `armType`, `boundBy`, `asTyped` ask for it.
