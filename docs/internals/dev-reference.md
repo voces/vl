@@ -23,7 +23,6 @@ Install host binary in main checkout with `scripts/fetch-host.sh`.
   - Runs on the command pump: `compiler/cli_build.vl` turns the emitted module into the requested files and drives the `-O` chain, and the host serves its tool runs, file reads and writes, real paths, validation and cache entries. A seed without `buildBytes*` builds through the host's plain compile instead.
 - `vl check <path> [--severity <level>] [--concise] [--codegen] [--fix] [--exclude <glob>]`
 - `vl fmt <file> [-w|--check]`
-- `vl type <file> [<name> | --at L:C] [--json]`
 
 ## Adding corpus tests
 

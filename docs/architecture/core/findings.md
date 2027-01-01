@@ -28,6 +28,19 @@ function, and `x ?? 1` is not for an `x` that every call so far hands an `i32`. 
 of its walk inside that walk, since the outer function's types may be in its body (`findings.vl:agreed`). A `match` on
 an unknown type runs an arm that nobody knows, so what stands before it may be written there (`kinds.vl:lookedAt`).
 
+A function value that nothing calls is walked for its findings too (`stored.vl:walkedStored`), with nothing known of the
+types that its text leaves open, and its mistakes there are not told. The functions around it are walked again, at unknown
+types where a caller chooses them, whether something calls them or not, so no caller there is gives a finding in it or takes
+one away. No such walk relies on the type of a variable with no written type that a stored function may still change
+(`stored.vl:isUnsaid`): one that a stored function assigns, or one that holds parts and that another function may get to,
+which may be by another name, is unknown wherever it is read, and so is all that is computed from it. So is a list or map,
+other than one written out whole and never assigned again, as the type of one that begins empty says nothing of an unknown
+value put in. An expression that comes out with no type where the code goes on is unknown there, too (`exprs.vl:unsaid`),
+unless it waits for what a call in a ring gives. So no finding in a stored function rests on which callers there are. What
+is found in other functions rests on none of this. A `let` that may be null and is assigned is unknown there, too, and in
+any walk at unknown types, as a path that the walk doesn't follow may store in it. These walks share no instance with the
+others (`Instances.probes`), so they have no part in what is built or refused.
+
 A finding about a `??`, a `?.` or a `!` is marked from that operator (`findings.vl:operatorOf`), not from its operand,
 which may begin lines above. Of `a ?? b ?? c` where `a` is never null, one finding at the first `??` tells of all
 defaults behind it. A default that is never used is not walked, so the core gives no finding in it; in one that can
@@ -233,7 +246,18 @@ The cases of `tests/cases/` name theirs with `@hint`, `@info` and `@warning`.
 - Nothing is found in a function inside another that the walk with nothing known doesn't get to, such as a lambda
   that is handed on behind an `is`.
 - A function inside another that has type parameters or untyped parameters of its own is judged by the calls there
-  are, against D3.1b.
+  are, against D3.1b, and one that only stored functions call by the calls in those.
+- In a module where a stored function names a variable of the module that holds parts and has no written type, nothing in a
+  stored function is found that rests on a variable of the module worked out from others.
+- Two variables of one name in one statement of the top level count as one where a stored function assigns to either, and
+  a variable that one assigns is unknown whatever it is assigned: `count ?? 1` beside a stored `() => { count += 1 }`.
+- A function that something calls is judged by its callers, though a stored function that nothing calls may give a variable that
+  it reads another type: with `get` called and `set` not, `get: () => d != true` is told beside `set: (v) => { d = v }`.
+- Nothing is found in the stored functions of a statement of the top level where one takes more than 64 walks.
+- In a stored function that nothing calls, nothing is found that rests on a value with parts where any function is written
+  inside the stored one, or on a list or map that isn't written out whole there, such as `[n]` or one that a call gives.
+- Which stored functions nothing calls, and what they may change, is asked in two places: `uncalled.vl:walkStored` tells the
+  mistakes and passes over a function by `isSaidWhole`, and `stored.vl` has the findings. `walkStored` could take both from there.
 - A lambda that a function with an untyped parameter gets is judged by the calls there are.
 - `xs.pop() ?? d` and `xs.pop()!` inside `while xs.length > 0` are not found (`nulls.vl:isFilled`).
 - An annotation is told redundant by the type of its own binding. A variable that is computed from it and has no
