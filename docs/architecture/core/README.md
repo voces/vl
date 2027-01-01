@@ -63,11 +63,11 @@ in an error it also reads `check_suggest.vl`, whose answers depend on spellings 
 
 ## How it works
 
-**Types.** A type is a handle into one `Types` table, and a node is made once. A handle is no identity between two
-tables; `typeKey` is, because it spells a type's content and its declaring module. A written name is an alias node,
-kept for messages. `shapeOf` gives a type without its names, and two types are the same when their shapes are one
-handle. A nominal type stands for itself; `baseOf` is the one way to what it is made of, and storage, reads and tests
-all ask it.
+**Types.** A type is a handle into one `Types` table, and a node is made once. A handle is no
+identity between two tables; `typeKey` is, because it spells a type's content and its declaring
+module. A written name is an alias node, kept for messages. `shapeOf` gives a type without its
+names, and two types are the same when their shapes are one handle. A nominal type stands for
+itself; `baseOf` is the one way to what it is made of, and storage, reads and tests all ask it.
 
 **Kept answers.** `membersOf`, `stands`, `tests`, `deliver`, `split` and `join` keep their answers in
 the `Types` table, by handle. An answer rests on the bodies of the names in it, which are set before it
@@ -127,9 +127,8 @@ as all of them, and it is `guarded` where a write through one would break what i
 A test then lets it go on as any member the union declares, and nowhere else its type doesn't go. A list or map whose elements are
 several members, in different lists or maps of the union, fits none of them ([T3.1a](../../spec/types.md#t3-1a)).
 
-**Hidden fields.** A slot of `{b}` may hold an `{a, b}`, and its type doesn't say so. It can go on
-into a union that names `a`, where a test finds it. No type can promise what such an `a` is, so two
-questions wait:
+**Hidden fields.** A slot of `{b}` may hold an `{a, b}`, and its type doesn't say so. It can go on into a union that
+names `a`, where a test finds it. No type can promise what such an `a` is, so two questions wait:
 
 - `brokenBy`: does this write of `a` break a value? One name writes what another reads at a narrower
   type: the value's own, or a slot's that was given it after a test. The value written decides, so a
@@ -175,9 +174,8 @@ too (`unit.vl:memberKey`), and arms belong to one union: a value that goes to a 
 put anew in the box it has there (`unions.vl:waysIn`). A test that the arms can't answer is refused
 (`tests.vl:untold`).
 
-**Read where it is stored.** A reader knows a value by its layout, its literals and its arm, and by
-nothing else. So where a value stays stored as it is (`fits.vl:inPlace`, for each pair of members
-of which one holds a function):
+**Read where it is stored.** A reader knows a value by its layout, its literals and its arm, and by nothing else. So
+where a value stays stored as it is (`fits.vl:inPlace`, for each pair of members of which one holds a function):
 
 - an arm takes only its own type, from a box whose group has the same members, so a number means
   one type on both sides: `(F | G)[]` is a `readonly (F | G | string)[]` as it is, and never a
@@ -250,9 +248,10 @@ fits, or hands on a text by itself that the program may have made, as `return s`
 the program's own object (`fixed_texts.vl:addLookups`, `host_entries.vl` for the host's). Any other makes the program
 *loose*: it compares by content. So does a container of texts that goes on as another type's, or that an export takes. A
 record that goes to a type without one of its fields hides it (`Hidden`), and a type with it may find it again, unless
-both name literals in one field and none in common. What goes where any value may hides all. The functions that compare
-and hash recursive records (`code.vl:onlyReads`) only read, so they take a fixed text as a `string`. Writes that a slot doesn't
-take are refused (`writes.vl:brokenWrites`). Not read is a map's own code: what it calls takes any text (`asStored`).
+both name literals in one field and none in common. What goes where any value may hides all. A function that compares or
+hashes (`Instance.onlyReads`) writes nothing into a value, so it may take a fixed text as a `string`. Writes that a slot
+doesn't take are refused (`writes.vl:brokenWrites`). Not read is a map's own code: what it calls takes any text
+(`asStored`).
 
 **Appended text.** `p = p + x`, `p = x + p`, `p += x` and a template that starts or ends with `p` write into a buffer
 with room for more, where `p` is a variable (`strings.vl:growsIn`) or a field, an element or an entry (`growsPart`).
