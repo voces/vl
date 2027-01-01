@@ -158,28 +158,21 @@ function howOf(t: Trace): i32 {
     + (if t.found { FOUND } else { 0 })
 }
 
-// The types of the records that `logs` say are made. What a test shows of a record has the fields of two types, and most such
+// The puts of all `logs`, each once, from the first place that has it, and with `reads` what `readAs` logs too. `made` gets
+// the types of the records that they say are made. What a test shows of a record has the fields of two types, and most such
 // pairs are no record of the program.
-function madeIn(logs: Puts[]): Set<i32> {
-  const out: Set<i32> = Set()
-  for log in logs {
-    for k in 0 until log.rows.length step 3 {
-      if (log.rows[k] & MAKES) != 0 { out.add(log.rows[k + 1]) }
-    }
-  }
-  return out
-}
-
-// The puts of all `logs`, each once, from the first place that has it, and with `reads` what `readAs` logs too.
-function putsIn(logs: Puts[], reads: boolean): Put[] {
+function putsIn(logs: Puts[], reads: boolean, made: Set<i32>): Put[] {
   const out: Put[] = []
   const at: Map<i64, i32> = Map()
   for log in logs {
     for k in 0 until log.rows.length step 3 {
-      if !reads && (log.rows[k] & 4) != 0 || (log.rows[k] & MAKES) != 0 {
+      const how = log.rows[k]
+      if (how & MAKES) != 0 {
+        made.add(log.rows[k + 1])
         continue
       }
-      const key = pairKey(log.rows[k], log.rows[k + 1])
+      if !reads && (how & 4) != 0 { continue }
+      const key = pairKey(how, log.rows[k + 1])
       const had = at[key]
       if had != null {
         const p = out[had].trace.place
@@ -188,12 +181,11 @@ function putsIn(logs: Puts[], reads: boolean): Put[] {
           continue
         }
       }
-      const how = log.rows[k]
       const place: Place = { module: log.module, at: log.rows[k + 2] }
       const kept = if (how & 1) != 0 { place } else { null }
       const parts = if (how & 2) != 0 { place } else { null }
       const put: Put = {
-        slot: log.rows[k] >> 6,
+        slot: how >> 6,
         own: log.rows[k + 1],
         trace: {
           place,
@@ -533,7 +525,7 @@ export function layoutsOf(
   out.made = made
   // Slots that are stored alike share their layouts, whoever they are written by. A function of the program is one
   // object in each slot that takes it, so whether it can be called there isn't asked.
-  for at, ps in closed(ts, logs, (slot) => erased(ts, slot), false) {
+  for at, ps in closed(ts, logs, (slot) => erased(ts, slot), false, Set()) {
     if !varies(ts, at) { continue }
     const own = ownLayout(ts, at)
     const others: Map<i32, boolean> = Map()
@@ -585,7 +577,8 @@ function inOrder(names: string[]): string {
 
 // The part of that table that says which values a slot holds, without the layouts it is given.
 export function valuesOf(ts: Types, logs: Puts[]): Layouts {
-  const values = closed(ts, logs, (slot) => shapeOf(ts, slot), true)
+  const stored: Set<i32> = Set()
+  const values = closed(ts, logs, (slot) => shapeOf(ts, slot), true, stored)
   const kept: Map<i32, Put[]> = Map()
   const owns: Map<i32, i32[]> = Map()
   const met: Map<i32, boolean> = Map()
@@ -610,7 +603,7 @@ export function valuesOf(ts: Types, logs: Puts[]): Layouts {
     given: Map(),
     values,
     kept,
-    stored: madeIn(logs),
+    stored,
     owns,
     held: Map(),
     reps: Map(),
@@ -636,6 +629,7 @@ function closed(
   logs: Puts[],
   key: (slot: i32) => i32,
   known: boolean,
+  made: Set<i32>,
 ): Map<i32, Put[]> {
   // The puts into each slot, and those that go on from it, as pairs of a slot and a type.
   const has: Map<i32, i64[]> = Map()
@@ -645,7 +639,7 @@ function closed(
   // The pairs that no slot can hold.
   const never: Map<i64, boolean> = Map()
   const todo: Put[] = []
-  for p in putsIn(logs, !known) { todo.push(p) }
+  for p in putsIn(logs, !known, made) { todo.push(p) }
   while todo.length > 0 {
     const p = todo.pop()
     if !known && isKnown(ts, p.own) { continue }
