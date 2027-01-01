@@ -362,8 +362,28 @@ print(fs[0]<string>("s")) // prints s
 print(mk()<f64>(5) / 2.0) // prints 2.5
 ```
 
-Without a call, `f<A>` is the function `f` at those types. You can store or pass it, and it is refused
-where a call with those type arguments would be.
+**Writing only the first ones.** A call can leave out the last type arguments. It works those out as
+[T9.6](#t9-6) says.
+
+```vl
+function pair<A, B>(a: A, b: B): { a: A, b: B } { return { a, b } }
+const p = pair<f64>(3, "s") // `A` is written, and `B` is a `string`
+print(p.a / 2.0) // prints 1.5
+print(p.b) // prints s
+```
+
+If nothing says what one of them is, the call is refused:
+
+```vl
+function make<A, B>(_a: A): B[] { return [] }
+const xs = make<i32>(1)
+xs.push("s") // this use says that `B` is a `string`
+print(xs[0]) // prints s
+print(make<i32>(1).length) // refused: `make` takes 2 type arguments, but the call gives 1, and nothing says what `B` is
+```
+
+Without a call, `f<A>` is the function `f` at those types, and all of them have to be written. You can
+store or pass it, and it is refused where a call with those type arguments would be.
 
 ```vl
 function id<T>(x: T): T { return x }
@@ -412,7 +432,11 @@ two(o.n<b, d>(d)) // refused: wrong number of arguments: expected 2, got 1
 
 > Why: A written `<T>` and an unannotated parameter mean the same thing, so they accept the same
 > calls. Type arguments belong to the function's type, not to how the function is spelled, so every
-> place that holds a generic function can take them.
+> place that holds a generic function can take them. A function can put a type that only the caller
+> knows first, and the caller then writes no more than that one.
+
+> Status: partial: a call whose result the function around it returns is accepted where nothing says
+> what a type parameter left out is.
 
 ### <a id="t9-2"></a>**T9.2** Bounds: what a type parameter must have
 
@@ -630,7 +654,7 @@ if s != null {
 
 **A parameter annotated with `T` works the same way.** This rule, [T9.5a](#t9-5a) and
 [T9.5b](#t9-5b) also hold for a parameter annotated with a type parameter that has no bound, such as
-`T`, `T[]` or `{ v: T }`, when the call writes no type arguments. They hold for a function nothing
+`T`, `T[]` or `{ v: T }`, when the call does not write `T`. They hold for a function nothing
 calls, too.
 - If a literal argument takes a type from the body, `T` is that type, and every other argument for
   `T` must convert to it. With `n: i32`, `f(1, n)` makes `T` an `i64` when the body assigns the first
@@ -857,7 +881,7 @@ turn(card) // prints spades
 
 ### <a id="t9-6"></a>**T9.6** How a call finds its type arguments
 
-A call works out each type parameter from its arguments.
+A call works out each type parameter that it does not write ([T9.1](#t9-1)) from its arguments.
 
 ```vl
 function last<T>(_a: T, b: T): T { return b }

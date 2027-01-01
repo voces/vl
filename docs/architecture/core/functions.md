@@ -46,6 +46,9 @@ is. That is how `map` and `filter` (`list_calls.vl`) and an un-annotated paramet
 type parameters are bound as those of a function around it are (`generics.vl:atWritten`), so its calls ask for the instances
 that calls with these arguments ask for. Its name ends in the arguments and counts as an inner one: a later build knows it
 only where a module makes it.
+A call that writes only the first ones has a signature with those in place of their type parameters (`generics.vl:atGiven`),
+and `boundBy` binds the rest (`Holes.told`). Each such call is kept until the walk ends, when the uses of its result have
+spoken, and is refused if a type parameter is still open (`Walk.partly`, `generics.vl:judgeLeft`).
 
 **One of several functions.** A place with no type written has the set of functions that it may hold for its type, a union of
 known functions ([T9.14](../../spec/functions.md#t9-14)). A write adds to the set (`exprs.vl:store`), and the next round
@@ -308,6 +311,8 @@ Each of these is refused by name.
   `all[0] is { n: i32, v: i32 }`: no, whatever was given. For `v: v128 | v128[]`, stored as a `G`, yes, and a read can trap.
 - `let g = w; g = s` at `W | S`, where `s` fits `W` too. To remove it, ask which functions come to `W` (`looks.vl:functionsAt`).
 - Accepted, not refused: a return, a `let` or a field that joins functions to one type before such a union has them go as that.
+- Accepted, not refused: a call that leaves out a type argument which nothing says, where the function around it returns the
+  result. The step that removes it: the callers of that function judge the open part as their own.
 - `void` as a written type argument, `call<void>(f)`: it is bound only where a function gives nothing.
 - Accepted, not refused: `const z: "x" = k` inside a function, for a `const k: string = "x"` of the module. A function reads such a `const` as its literal, since it has no variable there that could keep what a test showed.
 - Accepted, not refused: a function with no written result at a type that gives `never`, where every path of its body gives what a call that never comes back gives, `const h = () => panic("x")`.

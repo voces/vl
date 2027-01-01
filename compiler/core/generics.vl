@@ -2,7 +2,7 @@
 // one whose types are all written.
 
 import { join as joined } from "std:str"
-import { Lack } from "./asked"
+import { AskedLeft, Lack } from "./asked"
 import {
   FuncDecl,
   TS_ISECT,
@@ -86,6 +86,7 @@ import {
   asideBy,
   hasHole,
   isInside,
+  withTold,
 } from "./record"
 import {
   allMembers,
@@ -276,21 +277,44 @@ export function unbounded<T>(node: i32, all: T[]): T[] {
   return out
 }
 
-// The type arguments that a call writes at `nodes`, or null after a fault.
-export function writtenArgs(
+// The signature of `a` at the type arguments that the call at `node` writes, and these, or null after a fault. Where it
+// leaves out the last ones, `args` is empty and the signature has those type parameters still, for `boundBy`.
+export function atGiven(
   w: Walk,
   a: Answer,
-  name: string,
-  nodes: i32[],
   node: i32,
+): { s: Signature, args: i32[] } | null {
+  const args = writtenArgs(w, a, node, true)
+  const h = a.sig?.holes
+  if args == null || h == null { return null }
+  const isWhole = args.length == h.types.length
+  const s = signatureAt(w, a, withTold(h.types, args), node)
+  if s == null { return null }
+  if !isWhole { s.holes = { names: h.names, types: h.types, told: args } }
+  return { s, args: if isWhole { args } else { [] } }
+}
+
+// The type arguments written at `node`, or null after a fault. With `mayLeave` the last ones may be left out.
+function writtenArgs(
+  w: Walk,
+  a: Answer,
+  node: i32,
+  mayLeave: boolean,
 ): i32[] | null {
+  const { name } = a
+  const nodes = callTyArgsOf(node)
   const s = a.sig
   const h = if s == null { null } else { s.holes }
   if s == null || h == null {
     fault(w, node, { q: "not generic", name })
     return null
   }
-  if nodes.length != h.names.length {
+  const isPart = nodes.length < h.names.length
+  if isPart && !mayLeave {
+    fault(w, node, leftTypes(name, h, nodes.length, ""))
+    return null
+  }
+  if nodes.length > h.names.length {
     fault(
       w,
       node,
@@ -306,14 +330,44 @@ export function writtenArgs(
   }
   const out = nodes.map((n) => writtenAt(w, n))
   if out.includes(NEVER) { return null }
-  return atBounds(w, a, h, out, parametersOf(w, a, h, [], [], node), node)
+  return if isPart { out } else { atBounds(w, a, h, out, parametersOf(w, a, h, [], [], node), node) }
+}
+
+// What is wrong where `got` type arguments are written for function `name`, and nothing says what its type parameter
+// `hole` is, or "" where no call could say it.
+function leftTypes(name: string, h: Holes, got: i32, hole: string): AskedLeft {
+  return { q: "types left", least: h.names.length, got, name, hole }
+}
+
+// Tells of each call that writes some type arguments and for which nothing in the whole walk says the others (T9.1).
+export function judgeLeft(w: Walk) {
+  const isSaidBy = (t: i32) => !isOpen(w.opens, given(w.opens, t))
+  // What this function gives on is its callers' to say.
+  const out = openIn(w.opens, given(w.opens, w.i.result))
+  for c in w.partly {
+    const { h, i } = c
+    const gives = given(w.opens, c.gives)
+    for hole, k in h.types {
+      // What the uses say stands in the result, or the function that the call runs was told.
+      const has = placeHas(w, c.result, hole, gives)
+      const o = i.opens["type " + h.names[k]]
+      if isSaidBy(c.args[k])
+        || has.length > 0 && has.every(isSaidBy)
+        || openIn(w.opens, gives).some((p) => out.includes(p))
+        || o != null && o.ty >= 0 && isSaidBy(o.ty) {
+        continue
+      }
+      fault(w, c.node, leftTypes(c.name, h, h.told.length, h.names[k]))
+      break
+    }
+  }
 }
 
 // `a` as the function that the type arguments written at `node` make of it (T9.1), or null after a fault. Its type
 // parameters mean them as those of a function around it would.
 export function atWritten(w: Walk, a: Answer, node: i32): Answer | null {
   const d = if a.node < 0 { null } else { nodeAt(a.node) }
-  const args = writtenArgs(w, a, a.name, callTyArgsOf(node), node)
+  const args = writtenArgs(w, a, node, false)
   if args == null || !(d is FuncDecl) { return null }
   const sig = signatureAt(w, a, args, node)
   if sig == null { return null }
@@ -349,7 +403,7 @@ const MOST_TURNS = 4
 const MOST_WAYS = 64
 
 // The type arguments that `vs`, the arguments of a call of `a`, bind. One that they say nothing of is
-// open, and takes its type from what the call's result is used for. `nodes` are the arguments as they are written, or [].
+// open, and takes its type from what the call's result is used for. Those that the call writes stay. `nodes` are the arguments as they are written, or [].
 export function boundBy(
   w: Walk,
   a: Answer,
@@ -372,6 +426,7 @@ export function boundBy(
     .some((b) => b >= 0)
   const lists = if hasBound { listsOf(asideFor(w, a), a.node) } else { [] }
   const bound = (found: Met[], k: i32) => {
+    if k < h.told.length { return h.told[k] }
     const fit = if hasBound { fitsOf(w, found, lists[k]) } else { [] }
     if fit.length > 0 { return fit[0] }
     const place = placeOf(w, s, found, h.types[k], want)
@@ -1058,7 +1113,7 @@ function asBounds(
     for _ in h.names {
       out = out.mapIndexed((t, k) => {
         const at = fnTpBoundOf(a.node, k)
-        if at < 0 || kept.includes(k) || listedIn(own, a.node, k).length > 0 {
+        if at < 0 || k < h.told.length || kept.includes(k) || listedIn(own, a.node, k).length > 0 {
           return t
         }
         const b = boundOf(own, a, h, k, names, node)
@@ -1209,7 +1264,14 @@ function isBounded(
       return false
     }
     if lacks != null {
-      fault(w, node, { q: "bound", on: t, bound: boundName(a.node, k), lacks })
+      const bound = boundName(a.node, k)
+      const by = h.names.indexOf(bound)
+      const isUnsaid = by >= 0 && isOpen(w.opens, given(w.opens, args[by]))
+      fault(
+        w,
+        node,
+        if isUnsaid { { q: "unbound", name: bound } } else { { q: "bound", on: t, bound, lacks } },
+      )
       right = false
     }
   }
