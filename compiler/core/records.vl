@@ -302,24 +302,45 @@ export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
   return v
 }
 
-// The changes `node` that a call of `std:copy` has for a value of type `t`.
-export function changesFor(w: Walk, node: i32, t: i32): Value {
-  const v = changesAt(w, node, t, "")
+// The changes `node` that a call of `std:copy` has for a value of type `t`. Where they go `inPlace`, into the record that is
+// there, they replace none of its `readonly` fields.
+export function changesFor(
+  w: Walk,
+  node: i32,
+  t: i32,
+  inPlace: boolean,
+): Value {
+  // There is none to write into: std tells it.
+  if inPlace && recordIn(w, t) == null { return w.run.expr(w, node, -1) }
+  const v = changesAt(w, node, t, "", inPlace)
   if recordIn(w, t) != null || !saysType(w, v.ty) || v.ty == VOID { return v }
   return plain(heldAt(w.ts, t), intoSlot(w, v, t, node))
 }
 
 // The same, or a part of them, for field `of`, "" for the whole value. This alone decides whether a change is merged: one
 // that replaces what is there is what a slot of type `t` holds, and a record that is merged lacks a field of it, or has a part that is merged
-// (STD3.14). The record for a whole value is always merged.
-function changesAt(w: Walk, node: i32, t: i32, of: string): Value {
+// (STD3.15). The record for a whole value is always merged.
+function changesAt(
+  w: Walk,
+  node: i32,
+  t: i32,
+  of: string,
+  inPlace: boolean,
+): Value {
   const n = nodeAt(bare(node))
   const own = recordIn(w, t)
   if own == null { return w.run.expr(w, node, t) }
   if !(n is ObjLit) {
-    return changesOf(w, w.run.expr(w, node, -1), node, t, of)
+    return changesOf(w, w.run.expr(w, node, -1), node, t, of, inPlace)
   }
-  const p: Changed = { names: [], types: [], nodes: [], vs: [], marks: [] }
+  const p: Changed = {
+    inPlace,
+    names: [],
+    types: [],
+    nodes: [],
+    vs: [],
+    marks: [],
+  }
   let known = true
   for f in n.objFields {
     const init = nodeAt(f)
@@ -327,7 +348,7 @@ function changesAt(w: Walk, node: i32, t: i32, of: string): Value {
     const name = init.fiName
     const at = own.names.indexOf(name)
     if at < 0 { fault(w, f, { q: "extra", on: t, name }) }
-    const v = if at < 0 { w.run.expr(w, init.fiValue, -1) } else { changesAt(w, init.fiValue, own.kids[at], name) }
+    const v = if at < 0 { w.run.expr(w, init.fiValue, -1) } else { changesAt(w, init.fiValue, own.kids[at], name, inPlace) }
     if v.ty == VOID { fault(w, init.fiValue, { q: "novalue" }) }
     if at < 0 || isGone(v.ty) || v.ty == VOID || p.names.includes(name) {
       known = false
@@ -347,6 +368,7 @@ function changesAt(w: Walk, node: i32, t: i32, of: string): Value {
 
 // The fields that changes name, with the type that each has in them.
 type Changed = {
+  inPlace: boolean,
   names: string[],
   types: i32[],
   nodes: i32[],
@@ -388,6 +410,15 @@ function changed(
     && !p.names.some(
     (name) => p.types[p.names.indexOf(name)] != own.kids[own.names.indexOf(name)],
   )
+  // Merged into the record that is there, they can't replace a `readonly` field of it.
+  const fixed = if isAll || own == null || !p.inPlace { [] } else { p.names.filter((name) => {
+    const at = own.names.indexOf(name)
+    return own.marks[at] && p.types[p.names.indexOf(name)] == own.kids[at]
+  }) }
+  for name in fixed {
+    fault(w, p.nodes[p.names.indexOf(name)], { q: "read-only", on: t, name })
+  }
+  if fixed.length > 0 { return noValue() }
   const ty = if isAll { rootOf(w.ts, t) } else { recordOf(
     w.ts,
     p.names.mapIndexed((name, i) => ({ name, ty: p.types[i], readonly_: false })),
@@ -414,6 +445,7 @@ export function changesOf(
   node: i32,
   t: i32,
   of: string,
+  inPlace: boolean,
 ): Value {
   if isGone(v.ty) || v.ty == UNKNOWN || v.ty == VOID { return v }
   const own = recordIn(w, t)
@@ -425,7 +457,14 @@ export function changesOf(
     return replacing(w, v, node, t, of)
   }
   const x = plain(v.ty, lasting(w, v.op))
-  const p: Changed = { names: [], types: [], nodes: [], vs: [], marks: [] }
+  const p: Changed = {
+    inPlace,
+    names: [],
+    types: [],
+    nodes: [],
+    vs: [],
+    marks: [],
+  }
   for name in n.names {
     const at = own.names.indexOf(name)
     if at < 0 {
@@ -438,6 +477,7 @@ export function changesOf(
       node,
       own.kids[at],
       name,
+      inPlace,
     )
     if isGone(f.ty) { continue }
     addChange(w, p, name, inVariable(w, f), own.kids[at], node)

@@ -102,13 +102,15 @@ gives a node in a copy a number of its own, and every such table is read and wri
 gets one field from each copy. `std:json`'s `toJson` is such a walk, so it writes a record's fields in that order, which
 the spec leaves free to change (STD3.10a).
 
-**The changes that a call of `std:copy` writes** (`records.vl:changesFor`): the second argument of `clone` or `with` is
+**The changes that a call of `std:copy` writes** (`records.vl:changesFor`): the second argument of `clone`, `with` or `assign` is
 read at the type of the first. It alone decides which changes are merged, and the type of the record that it hands over says so: a
 change that replaces a field has that field's very type, and one that is merged lacks a field of it, or has a part that
 is merged. Changes written out are made so, and those in a variable are read field by field into a new record (`changesOf`), all but a whole
 record, which goes in itself by the rules of any place (`replacing`), and one of another `new` type, which is refused (T10.2).
 `std:copy` only asks whether the two types are one. Until then a whole value is what a slot of that type holds (`types.vl:heldAt`),
-as it may have more fields than the type names; `addChange` gives it the written type. An error is told at the field (STD3.14). Only these two exports are read so,
+as it may have more fields than the type names; `addChange` gives it the written type. An error is told at the field (STD3.15). For `assign`, which
+writes them into the record that is there by `r.[f] = v`, a change that replaces a `readonly` field of a record that is merged is told
+there too (`changed`, STD3.15c). Only these three exports are read so,
 because no type says "any of these fields".
 
 **What a copy remembers** (`repeats.vl:repeatedParts`): `__copies__` gives `clone` an empty record with one field for each
@@ -168,6 +170,9 @@ refusal, as do the cases `tests/cases/generics/shape-*.vl` and `member-walk-*.vl
   field, as `{ u: 3 }` for a `u8`. A user's own function around `clone` has its changes read at the call of `clone`.
 - A change that an `if` or a `match` gives has the type that it has alone, so one that is merged may be refused where the
   field is a `u8` or a choice of literals: `{ k: if c { { s: "a" } } else { { s: "b" } } }`.
+  So is a whole one with a field of a `new` type, which an assignment takes.
+- `x.assign(…)` and `x.clone(…)` inside a test `x is T` that narrows what the fields of `x` hold are refused (N1.2), and the
+  error proposes a copy, which the changes of `assign` would miss.
 - Changes in a variable with a function that the field's own names don't know may be refused as not built yet.
 - `Map<infer Map, V>` is refused: `binds` reads the whole pattern again, where the new name hides `Map`.
 - A declared type named `Map` or `Set` isn't seen in a pattern with `infer`, which goes by the name's text.

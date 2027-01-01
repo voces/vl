@@ -318,7 +318,7 @@ later is called by std, after the top-level code has ended ([STD3.11](#std3-11))
 | `std:buffer` | byte buffers ([STD3.3](#std3-3)) |
 | `std:bytes` | a `u8[]` of zeros, reading integers from one, hex text, and bytes as text |
 | `std:compress` | compressing bytes and back: gzip, zlib and bare DEFLATE |
-| `std:copy` | copies of a value, as it is or with changes ([STD3.14](#std3-14) to [STD3.14b](#std3-14b)) |
+| `std:copy` | copies of a value, as it is or with changes, and changes written into a record ([STD3.15](#std3-15) to [STD3.15c](#std3-15c)) |
 | `std:date` | points in time, durations and calendar dates, conversion to and from UTC, and ISO 8601 text |
 | `std:debug` | any value as text, for whoever writes the program ([STD3.6c](#std3-6c)) |
 | `std:env` | the environment that the program started with |
@@ -341,12 +341,13 @@ later is called by std, after the top-level code has ended ([STD3.11](#std3-11))
 | `std:stats` | median, percentiles and the like for a list of `f64` |
 | `std:str` | string operations that are not built in |
 | `std:test` | writing tests in VL, run by `vl test` |
-| `std:thread` | loops whose calls may run on several threads at once ([STD3.15](#std3-15) to [STD3.15b](#std3-15b)) |
+| `std:thread` | loops whose calls may run on several threads at once ([STD3.16](#std3-16) to [STD3.16b](#std3-16b)) |
 | `std:time` | the host's clock, and one that never goes back |
 | `std:timer` | functions that are called later ([STD3.11](#std3-11)) |
 | `std:utf16` | strings as UTF-16 code units, and back |
 | `std:utf8` | UTF-8 bytes to strings, checked or repaired |
 | `std:wasm` | loading a WebAssembly module into this program ([STD3.8](#std3-8)) |
+| `std:websocket` | WebSockets for an HTTP server ([STD3.14](#std3-14)) |
 
 ### <a id="std3-1"></a>**STD3.1** The same name in two modules
 
@@ -1568,9 +1569,40 @@ const image: Response = {
 Write header names in lower case. Each of `cookies` is sent as a `set-cookie` header of its own. `serve` adds the length
 and the date. If the program has made a mistake, the client gets status 500, and stderr says why:
 - `json` gets a value that JSON can't hold, such as a NaN.
-- The response can't be sent. Its status is below 200 or above 599, or has no body (204, 205 and 304) but there is one. Or a
+- The response can't be sent. Its status isn't 200 to 599, or 101 with `takeOver`. Or it has a body with status 204, 205 or 304. Or a
   header has a name with other characters than HTTP allows, a control character in its value, the name of another in upper
   case, or the name `content-length`, `connection`, `transfer-encoding` or `date`, which only `serve` sets.
+
+**A response can hand the connection over** to another protocol, as `upgrade` of `std:websocket` does
+([STD3.14](#std3-14)). It has the field `takeOver`, which may be left out, status 101, no body, and a header `upgrade` that names
+a protocol which the request's `upgrade` names too. Otherwise the client gets status 500. `serve` sends the headers and calls
+`takeOver` with a `RawConnection`, a record of the functions `send`, `unsent`, `end` and `drop`. From then on it calls what
+`takeOver` gave: `data`, and where they are there `drained`, `close` and, once a second, `everySecond`.
+
+```vl
+import { Request, Response, serve, text } from "std:http"
+
+function app(q: Request): Response {
+  if q.headers["upgrade"] != "echo" {
+    return text("only for echo", status: 400)
+  }
+  const headers = Map<string, string>()
+  headers["upgrade"] = "echo"
+  return {
+    status: 101,
+    headers,
+    cookies: [],
+    body: [],
+    takeOver: (c) => ({ data: (bytes) => { c.send(bytes) } }),
+  }
+}
+const _ = serve({ port: 8080, request: app })
+```
+
+- The time limits of `serve` no longer count, but the connection counts among `connections`. `server.close()` leaves it
+  open, and the program with it.
+- `q.headers` has `upgrade` only if `connection` names it too, and never for `HEAD` or HTTP/1.0.
+- **Two responses can't be compared** with `==` or `toEqual`, since a function has no value to compare. Compare their fields.
 
 **For tests**, on any host:
 - **`testRequest(method, target, body)`** makes a request, with a `host` and, if there is a body, a `content-length`. It
@@ -1584,7 +1616,100 @@ Both keep the method `HEAD`, which `serve` gives to `request` as `GET`.
 > Why: Asking for a content type would refuse what many tools send. But a page on another site can send text to a
 > server without the browser asking first, which matters where the browser adds cookies.
 
-### <a id="std3-14"></a>**STD3.14** Copying a value, with changes
+### <a id="std3-14"></a>**STD3.14** WebSockets
+
+A WebSocket is a connection that stays open after an HTTP request, and both sides send messages at any time. In a handler
+of `serve` ([STD3.13](#std3-13)), `upgrade(q, start)` from `std:websocket` gives the response that opens one:
+
+```vl
+import { Request, Response, serve, text } from "std:http"
+import { Socket, upgrade } from "std:websocket"
+
+const players = IdentitySet<Socket>()
+
+function app(q: Request): Response {
+  if q.path != "/play" { return text("nothing here", status: 404) }
+  const name = q.query["name"] ?? "guest"
+  return upgrade(q, (s) => {
+    players.add(s)
+    s.send("welcome, \{name}")
+    return {
+      message: (m) => {
+        if !(m is string) { s.close(1003, "text only"); return }
+        for p in players { p.send("\{name}: \{m}") }
+      },
+      close: (_) => { players.delete(s) },
+    }
+  })
+}
+
+const _ = serve({ port: 8080, request: app })
+```
+
+- **`start`** is called once the response is sent, with the `Socket`. It gives what to call: `message` with a `string` or a
+  `u8[]`, as the client sent it, and `close` once, when the socket has ended. Each may be left out. Neither is called
+  inside a call of `s.send` or `s.close`.
+- **`s.send(message)`** sends a `string` or a `u8[]`, and never waits. What the client hasn't taken yet is kept, and
+  `s.unsent()` gives the number of its bytes. So a game can skip a client that is behind. Bytes of a `string` that aren't
+  UTF-8 are sent as U+FFFD.
+- **`s.close(code, reason)`** says goodbye after what is sent already. No message comes any more, and `send` does nothing.
+  The connection ends when the client has answered, or 2 to 3 seconds after all has left. `code` is 1000 if left out. It may
+  be 1000 to 1003, 1007 to 1014 but not 1010, 3000 to 3999 for a registered meaning, or 4000 to 4999 for one of your own.
+  Another one stops the program. A `reason` is cut after 123 bytes.
+- **`close` gets a `Closed`**, `{ code, reason }`. Both are the client's, with 1005 if it gave no code, or what a client was
+  sent that broke a rule of the protocol. If the connection ended without a goodbye, the code is 1006, and the
+  reason says why as far as it is known.
+- **Cookies and headers** can be added to the response, such as `sec-websocket-protocol` where the client offers protocols.
+- `std` answers pings, and joins the parts of a split message.
+
+**A request that can't be taken** gets a response as any other: status 426 if it asks for no WebSocket of version 13, 400 if
+its key is wrong, and 403 for a page of another website. That is a request whose `origin` neither has the host and port of
+`host`, nor is in `origins`. One without `origin` is taken, since every browser sends it. Behind a proxy that changes `host`,
+`origins` has to have the public address:
+
+```vl
+import { Request, serve } from "std:http"
+import { upgrade } from "std:websocket"
+
+// The page comes from another port while it is developed.
+const dev = ["http://localhost:5173"]
+const app = (q: Request) => upgrade(q, (s) => ({ message: (m) => { s.send(m) } }), origins: dev)
+const _ = serve({ port: 8080, request: app })
+```
+
+`limits` changes what a client may take. Each is at least 1, and anything else stops the program:
+
+| limit | without it | past it |
+| --- | --- | --- |
+| `messageBytes` | 1048576 for one message | the client gets code 1009 |
+| `unsentBytes` | 16777216 that still wait when another message is sent | the connection ends at once, with 1006 |
+| `pingSeconds` | 30 from one ping to the next | if nothing came from the client in this time, the connection ends, with 1006. While bytes wait for it, what counts instead is whether it took any |
+
+The system itself keeps some megabytes on their way to a client, and tells of them only in large steps. So for slow
+clients that get much at once, set `pingSeconds` higher.
+
+An app with sockets is tested as any other, on any host: `app` gives the response, and `start` isn't called:
+
+```vl
+import { testRequest } from "std:http"
+import { upgrade } from "std:websocket"
+
+const q = testRequest("GET", "/play")
+print(upgrade(q, (_) => ({})).status) // prints 426
+q.headers["upgrade"] = "websocket"
+q.headers["sec-websocket-version"] = "13"
+q.headers["sec-websocket-key"] = "dGhlIHNhbXBsZSBub25jZQ=="
+q.headers["origin"] = "http://localhost"
+print(upgrade(q, (_) => ({})).status) // prints 101
+q.headers["origin"] = "https://other.example"
+print(upgrade(q, (_) => ({})).status) // prints 403
+```
+
+> Why: A browser lets each page open a WebSocket to each server and sends the user's cookies along, so a server that
+> took every page would let other websites act for its users. Functions for `message` and `close`, and not a loop that waits,
+> are what `std:net` and `std:timer` have too.
+
+### <a id="std3-15"></a>**STD3.15** Copying a value, with changes
 
 `x.clone()` from `std:copy` is a copy of `x` all the way down. `x.clone(changes)` is a copy with some fields changed.
 Neither writes `x`.
@@ -1668,18 +1793,19 @@ print(unit.clone({ target: unit.target }).target === enemy) // prints true
 
 > Why: Records are shared and can be written, so a copy of one level would still share what is inside it. Merging stops at a
 > union and at `null`, because there may be no record to merge into. No type says "any of these fields", so only
-> `clone` and `with` check changes like this. A function of yours takes them as a parameter without a type.
+> `clone`, `with` and `assign` ([STD3.15c](#std3-15c)) check changes like this. A function of yours takes them as a parameter without a type.
 
-> Status: partial: `clone(changes: c, self: x)`, with the changes first, is refused for some changes that fit, and so
-> may be changes in a variable that hold a function. In changes that are a variable or a parameter, and in a record with some of the
-> fields that an `if` or a `match` gives, what you write out has the type that it would have alone. So it may be refused
-> where its field has another: `"b"` for `"a" | "b"`, `1` for a `u8`, `[1]` for an `f64[]`, a record for a `new` type, or a
-> whole record with `1` for an `f64` or an `i32 | null`. Write it in the call of `clone` or `with` itself, or give it its type first.
+> Status: partial: a call with the changes first, as `clone(changes: c, self: x)`, is refused for some changes that fit, and so
+> may be changes in a variable that hold a function. In changes that are a variable or a parameter, and in a record that an
+> `if` or a `match` gives, if it has some of the fields or holds one of a `new` type, what you write out has the type that it
+> would have alone. So it may be refused where its field has another: `"b"` for `"a" | "b"`, `1` for a `u8`, `[1]` for an
+> `f64[]`, a record for a `new` type, or a whole record with `1` for an `f64` or an `i32 | null`. Write it in the call of
+> `clone`, `with` or `assign` itself, or give it its type first.
 > A value with a field whose type is a union of a list and a `readonly` list of the same elements cannot be copied.
 
-### <a id="std3-14a"></a>**STD3.14a** What a value holds in two places, copied
+### <a id="std3-15a"></a>**STD3.15a** What a value holds in two places, copied
 
-A record, list, map or set that `x` holds in two places is one value in the copy by `clone` ([STD3.14](#std3-14)) too, and a
+A record, list, map or set that `x` holds in two places is one value in the copy by `clone` ([STD3.15](#std3-15)) too, and a
 value may contain itself. So in a copied world, a unit's target is still one of its units:
 
 ```vl
@@ -1715,9 +1841,9 @@ print(t.clone({ a: { x: 5, y: 2 } }).b.x) // prints 1
 > has as `i32[]` and another as `readonly i32[]`, or a record that one place has with fewer fields. A record that is two members of a union of records, neither of which has
 > all fields of the other, is copied as the first.
 
-### <a id="std3-14b"></a>**STD3.14b** A value with changes, sharing the rest
+### <a id="std3-15b"></a>**STD3.15b** A value with changes, sharing the rest
 
-`x.with(changes)` from `std:copy` gives `x` with the changes, merged as by `clone` ([STD3.14](#std3-14)). Only `x` and the
+`x.with(changes)` from `std:copy` gives `x` with the changes, merged as by `clone` ([STD3.15](#std3-15)). Only `x` and the
 records on the way to a change are new. Everything else is shared with `x`, which is not written:
 
 ```vl
@@ -1736,7 +1862,57 @@ print(next.tags === state.tags) // prints true
 
 > Why: `with` is for state that is replaced and never written, where `===` then finds what may have changed.
 
-### <a id="std3-15"></a>**STD3.15** A loop over several threads
+### <a id="std3-15c"></a>**STD3.15c** Changes written into a record
+
+`x.assign(changes)` from `std:copy` writes the changes into `x` itself, and returns nothing. Use it to set several fields at
+once, also further in, or to apply changes that a function gets as a parameter. For one field, write `x.hp = 0`.
+
+The changes are read as by `clone` ([STD3.15](#std3-15)): a record that leaves out a field is merged into the one that is
+there, so everything that holds that record sees the change:
+
+```vl
+import { assign } from "std:copy"
+
+const unit = { hp: 10, pos: { x: 1, y: 2 } }
+const pos = unit.pos
+unit.assign({ hp: 0, pos: { x: 5 } })
+print("\{unit.hp} \{pos.x} \{pos.y}") // prints 0 5 2
+```
+
+- The fields of `x` are always written, also if the changes name all of them. Further in, a record that gives every field, also
+  in the records inside it, replaces the one that is there, which isn't written. So other names for the old record don't see the
+  change, as when its only field is given. To write a record further in whatever the changes give, call `assign` on it:
+  `unit.pos.assign({ x: 5, y: 6 })`.
+- All changes are worked out before the first is written: `t.assign({ a: t.b, b: t.a })` swaps two fields.
+- If `x` holds one record in two places and changes reach it through both, they are written one after the other, in an order
+  that may change. Where both name a field, either may count. Where one replaces a record and the other is merged there, the
+  merge may go into the old record or into the new one, which is the one that you gave.
+- `x` needs one record type: a list, a union or a value that may be `null` is refused.
+- After a test that narrows what the fields of `x` hold, as `x is { n: i32 }` for an `{ n: i32 | string }`, `x` can't be passed on
+  ([narrowing.md §N1.2](narrowing.md#n1-2)), so `x.assign(…)` is refused. Don't copy `x`, as the error proposes, because the
+  copy would get the changes. Test the field instead: `x.n is i32`. A test for `null` or for a member of a union is fine.
+
+A change can't replace a `readonly` field. It can be merged into a record that such a field holds, if the fields that it
+names there aren't `readonly`, as `t.at.x = 5` can be written. A record given whole may replace one that has `readonly`
+fields, because the old one isn't written:
+
+```vl
+import { assign } from "std:copy"
+
+const t: { readonly id: i32, readonly at: { x: i32, y: i32 } } = {
+  id: 1,
+  at: { x: 1, y: 2 },
+}
+t.assign({ at: { x: 5 } })
+print(t.at.x) // prints 5
+t.assign({ id: 2 }) // refused: `id` is read-only
+t.assign({ at: { x: 5, y: 6 } }) // refused: `at` is read-only
+```
+
+> Why: `clone` and `with` may set a `readonly` field, because the record that they set it in is new. `assign` writes a
+> record that others may hold, so it may do what an assignment may ([functions.md §T9.12b](functions.md#t9-12b)).
+
+### <a id="std3-16"></a>**STD3.16** A loop over several threads
 
 `parallel(n, input, job)` from `std:thread` gives the list of `job(input, i)` for each `i` from 0 until `n`, in that order.
 Several threads may share the calls. The result doesn't depend on how many did:
@@ -1760,11 +1936,11 @@ const counts = parallel(units.length, { units, reach: 3 }, nearby)
 print("\{counts[0]} \{counts[1]} \{counts[2]}") // prints 2 2 1
 ```
 
-- `job` is a function that only calculates ([STD3.15a](#std3-15a)).
-- The jobs read a copy of `input` as `clone` makes it ([STD3.14](#std3-14)), from the time of the call. So `===` in a job never
+- `job` is a function that only calculates ([STD3.16a](#std3-16a)).
+- The jobs read a copy of `input` as `clone` makes it ([STD3.15](#std3-15)), from the time of the call. So `===` in a job never
   finds a value of the program outside the job, and a record has only the fields that its type names.
 - Each result is a copy too, made on its own. Two results share no record, list, map or set, also where both jobs gave the
-  same part of the input. What one result holds in two places is one value in it ([STD3.14a](#std3-14a)).
+  same part of the input. What one result holds in two places is one value in it ([STD3.15a](#std3-15a)).
 - `parallel` returns when all results are there. No other code of the program runs in the meantime.
 - If a job stops the program, the program stops as in a loop: on the first such `i`, with the same message, once all jobs
   before it have ended.
@@ -1778,7 +1954,7 @@ print("\{counts[0]} \{counts[1]} \{counts[2]}") // prints 2 2 1
 > Status: partial: all calls run on the thread of the caller. An input or a result that `clone` can't copy is refused with
 > an error that points into `std`, and so is a job that gives no value.
 
-### <a id="std3-15a"></a>**STD3.15a** What a job may do
+### <a id="std3-16a"></a>**STD3.16a** What a job may do
 
 The result of a job rests only on its input, its number and constants. So neither it nor a function that it calls may:
 
@@ -1833,7 +2009,7 @@ is then checked by itself.
 
 > Status: partial: some functions that only calculate are refused, among them those that use `std:regex`.
 
-### <a id="std3-15b"></a>**STD3.15b** Writing results to the items of a list
+### <a id="std3-16b"></a>**STD3.16b** Writing results to the items of a list
 
 `list.parallelInto(input, job)` from `std:thread` writes the result of `job(input, i)` to item `i` of `list`, for each item:
 
@@ -1863,7 +2039,7 @@ const units: Unit[] = [{ name: "a", hp: 3 }]
 units.parallelInto(2, (q, _i) => ({ mana: q })) // refused: no field 'mana' on Unit
 ```
 
-A result is a copy ([STD3.15](#std3-15)), with all that it holds. So an item can't get a reference to another item this way.
+A result is a copy ([STD3.16](#std3-16)), with all that it holds. So an item can't get a reference to another item this way.
 Give its place in the list or its id instead:
 
 ```vl

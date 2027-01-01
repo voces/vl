@@ -1,0 +1,327 @@
+// The types of a wasm module as its validator has them (`wasm_valid.vl`): which are equal, which fit where another is
+// expected, and how a message names them.
+
+import { join } from "std:str"
+import { WasmModule, WasmSubType } from "../../compiler/wasm_write"
+import { F32, F64, I16, I32, I64, I8, V128 } from "./wasm_sigs"
+
+// A type of a value is one number: one of `wasm_sigs.vl`, or a reference: `REF`, 1 more where it may be null, and above
+// those 4 bits what it refers to: a kind by its byte (`HEAP_*`), or `OWN` and the number of a type of the module. Of
+// equal types that is the first, so equal types of values are equal numbers.
+export const REF = 8
+// A reference of unknown kind, which unreachable code leaves.
+export const ANY_REF = 8
+const OWN = 0x100
+
+export const HEAP_ARRAY = 0x6a
+export const HEAP_EQ = 0x6d
+const HEAP_STRUCT = 0x6b
+const HEAP_I31 = 0x6c
+const HEAP_ANY = 0x6e
+const HEAP_EXTERN = 0x6f
+const HEAP_FUNC = 0x70
+const HEAP_NONE = 0x71
+const HEAP_NOEXTERN = 0x72
+const HEAP_NOFUNC = 0x73
+
+export const FORM_FUNC = 0x60
+export const FORM_STRUCT = 0x5f
+export const FORM_ARRAY = 0x5e
+
+// `takes` are the parameters of a function or the fields of a record or an array, which may be changed where `mutable`
+// says so.
+export type Shape = {
+  form: i32,
+  takes: i32[],
+  gives: i32[],
+  mutable: boolean[],
+  parent: i32, // the type that it extends, or -1
+  isFinal: boolean,
+  depth: i32,
+}
+
+export type Types = {
+  shapes: Shape[],
+  // For each type, the first that equals it.
+  first: i32[],
+  // What is wrong with them, "" for nothing.
+  why: string,
+}
+
+export function isRef(t: i32): boolean { return t >= REF }
+export function nullable(t: i32): i32 { return t | 1 }
+export function nonNull(t: i32): i32 { return t & -2 }
+export function refTo(types: Types, own: i32, orNull: boolean): i32 {
+  return OWN + types.first[own] << 4 | REF | (if orNull { 1 } else { 0 })
+}
+export function refOfKind(heap: i32, orNull: boolean): i32 {
+  return heap << 4 | REF | (if orNull { 1 } else { 0 })
+}
+// What a value read from a field or element of type `t` is.
+export function unpacked(t: i32): i32 {
+  return if t == I8 || t == I16 { I32 } else { t }
+}
+
+export function isKind(heap: i32): boolean {
+  return heap >= HEAP_ARRAY && heap <= HEAP_NOFUNC
+}
+
+// The type that `wasm_write.vl:readVal` packed as `packed`, or -1 for one that no engine has or that names a type from
+// number `end` on. `first` may yet lack the types of the group being read, which are then taken as themselves.
+function unpack(first: i32[], packed: i32, end: i32): i32 {
+  const lead = packed & 0xff
+  const heap = packed >> 8
+  if lead >= 0x7b && lead <= 0x7f { return 0x80 - lead }
+  if lead == 0x78 { return I8 }
+  if lead == 0x77 { return I16 }
+  const orNull = lead != 0x64
+  if heap == 0 { return if isKind(lead) { refOfKind(lead, true) } else { -1 } }
+  if heap < 0x100 {
+    return if isKind(heap) { refOfKind(heap, orNull) } else { -1 }
+  }
+  const own = heap - 0x100 >> 1
+  // An odd one is an exact reference, which engines don't have yet.
+  if (heap & 1) != 0 || own >= end { return -1 }
+  return OWN + (if own < first.length { first[own] } else { own }) << 4
+    | REF
+    | (if orNull { 1 } else { 0 })
+}
+
+// The type of a value that `readVal` packed, or -1.
+export function valueType(types: Types, packed: i32): i32 {
+  const t = unpack(types.first, packed, types.first.length)
+  return if t == I8 || t == I16 { -1 } else { t }
+}
+
+// The types of `m`. Two groups are equal if they say the same, where a reference into the group itself counts by its
+// place there.
+export function typesOf(m: WasmModule): Types {
+  const types: Types = { shapes: [], first: [], why: "" }
+  const groups = Map()
+  let at = 0
+  for size in m.groupSize {
+    const end = at + size
+    const key = join(
+      m.types.slice(at, end).map((t) => spelledIn(types.first, t, at)),
+      "|",
+    )
+    const had = groups[key]
+    if had == null { groups[key] = at }
+    for i in 0 until size { types.first.push((had ?? at) + i) }
+    for t in m.types.slice(at, end) {
+      types.shapes.push(shapeOf(types.first, t, end))
+    }
+    // A walk up the supertypes ends where each stands before its subtype.
+    for i in at until end {
+      if types.shapes[i].parent >= i {
+        types.why = "supertypes must be defined before subtypes"
+        return types
+      }
+    }
+    for i in at until end {
+      const why = whyNot(types, m.types[i], i)
+      if why != "" {
+        types.why = why
+        return types
+      }
+    }
+    at = end
+  }
+  return types
+}
+
+function spelledIn(first: i32[], t: WasmSubType, from: i32): string {
+  const own = (n: i32): string => if n >= from { "~\{n - from}" } else if n >= 0 { "=\{first[n]}" } else { "?" }
+  const type_ = (packed: i32): string => {
+    const n = (packed >> 8) - 0x100 >> 1
+    return if n < 0 { "\{packed}" } else { "\{packed & 0xff}\{own(n)}" }
+  }
+  const open = if t.prefix == 0x50 { "open" } else { "" }
+  return "\{open} \{t.form} \{join(t.supers.map(own), ",")}"
+    + ":\{join(t.params.map(type_), ",")}"
+    + ":\{join(t.results.map(type_), ",")}"
+    + ":\{join(t.mutable.map((x) => if x { "m" } else { "c" }), "")}"
+}
+
+// Type `t`, whose group ends before number `end`.
+function shapeOf(first: i32[], t: WasmSubType, end: i32): Shape {
+  return {
+    form: t.form,
+    takes: t.params.map((p) => unpack(first, p, end)),
+    gives: t.results.map((p) => unpack(first, p, end)),
+    mutable: t.mutable,
+    parent: if t.supers.length == 0 { -1 } else { t.supers[0] },
+    isFinal: t.prefix != 0x50,
+    depth: 0,
+  }
+}
+
+// What is wrong with type `own`, "" for nothing. The types before it and those of its group are known.
+function whyNot(types: Types, t: WasmSubType, own: i32): string {
+  const s = types.shapes[own]
+  const isFunc = t.form == FORM_FUNC
+  const isPacked = (x: i32) => x == I8 || x == I16
+  if ![FORM_FUNC, FORM_STRUCT, FORM_ARRAY].includes(t.form) {
+    return "type \{own} is of an unknown form"
+  }
+  if s.takes.includes(-1)
+    || s.gives.includes(-1)
+    || isFunc && (s.takes.some(isPacked) || s.gives.some(isPacked)) {
+    return "unknown type: type \{own} names one that is out of bounds or has no rule in this validator"
+  }
+  if s.takes.length > (if isFunc { 1000 } else { 10000 })
+    || s.gives.length > 1000 {
+    return "type \{own} has too many parts"
+  }
+  if t.supers.length > 1 { return "multiple supertypes" }
+  if s.parent == -1 && t.supers.length == 0 { return "" }
+  const p = types.shapes[s.parent]
+  if p.isFinal { return "sub type cannot have a final super type" }
+  if !extends(types, s, p) { return "sub type must match super type" }
+  s.depth = p.depth + 1
+  return if s.depth > 63 { "sub type hierarchy too deep" } else { "" }
+}
+
+// Whether a type of shape `s` may extend one of shape `p`.
+function extends(types: Types, s: Shape, p: Shape): boolean {
+  if s.form != p.form { return false }
+  if s.form == FORM_FUNC {
+    return allFit(types, p.takes, s.takes) && allFit(types, s.gives, p.gives)
+  }
+  if s.takes.length < p.takes.length { return false }
+  for t, i in p.takes {
+    const same = s.takes[i] == t
+    if s.mutable[i] != p.mutable[i] { return false }
+    if !same && (s.mutable[i] || !fits(types, s.takes[i], t)) { return false }
+  }
+  return true
+}
+
+// Whether values of types `xs` may stand where `ys` are expected.
+export function allFit(types: Types, xs: i32[], ys: i32[]): boolean {
+  if xs.length != ys.length { return false }
+  for x, i in xs {
+    if !fits(types, x, ys[i]) { return false }
+  }
+  return true
+}
+
+// Whether a value of type `a` may stand where `b` is expected. Neither is `ANY`.
+export function fits(types: Types, a: i32, b: i32): boolean {
+  if a == b { return true }
+  if a < REF || b < REF { return false }
+  if a == ANY_REF { return true }
+  if (a & 1) > (b & 1) { return false }
+  return under(types, a >> 4, b >> 4)
+}
+
+function under(types: Types, a: i32, b: i32): boolean {
+  if a == b { return true }
+  if a >= OWN {
+    if b >= OWN {
+      let at = types.shapes[a - OWN].parent
+      while at >= 0 {
+        if types.first[at] == b - OWN { return true }
+        at = types.shapes[at].parent
+      }
+      return false
+    }
+    const form = types.shapes[a - OWN].form
+    if form == FORM_FUNC { return b == HEAP_FUNC }
+    return b == (if form == FORM_STRUCT { HEAP_STRUCT } else { HEAP_ARRAY })
+      || b == HEAP_EQ
+      || b == HEAP_ANY
+  }
+  if b >= OWN {
+    return a
+      == (if types.shapes[b - OWN].form == FORM_FUNC { HEAP_NOFUNC } else { HEAP_NONE })
+  }
+  return match a {
+    HEAP_EQ => b == HEAP_ANY
+    HEAP_STRUCT | HEAP_ARRAY | HEAP_I31 => b == HEAP_EQ || b == HEAP_ANY
+    HEAP_NONE => b >= HEAP_ARRAY && b <= HEAP_ANY
+    HEAP_NOFUNC => b == HEAP_FUNC
+    HEAP_NOEXTERN => b == HEAP_EXTERN
+    _ => false
+  }
+}
+
+// The kind at the top of what `t` refers to: casts stay within it.
+export function topOf(types: Types, t: i32): i32 {
+  const heap = t >> 4
+  if heap >= OWN {
+    return if types.shapes[heap - OWN].form == FORM_FUNC { HEAP_FUNC } else { HEAP_ANY }
+  }
+  if heap == HEAP_FUNC || heap == HEAP_NOFUNC { return HEAP_FUNC }
+  if heap == HEAP_EXTERN || heap == HEAP_NOEXTERN { return HEAP_EXTERN }
+  return HEAP_ANY
+}
+
+// ── names ────────────────────────────────────────────────────────────────────
+
+// `t` in a message, as the engine spells it, with a type of the module by its number.
+export function nameOf(t: i32): string {
+  const plain = match t {
+    I32 => "i32"
+    I64 => "i64"
+    F32 => "f32"
+    F64 => "f64"
+    V128 => "v128"
+    I8 => "i8"
+    I16 => "i16"
+    ANY_REF => "heap type"
+    _ => ""
+  }
+  if plain != "" { return plain }
+  const heap = t >> 4
+  const orNull = (t & 1) != 0
+  if heap >= OWN {
+    return if orNull { "(ref null $\{heap - OWN})" } else { "(ref $\{heap - OWN})" }
+  }
+  const kind = match heap {
+    HEAP_ARRAY => "array"
+    HEAP_STRUCT => "struct"
+    HEAP_I31 => "i31"
+    HEAP_EQ => "eq"
+    HEAP_ANY => "any"
+    HEAP_EXTERN => "extern"
+    HEAP_FUNC => "func"
+    HEAP_NONE => "none"
+    HEAP_NOEXTERN => "noextern"
+    _ => "nofunc"
+  }
+  if !orNull { return "(ref \{kind})" }
+  return match heap {
+    HEAP_NONE => "nullref"
+    HEAP_NOEXTERN => "nullexternref"
+    HEAP_NOFUNC => "nullfuncref"
+    _ => kind + "ref"
+  }
+}
+
+// What each of the module's own types among `named` is, to stand behind a message that names them.
+export function legend(types: Types, named: i32[]): string {
+  const seen = []
+  for t in named {
+    const own = (t >> 4) - OWN
+    if t >= REF && own >= 0 && !seen.includes(own) { seen.push(own) }
+  }
+  return join(
+    seen.map((own) => "; $\{own} is \{shapeText(types.shapes[own])}"),
+    "",
+  )
+}
+
+export function shapeText(s: Shape): string {
+  const fields = []
+  if s.form != FORM_FUNC {
+    for t, i in s.takes {
+      fields.push(if s.mutable[i] { "mut \{nameOf(t)}" } else { nameOf(t) })
+    }
+  }
+  return match s.form {
+    FORM_STRUCT => "struct {\{join(fields, ", ")}}"
+    FORM_ARRAY => "array (\{fields[0]})"
+    _ => "a function type"
+  }
+}
