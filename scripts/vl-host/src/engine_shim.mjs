@@ -115,7 +115,7 @@ const NEEDS = {
   __proc_spawn__: "--allow-run and --allow-env",
   __proc_begin__: "--allow-run and --allow-env",
   __proc_apart__: "--allow-run and --allow-env",
-  __proc_signal__: "--allow-run",
+  __proc_signal__: "--allow-run and --allow-env",
   __fs_mkdirs__: "--allow-write",
   __fs_rmtree__: "--allow-write and --allow-sys=homedir",
   __fs_unlink__: "--allow-read and --allow-write",
