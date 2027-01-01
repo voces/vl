@@ -148,7 +148,9 @@ A `const` with no annotation is an exact constant, so a `let` or an annotation c
 (D3.3a). `typed_numbers.vl:typedNumbers` asks what the program would be without it. Each body of the entry module that reads
 such a variable is walked twice more, once as it is and once with each of them read as the constant that it begins with
 (`Run.exact`, `exprs.vl:asExact`). Every expression has to have the same type and number in both, and every call the same
-function. The variables read in one that doesn't are kept, and so are all in a statement with a hexadecimal number that an
+function. A number that goes to a place of several number types has to go there as the same kind of value in both
+(`Exact.places`), and so has the first value of a variable that functions share, since a use in another may give that its
+type. The variables read in one that doesn't are kept, and so are all in a statement with a hexadecimal number that an
 `i32` and an `i64` read otherwise, since what stands beside it decides. The rest are walked again, until nothing differs. A
 kept `let` is a site for the linter (`reads typed`), which `prefer-const` passes over.
 
@@ -306,7 +308,7 @@ The cases of `tests/cases/` name theirs with `@hint`, `@info` and `@warning`.
 - A lambda that a function with an untyped parameter gets is judged by the calls there are.
 - `xs.pop() ?? d` and `xs.pop()!` inside `while xs.length > 0` are not found (`nulls.vl:isFilled`).
 - An annotation or a `let` is kept, though it changes nothing, where a statement has a hexadecimal number that an `i32` and an
-  `i64` read otherwise and names the variable, where two variables of one name are declared, and where eight rounds aren't
+  `i64` read otherwise and names the variable, where a constant goes to a place of several number types, and where eight rounds aren't
   enough (`typed_numbers.vl:TURNS`).
 - An annotation that takes its type from one that has to stay is not found, nor any of a body that still loses one
   after four walks (`redundant.vl:TURNS`).

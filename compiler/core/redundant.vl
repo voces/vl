@@ -36,6 +36,7 @@ import { settle } from "./solve"
 import { funcOf, heldAt, slotType } from "./types"
 import {
   Binding,
+  Plain,
   Run,
   Value,
   Walk,
@@ -88,7 +89,7 @@ export function isDropped(w: Walk, node: i32): boolean {
 // Whether something besides value `v` may have given the binding at `node` its type: a use of the parameter
 // with no written type, or of the shared variable, that it reads, or a use of what is made here. An empty
 // list, map or set has its type of its uses.
-function isLent(w: Walk, node: i32, v: Value): boolean {
+function isLent(w: Walk, p: Plain, node: i32, v: Value): boolean {
   const r = v.read
   if r != null && (r.from >= 0 || !r.written && isRaised(w, r.node)) {
     return true
@@ -97,11 +98,8 @@ function isLent(w: Walk, node: i32, v: Value): boolean {
   if v.read == null && d is LetDecl && d.letType >= 0 {
     const isWide = readsWider(w.ts, typeAt(w, d.letType))
     if readsByPlace(w, d.letInit, isWide, Set()) { return true }
-    if isWide && startsEmpty(node) {
-      const root = if w.i.decl < 0 { w.m.root } else { w.i.decl }
-      const its: Set<string> = Set()
-      its.add(d.letName)
-      if filledByPlace(w, root, its) { return true }
+    if isWide && startsEmpty(node) && filledIn(w, p).has(d.letName) {
+      return true
     }
   }
   const m = v.made
@@ -137,13 +135,32 @@ function readsByPlace(
     || readsByPlace(w, d.letInit, isWide, seen)
 }
 
-// Whether a statement under `node` that reads one of `names` holds such a number.
-function filledByPlace(w: Walk, node: i32, names: Set<string>): boolean {
-  if node < 0 { return false }
+// Adds to `out` the names in each statement under `node` that holds such a number.
+function addFilled(w: Walk, node: i32, out: Set<string>) {
+  if node < 0 { return }
   if ownsStatements(node) {
-    return nodeChildren(node).some((k) => filledByPlace(w, k, names))
+    for k in nodeChildren(node) { addFilled(w, k, out) }
+  } else if readsByPlace(w, node, true, Set()) {
+    addNames(node, out)
   }
-  return mentions(node, names) && readsByPlace(w, node, true, Set())
+}
+
+// The names that `addFilled` finds in the walk `p`.
+function filledIn(w: Walk, p: Plain): Set<string> {
+  const had = p.filled
+  if had != null { return had }
+  const out: Set<string> = Set()
+  addFilled(w, if w.i.decl < 0 { w.m.root } else { w.i.decl }, out)
+  p.filled = out
+  return out
+}
+
+// Adds to `out` every name under `node`.
+export function addNames(node: i32, out: Set<string>) {
+  if node < 0 { return }
+  const n = nodeAt(node)
+  if n is Ident { out.add(n.identName) }
+  for k in nodeChildren(node) { addNames(k, out) }
 }
 
 // Whether `node` is made of statements.
@@ -155,13 +172,6 @@ export function ownsStatements(node: i32): boolean {
     || n is WhileStmt
     || n is ForRange
     || n is ForIn
-}
-
-// Whether something under `node` reads one of `names`.
-export function mentions(node: i32, names: Set<string>): boolean {
-  if node < 0 { return false }
-  const n = nodeAt(node)
-  return if n is Ident { names.has(n.identName) } else { nodeChildren(node).some((k) => mentions(k, names)) }
 }
 
 // Whether `n` is a radix number that an `i32` and an `i64` read otherwise.
@@ -228,7 +238,7 @@ function isSaidByCall(w: Walk, node: i32): boolean {
 // Notes the type `ty` that the binding at `node`, of value `v`, has without its annotation.
 export function gotAlone(w: Walk, node: i32, v: Value, ty: i32) {
   const p = w.run.plain
-  if p == null || p.of !== w.i || isLent(w, node, v) { return }
+  if p == null || p.of !== w.i || isLent(w, p, node, v) { return }
   const tree = v.tree
   p.got[node] = if tree != null && ty == v.ty { aloneType(tree) } else { slotType(w.ts, given(w.opens, ty)) }
 }
@@ -283,7 +293,7 @@ function keptIn(run: Run, i: Instance): Map<i32, boolean> {
     if drops.length == 0 { return drops }
     const of = againOf(i, "~~~~".slice(0, turn + 1))
     const got: Map<i32, i32> = Map()
-    run.plain = { of, drops, got }
+    run.plain = { of, drops, got, filled: null }
     settle(run.solve, of, null, run.walk)
     run.plain = null
     asksToo(i, of)
@@ -332,7 +342,7 @@ function calledAs(run: Run, i: Instance, t: i32): i32 {
   return if isGone(result) { -1 } else { funcOf(run.ts, s.params, s.params.map((_p) => false), slotType(run.ts, result)) }
 }
 
-// `i`, still to be walked, under a name that no call asks for.
+// `i`, still to be walked, under a name that no call asks for. What the build before had of `i` doesn't stand for it.
 export function againOf(i: Instance, more: string): Instance {
   const of = newInstance(
     i.key + more,
@@ -341,6 +351,7 @@ export function againOf(i: Instance, more: string): Instance {
     i.params,
     if i.open { -1 } else { i.result },
   )
+  of.tried = true
   of.name = i.name
   of.around = i.around
   of.reach = i.reach

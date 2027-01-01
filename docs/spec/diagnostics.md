@@ -527,8 +527,8 @@ print(k + j + g()) // prints 6
 ### <a id="d3-3a"></a>**D3.3a** Numbers that need their `let` or annotation
 
 A `let`, or a `const` with an annotation, gives its number a type. A `const` without one is exact
-([expressions.md §E9.1](expressions.md#e9-1)), so a calculation with it can have another result. Where
-it could, neither `prefer-const` nor `redundant-type` is reported:
+([expressions.md §E9.1](expressions.md#e9-1)), so a calculation or a cast that reads it can have
+another result. Where it could, neither `prefer-const` nor `redundant-type` is reported:
 
 ```vl
 let m = 100000 // no finding: as a `const`, `big` would be 10000000000
@@ -561,7 +561,8 @@ const unused = { size: 3 } // warns: Unused variable `unused`
 print(1) // prints 1
 ```
 
-An annotation with `typeof` is never reported as `redundant-type`.
+An annotation with `typeof` is never reported as `redundant-type`, and a `let` that a `typeof` names
+never as `prefer-const`: a `const` can have a narrower type ([T11.2](functions.md#t11-2)).
 
 The variable's value is still computed. If you only need a name for a type, use a `type`.
 

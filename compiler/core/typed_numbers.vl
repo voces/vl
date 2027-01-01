@@ -8,7 +8,6 @@
 import {
   AsExpr,
   BinExpr,
-  FuncDecl,
   Ident,
   IfStmt,
   LetDecl,
@@ -20,13 +19,12 @@ import {
 import { Said } from "./asked"
 import { Tree } from "./consts"
 import { plainly } from "./costs"
-import { addAssigned } from "./free_names"
 import {
+  addNames,
   againOf,
   asksToo,
   isAlike,
   isWideRadix,
-  mentions,
   ownsStatements,
 } from "./redundant"
 import { Instance, Module } from "./record"
@@ -34,17 +32,19 @@ import { same } from "./shapes"
 import { settle } from "./solve"
 import { F64, I32, intText } from "./table"
 import { nodeAt, nodeChildren } from "./tree"
-import { Exact, Run, bare, isLoose } from "./values"
+import { Exact, Run, bare, besideFact, isLoose } from "./values"
 
 // How often the variables that are left are tried again. What is left after that is kept as it is.
 const TURNS = 8
 
 // What a walk came to: the type of each expression, the constant that it is, which variables it read as a constant, by the
-// expression, and the function of each call.
+// expression, the function of each call, and `Exact.places` and `stored`.
 type Seen = {
   types: Map<i32, i32>,
   trees: Map<i32, Tree>,
   reads: Map<i32, i32>,
+  places: Map<i32, i32>,
+  stored: Set<i32>,
   calls: Set<string>,
   faults: i32,
   result: i32,
@@ -55,15 +55,13 @@ export function typedNumbers(run: Run, home: Module, all: Instance[]): Said[] {
   const names: Map<i32, string> = Map()
   const wide: Set<string> = Set()
   const out: Said[] = []
-  const twice: Set<string> = Set()
-  addDeclared(home.root, Set(), twice)
-  addNumbers(home.root, assignedIn(home.root), names, wide, twice)
+  addNumbers(home.root, names, wide)
   if names.length == 0 { return out }
   const left: Set<i32> = Set()
   for node in names.keys() { left.add(node) }
   // What a radix number is read as rests on what stands beside it, which no expression shows.
   const spelled: Set<string> = Set()
-  besideRadix(home.root, wide, spelled)
+  const _ = besideRadix(home.root, wide, spelled)
   for node, name in names {
     if spelled.has(name) { keep(node, left, out) }
   }
@@ -77,6 +75,10 @@ export function typedNumbers(run: Run, home: Module, all: Instance[]): Said[] {
   const among = its.filter((i) => i.decl >= 0 && mentions(i.decl, spelled))
   for i in [...its.filter((i) => i.decl < 0), ...among] {
     walked.push({ i, as: seenOf(run, i, first, Set(), FIRST) })
+  }
+  // One that is assigned to can't be a `const`.
+  for x in walked {
+    for node in x.as.stored { left.delete(node) }
   }
   const reads: Map<i32, i32> = Map()
   for turn in 0 until TURNS {
@@ -95,7 +97,7 @@ export function typedNumbers(run: Run, home: Module, all: Instance[]): Said[] {
     if bad.length > 0 && left.length == had { break }
   }
   // Those that no walk agreed on.
-  for node in names.keys() { keep(node, left, out) }
+  for node in [...left.values()] { keep(node, left, out) }
   return out
 }
 
@@ -109,41 +111,18 @@ function keep(node: i32, left: Set<i32>, out: Said[]) {
 }
 
 // Adds to `names` the variables under `node` whose first value may be a constant number: each `const` with an annotation, and
-// each `let`. `assigned` are the names that the function around it assigns to: a `let` of one is left out unless the
-// name is declared twice, since the other may be the one that is assigned to. `wide` takes
-// the names of all those that begin with a radix number.
-function addNumbers(
-  node: i32,
-  assigned: Set<string>,
-  names: Map<i32, string>,
-  wide: Set<string>,
-  twice: Set<string>,
-) {
+// each `let`. `wide` takes the names of all those that begin with a radix number.
+function addNumbers(node: i32, names: Map<i32, string>, wide: Set<string>) {
   if node < 0 { return }
   const n = nodeAt(node)
-  const inside = if n is FuncDecl { assignedIn(node) } else { assigned }
-  if n is LetDecl && n.letInit >= 0 && !declExported(node) {
-    const isNumber = maybeNumber(n.letInit)
-    const isConst = n.letKw == "const"
-    if isNumber && holdsRadix(n.letInit, wide) { wide.add(n.letName) }
-    if isNumber && !(isConst && n.letType < 0) {
-      if isConst || !inside.has(n.letName) || twice.has(n.letName) {
-        names[node] = n.letName
-      }
-    }
+  if n is LetDecl
+    && n.letInit >= 0
+    && maybeNumber(n.letInit)
+    && !declExported(node) {
+    if holdsRadix(n.letInit, wide) { wide.add(n.letName) }
+    if !isLoose(n) { names[node] = n.letName }
   }
-  for k in nodeChildren(node) { addNumbers(k, inside, names, wide, twice) }
-}
-
-// Adds to `twice` the names that more than one `let` or `const` under `node` declares. `once` has those seen so far.
-function addDeclared(node: i32, once: Set<string>, twice: Set<string>) {
-  if node < 0 { return }
-  const n = nodeAt(node)
-  if n is LetDecl {
-    if once.has(n.letName) { twice.add(n.letName) }
-    once.add(n.letName)
-  }
-  for k in nodeChildren(node) { addDeclared(k, once, twice) }
+  for k in nodeChildren(node) { addNumbers(k, names, wide) }
 }
 
 // Whether the value at `node` is written as a constant number may be.
@@ -170,12 +149,6 @@ function addLoose(node: i32, names: Set<string>) {
   for k in nodeChildren(node) { addLoose(k, names) }
 }
 
-function assignedIn(node: i32): Set<string> {
-  const out: Set<string> = Set()
-  addAssigned(node, out)
-  return out
-}
-
 // Whether something under `node` is a radix number that an `i32` and an `i64` read otherwise, or one of `wide`.
 function holdsRadix(node: i32, wide: Set<string>): boolean {
   if node < 0 { return false }
@@ -187,23 +160,31 @@ function holdsRadix(node: i32, wide: Set<string>): boolean {
   return nodeChildren(node).some((k) => holdsRadix(k, wide))
 }
 
-// Adds to `out` every name in the statements under `node` that hold such a number. Loops, functions and casts have statements
-// or values of their own in them.
-function besideRadix(node: i32, wide: Set<string>, out: Set<string>) {
-  if node < 0 { return }
-  if !ownsStatements(node) && holdsRadix(node, wide) {
-    addNames(node, out)
-  } else {
-    for k in nodeChildren(node) { besideRadix(k, wide, out) }
+// Adds to `out` every name in the statements under `node` that hold such a number. What is in a cast is as one of its own.
+// Answers whether `node` holds one.
+function besideRadix(node: i32, wide: Set<string>, out: Set<string>): boolean {
+  if node < 0 { return false }
+  const n = nodeAt(node)
+  const isOwner = ownsStatements(node)
+  let holds = n is NumLit && isWideRadix(n)
+    || n is Ident && wide.has(n.identName)
+  for k in nodeChildren(node) {
+    const does = besideRadix(k, wide, out)
+    if does && (isOwner || n is AsExpr) && !ownsStatements(k) {
+      addNames(k, out)
+    }
+    holds = holds || does
   }
+  return holds && !(n is AsExpr)
 }
 
-function addNames(node: i32, out: Set<string>) {
-  if node < 0 { return }
+// Whether something under `node` reads one of `names`.
+function mentions(node: i32, names: Set<string>): boolean {
+  if node < 0 { return false }
   const n = nodeAt(node)
-  if n is Ident { out.add(n.identName) }
-  for k in nodeChildren(node) { addNames(k, out) }
+  return if n is Ident { names.has(n.identName) } else { nodeChildren(node).some((k) => mentions(k, names)) }
 }
+
 // That the variable declared at `node` keeps what gives its number a type.
 function keeps(node: i32): Said {
   const d = nodeAt(node)
@@ -238,6 +219,8 @@ function seenOf(
     types: Map(),
     trees: Map(),
     reads: Map(),
+    places: Map(),
+    stored: Set(),
   }
   run.exact = now
   settle(run.solve, of, null, run.walk)
@@ -247,11 +230,13 @@ function seenOf(
   for c in of.calls {
     calls.add(intText(c.node) + " " + c.key.split(key).join(""))
   }
-  const { types, trees, reads } = now
+  const { types, trees, reads, places, stored } = now
   return {
     types,
     trees,
     reads,
+    places,
+    stored,
     calls,
     faults: of.faults.length,
     result: of.result,
@@ -279,11 +264,26 @@ function addUnlike(
     || a.calls.length != b.calls.length
     || [...a.calls.values()].some((c) => !b.calls.has(c))
     || !isSame(a.result, b.result)
-  for node, ty in b.types {
-    if isLike(node, ty) { continue }
+  const tell = (node: i32) => {
     const from = bad.length
     addReads(node, reads, bad)
     if bad.length == from { isOther = true }
+  }
+  // A part of a constant is as it was if the whole is.
+  const parts: Set<i32> = Set()
+  for node in b.trees.keys() {
+    if b.reads.has(node) { continue }
+    for k in nodeChildren(node) { parts.add(bare(k)) }
+  }
+  for node, ty in b.types {
+    if !(parts.has(node) && b.trees.has(node)) && !isLike(node, ty) {
+      tell(node)
+    }
+  }
+  for node, room in b.places {
+    if a.places[node] != room {
+      tell(if node < -1 { besideFact(node) } else { node })
+    }
   }
   // What no expression shows may come from each.
   if isOther {
