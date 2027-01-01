@@ -1,4 +1,5 @@
 import { redunMsgAt, redunRows, warnNote, warnRows } from "./check_findings"
+import { TASK_MODULE } from "./core/fits"
 import { LOOP_MODULE } from "./core/served"
 import { trapSiteRender } from "./trap_site"
 import { E, errorTokens, errorsReset } from "./type_errors"
@@ -184,7 +185,7 @@ export type Driver = {
   srcMap: boolean,
   // Whether a build says why lists are not stored flat (`boxedListNotes`).
   asksBoxed: boolean,
-  // The host that `vl build --target=` names for the module: `browser`, `node`, or "" for none.
+  // The host that the module of a `vl build` is for: `browser`, `node`, or `module` for any. It is "" for a run.
   host: string,
   // Whether the check that comes next is the only one, whose sources nothing reads again.
   checksOnce: boolean,
@@ -731,7 +732,7 @@ export function setEmitNames(on: i32): i32 {
 // Has each build say why lists are not stored flat (`boxedListNotes`).
 export function setAsksBoxed() { driver.asksBoxed = true }
 
-// Names the host that `vl build --target=` builds the module for.
+// Names the host that `vl build` makes the module for.
 export function setBuildHost(name: string) { driver.host = name }
 
 // Whether the `vl-src` section goes with it, as it does unless the host opts out. `vl build -O` does, since
@@ -980,6 +981,7 @@ export function reportSite(drv: Driver, node: i32, code: string) {
   const table: PlTable = match code {
     "site plus" => "plus"
     "site strIdx" | "site present" => "strIdx"
+    "site task" => "task"
     _ => "scalar"
   }
   drv.bank.sites.push(
@@ -1107,7 +1109,7 @@ export function plusLinksBank(drv: Driver) {
   drv.bank.modules = srcs.map(
     (src): PlMod => ({
       src,
-      sites: { plus: Map(), strIdx: Map(), scalar: Map() },
+      sites: { plus: Map(), strIdx: Map(), scalar: Map(), task: Map() },
       text: "",
       known: null,
     }),
@@ -1116,10 +1118,11 @@ export function plusLinksBank(drv: Driver) {
   plBankSites(drv.bank, "plus")
   plBankSites(drv.bank, "strIdx")
   plBankSites(drv.bank, "scalar")
+  plBankSites(drv.bank, "task")
 }
 
 // What the linter asks the types: the tables of `LintSites`.
-type PlTable = "plus" | "strIdx" | "scalar"
+type PlTable = "plus" | "strIdx" | "scalar" | "task"
 
 // Puts the answers of `Bank.sites` to `table` into the table of each module.
 function plBankSites(bank: Bank, table: PlTable) {
@@ -1132,6 +1135,7 @@ function plBankSites(bank: Bank, table: PlTable) {
       "plus" => s.plus
       "strIdx" => s.strIdx
       "scalar" => s.scalar
+      "task" => s.task
     }
     to[tokStart(tk)] = x.answer
   }
@@ -1343,8 +1347,9 @@ function plSitesKnown(drv: Driver) {
       "plus" => 0
       "strIdx" => if x.answer == 2 { 3 } else { 1 }
       "scalar" => 2
+      "task" => 4
     }
-    const k = (x.node - drv.load.skims[o].open[0]) * 4 + table
+    const k = (x.node - drv.load.skims[o].open[0]) * 5 + table
     // A walk comes to most of them in the order of the text.
     const at = nums[m]
     at.push(k)
@@ -3369,7 +3374,7 @@ function modVisit(drv: Driver, m: i32, depth: i32): i32 {
           && !drv.hosts.some((h) => h.key == mods[m].key)
         if d >= 0 && !mods[d].held && !isHosts {
         } else if d >= 0
-          && key == LOOP_MODULE
+          && (key == LOOP_MODULE || key == TASK_MODULE)
           && !modKeyIsStd(mods[m].key)
           && !isStdFile(drv, mods[m].key) {
           modDiagSpan(
@@ -3378,7 +3383,10 @@ function modVisit(drv: Driver, m: i32, depth: i32): i32 {
             r.specLine,
             r.specCol,
             r.specEnd,
-            "\"std:loop\" is for std's own modules — use \"std:timer\" or \"std:net\"",
+            "\""
+              + key
+              + "\" is for std's own modules — use "
+              + (if key == LOOP_MODULE { "\"std:timer\" or \"std:net\"" } else { "\"std:task\"" }),
           )
         } else if d < 0 || !mods[d].found || isHosts {
           modDiagSpan(

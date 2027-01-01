@@ -193,7 +193,18 @@ function f() {}
 const v = f() // refused: `f(…)` returns no value (`void`), so it cannot initialize `v`
 ```
 
-- A function that returns any type can be used where a function returning `void` is expected.
+- A function that returns any type can be used where a function returning `void` is expected, unless it may return a
+  `Task`, which would be dropped ([statements.md §S1.2a](statements.md#s1-2a)):
+
+```vl
+import { Task } from "std:task"
+
+export function f(each: ((i32) => void) => void, save: (i32) => Task<null>) {
+  each((n) => save(n).detach())
+  each((n) => save(n)) // refused: nobody waits for the task that this function gives
+}
+```
+
 - A type parameter can be `void`:
 
 ```vl
