@@ -1,0 +1,77 @@
+// Expressions that the code around them walks before it knows whether it only looks at the value (T6.1a): what a method is
+// called on, what a loop goes over, and the record that a field is written in. Each leaves its code once.
+
+import { Mark, backTo, markOf } from "./code"
+import { Path } from "./around"
+import { Value, Walk, bare, factAt, noValue } from "./values"
+
+// Ways that nothing may change: none, that of a value itself, and that of all that a container holds.
+export const NOWHERE: Path[] = []
+export const ITSELF: Path[] = [[]]
+export const ALL_OUT: Path[] = [["[]"]]
+
+// `x` is the value of `node` for a place of type `want`. `isLent` says that it is good for a look alone, and `isPart` that
+// the code around it uses a part of it where it uses it. Its code starts at `from`, where the walk was `live`.
+export type Receiver = {
+  node: i32,
+  want: i32,
+  isPart: boolean,
+  x: Value,
+  isLent: boolean,
+  from: Mark,
+  live: boolean,
+}
+
+// Walks `node` as one that is only looked at, or as what the walk already found to be used of it.
+export function receiverAt(
+  w: Walk,
+  node: i32,
+  want: i32,
+  isPart: boolean,
+): Receiver {
+  const r: Receiver = {
+    node,
+    want,
+    isPart,
+    x: noValue(),
+    isLent: false,
+    from: markOf(w.b),
+    live: w.live,
+  }
+  walkAt(w, r, w.taken[factAt(w, node)] ?? NOWHERE)
+  return r
+}
+
+// Has `r` be a value that the code uses at `ways`, where it is good for a look alone. No other code may stand after that of
+// `r`, which is dropped. The walk keeps the answer, so that one inside another isn't asked at every depth again.
+export function usesOut(w: Walk, r: Receiver, ways: Path[]) {
+  const at = factAt(w, r.node)
+  const had = w.taken[at]
+  if !r.isLent
+    || ways.length == 0
+    || had != null && (isWhole(had) || !isWhole(ways)) {
+    return
+  }
+  w.taken[at] = ways
+  backTo(w.b, r.from)
+  w.live = r.live
+  walkAt(w, r, ways)
+}
+
+function isWhole(ways: Path[]): boolean {
+  for way in ways {
+    if way.length == 0 { return true }
+  }
+  return false
+}
+
+function walkAt(w: Walk, r: Receiver, ways: Path[]) {
+  const isUse = isWhole(ways)
+  w.passed = if isUse && r.isPart { bare(r.node) } else { -1 }
+  w.looks = if isUse { -1 } else { bare(r.node) }
+  w.drawn = w.looks
+  w.drawnAt = if isUse { NOWHERE } else { ways }
+  w.lent = -1
+  r.x = w.run.expr(w, r.node, r.want)
+  r.isLent = !isUse && w.lent == bare(r.node)
+}

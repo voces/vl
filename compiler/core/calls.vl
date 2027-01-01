@@ -87,7 +87,8 @@ import {
   noteAsk,
 } from "./record"
 import { notesTyped } from "./redundant"
-import { fieldRead, handedOut, isSpread, lookedAt, restOf } from "./build_lists"
+import { ALL_OUT, ITSELF, receiverAt, usesOut } from "./receivers"
+import { fieldRead, isSpread, lookedAt, restOf } from "./build_lists"
 import { isBare, isListMethod, listMethod } from "./list_methods"
 import { nameTokOf } from "./hear"
 import { isAlikeLists, isKeyed, isSet, listNode } from "./lists"
@@ -272,6 +273,7 @@ import {
   twinsMeet,
   typeArgsAt,
   unbuilt,
+  yieldOf,
 } from "./values"
 import { asPlain } from "./tests"
 import { asTyped, byContainer, eachWay, literalOf, typedAs } from "./unions"
@@ -530,11 +532,6 @@ function looksInto(w: Walk, a: Answer): boolean {
     && readThrough(w.ts, sig, sig) != 0
 }
 
-// Ways that nothing may change: none, that of a value itself, and that of all that a container holds.
-const NOWHERE: Path[] = []
-const ITSELF: Path[] = [[]]
-const ALL_OUT: Path[] = [["[]"]]
-
 // What call `n` of built-in method `name`, which writes nothing, takes out of its receiver and uses, where `ways` is what is
 // used of what it gives.
 function takenByCall(n: Call, name: string, ways: Path[]): Path[] {
@@ -547,10 +544,11 @@ function takenByCall(n: Call, name: string, ways: Path[]): Path[] {
       if p is Param { out.push(...takenUnder(f.fnBody, p.parName, ["[]"])) }
     }
   }
-  // One element, or a new list of them.
-  if name == "get" {
+  const gives = yieldOf(name)
+  if gives == "all" { return ALL_OUT }
+  if gives == "one" {
     out.push(...ways.map((way) => ["[]"].concat(way)))
-  } else if ["slice", "filter", "values"].includes(name) {
+  } else if gives == "each" {
     out.push(...ways.map((way) => if way.length == 0 { ["[]"] } else { way }))
   }
   return out
@@ -568,40 +566,23 @@ function methodOf(
   const own = bindingOf(w, name)
   const inner = if own == null || own.func == null || own.ahead { null } else { calledLocal(w, own, node) }
   const all = if inner != null { [inner] } else if own == null || own.ahead { meaningsOf(w, name) } else { [] }
-  // The receiver is walked as one that is only looked at. What the call means tells whether it is, and it is walked as
-  // a value that is used otherwise.
-  w.looks = bare(of)
-  w.drawn = w.looks
-  w.drawnAt = NOWHERE
-  w.lent = -1
+  // The receiver is walked as one that is only looked at. What the call means tells whether it is.
+  const r = receiverAt(w, of, selfFor(w, all, of), false)
   // What is used of what the call gives.
   const ways = if w.looked == bare(node) { w.waysOut } else { ITSELF }
-  let x = w.run.expr(w, of, selfFor(w, all, of))
-  let isLent = w.lent == bare(of)
-  const uses = () => {
-    if !isLent { return }
-    isLent = false
-    w.passed = -1
-    w.looks = -1
-    w.drawn = -1
-    x = w.run.expr(w, of, selfFor(w, all, of))
-  }
-  // Walks it again where the call takes something out of it at `taken` and uses that.
-  const hands = (taken: Path[]) => {
-    const again = if isLent { handedOut(w, of, selfFor(w, all, of), taken) } else { null }
-    if again != null {
-      x = again
-      isLent = w.lent == bare(of)
-    }
+  let { x } = r
+  const uses = (taken: Path[]) => {
+    usesOut(w, r, taken)
+    x = r.x
   }
   // What a test showed of a part, read as it is, may be of several types of container that no one method takes.
-  if isLent
+  if r.isLent
     && elementOf(w.ts, x.ty) >= 0
     && listNode(w, x.ty) == null
     && !isAlikeLists(w, x.ty)
     && !isKeyed(w, x.ty)
     && !isMaps(w, x.ty) {
-    uses()
+    uses(ITSELF)
   }
   if x.open >= 0 { fault(w, of, { q: "unknown" }) }
   const g = if isGone(x.ty) { goneBy([x.ty]) } else { grantOf(w, x.ty, name, n.callFn) }
@@ -652,9 +633,9 @@ function methodOf(
   }
   // A record has no method that only looks. One of several goes to it as the one that the test showed.
   if elementOf(w.ts, x.ty) < 0 {
-    isLent = isLent
+    r.isLent = r.isLent
       || membersOf(w.ts, x.ty).length > 1 && isShown(w.opens, x.ty)
-    uses()
+    uses(ITSELF)
   }
   const keeper = if own == null { sharedNamed(w, name) } else if own.ahead || own.func != null { null } else { own }
   const isOwn = keeper != null && holdsMethod(keeper)
@@ -663,7 +644,7 @@ function methodOf(
     return unbuilt(w, node, "a method that a bound asks for")
   }
   if lent.f != null {
-    uses()
+    uses(ITSELF)
     const v = callTo(
       w,
       lent.f,
@@ -679,7 +660,7 @@ function methodOf(
     return v
   }
   if keeper != null && holdsMethod(keeper) {
-    uses()
+    uses(ITSELF)
     const f = asKnown(w, readOf(w, keeper, n.callFn), n.callFn)
     const selfIn = (one: i32) => {
       const takes = funcAt(w.ts, one)
@@ -740,7 +721,7 @@ function methodOf(
         && missesField(w, () => selfAt(w, fit[0], x.ty), x.ty, name, n.callFn) {
         return noValue()
       }
-      if isLent && isReader(w, fit[0]) { hands(ALL_OUT) } else { uses() }
+      if r.isLent && isReader(w, fit[0]) { uses(ALL_OUT) } else { uses(ITSELF) }
       const on = if whole.length > 0 { asNamed(w, x) } else { x }
       const by = methodThrough(w, fit[0], x, name, of)
       const v = callTo(w, fit[0], n, on, of, node, null, want, by)
@@ -756,7 +737,7 @@ function methodOf(
     return if isBare(w, n, name, node) { method(w, x, name, n.callArgs, of, node) } else { noValue() }
   }
   if listNode(w, x.ty) != null && isListCall(name) {
-    if isLent { hands(takenByCall(n, name, ways)) }
+    if r.isLent { uses(takenByCall(n, name, ways)) }
     if n.callArgs.length > 0 {
       handElements(w, of, elementOf(w.ts, x.ty), n.callArgs[0])
     }
@@ -770,22 +751,22 @@ function methodOf(
   if (listNode(w, x.ty) != null || isAlikeLists(w, x.ty))
     && isListMethod(name) {
     // The built-in ones take a box of lists of lists apart only where those are decided.
-    if isLent {
+    if r.isLent {
       const isNested = membersOf(w.ts, elementOf(w.ts, x.ty)).some(
         (m) => elementOf(w.ts, m) >= 0,
       )
       if isWriter(name) || isNested && isBox(w.ts, x.ty) {
-        uses()
+        uses(ITSELF)
       } else {
-        hands(takenByCall(n, name, ways))
+        uses(takenByCall(n, name, ways))
       }
     }
     mayWrite(w, elementOf(w.ts, x.ty))
     noteBuilt(w, node, of, name, -1)
     return listMethod(w, x, of, name, n, node)
   }
-  if isLent && (isKeyed(w, x.ty) || isMaps(w, x.ty)) {
-    if isWriter(name) { uses() } else { hands(takenByCall(n, name, ways)) }
+  if r.isLent && (isKeyed(w, x.ty) || isMaps(w, x.ty)) {
+    if isWriter(name) { uses(ITSELF) } else { uses(takenByCall(n, name, ways)) }
   }
   // One of several that a test left is asked which of them it is.
   if isKeyed(w, x.ty) && !(isMaps(w, x.ty) && isBox(w.ts, x.ty)) {
@@ -816,7 +797,7 @@ function methodOf(
   const home = homeOf(w, x.ty)
   for std in if home == "" { [] } else { publicsOf(w, home, name) } {
     if takesSelf(w, std, x) {
-      if isLent && isReader(w, std) { hands(ALL_OUT) } else { uses() }
+      if r.isLent && isReader(w, std) { uses(ALL_OUT) } else { uses(ITSELF) }
       return callTo(w, std, n, x, of, node, null, want)
     }
     if std.means == "function" && std.sig == null {
