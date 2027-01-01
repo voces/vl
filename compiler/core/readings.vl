@@ -5,32 +5,31 @@
 
 import { concat, every, find, includes, mapIndexed, some } from "std:array"
 import { join, split } from "std:str"
-import {
-  BinExpr,
-  Call,
-  FuncDecl,
-  Ident,
-  Index,
-  Member,
-  OptMember,
-} from "../ast"
+import { BinExpr, Call, FuncDecl, Ident, Index, Member, isBinOpFuncName } from "../ast"
 import { nodeOr } from "./around"
 import { isKnown, kindOf, knownAs } from "./fits"
 import { isPlaced } from "./functions"
 import { signatureAt } from "./generics"
 import { asideFor, grantedBy } from "./grants"
-import { meaningsOf } from "./overloads"
 import { beginAgain, settle } from "./solve"
-import { Answer, Instance, NEW, SETTLED, instanceOf, noteAsk } from "./record"
+import {
+  Answer,
+  Instance,
+  NEW,
+  SETTLED,
+  Signature,
+  instanceOf,
+  noteAsk,
+} from "./record"
 import { castsIn, hasCasts } from "./says"
 import { membersOf, shapeOf, unionOf } from "./shapes"
-import { NEVER, UNKNOWN, intText, isContainer, setBody } from "./table"
+import { NEVER, UNKNOWN, VOID, intText, isContainer, setBody } from "./table"
 import { callAtNothing } from "./open_values"
 import { reachedFrom } from "./place"
 import { hasBareParam } from "./tests"
 import { answerOf, functionOf, partAt } from "./tops"
 import { annTsOf, fnTpBoundOf, nodeAt } from "./tree"
-import { markOf, slotType } from "./types"
+import { isInText, markOf, slotType } from "./types"
 import {
   AS_TEXT,
   TextWalk,
@@ -42,6 +41,7 @@ import {
   mayBeNull,
   nothing,
   nullable,
+  plain,
 } from "./values"
 
 // In the name of a function inside another, before the numbers of the readings that it stands for.
@@ -190,7 +190,11 @@ export function inText(w: Walk, node: i32, v: Value, orNull: boolean): Value {
   const isNone = v.ty == NEVER && w.live && w.gone != UNKNOWN
   if !isMade && !isNone && ways.length == 0 { return v }
   const r = readingsOf(w)
-  if r == null || !isReading(w, r) { return v }
+  if r == null || !isReading(w, r) {
+    // A function that the text calls with something unknown.
+    const gives = if isNone { w.mayGive[node] ?? -1 } else { -1 }
+    return if gives < 0 { v } else { nothing(w, if orNull { nullable(w.ts, gives) } else { gives }) }
+  }
   if ways.length > 0 { return nothing(w, unionOf(w.ts, ways)) }
   if isMade {
     r.made.push({ w, ty: v.ty, node })
@@ -222,9 +226,12 @@ function callMade(r: TextWalks) {
     k += 1
     const a = functionOf(w, ty)
     if a == null { continue }
-    // One whose own types the text leaves open has them from its calls there.
+    // One whose own types the text leaves open has them from its calls there, where it captures the same in each walk.
     const d = nodeAt(a.node)
-    if d is FuncDecl && hasBareParam(d) && r.all.some((x) => x.name == a.name) {
+    if d is FuncDecl
+      && hasBareParam(d)
+      && r.all.some((x) => x.name == a.name)
+      && r.made.every((o) => o.ty == ty || functionOf(o.w, o.ty)?.name != a.name) {
       continue
     }
     const inside = a.around.map((x) => x.func?.decl ?? -1).filter((d) => d >= 0)
@@ -234,42 +241,114 @@ function callMade(r: TextWalks) {
   }
 }
 
-// What a call or an operator at `node` is written to give, with marks for the type parameters of its function, or -1. Of
-// several functions, and of an operator, which the language has too, that is known where one gives a union: a cast in the
-// text goes by it.
+// What a use of something unknown at `node` gives, as `mayMean` has it, or a call of a function by its name as that is
+// written, with marks for its type parameters. Or -1.
 function resultAt(w: Walk, node: i32): i32 {
   const n = nodeAt(node)
-  const f = if n is Call { nodeOr(n.callFn) } else { n }
-  if f is Ident {
-    const own = bindingOf(w, f.identName)
-    return if own != null { own.func?.sig?.result ?? -1 } else { givenBy(w, answerOf(w, w.m, f.identName), node) }
-  }
-  const op = if n is BinExpr { n.binOp } else if n is Index { "[]" } else { "" }
-  const name = if f is Member && n is Call { f.memProp } else if f is OptMember && n is Call { f.omProp } else { op }
-  if name == "" { return -1 }
-  const all = meaningsOf(w, name)
-    .filter((a) => op != "" || (a.sig?.self ?? false))
-    .map((a) => givenBy(w, a, node))
-    .filter((t) => t >= 0 && !isGone(t))
-  if all.length == 1 && op == "" { return all[0] }
-  return if all.some((t) => told(w, t) == "value") { unionOf(w.ts, all) } else { -1 }
+  const f = if n is Call { nodeOr(n.callFn) } else { null }
+  if !(f is Ident) { return w.mayGive[node] ?? -1 }
+  const own = bindingOf(w, f.identName)
+  if own != null { return own.func?.sig?.result ?? -1 }
+  const a = answerOf(w, w.m, f.identName)
+  return if a.means == "function" { signatureOf(w, a, node)?.result ?? -1 } else { -1 }
 }
 
-// What function `a` gives, called at `node`, or -1.
-function givenBy(w: Walk, a: Answer, node: i32): i32 {
+// The signature of `a`, used at `node`, with marks for its type parameters.
+function signatureOf(w: Walk, a: Answer, node: i32): Signature | null {
   const d = if a.node < 0 { null } else { nodeAt(a.node) }
-  if a.means != "function" || !(d is FuncDecl) { return -1 }
+  if !(d is FuncDecl) || d.fnTyParams.length == 0 { return a.sig }
+  return signatureAt(w, a, marksOf(w, a, d, "call " + intText(node)), node)
+}
+
+// Notes what the use at `node` of `x`, over the expressions `args`, gives where `x` is a mark: each function of `all` may be
+// the one that runs, so `call` runs it as the ordinary call, with an `x` of the type that it takes. Of several functions, and
+// of an operator, which the language has too (`isOp`), that is a union if one of them alone gives one: each call finds one.
+// False where none may.
+export function mayMean(
+  w: Walk,
+  all: Answer[],
+  x: Value,
+  args: i32[],
+  node: i32,
+  isOp: boolean,
+  call: (a: Answer, x: Value) => Value,
+): boolean {
+  if !isInText(w.ts, x.ty) { return false }
+  const fit = all.filter(
+    (a) => a.means == "function" && (isOp || (a.sig?.self ?? false)),
+  )
+  if fit.length == 0 { return false }
+  const count = w.faults.length
+  const each: i32[] = []
+  for a in fit {
+    const s = signatureOf(w, a, node)
+    const self = s?.params[0] ?? -1
+    const held = if s == null { [] } else { asTaken(w, s, args) }
+    const v = call(a, if self < 0 { x } else { plain(self, x.op) })
+    for h in held {
+      if h.had == null { w.ready.delete(h.arg) } else { w.ready[h.arg] = h.had }
+    }
+    // One that doesn't take what is known of the arguments gives what it does for any.
+    const t = if w.faults.length == count { v.ty } else { atMarks(w, a, s, node) }
+    if t >= 0 && !isGone(t) && t != VOID { each.push(t) }
+    while w.faults.length > count { w.faults.pop() }
+  }
+  const isOne = fit.length == 1 && !isOp
+  const ty = if isOne || each.some((t) => told(w, t) == "value") { unionOf(w.ts, each) } else { NEVER }
+  if isGone(ty) { w.mayGive.delete(node) } else { w.mayGive[node] = ty }
+  return true
+}
+
+// Has each of `args` that is a mark be of the type that `s` takes there, and says what each was before.
+function asTaken(
+  w: Walk,
+  s: Signature,
+  args: i32[],
+): { arg: i32, had: Value | null }[] {
+  const out: { arg: i32, had: Value | null }[] = []
+  for arg, k in args {
+    const to = if k + 1 < s.params.length { s.params[k + 1] } else { -1 }
+    const n = nodeAt(arg)
+    const had = w.ready[arg] ?? null
+    if to < 0
+      || isInText(w.ts, to)
+      || had == null && !(n is Ident || n is Member) {
+      continue
+    }
+    const v = had ?? w.run.expr(w, arg, -1)
+    if !isInText(w.ts, v.ty) { continue }
+    w.ready[arg] = plain(to, v.op)
+    out.push({ arg, had })
+  }
+  return out
+}
+
+// What `a`, with signature `s`, gives where nothing is known of what it takes, or -1.
+function atMarks(w: Walk, a: Answer, s: Signature | null, node: i32): i32 {
+  const d = if a.node < 0 { null } else { nodeAt(a.node) }
+  if s == null || s.result >= 0 || !(d is FuncDecl) { return s?.result ?? -1 }
   const at = "call " + intText(node)
-  const args = marksOf(w, a, d, at)
-  const s = if args.length == 0 { a.sig } else { signatureAt(w, a, args, node) }
-  if s == null || s.result >= 0 { return s?.result ?? -1 }
-  // Where no result is written, its own walk says what it gives.
   const params = s.params.mapIndexed(
     (p, k) => if p < 0 { markOf(w.ts, at + " of " + intText(k)) } else { p },
   )
-  const i = w.run.walkedAt(w.run, a.home, a.node, a.name, params, args)
+  const i = w.run.walkedAt(
+    w.run,
+    a.home,
+    a.node,
+    a.name,
+    params,
+    marksOf(w, a, d, at),
+  )
   noteAsk(w.run.all, w.i, "call", a.home.key, i.key, i)
   return i.result
+}
+
+// Whether `node` is a use that a function may be declared for (E17.1), which then runs: of something unknown, any may.
+export function runsCode(node: i32): boolean {
+  const n = nodeAt(node)
+  return n is Call
+    || n is Index
+    || n is BinExpr && (isBinOpFuncName(n.binOp) || n.binCompound != "")
 }
 
 // Notes that plain `as` finds a value of type `t` at `node`.

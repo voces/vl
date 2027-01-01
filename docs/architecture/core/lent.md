@@ -23,24 +23,23 @@ that the operand has in that walk, after every test, choice, call and assignment
 call. So a value has one meaning there as anywhere else in the walk, and a mark needs only what no other type does: a
 test may hold for it or not, leaves it the tested type or the mark without that type (`joins.vl:splitInText`), which are
 the mark again where the two paths meet (`joins.vl:meetInText`), stay off in a function that captures it
-(`types.vl:keptInText`), and may be null for a `??`. A mark of a type parameter
-has the parts and methods that the bound names (`grants.vl:grantedBy`). Any other expression of which the walk makes
-nothing has what the function that it calls is written to give, and else a mark of its own (`readings.vl:inText`), so
-what an untyped callback gives is no union.
-For `x.m()` on an untyped `x` that function is the module's own `m` with a `self`. Without one, what it gives is no union
-either, as for `xs.pop()`. Each name, parameter and type parameter has a mark of its own, so a choice of two is a union.
+(`types.vl:keptInText`), and may be null for a `??`. A mark of a type parameter has the parts and methods that the bound
+names (`grants.vl:grantedBy`). Any other expression of which the walk makes nothing has what the function that it calls
+by name is written to give, and else a mark of its own (`readings.vl:inText`), so what an untyped callback gives is no
+union, nor what `xs.pop()` gives of an untyped `xs`. Each name, parameter and type parameter has a mark of its own, so a choice of two is a union.
 
 What something unknown runs may write anything that another name reaches. So in such a walk a call, a method, an
 operator that a program can declare (E17.1), an index that is read or written and a text of a mark, a turn of a loop over
 one and a call of a function value end every test of such a place (`exprs.vl:runsCode`, `values.vl:Walk.isText`). A
-variable that no inner function writes and the parts of a list or record that its name alone reaches
-(`nulls.vl:notesAlone`) keep theirs. A function called with a function value that the text doesn't name has a walk of its
+variable that no inner function writes keeps its tests, and so do the direct fields and elements of a `const` that a
+literal begins and that only its name reaches (`nulls.vl:notesAlone`). A function called with a function value that the text doesn't name has a walk of its
 own for this (`Instance.asText`). A call that hands in a function that writes nothing gets the same answer as one whose
 function writes: the value, if the place is of a union.
 
-A method or an operator of a mark gives what the one function that it can mean gives, by its written type or by a walk of
-it at marks. Of several functions, and of an operator, which the language has too, it gives a union if one of them alone
-gives a union (`readings.vl:resultAt`), and else a mark, as no single call of it finds one.
+A method or an operator of a mark runs as the ordinary call of each function that it can mean, with the arguments as they
+are and a receiver of the type that the function takes (`readings.vl:mayMean`). If that is one function, the use gives
+what that call gives. Of several functions, and of an operator, which the language has too, it gives a union if one of
+them alone gives a union, and else a mark, as no single call of it finds one.
 
 The walk reaches what a call may run: each arm of a `match` on a marked type (`idle.vl:isIdle`), the body of a loop over
 a mark or over its fields or members, and a function value that nothing in the text calls, as something unknown may
@@ -186,7 +185,8 @@ the caller's for a value of its own, and a function value that does what another
   module below has a public name, whatever that takes.
 - A plain `as` that fails is refused as not built in a lambda without a parameter type that no place says and no function
   around it or `const` of the module holds (`f = (x) => x as i32`), and where one instance stands for readings with
-  different answers. The key of an instance says that the place of its lambda had a function type
+  different answers: for two values that one inner function gives below different tests, and for a function inside a generic
+  inner one that is called at two types (`mk<V>(x: V)` that gives `() => x as i32`). The key of an instance says that the place of its lambda had a function type
   (`functions.vl:PLACED`).
 - A compound write through a mark (`k.v += 1.0`) ends a test of every field of that name, as nothing says what type its
   operator gives. So does a write to an index of a mark, for which a program may declare `[]=`.
