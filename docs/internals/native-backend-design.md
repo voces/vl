@@ -327,9 +327,10 @@ runs as machine code, which is always optimized. `--no-capture` runs
 the top level of each file right before its tests, not all of them first. A driver that a signal ends, or whose reader
 goes while it shows output as it comes, leaves its directory of temporary files, and a case of a batch that uses nothing
 of the system runs on. A `vl.json` that says anything stops each case of a batch, not the batch.
-A test file can have no function `vltServe` of its own, and no `nowMillis`, `entropyU64` or `monotonicNanos` of other
-types than `std`'s. An atomic wait that nothing can end, since the program has one thread, is a trap even in shared memory.
-No more than 2 GiB of raw memory is there. A `vl run --batch` takes an `--extern` that only some of its files declare also
+A test file can have no function `vltServe` of its own, and no `nowMillis` or `monotonicNanos` of another type
+than `std:time`'s, which the module that runs the tests imports. An atomic wait that nothing can end, since the program has one thread, is a trap even in shared memory.
+No more than 2 GiB of raw memory is there. Where an argument that is not UTF-8 also has characters that show nothing,
+the refusal escapes the common ones. A `vl run --batch` takes an `--extern` that only some of its files declare also
 where they run on an engine.
 
 **What a host gives** a program that runs as machine code. The values of its `extern let` and `extern const` are in the
