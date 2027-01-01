@@ -195,7 +195,7 @@ between a test and a read, or call functions inside others through others, and `
 - A call through a type that fits what an export takes ends facts where the function called is always the module's own, too:
   beside an exported `each(f: () => i32)`, `for f in kept { f() }` for a private list, `kept.a.f()` for a record in a record, `kept.f()` where
   the module also writes `kept` or names it other than for a field, as in `const { f } = kept`, or begins it with a call, a field or a choice,
-  `k()` for a `const k: F | null` of the module, a `let` that nothing writes, a field of a record that the function makes or a `const` of another module, and `f()` for a parameter of a private function that only the module's own lambdas reach. Common types as `() => void` meet this most. Where the call decides what an export
+  `k()` for a `const k: F | null` of the module, a `let` that nothing writes, a `const k = own` of a function that a lambda in it reads, a field of a record that the function makes or a `const` of another module, and `f()` for a parameter of a private function that only the module's own lambdas reach. Common types as `() => void` meet this most. Where the call decides what an export
   with no written result hands out, and that lets the function in, the call ends the fact. To remove this, follow which
   variables and fields a value that came in reaches.
 - A parameter of an export with no written type brings in nothing, since each call knows the functions that it gives one.
