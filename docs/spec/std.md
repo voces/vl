@@ -235,6 +235,9 @@ A std error type is an ordinary record and not a `new` type ([functions.md §T10
 If you choose the type of the result with a type argument, as in `fromJson<T>`
 ([STD3.10](#std3-10)), a success is wrapped: `{ value: T } | E`. `E` has no field `value`.
 
+`readJson<T>` of `std:http` ([STD3.13b](#std3-13b)) is the exception: it gives `T | JsonError`, and refuses a record `T`
+that has fields of all the names of `JsonError`'s.
+
 > Why: With `T | E`, a `T` with all the fields of `E` would look like the error. `{ value: T }` and the error
 > share no field, so `is` can tell them apart for every `T`. A `new` type would not help: it does not exist
 > when the program runs, so its base type is refused as a `T`, and other types that are stored the same way
@@ -271,9 +274,9 @@ Some std modules need something from the host, such as files.
 
 | host | provides |
 | --- | --- |
-| `vl run`, `vl test` | every std module but `std:net` ([STD3.12](#std3-12)) and `std:timer` ([STD3.11](#std3-11)) |
+| `vl run`, `vl test` | every std module but `std:net` ([STD3.12](#std3-12)), `std:timer` ([STD3.11](#std3-11)) and `serve` of `std:http` ([STD3.13](#std3-13)) |
 | `vl run --engine=node`, `bun`, `deno` or `js` | those of `vl run` but `std:wasm` ([STD3.8](#std3-8)) |
-| the JavaScript loader | `std:io`, `std:time` and `std:random`, but not `std:fs`, `std:process`, `std:env`, `std:args`, `std:wasm`, `std:net` or `std:timer` |
+| the JavaScript loader | `std:io`, `std:time` and `std:random`, but not `std:fs`, `std:process`, `std:env`, `std:args`, `std:wasm`, `std:net`, `std:timer` or `serve` of `std:http` |
 | a program from `vl build --target=linux-x64` | every one but `std:wasm` |
 
 Every other std module works on any host.
@@ -321,6 +324,7 @@ later is called by std, after the top-level code has ended ([STD3.11](#std3-11))
 | `std:fmt` | numbers as text, and text as numbers |
 | `std:fs` | files and directories |
 | `std:hash` | SHA-256, HMAC-SHA-256, CRC-32, a fast 64-bit hash that is not for security, and comparison in constant time |
+| `std:http` | an HTTP server ([STD3.13](#std3-13)) |
 | `std:io` | the program's standard streams, to write to ([STD3.6](#std3-6)) and read from ([STD3.7](#std3-7)) |
 | `std:json` | JSON as in RFC 8259: as a tree of values, the value at a path in it ([STD3.9](#std3-9)), read as a type ([STD3.10](#std3-10)), and written from a value ([STD3.10a](#std3-10a)) |
 | `std:map` | changing a map entry in place |
@@ -1413,3 +1417,102 @@ listen({ port: 9000 }, (from) => {
 
 > Why: `send` that waited would stop every other connection. A limit would have to throw bytes away or end the
 > connection, which only the program can choose.
+
+### <a id="std3-13"></a>**STD3.13** An HTTP server
+
+`serve(options)` from `std:http` starts a server. Its `request` is a function from a request to a response:
+
+```vl
+import { JsonError, Request, Response, json, serve, text } from "std:http"
+
+type Note = { title: string, stars: i32 }
+const notes: Note[] = []
+
+function app(q: Request): Response | JsonError {
+  if q.path != "/notes" { return text("nothing here", status: 404) }
+  if q.method == "GET" { return json(notes) }
+  const note = q.readJson<Note>()
+  if note is JsonError { return note } // the client gets status 400 and the reason
+  notes.push(note)
+  return json(note, status: 201)
+}
+
+const server = serve({ port: 8080, request: app })
+print("http://localhost:\{server.port}")
+```
+
+- **`serve` returns at once.** `request` is called as [STD3.11](#std3-11) says, for one request at a time, and the
+  program stays until the server is closed and its connections are over.
+- **`port` and `host`** are those of `listen` ([STD3.12](#std3-12)): without a `host`, only programs on the same
+  machine reach the server. If the port can't be opened, the program ends with exit code 1 and the reason.
+- **`server.close()`** takes no more connections, and ends those that wait for a request. A request that has begun to
+  come is still answered.
+- **The requests of one connection** are answered in their order, also if they come at once.
+- **An error that stops the program** in `request` stops the whole server.
+
+Clients speak HTTP/1.1, or 1.0 with one request for each connection. `serve` answers `HEAD` with the headers of
+the response alone, and `Expect: 100-continue` before the body comes.
+
+> Why: Nearly every test of a server needs only its function, which takes a value and gives one. A server that
+> went on without an answer to one request would hide the bug.
+
+### <a id="std3-13a"></a>**STD3.13a** What a server refuses
+
+A request that two programs could read in two ways is refused, and never repaired. `serve` answers with a status
+and the reason, and ends the connection:
+
+| request | status |
+| --- | --- |
+| a line that ends in only one of the two characters, a header that goes on in the next line, a space before its colon, a control character | 400 |
+| `Content-Length` twice, not a whole number, or beside `Transfer-Encoding` | 400 |
+| `Host` twice, or missing in HTTP/1.1 | 400 |
+| a path, query or header that is not UTF-8, or a `%` without two hexadecimal digits | 400 |
+| a `Transfer-Encoding` other than `chunked` | 501 |
+| another version of HTTP | 505 |
+
+`limits` changes how much a client may take. Each is at least 1, `bodyBytes` at least 0, and anything else stops the
+program. What is left out is as here:
+
+| limit | without it | past it |
+| --- | --- | --- |
+| `headerBytes` | 16384 for the first line and the headers, of which there may be 100 | status 431 |
+| `bodyBytes` | 1048576 | status 413 |
+| `headerSeconds` | 60 until the headers are there | status 408, or only the end if nothing came |
+| `requestSeconds` | 300 until the body is there, or in which a client takes nothing of its responses | status 408, or the end |
+| `connections` | 10000 open at once | the others wait |
+
+> Why: Two programs that disagree about where a request ends let one client put a request into another's
+> connection. Without limits, one client can take all the memory.
+
+### <a id="std3-13b"></a>**STD3.13b** Requests and responses
+
+**A `Request`** has `method`, `path`, `query`, `headers`, `body` and `target`:
+- `path` and `query` are decoded: `/a%20b?c=d+e` gives `"/a b"`, and `"d e"` for `c`. `target` is as it was sent.
+  `query` has the first value of a name, and `q.queryAll(name)` gives all.
+- `headers` has the names in lower case. Values sent under one name are joined with `, `, and those of `cookie` with `; `.
+- `body` is the bytes, all of them. `q.readText()` gives `string | Utf8Error`.
+- `q.readJson<T>()` gives `T | JsonError`, and takes `strict`, by the rules of `fromJson` ([STD3.10](#std3-10)). It doesn't look at the content type.
+  Bytes that aren't UTF-8 are a `"syntax"` error. A record `T` with fields named `at`, `kind`, `path` and `msg` is refused,
+  since it could be taken for a `JsonError` ([STD2.4a](#std2-4a)).
+
+```vl
+import { Request, json, readJson, testRequest } from "std:http"
+
+type Place = { at: i32, kind: string, path: string, msg: string }
+const q = testRequest("POST", "/places?near=a&near=b", "[1, 2]")
+print("\{q.path} \{q.queryAll("near").length}") // prints /places 2
+const p = q.readJson<Place>() // refused: this record could be taken for a `JsonError`
+```
+
+**A `Response`** has `status`, `headers`, `cookies` and `body`. `text(body)` and `json(value)` make one, with `status` by
+name. Each of `cookies` is sent as a `set-cookie` header of its own. `serve` adds the length and the date. If the program has
+made a mistake, the client gets status 500, in two cases:
+- `json` gets a value that JSON can't hold, such as a NaN. The response says why.
+- The response can't be sent: a status below 200 or above 599, a control character in a header, a body with status 204 or
+  304, or a `content-length`, `connection` or `transfer-encoding`, which only `serve` sets. stderr says why.
+
+**For tests**, `testRequest(method, target, body)` makes a request, and `readRequest(bytes)` reads one from the bytes that
+a client would send. It gives the request and how many bytes it takes, a `RequestError`, or `null` if more has to come.
+
+> Why: A page on another site can send text to a server without the browser asking first. So a server that knows its
+> users by cookies has to look at `q.headers["content-type"]` or `origin` itself; most others are easier to use without.

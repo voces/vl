@@ -199,7 +199,9 @@ a place that has two is not made (`Asm.torn`).
   of the host's would stand. The reason of a failed cast rounds its number in the helper that the wasm output has too
   (`ir_helper.vl:irNumFailFnCode`).
 - **Tests.** `compiler/native/tests.vl` is the module `std:native/tests`. In a build for `vl test` the test file ends in
-  a call of its `vltServe`, which runs the tests that `vl test` names. There the program's own errors go to another file
+  a call of its `vltServe`, which runs the tests that `vl test` names. Between a test's body and its `afterEach` it runs
+  `std:loop` until nothing is left that the body started, and fails the test after 10 seconds: what the file's top level
+  or a `beforeEach` started may stay open. There the program's own errors go to another file
   than stderr (`linux.vl:asTests`), so stderr has only what ended it.
 - **Functions of a host.** A program gets only those of `served.vl:SERVED_EXTERNS`. What else `linux.vl` exports is no
   function that it can declare.

@@ -1,0 +1,248 @@
+// A server of `std:http` with clients that send raw bytes, whole, in pieces, wrong, slowly or not at all.
+import { Request, Response, close, json, readJson, serve, text } from "std:http"
+import { JsonError } from "std:json"
+import { connect, drop, pause, resume, send } from "std:net"
+import { after, cancel, every } from "std:timer"
+import { decodeUtf8Lossy } from "std:utf8"
+import { join, padEnd, replaceAll, split, startsWith } from "std:str"
+
+function app(q: Request): Response | JsonError {
+  match q.path {
+    "/json" => {
+      const n = q.readJson<i32[]>()
+      if n is JsonError { return n }
+      return json(n.length)
+    }
+    "/none" => {
+      return text("", status: 204)
+    }
+    "/same" => {
+      return text("", status: 304)
+    }
+    "/two" => {
+      const r = text("x")
+      r.cookies.push("a=1")
+      r.cookies.push("b=2")
+      return r
+    }
+    "/line" => {
+      const r = text("x")
+      r.headers["x-id"] = "1\r\nset-cookie: a=b"
+      return r
+    }
+    "/length" => {
+      const r = text("x")
+      r.headers["Content-Length"] = "9"
+      return r
+    }
+    "/body" => {
+      return text("x", status: 204)
+    }
+    "/status" => {
+      return text("x", status: 101)
+    }
+    "/large" => {
+      return text((q.query["n"] ?? "").padEnd(200000, "."))
+    }
+    _ => {
+      return text("\{q.method} \{q.path} \{q.body.length}")
+    }
+  }
+}
+
+const server = serve(
+  {
+    port: 0,
+    request: app,
+    limits: {
+      headerSeconds: 1,
+      requestSeconds: 2,
+      connections: 3,
+      bodyBytes: 100,
+    },
+  },
+)
+
+const steps: (() => void)[] = []
+let done = 0
+function next() {
+  done += 1
+  if done <= steps.length { const f = steps[done - 1]; f() }
+}
+
+// Prints what came without the lines that are always there, and each other line behind a `|`.
+function show(name: string, got: u8[]) {
+  const lines = decodeUtf8Lossy(got)
+    .split("\r\n")
+    .filter((l) => {
+      return !l.startsWith("date: ") && !l.startsWith("content-type: ")
+    })
+  print("\{name}: \{join(lines, "|")}")
+}
+
+// Sends each of `pieces` 5 milliseconds after the one before, and shows what comes until the server closes.
+function sends(name: string, pieces: string[]) {
+  steps.push(() => {
+    const got: u8[] = []
+    connect(
+      { port: server.port },
+      (c) => ({
+        open: () => {
+          let k = 0
+          every(5, (t) => {
+            if k == pieces.length {
+              t.cancel()
+            } else {
+              c.send(pieces[k].replaceAll("|", "\r\n").bytes())
+            }
+            k += 1
+          })
+        },
+        data: (b) => { got.push(...b) },
+        close: (_) => { show(name, got); next() },
+      }),
+    )
+  })
+}
+
+const last = "GET /last HTTP/1.1|host: a|connection: x, Close||"
+const post = "POST /p HTTP/1.1|host: a|"
+sends(
+  "in order",
+  [
+    "GET /1 HTTP/1.1|host: a||\{post}content-length: 2||abGET /%32 HTTP/1.1|host: a||\{last}GET /never HTTP/1.1|host: a||",
+  ],
+)
+const slowly = "|\{post}transfer-encoding: chunked||3|abc|0||\{last}"
+sends(
+  "in single bytes",
+  slowly.replaceAll("|", "\r\n").split("").filter((x) => x != ""),
+)
+sends(
+  "no body",
+  [
+    "HEAD /x HTTP/1.1|host: a||GET /none HTTP/1.1|host: a||GET /same HTTP/1.1|host: a||OPTIONS * HTTP/1.1|host: a||\{last}",
+  ],
+)
+sends("old", ["GET / HTTP/1.0|connection: keep-alive||\{last}"])
+sends(
+  "asks first",
+  ["\{post}expect: 100-continue|content-length: 2||", "ab\{last}"],
+)
+sends(
+  "asks and sends",
+  ["\{post}expect: 100-continue|content-length: 2||ab\{last}"],
+)
+sends(
+  "asks for too much",
+  ["\{post}expect: 100-continue|content-length: 101||"],
+)
+sends(
+  "wrong behind right",
+  ["GET /1 HTTP/1.1|host: a||GET /2 HTTP/1.1||\{last}"],
+)
+sends(
+  "json",
+  [
+    "POST /json HTTP/1.1|host: a|content-length: 5||[1,2]POST /json HTTP/1.1|host: a|content-length: 5||[1,x]\{last}",
+  ],
+)
+sends("cookies", ["GET /two HTTP/1.1|host: a||\{last}"])
+for p in ["line", "length", "body", "status"] {
+  sends(p, ["GET /\{p} HTTP/1.1|host: a||\{last}"])
+}
+sends("headers too slow", ["GET / HTTP/1.1|ho"])
+sends("silent", [])
+sends("silent after one", ["GET /1 HTTP/1.1|host: a||"])
+sends("body too slow", ["\{post}content-length: 3||a"])
+
+// 100 requests for 20 MB, which the client reads only after a while.
+steps.push(() => {
+  let n = 0
+  connect(
+    { port: server.port },
+    (c) => ({
+      open: () => {
+        for k in 0 until 100 {
+          c.send("GET /large?n=\{k} HTTP/1.1\r\nhost: a\r\n\r\n".bytes())
+        }
+        c.send(last.replaceAll("|", "\r\n").bytes())
+        c.pause()
+        after(300, (_) => { c.resume() })
+      },
+      data: (b) => { n += b.length },
+      close: (_) => { print("large: \{n > 20000000 && n < 20020000}"); next() },
+    }),
+  )
+})
+
+// One that never reads doesn't stay.
+steps.push(() => {
+  const c = connect(
+    { port: server.port },
+    (c) => ({
+      open: () => {
+        for k in 0 until 100 {
+          c.send("GET /large?n=\{k} HTTP/1.1\r\nhost: a\r\n\r\n".bytes())
+        }
+        c.pause()
+      },
+      data: (_) => {},
+    }),
+  )
+  let waited = 0
+  every(100, (t) => {
+    waited += 1
+    if server.clients.length == 0 || waited == 100 {
+      t.cancel()
+      c.drop()
+      print("unread: \{waited < 100}")
+      next()
+    }
+  })
+})
+
+// More clients than may be open at once: each gets its turn, and one that is open as the server closes may end its request.
+steps.push(() => {
+  let served = 0
+  let most = 0
+  for k in 0 until 8 {
+    connect(
+      { port: server.port },
+      (c) => ({
+        open: () => { c.send("GET /\{k} HTTP/1.1\r\nhost: a\r\n\r\n".bytes()) },
+        data: (_) => {
+          served += 1
+          if server.clients.length > most { most = server.clients.length }
+          c.drop()
+        },
+        close: (_) => {
+          if served == 8 { served += 1; print("many: \{most}"); next() }
+        },
+      }),
+    )
+  }
+})
+steps.push(() => {
+  const got: u8[] = []
+  const quiet = connect(
+    { port: server.port },
+    (_) => ({ data: (_) => {}, close: (_) => { print("quiet closed") } }),
+  )
+  quiet.send([])
+  connect(
+    { port: server.port },
+    (c) => ({
+      open: () => {
+        c.send("GET /begun HTTP/1.1\r\n".bytes())
+        after(50, (_) => {
+          server.close()
+          after(50, (_) => { c.send("host: a\r\n\r\n".bytes()) })
+        })
+      },
+      data: (b) => { got.push(...b) },
+      close: (_) => { show("begun", got) },
+    }),
+  )
+})
+next()
