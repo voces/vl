@@ -20,6 +20,7 @@ import {
 } from "./joins"
 import {
   Made,
+  Part,
   becomes,
   elsewhere,
   isGiven,
@@ -49,6 +50,7 @@ import {
   landsOn,
   readBeside,
   sameObject,
+  testOf,
   typeTaken,
   unfolded,
   valueless,
@@ -86,6 +88,7 @@ import {
   isNull,
   landsAs,
   literalOf,
+  narrowedTo,
   numberTypes,
   present,
   readNumber,
@@ -101,6 +104,7 @@ import {
   holdsAny,
   holdsAnyValue,
   holdsFunc,
+  holdsName,
   isAllKnown,
   isAny,
   isApart,
@@ -266,6 +270,7 @@ import {
   bare,
   bindingOf,
   canChange,
+  choice as pick,
   commonPlace,
   constant,
   deliverTo,
@@ -300,6 +305,7 @@ import {
   isGone,
   isNum,
   isOfConstants,
+  isOfSeveral,
   isTemp,
   isUnnamed,
   isWritten,
@@ -314,8 +320,8 @@ import {
   meetUnset,
   meeting,
   meets,
-  nameLeft,
   namedAmong,
+  namedAs,
   namesMeeting,
   narrowed,
   noValue,
@@ -373,13 +379,13 @@ import {
   areNeverOne,
   between,
   canBeEqual,
-  differInside,
   haveOtherNames,
   holdsParted,
   joining,
   namesPart,
   nominalPartsDiffer,
   overlap,
+  passNames,
   somethingOf,
 } from "./overlaps"
 import {
@@ -446,7 +452,15 @@ import {
   leaves,
 } from "./paths"
 import { bothLists, listLiteral, lookedAt } from "./build_lists"
-import { funcOf, heldAt, listOf, openedType, slotType, varies } from "./types"
+import {
+  funcOf,
+  heldAt,
+  listOf,
+  openedType,
+  slotType,
+  unproved,
+  varies,
+} from "./types"
 import { atTypeArgs, calledTok, functionValue, isUsable } from "./closures"
 import { isConcrete, isGeneric } from "./known_funcs"
 import { holdsOther } from "./closed_params"
@@ -866,7 +880,7 @@ function addsNull(w: Walk, b: Binding, v: Value, node: i32): boolean {
   // What another store of this round said of it stays.
   const now = h.raised[factIn(w, h, b.node)]
   if isNull && now != null && now != NULL { return true }
-  const own = if !isNull { now ?? b.ty } else if v.tree == null { wideAt(w, takenType(v), node) } else { aloneType(v.tree) }
+  const own = if !isNull { now ?? b.ty } else if v.tree == null { wideAt(w, takenType(w.ts, v), node) } else { aloneType(v.tree) }
   raise(w, h, b.node, nullable(w.ts, own))
   return true
 }
@@ -877,7 +891,7 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
   if !b.written { asOwn(w, v, node) }
   // A null out of a variable has the parts of the record that the variable may hold later.
   if v.named >= 0 && isOpen(w.opens, b.ty) {
-    meets(w, v.named, b.ty, "place", node)
+    meets(w, takenType(w.ts, v), b.ty, "place", node)
   }
   if addsNull(w, b, v, node) { return plain(b.ty, ovOf(-1)) }
   let o: Opnd = ovOf(-1)
@@ -1055,7 +1069,7 @@ function fills(w: Walk, b: Binding, v: Value, node: i32): i32 {
   }
   const h = keeperOf(w, b, b.node)
   if !canChange(w, h) || h.raised[factIn(w, h, b.node)] != null { return NEVER }
-  const own = if v.tree == null { wideAt(w, takenType(v), node) } else { aloneType(v.tree) }
+  const own = if v.tree == null { wideAt(w, takenType(w.ts, v), node) } else { aloneType(v.tree) }
   const full = nullable(w.ts, own)
   raise(w, h, b.node, full)
   return full
@@ -1723,7 +1737,7 @@ function asserted(w: Walk, at: i32, node: i32): Value {
 // `o`, of type `ty`, where it is known not to be null, as what is left of `own`, which it came from.
 function without(w: Walk, o: Opnd, ty: i32, own: Value): Value {
   const v = present(w, o, ty)
-  v.named = nameLeft(w.ts, own, v.ty)
+  passNames(w.ts, v, own)
   return v
 }
 
@@ -2080,17 +2094,36 @@ function equal(
   node: i32,
   n: BinExpr,
 ): Value {
+  if left_.also != null || right_.also != null {
+    const each = equalByName(
+      w,
+      left_,
+      right_,
+      node,
+      (v, other) => equal(w, "==", v, other, node, n),
+    )
+      ?? equalByName(
+      w,
+      right_,
+      left_,
+      node,
+      (v, other) => equal(w, "==", other, v, node, n),
+    )
+    if each != null {
+      return if op == "==" || each.ty != BOOL { each } else { plain(BOOL, let_(w.b, BOOL, { poOp: "not", poArgs: [each.op] })) }
+    }
+  }
   // A `T | null` whose `T` nothing says is a null here.
   const bareNull = (v: Value) => if untyped(w.ts, v.ty).length > 0 && shapeOf(w.ts, v.ty) == NULL { plain(NULL, v.op) } else { v }
   const left = readBeside(
     w,
-    asNamed(w, bareNull(left_)),
+    asNamed(w, byName(w, bareNull(left_), right_)),
     typeTaken(right_),
     n.binLeft,
   )
   const right = readBeside(
     w,
-    asNamed(w, bareNull(right_)),
+    asNamed(w, byName(w, bareNull(right_), left_)),
     typeTaken(left_),
     n.binRight,
   )
@@ -2152,6 +2185,114 @@ function equal(
   return equalNow(w, op, l_, r_, at, node, n, written.byValue, told)
 }
 
+// `v` as what it is by its name too (`Value.named`), where `other` asks for that.
+function byName(w: Walk, v: Value, other: Value): Value {
+  return if isBased(w, v) && asksName(w, v.ty, v.named, other) { namedAs(w, v, v.named) } else { v }
+}
+
+// Whether a test took `v` at the base of a nominal type over one type.
+function isBased(w: Walk, v: Value): boolean {
+  return v.named >= 0 && !isOfSeveral(w.ts, v)
+}
+
+// Whether `other` asks what a value known as a `seen` is by its name, a `ty`: it may be one of a type that only `ty` has, or
+// a test took it at the base of another one. So such a value is equal to one of its base and to one of its name, but never to
+// one that was of another nominal type.
+function asksName(w: Walk, seen: i32, ty: i32, other: Value): boolean {
+  if other.tree != null { return false }
+  const own = membersOf(w.ts, seen)
+  const isNamed = other.also != null || isBased(w, other)
+  const all = if isNamed { byNames(w, other) } else { other.ty }
+  return membersOf(w.ts, ty).some(
+    (m) => !own.includes(m)
+      && (haveCommon(w.ts, m, other.ty) || isNamed && hasOther(w, m, all)),
+  )
+}
+
+// Whether `t` has another nominal type over what `m`, one too, is made of.
+function hasOther(w: Walk, m: i32, t: i32): boolean {
+  const bare = (k: i32) => nameless(w.ts, slotType(w.ts, k))
+  return membersOf(w.ts, t).some(
+    (k) => holdsName(w.ts, k)
+      && !haveCommon(w.ts, m, k)
+      && haveCommon(w.ts, bare(m), bare(k)),
+  )
+}
+
+// The type of `v` with all that it may be by its name.
+function byNames(w: Walk, v: Value): i32 {
+  const also = v.also
+  if also != null { return unionOf(w.ts, also.each.map((x) => x.ty)) }
+  return if isBased(w, v) { v.named } else { v.ty }
+}
+
+// Whether `v` equals `other`, by the name that it has in each of the records that it may have been read of, or null where
+// no name is asked for.
+function equalByName(
+  w: Walk,
+  v: Value,
+  other: Value,
+  node: i32,
+  equals: (v: Value, other: Value) => Value,
+): Value | null {
+  const also = v.also
+  if also == null || other.tree != null { return null }
+  const of = also.of
+  // Where the type of `v` still has each of them, the value itself says which one it is.
+  const ms = membersOf(w.ts, v.ty)
+  const keeps = (x: { of: i32, seen: i32, ty: i32 }) => x.ty == x.seen
+    || membersOf(w.ts, x.seen).every(
+    (m) => sortOf(w.ts, m) == "proved" && ms.includes(m),
+  )
+  if also.each.every(keeps) { return null }
+  if !also.each.some((x) => asksName(w, x.seen, x.ty, other)) {
+    // What is written out without a name is equal to what has one (T10.2).
+    const t = nameless(w.ts, byNames(w, v))
+    return if isMadeHere(other) && other.ty != NULL { equals(plain(t, let_(w.b, t, { dvV: lasting(w, v.op), dvOp: "retag" })), other) } else { null }
+  }
+  const each = also.each.map(
+    (x) => if asksName(w, x.seen, x.ty, other) { x } else { { of: x.of, seen: x.seen, ty: x.seen } },
+  )
+  const all = unionOf(w.ts, [byNames(w, other), other.ty])
+  const mayBe = (x: { of: i32, seen: i32, ty: i32 }) => haveCommon(w.ts, x.ty, all)
+  // One that is written out is made at one type.
+  if of == null || isMadeHere(other) && each.filter(mayBe).length > 1 {
+    return unbuilt(w, node, "an equality of these types")
+  }
+  // A test can't ask for a part that only the tests before showed the record to have, so such a record comes last. One
+  // with no nominal type in it is told from all others.
+  const isBare = (x: { of: i32, seen: i32, ty: i32 }) => sortOf(w.ts, x.of) != "proved" && !holdsName(w.ts, x.of)
+  const order = each
+    .filter(isBare)
+    .concat(each.filter((x) => !isBare(x) && x.ty != x.seen))
+    .concat(each.filter((x) => !isBare(x) && x.ty == x.seen))
+  const o = lasting(w, v.op)
+  const r = inVariable(w, other)
+  // What the tests showed of the record would hide from another test which one it is.
+  const own = ownOf(w.ts, of.ty)
+  const whole = lasting(w, let_(w.b, own, { dvV: of.op, dvOp: "retag" }))
+  const from = (at: i32): Opnd => {
+    const x = order[at]
+    const give = () => {
+      if !mayBe(x) { return imm(BOOL, 0) }
+      const part = plain(x.seen, narrowedTo(w, o, v.ty, x.seen))
+      return equals(
+        if x.ty == x.seen { part } else { namedAs(w, part, x.ty) },
+        r,
+      ).op
+    }
+    if at == order.length - 1 { return give() }
+    return pick(
+      w,
+      BOOL,
+      testOf(w, whole, own, slotType(w.ts, ownOf(w.ts, x.of))),
+      give,
+      () => from(at + 1),
+    )
+  }
+  return plain(BOOL, from(0))
+}
+
 // Whether `l` and `r`, sides of `n` that are not written out there, have no value in common as lists, maps, sets or
 // records after a test, though their places do: then they are compared as members of those, and not refused.
 function areTold(w: Walk, l: Value, r: Value, n: BinExpr): boolean {
@@ -2193,17 +2334,13 @@ function placeBeside(w: Walk, v: Value, node: i32): i32 {
   return if isOwn { v.ty } else { t }
 }
 
-// Whether no member of `l` and one of `r`, two of `areTold`, are equal: by the types of their places, whatever is in them, or by
-// what a test showed of more than the parts of a list, map or set. A part read past a test may have lost its names, and the
-// places share a value.
+// Whether no member of `l` and one of `r`, two of `areTold`, are equal by the types of their places, whatever is in them.
 function areNeverLinked(w: Walk, l: Value, r: Value, n: BinExpr): boolean {
   const p = placeBeside(w, l, n.binLeft)
   const q = placeBeside(w, r, n.binRight)
-  const isShown = areShownApart(w, l, r, n)
   return !membersOf(w.ts, l.ty).some(
     (m) => membersOf(w.ts, r.ty).some(
-      (k) => joining(w.ts, p, q, madeAs(w.ts, m), madeAs(w.ts, k)) != "apart"
-        && !(isShown && !differInside(w.ts, nameless(w.ts, m), nameless(w.ts, k))),
+      (k) => joining(w.ts, p, q, madeAs(w.ts, m), madeAs(w.ts, k)) != "apart",
     ),
   )
 }
@@ -2488,15 +2625,32 @@ function besideWritten(
 ): { l: Value, r: Value, byValue: boolean } | null {
   const isNewL = isMadeHere(l)
   const isNewR = isMadeHere(r)
+  const areNew = isNewL && isNewR
+  const ls = if areNew { partsByName(l) } else { [] }
+  const rs = if areNew { partsByName(r) } else { [] }
+  const clash = clashOf(w, ls, rs)
+  if clash != null {
+    if clash.length == 0 {
+      unbuilt(w, node, "an equality of these types")
+    } else {
+      fault(w, node, { q: "disjoint", left: clash[0], right: clash[1], op })
+    }
+    return null
+  }
   if same(w.ts, l.ty, r.ty) { return { l, r, byValue: isNewL || isNewR } }
   if losesNames(w, l, r) || losesNames(w, r, l) {
     fault(w, node, { q: "disjoint", left: l.ty, right: r.ty, op })
     return null
   }
   // One whose parts all come from elsewhere has a type, at which the other is made.
-  const areNew = isNewL && isNewR
-  const isTypedL = areNew && isOfOthers(w, l)
-  const isTypedR = areNew && !isTypedL && isOfOthers(w, r)
+  // What a test took at the base of a nominal type is made as what the other has.
+  const isTypedL = areNew
+    && ls.every((p) => p.part.also < 0)
+    && isOfOthers(w, l)
+  const isTypedR = areNew
+    && !isTypedL
+    && rs.every((p) => p.part.also < 0)
+    && isOfOthers(w, r)
   // One that is written out in one element and comes from elsewhere in another has no one type to make the other at.
   if areNew
     && !isTypedL
@@ -2515,7 +2669,7 @@ function besideWritten(
   if left != null && left.o == null || right != null && right.o == null {
     const one = left?.v ?? l
     const other = right?.v ?? r
-    return if refusedByNames(w, op, one, other, node) { null } else { { l: one, r: other, byValue: true } }
+    return if refusedByNames(w, op, one, other, node, n) { null } else { { l: one, r: other, byValue: true } }
   }
   if left != null
     && right != null
@@ -2532,7 +2686,7 @@ function besideWritten(
   }
   const o = left?.o ?? right?.o
   if o == null {
-    return if refusedByNames(w, op, l, r, node) { null } else { { l, r, byValue: false } }
+    return if refusedByNames(w, op, l, r, node, n) { null } else { { l, r, byValue: false } }
   }
   if o.how == "past" {
     fault(
@@ -2569,11 +2723,15 @@ function refusedByNames(
   l: Value,
   r: Value,
   node: i32,
+  n: BinExpr,
 ): boolean {
   const hasParts = membersOf(w.ts, l.ty).some(
     (m) => kindOf(w.ts, m).kids.length > 0,
   )
-  if !hasParts || mayBeNull(w.ts, l.ty) && mayBeNull(w.ts, r.ty) {
+  if !hasParts { return false }
+  // The types of their places decide (E3.1a): a null that a test took away was of both.
+  if mayBeNull(w.ts, givenAt(w, n.binLeft, l.ty))
+    && mayBeNull(w.ts, givenAt(w, n.binRight, r.ty)) {
     return false
   }
   const c = overlap(w.ts, l.ty, r.ty, true)
@@ -2602,6 +2760,78 @@ function isMadeHere(v: Value): boolean {
 // Whether `a` or `b` has a nominal type in it.
 function holdsNew(ts: Types, a: i32, b: i32): boolean {
   return [a, b].some((t) => !same(ts, basesIn(ts, t), t))
+}
+
+// A part of a new list or record with no parts of its own, and the `path` to it.
+type Leaf = { path: string, part: Part }
+
+function partsByName(v: Value): Leaf[] {
+  const out: Leaf[] = []
+  for m in v.arms ?? (if v.made == null { [] } else { [v.made] }) {
+    addByName(out, m.parts ?? [], "")
+  }
+  return out
+}
+
+function addByName(out: Leaf[], parts: Part[], path: string) {
+  for p in parts {
+    const at = path + "." + p.name
+    if p.parts.length == 0 { out.push({ path: at, part: p }) }
+    addByName(out, p.parts, at)
+  }
+}
+
+// The types of two parts at one place, one of `ls` and one of `rs`, where a test took one at the base of a nominal type, and
+// the other is of another over that base: no two there have a value in common. Or none where some have, or may have: one
+// that is made there has one type, which can't say what each part is.
+function clashOf(w: Walk, ls: Leaf[], rs: Leaf[]): i32[] | null {
+  if !ls.concat(rs).some((l) => l.part.also >= 0) { return null }
+  for l in ls {
+    const own = ls.filter((p) => p.path == l.path).map((p) => p.part)
+    const met = rs.filter((p) => p.path == l.path).map((p) => p.part)
+    if own.some(
+        (p) => met.some((q) => asksUnsure(w, p, q) || asksUnsure(w, q, p)),
+      ) {
+      return []
+    }
+    const all = own.concat(met)
+    const clash = own.some((p) => met.some((q) => areOfOthers(w, p, q)))
+    if !clash { continue }
+    if all.some((p) => p.also < 0 && !hasType(p))
+      || own.some((p) => met.some((q) => haveCommon(w.ts, ownName(p), ownName(q)))) {
+      return []
+    }
+    return [ownName(own[0]), ownName(met[0])]
+  }
+  return null
+}
+
+// The type of a part by its name.
+function ownName(p: Part): i32 {
+  return if p.also >= 0 { p.also } else { p.ty }
+}
+
+// Whether part `p` is of the types in `Part.ty`, also where one arm of it is a constant.
+function hasType(p: Part): boolean {
+  return p.comes == "fixed" || p.comes == "constants"
+}
+
+// Whether `p` and `q` may be of two nominal types over one base, which a test took one of them at.
+function areOfOthers(w: Walk, p: Part, q: Part): boolean {
+  if p.also < 0 && q.also < 0 || !hasType(p) || !hasType(q) { return false }
+  return membersOf(w.ts, ownName(p)).some(
+    (m) => holdsName(w.ts, m) && hasOther(w, m, ownName(q)),
+  )
+}
+
+// Whether nothing says if `p` is of a nominal type that `q` is not of, or the other way round.
+function asksUnsure(w: Walk, p: Part, q: Part): boolean {
+  if !p.unsure || !hasType(q) { return false }
+  const own = membersOf(w.ts, p.ty)
+  return membersOf(w.ts, p.also).some(
+    (m) => !own.includes(m)
+      && (haveCommon(w.ts, m, q.ty) || q.also >= 0 && hasOther(w, m, q.also)),
+  )
 }
 
 // Whether all that `v`, which is written out, has in it comes from elsewhere.
@@ -3496,7 +3726,10 @@ export function armAt(w: Walk, v: Value, want: i32, other: i32 = -1): Value {
     && v.ty != VOID
   if !goes { return v }
   const x = plain(placed(w, v, at), v.op)
-  if openedType(w.ts, x.ty) == x.ty { x.named = v.named }
+  if openedType(w.ts, x.ty) == x.ty {
+    x.named = v.named
+    x.also = v.also
+  }
   return x
 }
 
@@ -3960,7 +4193,7 @@ function metNow(w: Walk, a: Value, b: Value): i32 {
   const name = namedAmong(w, a, b)
   if name >= 0
     && ([a, b].some((v) => openedType(w.ts, v.ty) != v.ty)
-      || holdsTwins(w.ts, name)) {
+      || openedType(w.ts, name) != name && holdsTwins(w.ts, name)) {
     // A whole one that a slot gave may have more fields than its type says.
     const whole = [a.ty, b.ty].find((t) => same(w.ts, slotType(w.ts, t), name))
     return whole ?? heldAt(w.ts, name)

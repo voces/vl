@@ -11,11 +11,12 @@ import {
   kindOf,
   knownAs,
   madeKind,
+  mayFit,
   stands,
   tests,
   widens,
 } from "./fits"
-import { split } from "./joins"
+import { elementOf, split } from "./joins"
 import {
   baseIn,
   isLiteral,
@@ -25,10 +26,12 @@ import {
   membersOf,
   nameless,
   rootOf,
+  same,
   shapeMembers,
   shapeOf,
   structure,
   typeKey,
+  unionOf,
 } from "./shapes"
 import {
   BOOL,
@@ -52,8 +55,17 @@ import {
   sortOf,
   typeAt,
 } from "./table"
-import { heldAt } from "./types"
-import { isFunction, isNum, mayBeNull } from "./values"
+import { heldAt, slotType, unproved } from "./types"
+import {
+  UNNAMED,
+  Value,
+  isFunction,
+  isGone,
+  isNum,
+  mayBeNull,
+  namedFrom,
+  nullable,
+} from "./values"
 
 // What `==` finds of two types: values that are equal; no value in common; two number types `a` and `b`; two functions,
 // or two vectors, which `==` does not compare; or a type that the core does not compare.
@@ -350,6 +362,146 @@ export function haveOtherNames(ts: Types, a: i32, b: i32): boolean {
     && partsDiffer(ts, a, b, areOthers, Set())
 }
 
+// What a part of each of `all`, the types that a value may be of, is read as, and by its name where a test of that value took
+// it for something else (`nameBehind`); or nothing where no test did. `partOf` gives the type of the part, or -1.
+export function partsBehind(
+  ts: Types,
+  all: { of: i32, seen: i32, ty: i32 }[],
+  partOf: (t: i32) => i32,
+): { of: i32, seen: i32, ty: i32 }[] {
+  const out = all.map((x) => {
+    const seen = partOf(x.seen)
+    const own = if seen < 0 { -1 } else { partOf(x.ty) }
+    const ty = if own < 0 { -1 } else { nameBehind(ts, own, seen) }
+    return { of: x.of, seen, ty: if ty < 0 { seen } else { ty } }
+  })
+  return if out.every((x) => x.seen >= 0) && out.some((x) => x.ty != x.seen) { out } else { [] }
+}
+
+// What is left of `all`, of each record that a part may be read of, once a test showed the part to be a `to`.
+function knownBehind(
+  ts: Types,
+  all: { of: i32, seen: i32, ty: i32 }[],
+  to: i32,
+): { of: i32, seen: i32, ty: i32 }[] {
+  const out: { of: i32, seen: i32, ty: i32 }[] = []
+  for x in all {
+    const seen = split(ts, x.seen, to).yes
+    if seen == NEVER { continue }
+    const ty = nameBehind(ts, x.ty, seen)
+    out.push({ of: x.of, seen, ty: if ty < 0 { seen } else { ty } })
+  }
+  return out
+}
+
+// Each member of `t` as a test showed it, and as its name has it; or nothing where no test did.
+export function eachProved(
+  ts: Types,
+  t: i32,
+): { of: i32, seen: i32, ty: i32 }[] {
+  const ms = membersOf(ts, t)
+  if ts.brands.length == 0 || !ms.some((m) => sortOf(ts, m) == "proved") {
+    return []
+  }
+  return ms.map((m) => ({ of: m, seen: m, ty: unproved(ts, m) }))
+}
+
+// Gives `v`, a part of a value, its name: the one that it has in `each` of the records that it may be read of, or all of
+// them where they differ. `of` is the record, or null where nothing says which one it was.
+export function namesPartOf(
+  ts: Types,
+  v: Value,
+  of: Value | null,
+  each: { of: i32, seen: i32, ty: i32 }[],
+) {
+  if each.some((x) => x.ty != each[0].ty) {
+    v.also = { of, each }
+  } else if each.length > 0
+    && membersOf(ts, each[0].ty).some((m) => isNew(ts, slotType(ts, m))) {
+    // One that has parts keeps their names in its own type.
+    v.named = each[0].ty
+  }
+}
+
+// Gives `v`, an element or an entry of `list`, its name where a test took it for something else.
+export function namesElement(ts: Types, v: Value, list: Value) {
+  if ts.brands.length == 0 || isGone(v.ty) { return }
+  const mayLack = mayBeNull(ts, v.ty)
+  const partOf = (t: i32) => {
+    const e = elementOf(ts, t)
+    return if e < 0 || !mayLack { e } else { unionOf(ts, [e, NULL]) }
+  }
+  const all = list.also?.each ?? eachProved(ts, list.ty)
+  namesPartOf(ts, v, null, partsBehind(ts, all, partOf))
+}
+
+// Gives `v`, which is `own` or null, the name of `own`.
+export function namesOrNull(ts: Types, v: Value, own: Value) {
+  if own.named >= 0 { v.named = nullable(ts, own.named) }
+  const also = own.also
+  if also == null { return }
+  v.also = {
+    of: also.of,
+    each: also.each.map(
+      (x) => ({ of: x.of, seen: nullable(ts, x.seen), ty: nullable(ts, x.ty) }),
+    ),
+  }
+}
+
+// Gives `v`, which a test or a read left of value `own`, what that one is by its name.
+export function passNames(ts: Types, v: Value, own: Value) {
+  v.named = nameLeft(ts, own, v.ty)
+  const had = own.also
+  if had == null { return }
+  const each = knownBehind(ts, had.each, v.ty)
+  if each.some((x) => x.ty != x.seen) { namesPartOf(ts, v, had.of, each) }
+}
+
+// `Value.named` of what a test or a read left, a `ty`, of value `own`, or of what it reads where it may find nothing.
+function nameLeft(ts: Types, own: Value, ty: i32): i32 {
+  const m = own.maybe
+  if m == null && own.named == UNNAMED { return UNNAMED }
+  const from = if m != null { m.ty } else if own.named >= 0 { own.named } else { own.ty }
+  const name = namedFrom(ts, from, ty)
+  if name >= 0
+    || from == ty
+    || ts.brands.length == 0
+    || isGone(ty)
+    || !hasNew(ts, from) {
+    return name
+  }
+  // One that has parts keeps their names in its own type.
+  const of = nameBehind(ts, from, ty)
+  return if of >= 0 && membersOf(ts, of).some((m) => isNew(ts, m)) { of } else { -1 }
+}
+
+// Whether a member of `t` is a nominal type. Asked of every read.
+function hasNew(ts: Types, t: i32): boolean {
+  for m in membersOf(ts, t) {
+    if isNew(ts, slotType(ts, m)) { return true }
+  }
+  return false
+}
+
+// The type that part `own` of a value has by its name where tests took it for a `seen`, what that is made of (T10.2); or
+// -1 where it is that, or may be.
+function nameBehind(ts: Types, own: i32, seen: i32): i32 {
+  if ts.brands.length == 0 || own == seen || !holdsName(ts, own) { return -1 }
+  const hasNames = (k: i32, m: i32) => isNew(ts, k) && !isNew(ts, m)
+    || nameless(ts, k) != k && haveOtherNames(ts, k, m)
+  const all = membersOf(ts, own).map(
+    (m) => if isNew(ts, slotType(ts, m)) { slotType(ts, m) } else { m },
+  )
+  const known = membersOf(ts, seen)
+  const out = known.map((m) => {
+    const made = unproved(ts, m)
+    const fits = (k: i32) => if made != m { same(ts, k, made) } else { mayFit(ts, k, m) || membersOf(ts, nameless(ts, k)).some((b) => mayFit(ts, b, m)) }
+    const of = all.filter(fits)
+    return if of.length == 1 && hasNames(of[0], m) { of[0] } else { m }
+  })
+  return if out.some((m) => !known.includes(m)) { unionOf(ts, out) } else { -1 }
+}
+
 // What says whether `m` and `k`, members of `a` and `b`, are equal where all in both is empty (E3.1a): nothing, as no
 // value is of both types; what is in them; or that alone, as any two empty lists, maps or sets in them are "alike".
 // Members between the two that share a value, each with the next, make them one, and the parts of such members are
@@ -390,24 +542,6 @@ export function joining(
 // Whether a value may be both an `a` and a `b`, an empty list, map or set by its own type.
 function meetEmpty(ts: Types, a: i32, b: i32): boolean {
   return equalIn(ts, a, b, true, Map(), "kept")
-}
-
-// Whether nothing but what is in a list, map or set keeps an `a` and a `b` apart, so that they may be equal as empty ones.
-export function differInside(ts: Types, a: i32, b: i32): boolean {
-  if overlap(ts, a, b, true).how == "some" { return true }
-  return placeMembers(ts, a).some((m) => {
-    const x = madeKind(ts, m)
-    return placeMembers(ts, b).some((k) => {
-      const y = madeKind(ts, k)
-      if !isOneForm(x, y) { return false }
-      if x.form != "record" { return isContainer(x) }
-      for name, i in x.names {
-        const j = y.names.indexOf(name)
-        if j >= 0 && !differInside(ts, x.kids[i], y.kids[j]) { return false }
-      }
-      return true
-    })
-  })
 }
 
 // Whether two fields of types `a` and `b` are equal only as null, by what is stored: an empty list, map or set in a field
