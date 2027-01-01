@@ -47,8 +47,8 @@ is per-trip overhead that V8 keeps, and four copies get most of eight's gain at 
 expression and not a chained increment, so `local-cse` can merge reads of one element.
 
 A walk of one list may also read other lists at other indexes, each with its check, and test and cast what it reads. Why:
-a short body costs less than the walk's own test and step. A loop over a range with such a body stays rolled, and so does
-any that divides, where the division outweighs what copies save.
+a short body costs less than the walk's own test and step. With such a body, a loop whose bound is not that list's length stays rolled. So does
+any loop that divides, where the division outweighs what copies save.
 
 Here and in a loop written out, each copy has its own variable for a slice, a record or a list that the body sets once before it
 reads it (`compiler/ir_loops.vl:ownInCopies`, asked once per function). Why: what is read without an object is a variable set in one place, and with one

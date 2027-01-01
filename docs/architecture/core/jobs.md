@@ -237,7 +237,8 @@ jobs and plants one act at a random place in what they run; the check has to fin
   still for it.
 - Where memory runs out as a result in the background arrives, the program stops, also if the job itself would have had enough.
 - Bun can't end a worker that is in an endless loop of a module. `cancel()` works, but the process doesn't end by itself.
-- Nothing checks that the modules of `HELPS` start without other modules' variables.
+- Nothing checks that the modules of `HELPS` start without other modules' variables. One that read such a list or record would
+  find it empty, and not stop.
 - A helper reads the whole input, also the fields that the job doesn't look at.
 - `vl run` and native programs have no helpers.
 - A call through a wrapper whose parameter has no type is told at the call in the wrapper, and doesn't say which use of the

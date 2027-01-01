@@ -110,7 +110,9 @@ so the name means the same list in any module, and a text's global comes before 
 **First values.** What a module holds before its code runs is data (`compiler/first_value.vl`). `ProgramStart` has what
 each of the producer's variables holds first and the functions that start the module, in order. The core starts a list, a text
 or a record of such values as an empty one (`compiler/core/unit.vl:emptyOf`), so that its global has a type without null and no
-read tests it. No program sees that object, since a read before the variable is set is refused (`compiler/core/early.vl`). A text, constant list,
+read tests it. The program's own code never sees that object: a read before the variable is set is refused
+(`compiler/core/early.vl`), and a job sent to a helper reads no such variable (`compiler/core/job_copies.vl:canBeSent`). A host
+that calls an export before the start has ended, or after it failed, finds the empty object, as it finds zero in a number. A text, constant list,
 box or other global that code asks for is a `Variable` too, which `unitLinkRest` gives with its entry. The data names
 numbers by their bits, strings by their text and heap types by number. `compiler/first_wasm.vl:variableEntry` is the one writer of a global's entry from it.
 
@@ -270,7 +272,8 @@ different writers.
   key, and `notListed` holds them against the `IrFn`.
 - **Names of asked-for globals:** `compiler/ir_unit_store.vl:globalName` is their one producer; `globalAsk`
   and `linkIndex` read them.
-- **First values:** `compiler/core/unit.vl:variableOf` makes those of the producer's variables, and
+- **First values:** `compiler/core/unit.vl:emptyOf` says what a rep begins as, for its readers `variableOf`, `rhsOf` (whether a
+  read tests for null) and `needsOf` (what a kept function depends on). `variableOf` makes those of the producer's variables, and
   `compiler/gen_open.vl:synthVariable` those of asked-for globals. `compiler/first_wasm.vl:variableEntry` and
   `compiler/core/text_data.vl:textData` read them.
 - **State:** the offers (`Module.leaves`, `compiler/ir_inline.vl`). `IrFn.irReady` says a unit's loops, copies and passes are done.
