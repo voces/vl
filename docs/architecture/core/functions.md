@@ -205,7 +205,7 @@ that come to such places, also through a place of a third function type, and fit
 second test for a member that a test or an assignment took away is refused (`joins.vl:inParts`). Past a test that passed it is called as
 its place says (`calls.vl:asCallee`). A function inside a record or a list is tested by its written type. A tested type
 parameter that is one function in the call is refused, since it stands for the type that function is written with. A read of
-such a field out of one of several records stored alike tests the record first (`records.vl:storedApart`).
+such a field out of one of several records stored alike tests the record first (`records.vl:memberAsked`).
 
 **Known functions beside a written type.** A function written into a list, map or record is known to every name that calls
 out of it, or the program is refused. A variable or list that takes functions of the module and a value of type `F` holds the

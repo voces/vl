@@ -14,7 +14,7 @@ import {
   constantsFrom,
   mostBlocks,
 } from "./collect"
-import { Gen, blockTable, fnLabel, globalAt } from "./gen"
+import { Gen, Given, NOTHING, blockTable, fnLabel, globalAt } from "./gen"
 import { tablesOf } from "./lines"
 import { constantsOf, putBits } from "./constants"
 import { layoutMistake, listsOf, tableOf } from "./layout"
@@ -53,6 +53,7 @@ export function nativeFile(
   colors: boolean = false,
   folder: string | null = null,
   machine: Machine = X64,
+  given: Given = NOTHING,
 ): Native {
   const lines = newLines()
   const raw = rawClosed(closed, lines)
@@ -65,9 +66,20 @@ export function nativeFile(
     folder,
     machine,
     false,
+    given,
   )
   return near
-    ?? tryFile(raw, lines, checks, shape, colors, folder, machine, true)
+    ?? tryFile(
+    raw,
+    lines,
+    checks,
+    shape,
+    colors,
+    folder,
+    machine,
+    true,
+    given,
+  )
     ?? __trap__()
 }
 
@@ -81,6 +93,7 @@ function tryFile(
   folder: string | null,
   machine: Machine,
   isFar: boolean,
+  given: Given,
 ): Native | null {
   const { closed: p, wides, ats } = raw
   const a = newAsm(machine, isFar)
@@ -88,12 +101,14 @@ function tryFile(
   const { firsts, constants } = constantsOf(
     table,
     p.globals,
+    given.variables,
     p.strings,
     constantsFrom(shape),
   )
   const g: Gen = {
     a,
     p,
+    given,
     fns: Map(),
     labels: Map(),
     todo: [],
@@ -139,11 +154,19 @@ function tryFile(
   if rem != null { g.fns[p.helperAt(HELP_F64_REM)] = rem }
   const own = collector(p.reps, shape, blockTable(p.globals.length), table.all)
   for at in own.keys() { g.fns[at] = own[at] ?? __trap__() }
-  g.labels[FULL] = trapLabel(g.a, NO_ROOM)
+  g.labels[FULL] = trapLabel(g.a, NO_ROOM, true)
   findChains(g)
-  for x in p.externs { g.a.refused.add("the host's " + x) }
+  const variables = p.externs.filter((x) => !x.isFunction)
+  for x in variables.slice(given.variables.length, variables.length) {
+    g.a.refused.add("the host's " + x.name)
+  }
+  for x in p.externs {
+    if x.isFunction && given.absent(x.name) == null {
+      g.a.refused.add("the host's " + x.name)
+    }
+  }
   if (p.memory?.first ?? 0) > MOST_PAGES {
-    g.a.refused.add("so much raw memory")
+    g.a.refused.add("raw memory that begins with more than 2 GiB")
   }
   bind(a, g.tables.code)
   const start = newLabel(a)

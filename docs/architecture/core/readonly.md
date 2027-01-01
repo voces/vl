@@ -17,8 +17,12 @@ reads it.
 |---|---|---|
 | whether a field stored as one type is read as another | `compiler/core/fits.vl:standsInPart` | `fits.vl:records`, `deliver.vl:agrees` |
 | the same for a test (`is`, `match`, `as?`) | `compiler/core/fits.vl:readsAs` | `fits.vl:fieldsTest`, `looks.vl:layoutLook` |
-| whether two records read a field as numbers of two types | `compiler/core/fits.vl:readsOther` | `tests.vl:untold`, `listed_bounds.vl:staysAs` |
+| whether a record may be of two types that read a field as numbers of two types | `compiler/core/fits.vl:readsOther` | `tests.vl:untold`, `listed_bounds.vl:staysAs` |
+| whether places have records that read a number as two types, whatever more the records hold | `compiler/core/fits.vl:areReadApart` | `joins.vl:recordIs`, `fits.vl:isReadApart`, `values.vl:comesAs` |
+| which records the program makes | `compiler/core/records.vl:newRecord`, by `storage.vl:makesOne` | `writes.vl:broken` |
+| as which member a record comes to a place | `compiler/core/storage.vl:pairsFresh`, and `values.vl:comesAs` past a test | `writes.vl:readTwice` |
 | the code of such a read | `compiler/core/unit.vl:partOf`, `compiler/core/boxes.vl:crossed` | every read of a field of several layouts |
+| whether a read asks which member a record is that fits two | `compiler/core/writes.vl:readTwice` | `writes.vl:brokenWrites` |
 | whether a write is one of a `readonly` field | `compiler/core/records.vl:writeField`, `compiler/core/grants.vl:isUnwritable` for a type parameter | `exprs.vl` |
 | what a bound names, and which of it is only read | `compiler/core/grants.vl:grantsOf` | `grants.vl:grantOf`, `isUnwritable`, `writtenPast` |
 
@@ -41,8 +45,21 @@ reads it.
   never proves that a writable one stores its type: the layout does. So a failed test that asks to write a `readonly`
   field says nothing of any field (`nulls.vl:onlyField`).
 - **Unions.** Where a field is read as numbers of two types, the read first tests which member the value is
-  (`records.vl:storedApart`), so a field that tells the members apart, such as a literal tag, is needed. Two records that
-  differ in `readonly` alone are read alike in a union, and `unit.vl:castTo` gives one that is taken out its own layout.
+  (`records.vl:memberAsked`), so a field that tells the members apart, such as a literal tag, is needed. A record that
+  fits both members has no answer. So the walk logs the read (`values.vl:readsBy`), and `writes.vl:readTwice` refuses
+  it once all logs are closed, where such a record comes as a member that the read doesn't test for. It is asked with
+  the writes, so a check and a build say the same, at the read or where a module above puts the record. A read whose
+  text is asked for, or that a cast makes one number type of, is the same by each, so its log is dropped
+  (`values.vl:readAsText`, `readAsOne`). Each put says whether the value comes as that member or is only `aside` in
+  its slot, since a test may find it to be one (`storage.vl:pairsFresh`). Where a test does, by the record, a union or
+  what holds the record, it comes as the tested one from there on (`values.vl:comesAs`). Such a put is marked `found`:
+  a read counts it, and no write is judged by it (`storage.vl:heldIn`), since the value's own puts say what a write
+  there reaches. Only the type of a record that the program makes counts (`storage.vl:makesOne`): what a test shows of
+  a record has the fields of two types. A record that another member of a union reads a number in as another type is
+  logged where it goes there (`fits.vl:isReadApart`). A test by the text has an answer, and past it the field reads as
+  the tested type says (`joins.vl:recordIs`), whichever member the value came as. `==` takes such a record as a member
+  that the other side has too, if there is one (`unions.vl:waysFrom`). Two records that differ in `readonly` alone are
+  read alike in a union, and `unit.vl:castTo` gives one that is taken out its own layout.
 - A field that isn't `readonly` keeps the rule of a place that writes, also inside a `readonly` one.
 - **Equality and hashes** read a field that the place names as the type that it is there, and the others as they are
   stored. `equals.vl:shownAs` finds the type that the place knows a value at, and `shownIn` logs the value's own layout
@@ -71,6 +88,15 @@ reads it.
   the field (`if x is { n: i32 } { x.n = 4 }`).
 - A number stored beside other types is not converted: `{ n: i32 | null }` doesn't meet `{ readonly n: f64 | null }`, nor
   `{ xs: i32[] | null }` the type `{ readonly xs: readonly f64[] | null }`.
+- Not built: a read of a field that two records of a union have as numbers of two types, where the program puts a
+  record that fits both in a place for the two, or in one for each alone. A record with the fields of one of them is
+  taken, and so are a read after a test, one of its text, unless one is an `f32`, and one that a cast makes an `f64`.
+  Only a read written right in the print, the hole or the cast counts for that, and none of a record of a `new` type,
+  whose code asks for the name. Of two `new` types a check may pass what the build refuses, where a holder typed by
+  the union (a field, a list, a set, a map, a rest parameter) has a record that fits both, since only a layout says
+  that the code can't tell the name.
+- The message for a record that fits two members may name a type that a test made of one of them.
+- After a test for one of two such records, a test for the other is false for a record that fits both.
 - Not built: a test between records that read a field as numbers of two types, unless their other fields tell them
   apart, and so a read of that field in a union of the two.
 - A test for an `i32[]` of a value known only as a `readonly f64[]` holds for a list that is seen as one, and its elements

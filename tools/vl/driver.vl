@@ -3,9 +3,8 @@
 // files; a program is run only by a build that is told how (`Programs`). It keeps no seed, so `vl seed --path` says
 // `embedded`, and carries `std`, which `$VL_STD` replaces.
 
-import { programArgs } from "std:args"
 import { getEnv } from "std:env"
-import { extend, includes } from "std:array"
+import { extend, findIndex, includes } from "std:array"
 import { i64le } from "std:bytes"
 import {
   EACCES,
@@ -44,6 +43,7 @@ import {
   writeBytes,
   writeLine,
 } from "std:io"
+import { min } from "std:math"
 import { dirname, joinPath } from "std:path"
 import { EnvOverride, currentDir, exit, runProgram } from "std:process"
 import { endsWith, join, split, startsWith, trim } from "std:str"
@@ -97,6 +97,7 @@ import {
 } from "./compile_cache"
 import { carriedPage, carriedStd } from "./std_carried"
 import { stdHash, stdTree } from "./std_tree"
+import { COMMIT, VERSION } from "./version"
 import { invalid } from "./wasm_valid"
 
 // How a build of this program runs others (`native.vl`). Its functions end the run or give why they can't.
@@ -107,14 +108,10 @@ export type Programs = {
   begin: (given: string[]) => void,
   // The compiler has read the command line of a `vl run`, and nothing of the program yet.
   compiles: (fields: string[]) => void,
-  // `vl run`: the compile went well. `fields` are as `cli_build.vl:buildRunData` has them, with all arguments of the
-  // program, and `given` is the command line. `keep` takes the program before it starts. It gives whether that is all: else
-  // the program is to be a module, for `runModule`.
-  run: (
-    fields: string[],
-    given: readonly string[],
-    keep: (program: u8[]) => void,
-  ) => boolean,
+  // `vl run`: the compile went well. `fields` are as `cli_build.vl:buildRunData` has them, and the program's arguments go
+  // on with `behindDash`. `keep` takes the program before it starts. It gives whether that is all: else the program is to
+  // be a module, for `runModule`.
+  run: (fields: string[], keep: (program: u8[]) => void) => boolean,
   // `vl run`: `module` is the program, from the file at `path`, or compiled where that is "". It comes back
   // where that is all.
   runModule: (path: string, module: u8[], fields: string[]) => void,
@@ -134,14 +131,14 @@ export type Programs = {
   serve: (cmd: i32, ask: CliAsk) => void,
   // The command is done: the next command line, or null where this program is about to end.
   done: () => string[] | null,
+  // The last command line has ended with exit code `code`: the one that this program ends with.
+  ends: (code: i32) => i32,
   // This program is about to end.
   leave: () => void,
 }
 let programs: Programs | null = null
-// The arguments of a `vl run` behind its `--`, which are the program's as they are.
-let behindDash: string[] = []
-// The arguments before it.
-let ownArgs: string[] = []
+// The arguments of a `vl run` behind its `--`, which are the program's as they are, text or not.
+export let behindDash: readonly u8[][] = []
 
 // The directory of this run's temporary files, made for the first of them, and how many there are.
 let scratch = ""
@@ -578,19 +575,13 @@ function withFault(module: u8[]): u8[] {
   return bytes
 }
 
-// The fields of a `vl run`, with all arguments of the program.
-function runFields(run: string): string[] {
-  return [...split(run, "\0"), ...behindDash]
-}
-
 // A compile ended, with `rc` 0 where it went well. The program of a `vl run` runs, and a module is judged while the
 // compiler still knows which function wrote which bytes.
 function answerCompiled(rc: string) {
   const run = cliRunFields()
   if programs != null && run != null && rc == "0" {
     isServed = programs.run(
-      runFields(run),
-      ownArgs,
+      split(run, "\0"),
       (program) => keepRun(program, run),
     )
   }
@@ -630,7 +621,7 @@ function runModule(ask: CliAsk) {
       2,
     )
   }
-  programs.runModule(ask.path, module, runFields(cliRunFields() ?? ""))
+  programs.runModule(ask.path, module, split(cliRunFields() ?? "", "\0"))
   isServed = true
 }
 
@@ -658,8 +649,8 @@ function serve(cmd: i32) {
       if programs == null {
         stop("this build of the compiler runs no programs", 2)
       }
-      // `--extern`, and a batch, each of whose cases is kept by itself.
-      if cmd == 19 || cmd == 28 { lose() }
+      // Each case of a batch is kept by itself.
+      if cmd == 28 { lose() }
       programs.serve(cmd, ask)
     }
     25 => answerCompiled(ask.data)
@@ -873,7 +864,7 @@ function again(did: u8[]): i32 {
       }
       _ => {
         const program = field()
-        const fields = runFields(text())
+        const fields = split(text(), "\0")
         if programs != null { programs.start(program, fields) }
       }
     }
@@ -1008,6 +999,17 @@ function argvOf(given: string[]): string[] {
   return [...argv, "--build-host=" + join(facts, "\n"), ...rest]
 }
 
+// What `vl --version` says: the version, what this program was built from, and the `std` that it gives a program.
+function versionText(): string {
+  const facts = stdFacts()
+  const from = facts[0]
+  const hash = facts[2]
+  const own = facts[3]
+  const where = if stdDir == "" { "embedded" } else { stdDir }
+  const differs = if hash == own { "" } else { "         embedded std is \{own} (\{facts[4]} modules) — this binary is running a std it was not built with\n" }
+  return "vl \{VERSION}\ncommit:  \{COMMIT}\nstd:     \{where} (\{facts[1]} modules, \{hash}) — \{from}\n\{differs}"
+}
+
 // Stops a command line that needs an engine, another compiler or the compiled forms of a seed, none of
 // which this program has. The help of `vl run` and `vl test` needs no engine.
 function refuse(given: string[]) {
@@ -1015,8 +1017,7 @@ function refuse(given: string[]) {
   const cmd = given[0]
   const rest = given.slice(1, given.length)
   const runs = ["run", "test"].includes(cmd) && !argsWantsHelp(cmd, rest)
-  const unserved = runs && programs == null
-  if unserved || cmd == "--version" || cmd == "-V" {
+  if runs && programs == null {
     stop("`" + cmd + "` is not served by this build of the compiler", 2)
   }
   if cmd == "seed" {
@@ -1039,25 +1040,101 @@ function refuse(given: string[]) {
 // Serves the command line of this program, whose build runs programs by `by`, if at all, and those that `by` has for it.
 export function serveCommand(by: Programs | null) {
   programs = by
-  const given = programArgs()
-  if !(given is string[]) { stop(given.msg, 2) }
+  const given = argsGiven()
   if coreIsNew() == 0 { stop("this build has no compiler", 2) }
-  let all: string[] = given
+  if ["--version", "-V"].includes(if given.length == 0 { "" } else { given[0] }) {
+    noteStd()
+    stdout.write(versionText())
+    finish(0)
+  }
+  let all = given
   while true {
     const code = serveLine(by, all)
     const next = if by == null { null } else { by.done() }
-    if next == null { finish(code) }
+    if next == null { finish(if by == null { code } else { by.ends(code) }) }
     all = next
   }
+}
+
+// The arguments of this program. Those of a `vl run` that stand behind its `--` go to `behindDash`, and only they may
+// be other than UTF-8.
+function argsGiven(): string[] {
+  const raw: u8[][] = []
+  for i in 0 until __args_count__() { raw.push(__args_get__(i)) }
+  const isDash = (a: u8[]) => a == "--".bytes()
+  const dash = if raw.length > 0 && raw[0] == "run".bytes() { raw.findIndex(isDash) } else { -1 }
+  const own = if dash < 0 { raw } else { raw.slice(0, dash) }
+  const all = own.map((a) => {
+    const text = decodeUtf8(a)
+    if text is string { return text }
+    stop("the argument \{quoted(a)} is not UTF-8", 2)
+  })
+  if dash < 0 { return all }
+  behindDash = raw.slice(dash + 1, raw.length)
+  return [...all, "--", ...behindDash.map((a) => decodeUtf8Lossy(a))]
+}
+
+// Whether character `c` controls how others are shown, and shows nothing itself.
+function isUnseen(c: i32): boolean {
+  return c < 0x20
+    || c >= 0x7f && c < 0xa1
+    || c == 0xad
+    || c >= 0x2000 && c < 0x2010
+    || c >= 0x2028 && c < 0x2030
+    || c >= 0x205f && c < 0x2070
+    || c == 0x3000
+    || c == 0xfeff
+}
+
+// Argument `a` in quotes, each byte that is not text as `\xFF`, and one that no one sees as `\u{1}`.
+function quoted(a: u8[]): string {
+  const hex = "0123456789ABCDEF"
+  const small = "0123456789abcdef"
+  const out: u8[] = []
+  let at = 0
+  while at < a.length {
+    const b = a[at]
+    // How many bytes its character has, and those that are there.
+    const size = if b < 0xc0 { 1 } else if b < 0xe0 { 2 } else if b < 0xf0 { 3 } else { 4 }
+    const some = a.slice(at, min(at + size, a.length))
+    if !(decodeUtf8(some) is string) {
+      out.push('\\', 'x', hex[b >> 4], hex[b & 15])
+      at += 1
+      continue
+    }
+    let c = if size == 1 { b as i32 } else { b & (0x7f >> size) }
+    for more in some.slice(1, some.length) { c = (c << 6) | (more & 0x3f) }
+    const short: u8 = if c == '\n' { 'n' } else if c == '\r' { 'r' } else if c == '\t' { 't' } else { 0 }
+    if short != 0 {
+      out.push('\\', short)
+      at += 1
+      continue
+    }
+    if isUnseen(c) {
+      out.push('\\', 'u', '{')
+      let shift = 20
+      while shift > 0 && c >> shift == 0 { shift -= 4 }
+      while shift >= 0 {
+        out.push(small[(c >> shift) & 15])
+        shift -= 4
+      }
+      out.push('}')
+      at += some.length
+      continue
+    }
+    if b == '"' || b == '\\' { out.push('\\') }
+    out.push(...some)
+    at += some.length
+  }
+  return "\"\{decodeUtf8Lossy(out)}\""
 }
 
 // Serves the command line `all`, and gives its exit code.
 function serveLine(by: Programs | null, all: string[]): i32 {
   const dash = if all.length > 0 && all[0] == "run" { all.indexOf("--") } else { -1 }
-  if dash >= 0 { behindDash = all.slice(dash + 1, all.length) }
-  ownArgs = if dash < 0 { all } else { all.slice(0, dash) }
-  refuse(ownArgs)
-  for a in ownArgs {
+  const before = if dash < 0 { all } else { all.slice(0, dash) }
+  refuse(before)
+  for a in before {
     if a.startsWith("--root=") { rootFlag = absolute(a.slice(7, a.length)) }
   }
   if fault != "" { runFault([fault]) }
@@ -1087,7 +1164,7 @@ function serveLine(by: Programs | null, all: string[]): i32 {
     const run = cliRunFields()
     if by != null && run != null && !isRead {
       isRead = true
-      by.compiles(runFields(run))
+      by.compiles(split(run, "\0"))
     }
     if next == 0 {
       endSession(cliExitCode())

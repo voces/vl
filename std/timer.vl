@@ -10,6 +10,79 @@
 
 import { Timer, startTimer } from "std:loop"
 
+// ── when the calls come ────────────────────────────────────────────────────
+//
+// `after(ms, f)` calls `f` once, `ms` milliseconds from now. `every(ms, f)` calls it every `ms` milliseconds, the
+// first time `ms` from now. Both return a `Timer`, and `f` receives it.
+//
+// ```vl
+// import { after, every } from "std:timer"
+//
+// let n = 0
+// every(1000, (t) => {
+//   n += 1
+//   if n == 3 { t.cancel() }
+// })
+// after(500, (_) => { print("half a second") })
+// print("first")
+// ```
+//
+// Nothing that is called later runs while the top-level code does. Once that has ended, std makes the calls, of
+// `std:timer`, `std:net` and the modules built on them alike:
+// - one at a time, each to its end, so no call comes while another one waits;
+// - a timer never before its time, and timers that are due in the order of their times, and of their making where
+//   these are equal;
+// - until no timer is left and no listener or connection of `std:net` is open. Then the program ends. A connection
+//   that was ended counts as open until the other side has closed too, but, once everything is sent, for 2 seconds at
+//   most.
+//
+// `exit` and an error that stops the program end it at once. In a page, an error ends only the calls, as said in the
+// section on pages.
+//
+// **`t.cancel()`** ends the calls of a timer, also inside its own `f`. After the last call it does nothing.
+//
+// **A call that comes late** doesn't move the later ones of `every`. Times that have passed by then are skipped:
+// `every(100, f)` behind code that runs for 250 milliseconds calls `f` at 250, 300 and 400.
+//
+// **An `ms` below 0** counts as 0, and `every(0, f)` calls `f` again and again, with the other calls in between.
+//
+// **`f` can't read a variable that has no value yet when `f` is passed**, also where it would run later. That is why
+// `f` receives the timer:
+//
+// ```vl
+// import { every } from "std:timer"
+//
+// const t = every(50, (_) => { t.cancel() }) // refused: `t` may be read before its initializer runs
+// ```
+
+// ── in a page, and under Node, Bun and Deno ────────────────────────────────
+//
+// In a web page, and under Node, Bun or Deno, std calls the functions of timers from the host's own event loop, in
+// the order given above.
+//
+// ```vl
+// import { Timer, every } from "std:timer"
+//
+// let t: Timer | null = null
+// let n = 0
+// export function start() {
+//   t?.cancel()
+//   t = every(1000, (_) => { n += 1; print("\{n}") })
+// }
+// export function stop() { t?.cancel() }
+// ```
+//
+// - **The first call** comes after the JavaScript loader's `load` has returned.
+// - **Exports** that the page calls by itself run between the calls, and may make and cancel timers. Timers that are
+//   due together may be called without a pause.
+// - **When no timer is left**, the page can still call the program's exports, and these may make new timers.
+//   `vl run --engine=node` ends then, as a native program does.
+// - **An error in a call** is reported like one in the top-level code, and std makes no more calls, also none of
+//   timers that an export makes later. The page can still call the exports.
+// - **An error in an export** goes to the page that called it, and the timers go on.
+// - **A browser may call later than asked:** timers that follow each other come at most about every 4 milliseconds,
+//   and in a tab that is hidden they may be late by a minute or more.
+
 // A call that is to come, and `t.cancel()`, which ends the calls of timer `t`: also inside its own function,
 // and it does nothing once no call is to come. The fields of a `Timer` are private: do not read them, write
 // them, or build one from a literal; doing so loses calls or stops the program.
