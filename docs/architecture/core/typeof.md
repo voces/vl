@@ -9,7 +9,8 @@
 that function or those inside it the `typeof` is written.
 
 **Class prevented.** A type that depends on where a `typeof` stands: the module's `x` for the one around the function,
-one instance for two types of `x`, or what a test showed for what was declared.
+one instance for two types of `x`, what a test showed for what was declared, or
+which round of the module's walk, or which build, read it first.
 Also one type for a place whose functions have none of their own, at any depth.
 
 ## Interface
@@ -35,6 +36,12 @@ Also one type for a place whose functions have none of their own, at any depth.
   function whose text alone asks for the type of a variable doesn't take the variable.
 - One of a module: the type of its cell. A type declared as one `typeof` is read anew at each name of it
   (`annotations.vl:typeofIn`), since only a walk types values.
+- The types that a declaration of a module is written with are read once for all who name it (`tops.vl:answerOf`), but
+  the variable they name may get another type while the module's walk goes in rounds. So each round begins without the
+  answers that rest on a variable of the module or on what a function of it gives (`tops.vl:forgetTyped`), and they are
+  read anew at the types that the round before found. The last round changes no type, so they fit what it says. A module
+  taken from the build before fills its variables before anything reads such a type (`reuse.vl:take`), and where it can't
+  be taken, what was read goes again (`module.vl:keptOf`).
 
 It reads no value: `tops.vl:topValue` logs no read for it, so a start may use it before the value is there. `typeof` of a
 function whose result is not written asks for its instance (`tops.vl:typeOfFunction`).
