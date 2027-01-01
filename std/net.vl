@@ -1,5 +1,6 @@
 // `std:net` — connections between programs, over TCP and Unix sockets.
 //
+//     import { IoError, listen } from "std:net"
 //     const l = listen({ port: 9000 }, (c) => ({ data: (bytes) => { c.send(bytes) } }))
 //     if l is IoError { print(l.msg) }
 //
@@ -201,7 +202,8 @@ export function drop(self: Connection) {
 }
 
 // Gives no more bytes until `resume`. Then the other side can soon send no more, which a program that
-// passes bytes on needs when `unsent` grows. That the other side has ended also shows only then.
+// passes bytes on needs when `unsent` grows. That the other side has ended also shows only then, or when
+// something is sent: then the connection is over, and what came during the pause is lost.
 export function pause(self: Connection) {
   self.isPaused = true
   look(self)
@@ -241,11 +243,7 @@ function takeFrom(l: Listener) {
     const fd = __net_accept__(s.fd)
     if fd == EAGAIN { return }
     if NO_ROOM.includes(fd) {
-      // The client waits in the system's queue.
-      s.ask(0)
-      startTimer(100, false, (_) => {
-        if l.source === s { s.ask(READ) }
-      })
+      rest(l, s)
       return
     }
     // A client may be gone again.
@@ -255,12 +253,21 @@ function takeFrom(l: Listener) {
     const own = hold(fd, READ, (_, what) => { ready(c, what) })
     if own is i32 {
       __net_close__(fd, noPath)
-      continue
+      rest(l, s)
+      return
     }
     c.source = own
     const start = l.start
     c.handlers = start(c, l)
   }
+}
+
+// Takes no connections for a while, as the system has no room. The clients wait in its queue.
+function rest(l: Listener, s: Source) {
+  s.ask(0)
+  startTimer(100, false, (_) => {
+    if l.source === s { s.ask(READ) }
+  })
 }
 
 // Connects to the next place. `first` is why the first one failed, or 0.

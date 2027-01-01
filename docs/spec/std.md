@@ -286,8 +286,8 @@ statements, its exports, and every function that those reach by name or by type.
 leave out code that it can prove never runs. A later compiler never leaves out less.
 
 **If the host does not provide it**, the program is refused when it is loaded, or built where it
-is a native one, and the error names the module. So the JavaScript loader refuses a program that calls `readTextFile`, and names
-`std:fs`.
+is a native one, and the error names the module. So the JavaScript loader refuses a program that
+calls `readTextFile`, and names `std:fs`.
 
 **No std host function calls back into your program.** It returns without running any of the
 program's exports, on every host, also on one that you write. What `std:timer` and `std:net` call
@@ -1159,7 +1159,8 @@ ended, std makes the calls, of `std:timer` and `std:net` alike:
 - a timer never before its time, and timers that are due in the order of their times, and of their
   making where these are equal;
 - until no timer is left and no listener or connection of `std:net` is open. Then the program ends. A
-  connection that was ended counts as open until the other side has closed too ([STD3.12b](#std3-12b)).
+  connection that was ended counts as open until the other side has closed too, but once everything is
+  sent for 2 seconds at most ([STD3.12b](#std3-12b)).
 
 `exit` and an error that stops the program end it at once.
 
@@ -1170,7 +1171,7 @@ skipped: `every(100, f)` behind code that runs for 250 milliseconds calls `f` at
 
 **An `ms` below 0** counts as 0, and `every(0, f)` calls `f` again and again, with the other calls in between.
 
-**A variable that is declared further down** has no value yet where `f` is written, so `f` can't read it
+**`f` can't read a variable that has no value yet where `f` is written**
 ([statements.md §S3.2a](statements.md#s3-2a)), also where it would run later:
 
 ```vl
@@ -1179,7 +1180,7 @@ import { every } from "std:timer"
 const t = every(50, (_) => { t.cancel() }) // refused: `t` may be read before its initializer runs
 ```
 
-If a file also imports `every` of `std:array`, one of them needs another name:
+**Two functions named `every`**: if a file also imports that of `std:array`, one of them needs another name:
 `import { every as repeat } from "std:timer"`.
 
 > Why: Top-level code often makes several things that belong together, and a call before all of them are there
@@ -1274,7 +1275,8 @@ connect({ port: 1 }, (_) => ({ open: () => {} })) // refused: this object litera
 - **Once everything is sent** after `c.end()`, `close` is called, and the other side has 2 seconds to close
   too, or until `c.drop()`. If it still sends after that, it may not receive the rest.
 - **`c.pause()`** has `data` not called until **`c.resume()`**. That the other side has ended also shows only
-  then.
+  then, or when something is sent: then the connection is over, and what came during the pause is lost.
+- If the system has no room to watch a connection again after a pause, the program stops.
 
 ```vl
 import { connect, listen } from "std:net"
