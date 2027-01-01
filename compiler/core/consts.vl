@@ -32,6 +32,7 @@ import {
   f64LitOverflows,
 } from "../emit_bignum"
 import { Opnd, ovOf } from "../ir"
+import { isSmall } from "./shapes"
 import { mapIndexed, reduce, some } from "std:array"
 import { floor, max, min } from "std:math"
 import {
@@ -297,6 +298,12 @@ export function opTree(op: string, kids: Tree[]): Tree {
     return pickOf(k.at, k.by, a, b)
   }
   const shift = isShiftOp(op)
+  // No type is asked for in a shift's count (T2.3).
+  if shift
+    && kids[1].bits
+    && constAt(kids[1], aloneType(kids[1])).amiss == "none" {
+    return opTree(op, [kids[0], readTree(kids[1], aloneType(kids[1]))])
+  }
   const deciding = if shift { [kids[0]] } else { kids }
   const long = deciding.some((k) => k.long) || shift && isLong(kids[1])
   // The least number of each width is spelled as the negation of one that does not fit.
@@ -392,7 +399,17 @@ export function readTree(t: Tree, ty: i32): Tree {
 
 function readFresh(t: Tree, ty: i32): Tree {
   let x = t
-  if t.op == "" {
+  if isSmall(ty) && t.op != "" && t.op != "pick" {
+    x = readTree(t, I32)
+    // What it comes to there is the number that the place is to hold.
+    if !isRun(t) && partPast(t, I32, false).amiss == "none" {
+      const v = valueOf(x, placeReading(x, I32))
+      if cexOk(v) {
+        x = literalTree(cexLexeme(v))
+        if v.cxNeg { x = opTree("neg", [x]) }
+      }
+    }
+  } else if t.op == "" {
     const v = cexOfLexeme(t.text)
     const n = if (ty == I32 || ty == I64) && cexPatFits(v, bitsOf(ty)) { cexWrapSigned(v, bitsOf(ty)) } else { v }
     x = literalTree(cexLexeme(n))
@@ -415,8 +432,22 @@ function readFresh(t: Tree, ty: i32): Tree {
 // What keeps radix tree `t` from being read at a place of number types `tys`, but for whether its result fits: one whole
 // type reads the bits, which must be no more than it has, and several read the digits, which must be the same number.
 export function misread(t: Tree, tys: i32[]): ConstAt {
+  if tys.length == 1 && isSmall(tys[0]) { return misreadSmall(t) }
   const one = tys.length == 1 && isInteger(tys[0])
   return if one { partPast(t, tys[0], false) } else { unclear(t, tys) }
+}
+
+// The same at a small integer type, where a number alone is read by its digits and a calculation as at an `i32`.
+function misreadSmall(t: Tree): ConstAt {
+  if t.op == "pick" {
+    const bad = misreadSmall(t.kids[0])
+    return if bad.amiss == "none" { misreadSmall(t.kids[1]) } else { bad }
+  }
+  if t.op == "" { return twoReadings(t, []) }
+  const bad = partPast(t, I32, false)
+  if bad.amiss != "none" || isRun(t) { return bad }
+  const c = constAt(readTree(t, I32), I32)
+  return if c.amiss == "range" { known(0) } else { c }
 }
 
 // The parts of `t` without a shift's count.
@@ -460,7 +491,12 @@ function partPast(t: Tree, ty: i32, inWhole: boolean): ConstAt {
 // Beside a radix literal nothing says there at how many bits a `>>>` of a negative number works.
 function unclear(t: Tree, tys: i32[]): ConstAt {
   if !t.bits || t.whole { return known(0) }
-  return if readsSign(readTree(t, F64)) { wrong("sign", "") } else { twoReadings(t, tys) }
+  return if movesSign(readTree(t, F64)) { wrong("sign", "") } else { twoReadings(t, tys) }
+}
+
+// Whether a `>>>` in `t`, but for what is in a shift's count, may read a negative number.
+function movesSign(t: Tree): boolean {
+  return signAt(t) != 0 || readKids(t).some(movesSign)
 }
 
 function twoReadings(t: Tree, tys: i32[]): ConstAt {
@@ -688,9 +724,12 @@ function badFresh(t: Tree, width: i32): ConstAt {
 // Whether a shift's constant count is past `width` bits.
 function badCount(t: Tree, width: i32): ConstAt {
   if !isShiftOp(t.op) || isRun(t.kids[1]) { return known(0) }
-  const n = exact(t.kids[1])
+  const count = t.kids[1]
+  const n = exact(count)
   const fits = !n.cxNeg && cexFitsSigned(n, if width == 32 { 6 } else { 7 })
-  return if fits { known(0) } else { wrong("count", signed(n)) }
+  if !fits { return wrong("count", signed(n)) }
+  // One that isn't read is refused by itself (`opTree`).
+  return if count.bits { constAt(count, aloneType(count)) } else { known(0) }
 }
 
 function signed(v: Cex): string {
@@ -709,7 +748,7 @@ export function constAt(t: Tree, ty: i32): ConstAt {
   if t.bits && !t.float {
     const bad = misread(t, [ty])
     if bad.amiss != "none" { return bad }
-    if isInteger(ty) {
+    if isInteger(ty) || isSmall(ty) {
       const c = constAt(readTree(t, ty), ty)
       return if c.amiss == "range" { wrong("wraps", c.text) } else { c }
     }
@@ -962,12 +1001,16 @@ export function isPast(t: Tree, ty: i32): boolean {
 // The bits at which `t`, a `>>>`, reads what may be a negative number, so that its result depends on them, or else 0.
 function signAt(t: Tree): i32 {
   if t.op != ">>>" { return 0 }
+  // One that is known, and may be past an `i64`.
+  if !t.bits && !isRun(t.kids[0]) {
+    return if exact(t.kids[0]).cxNeg { ownWidth(t) } else { 0 }
+  }
   const r = rangeAt(t.kids[0], I64, EXACT)
   return if r == null || r.least < 0 { ownWidth(t) } else { 0 }
 }
 
 // Whether a `>>>` in `t`, also one that is known here, gives another number in an `i64` than where no type is asked for.
-function readsSign(t: Tree): boolean {
+export function readsSign(t: Tree): boolean {
   return signAt(t) == 32 || t.kids.some((k) => readsSign(k))
 }
 
