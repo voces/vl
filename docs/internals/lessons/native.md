@@ -66,3 +66,4 @@ Read before changing `compiler/native/`, `tools/vl/` or `vl build --target`. How
 - `gdb` finds a position-independent program only if the code stands one page behind the headers.
 - A profile is fair if a program with and without many short child processes gives the same samples for its own function. Stops of a traced program are waited for, not looked for once a tick.
 - Leave `tools/vl/native_carried.vl` out of every `grep`: it is one line of 100 KB.
+- A processor's operations are checked by comparing bytes: build `scripts/native.vl` before and after a change that should change none, and compare a hash of each program of `tests/cases`, with and without `--moves` and `--sizes`. A reference must never be compared with a short constant, and a narrow atomic on an `i64` takes its operand as an `i64`: only that comparison showed both.

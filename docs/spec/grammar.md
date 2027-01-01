@@ -55,16 +55,16 @@ If a statement can go on after a line break, it does. The grammar has a `_` at e
 ([lexical.md L4.2](lexical.md#l4-2)):
 
 - **Before** an operator between two values, `as`, `is`, `.` and `?.`.
-- **After** an operator between two values, the `=` of a type declaration, and the `:` of a field in a
-  record literal or of a named argument.
+- **After** an operator between two values, a `=>`, the `=` of a type declaration, and the `:` of a
+  field in a record literal or of a named argument.
 - **Around** the parts of a list, a record literal, a call's arguments, a parameter list, a type
   argument list, a record type, a pattern and the names of an `import`, and around the arms of a `match`.
-  A type argument list after a value may span lines only if a line break directly follows its `<`.
+  A type argument list after a value has one around its parts only if one directly follows its `<`.
   The `{` of a `for` pattern has none after it.
 - **Before** `else`.
 
-There is none after the `=` of a `let` or `const`, after the `=>` of a lambda, or before the `{` of a
-body.
+There is none after the `=` of a `let` or `const`, or before the `{` of a body, except after a
+`=>`.
 
 `-` can also start a value, so a line that starts with one is a `MINUS` only if one of these holds
 ([lexical.md L4.3](lexical.md#l4-3), [L4.4](lexical.md#l4-4)):
@@ -166,7 +166,7 @@ parameter = "..." NAME ":" type
           | NAME "?" ":" type
           | NAME [ ":" type ] [ "=" expression ]
 
-lambda = parameters [ ":" type ] "=>" lambdaBody
+lambda = parameters [ ":" type ] "=>" _ lambdaBody
 lambdaBody = &fieldList expression | block | !"{" expression
 fieldList = "{" _ listedField { _ "," _ listedField } _ [ "," _ ] "}"
 listedField = NAME [ _ ":" _ expression ] | fieldKeyword ":" _ expression
@@ -295,14 +295,14 @@ plainType = "!" typeAtom
           | NAME ( typeArguments | !"<" )
 typeArguments = "<" _ type { _ "," _ type } _ [ "," _ ] CLOSE
 
-functionType = "(" _ [ typeOfParameter { _ "," _ typeOfParameter } _ [ "," _ ] ] ")" "=>" type
+functionType = "(" _ [ typeOfParameter { _ "," _ typeOfParameter } _ [ "," _ ] ] ")" "=>" _ type
 typeOfParameter = [ NAME ":" ] type
 
 recordType = "{" _ [ member { _ "," _ member } _ [ "," _ ] ] "}"
 member = [ "readonly" &fieldName ] fieldName ":" type
        | fieldName "(" _ [ typeOfParameter { _ "," _ typeOfParameter } _ [ "," _ ] ] ")" ":" type
 
-typeDeclaration = [ "flat" ] "type" NAME [ aliasParameters ] "=" _ [ "new" &( NAME | "{" | "(" ) ] declaredType
+typeDeclaration = [ "flat" ] "type" NAME [ aliasParameters ] "=" _ [ "new" &( NAME | "{" | "(" ) | "|" _ ] declaredType
 aliasParameters = "<" _ NAME { _ "," _ NAME } _ [ "," _ ] CLOSE
 declaredType = firstMember { _ "|" _ intersection }
 firstMember = recordType { "[" "]" } [ _ "&" typeAtom { "&" typeAtom } ] | intersection
@@ -314,11 +314,26 @@ declarations and [T11.1](functions.md#t11-1) for `typeof`.
 
 - **A type goes as far to the right as it can.** So `(i32) => i32 | null` is a function that returns
   `i32 | null`.
-- **Only a declaration** can write the members of its union on lines of their own. Everywhere else a
-  type stays on one line, except for the parts inside `{ }`, `< >` and `( )`.
+- **Only a declaration** can write the members of its union on lines of their own, and a `|` before the
+  first one. That `|` means nothing, and `vl fmt` removes it unless a comment stands beside it.
+  Everywhere else a type stays on one line, except for the parts inside `{ }`, `< >` and `( )`, and
+  after a `=>`.
 - **After `as` there is one `typeAtom`**, so `x as i32 | y` is `(x as i32) | y`. A `<` after a type that
   takes no type arguments is a comparison, as in `x as f64 < y`. After one that takes them, write
   `(x as Box) < y`.
+
+```vl layout
+type Size =
+  | "small"
+  | "large"
+const pick = (big: boolean): Size =>
+  if big { "large" } else { "small" }
+print(pick(true)) // prints large
+```
+
+```vl
+let size: | "small" = "small" // refused: only a `type` declaration may have a `|` before the first member: drop this `|`
+```
 
 ## <a id="g9"></a>G9. What the grammar leaves out
 

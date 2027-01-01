@@ -78,11 +78,17 @@ number, and only `values.vl:convert` makes 64 bits of them. Only what the sign c
 `binPrimOp` for `<`, `~/`, `%` and `>>`, a conversion (`values.vl:convert`, whose source kind 2 is a `u32`), a cast
 (`casts.vl`), the readings `AT_U32` and `AT_U64` of a constant, and the text of a number (`strings.vl:numberText`). In a
 box the type is told by the type key, as any two types are, so `u32 | i32` needs nothing. `fits.vl:widens` says what
-converts by itself, and `values.vl:holdsRoom` which value of the other sign fits without a cast, by the bits that
-`joints.vl:roomOf` counts. A whole constant is worked out at the one number type of its place, whatever typed value it
+converts by itself. `values.vl:holdsRoom` says which value of the other sign fits a place without a cast, by the bits
+that `joints.vl:roomOf` counts. An operator never asks it what to compute, only which side to name in the message of a
+refusal (`values.vl:fittingSide`): the type of a result follows from the types of the operands (`values.vl:meeting`). A
+`u8` or a `u16` is made a `u32` beside an unsigned operand (`values.vl:besideUnsigned`) and an `i32` elsewhere, also for
+`==`, which takes one number type only. Two new lists or records are made at one type to be compared.
+`overlaps.vl:apartAt` walks the two and that type together and refuses what `overlap` says can't be equal, but where
+that type has one number type for both. Which type a parameter takes from its uses is under [Literals that are handed
+on](handed-literals.md). A whole constant is worked out at the one number type of its place, whatever typed value it
 meets on the way (`unions.vl:onlyNumber`), since what `~`, `>>>` and `<<` give depends on the type, and is refused where
-that type doesn't hold it. A place that has that very literal, as `u32 | 1` has a 1, takes the literal. A constant past the
-largest `i64` is a tree like others, whose bits `constAt` gives. `code.vl:wholeIn` reads a number back out of an
+that type doesn't hold it. A place that has that very literal, as `u32 | 1` has a 1, takes the literal. A constant past
+the largest `i64` is a tree like others, whose bits `constAt` gives. `code.vl:wholeIn` reads a number back out of an
 operand; no literal type is one past an `i64`.
 
 ## Prevents by construction
@@ -92,6 +98,8 @@ operand; no literal type is one past an `i64`.
 - A constant read one way by the estimate of a result and another by the code, but for the `>>>` in the gaps below: both
   take the one `Reading`.
 - An operator on a `u32` or a `u64` that works with a sign where its type is known: the type picks the instruction.
+- An operator whose result changes its type with what a mask or a shift shows of an operand.
+- An `==` of two new lists or records that is always false for their number types and says nothing.
 - A constant with `~`, `>>>` or `<<` that takes its value from a typed value beside it, at a place of one number type.
 - A constant that has the type it has alone because another branch leaves.
 - A calculation whose number, or the width of whose `>>>`, depends on whether it has few enough choices to be worked
@@ -117,6 +125,16 @@ once the call is.
 
 ## Gaps
 
+- Two lists of an `i32 | null` and a `u32 | null`, or of an `i64` and an `i32 | string`, are not compared, though a
+  value may be both, where two new records with such fields are. Lists join to a union of two list types, and records to
+  one record.
+- Two new values are not compared by choice where the type they are made at has more than one number type and no member
+  of one side is a member of the other, such as a `u32` beside an `i64 | f64`: `==` refuses these types outside a list
+  or record too.
+- Where no one record type holds two new records, the message names the first two number types that differ, which a cast
+  of another field may settle too.
+- A shift by a constant of 32 or more is refused at a 32-bit place, though the number has more bits:
+  `const u: u32 = 50000000000 >>> 33`.
 - A pattern past the largest `i64` is refused beside a `u64`, since no literal type holds it.
 - At a place of several number types a constant beside a typed value takes the type that the two meet at: `~0` beside a
   `u32` is 4294967295 in an `i64 | f64`. So it does where the place is not known yet: as the argument of a generic
