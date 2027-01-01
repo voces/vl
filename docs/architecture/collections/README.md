@@ -45,7 +45,8 @@ union boxes gives the entry's box, whatever member the read is narrowed to.
    references has the wrapper and backing that its producer noted for the rep
    (`compiler/ir_rep_store.vl`).
 3. A `push` at capacity calls the row's grow helper (`irListGrowFnCode`), which replaces the
-   backing behind the same header with a larger one and copies the live prefix.
+   backing behind the same header with a larger one and copies the live prefix. A capacity below the length, also a
+   negative one, only makes a push grow: `std:copy` keeps a number there while it copies (`RHidden`).
 4. A walk re-reads the length each step, so a write in the body is seen. Every element access is
    bounds-checked (verifier rule 8) unless a pass proves it in range. A copy loop's block copy
    (`irListCopyFnCode`) checks its whole range against both lengths and, out of range, copies
@@ -133,7 +134,8 @@ union boxes gives the entry's box, whatever member the read is narrowed to.
 
 - **Producers** (write the fact): `compiler/ir_helper.vl:irIdxFailFnCode` (the failed index and length),
   `compiler/ir_unit_map.vl:unitMapType` (the map structs), `compiler/gen_state.vl:lTy` (a
-  scalar list wrapper), `compiler/ir_helper.vl` (every runtime helper; `textSlot` a string index slot, `textEntry` its reader),
+  scalar list wrapper), `RHidden` (`std:copy`'s number over a list's capacity, until it gives that back),
+  `compiler/ir_helper.vl` (every runtime helper; `textSlot` a string index slot, `textEntry` its reader),
   `compiler/ir_eq.vl:listRepHeaps` (a list rep's wrapper and backing),
   `compiler/core/unit.vl:buildProgram` (`umMapDeletes`, the delete family switch),
   `compiler/ir_unit_map.vl:unitMap` (a map rep's

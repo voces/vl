@@ -74,6 +74,7 @@ import {
   GO_TO,
   LOAD_64,
   LOAD_ACQUIRE,
+  LOAD_AFTER,
   LOAD_EXCLUSIVE,
   LOAD_F32,
   LOAD_F64,
@@ -117,6 +118,7 @@ import {
   STORE_8,
   STORE_F32,
   STORE_F64,
+  STORE_FIRST,
   STORE_PAIR,
   STORE_PAIR_FIRST,
   STORE_RELEASE,
@@ -132,6 +134,78 @@ import {
   UXTW,
   UXTX,
   V0,
+  V_ABS,
+  V_ADD,
+  V_ADD_S,
+  V_ADD_U,
+  V_ALONE,
+  V_AND,
+  V_BIC,
+  V_CUT_S,
+  V_CUT_S2,
+  V_CUT_U,
+  V_CUT_U2,
+  V_EQ,
+  V_FABS,
+  V_FADD,
+  V_FCUT_S,
+  V_FCUT_U,
+  V_FDIV,
+  V_FEQ,
+  V_FGE,
+  V_FGT,
+  V_FMAX,
+  V_FMIN,
+  V_FMUL,
+  V_FSQRT,
+  V_FSUB,
+  V_GE_S,
+  V_GE_U,
+  V_GREATEST,
+  V_GT_S,
+  V_GT_U,
+  V_HIGH,
+  V_IS_0,
+  V_LEFT,
+  V_MAX_S,
+  V_MAX_U,
+  V_MEAN,
+  V_MIN_S,
+  V_MIN_U,
+  V_MUL,
+  V_NARROW,
+  V_NEG,
+  V_NOT,
+  V_ONES,
+  V_OR,
+  V_PAIRS,
+  V_PICK,
+  V_RIGHT_S,
+  V_RIGHT_U,
+  V_SHIFT_S,
+  V_SHIFT_U,
+  V_SPREAD,
+  V_SUB,
+  V_SUB_S,
+  V_SUB_U,
+  V_SUM,
+  V_SUMS_S,
+  V_SUMS_U,
+  V_TAKE_S,
+  V_TAKE_U,
+  V_TO_FLOAT_S,
+  V_TO_FLOAT_U,
+  V_WIDEN,
+  V_WIDER_S,
+  V_WIDER_S2,
+  V_WIDER_U,
+  V_WIDER_U2,
+  V_WIDE_S,
+  V_WIDE_S2,
+  V_WIDE_U,
+  V_WIDE_U2,
+  V_XOR,
+  V_ZIP,
   WIDEN,
   ZR,
   addBytes,
@@ -142,9 +216,11 @@ import {
   between,
   bits,
   byReg,
+  bytesFrom,
   canAim,
   choose,
   constant,
+  copyLane,
   countOnes,
   fitsMask,
   fitsSum,
@@ -157,16 +233,24 @@ import {
   goZero,
   moveWide,
   multiply,
+  ofLane,
   one,
   ordered,
   pair,
+  pickBytes,
+  putLane,
   reaches,
   rotated,
+  shiftLanes,
   shifted,
+  spread,
+  stepping,
   storeExclusive,
   sum,
   three,
   two,
+  vector2,
+  vector3,
   vectorCopy,
   vectorZero,
   widthOf,
@@ -410,6 +494,12 @@ function memory(s: Said) {
         atDisp(o.code, kind + 30, SP, k * bytes),
       )
     }
+    if o.code == STORE_64 {
+      for k in [-256, -8, 255] {
+        say(s, "str x30, [sp, #\{k}]!", stepping(STORE_FIRST, 30, SP, k))
+        say(s, "ldr x0, [x28], #\{k}", stepping(LOAD_AFTER, 0, 28, k))
+      }
+    }
     const plain = o.name.slice(0, 2) + "u" + o.name.slice(2, o.name.length)
     for k in [-256, -1] {
       say(s, "\{plain} \{o.reg}0, [x28, #\{k}]", atDisp(o.code, kind, 28, k))
@@ -548,12 +638,216 @@ function floats(s: Said) {
   say(s, "addv b3, v30.8b", addBytes(V0 + 3, V0 + 30))
 }
 
+// A vector register by its lanes, of `1 << size` bytes each, all 16 bytes of them or 8.
+function v(r: i32, size: i32, half: boolean = false): string {
+  const n = (if half { 8 } else { 16 }) >> size
+  return "v\{r}.\{n}\{["b", "h", "s", "d"][size]}"
+}
+
+function vectors(s: Said) {
+  const A = V0 + 3
+  const B = V0 + 30
+  const C = V0 + 17
+  for o in [
+    named("and", V_AND),
+    named("bic", V_BIC),
+    named("orr", V_OR),
+    named("eor", V_XOR),
+    named("bsl", V_PICK),
+  ] {
+    say(s, "\{o.name} v3.16b, v30.16b, v17.16b", vector3(o.code, 0, A, B, C))
+  }
+  for size in 0 to 3 {
+    const three = (name: string, code: i32) => {
+      say(
+        s,
+        "\{name} \{v(3, size)}, \{v(30, size)}, \{v(17, size)}",
+        vector3(code, size, A, B, C),
+      )
+    }
+    for o in [
+      named("add", V_ADD),
+      named("sqadd", V_ADD_S),
+      named("uqadd", V_ADD_U),
+      named("sub", V_SUB),
+      named("sqsub", V_SUB_S),
+      named("uqsub", V_SUB_U),
+      named("cmeq", V_EQ),
+      named("cmgt", V_GT_S),
+      named("cmhi", V_GT_U),
+      named("cmge", V_GE_S),
+      named("cmhs", V_GE_U),
+      named("addp", V_PAIRS),
+      named("sshl", V_SHIFT_S),
+      named("ushl", V_SHIFT_U),
+      named("zip1", V_ZIP),
+    ] {
+      three(o.name, o.code)
+    }
+    for o in [named("abs", V_ABS), named("neg", V_NEG)] {
+      say(
+        s,
+        "\{o.name} \{v(3, size)}, \{v(30, size)}",
+        vector2(o.code, size, A, B),
+      )
+    }
+    say(
+      s,
+      "cmeq \{v(3, size)}, \{v(30, size)}, #0",
+      vector2(V_IS_0, size, A, B),
+    )
+    const bits = 8 << size
+    for by in [0, 1, bits - 1] {
+      say(
+        s,
+        "shl \{v(3, size)}, \{v(30, size)}, #\{by}",
+        shiftLanes(V_LEFT, size, by, A, B),
+      )
+    }
+    for by in [1, bits - 1, bits] {
+      for o in [named("sshr", V_RIGHT_S), named("ushr", V_RIGHT_U)] {
+        say(
+          s,
+          "\{o.name} \{v(3, size)}, \{v(30, size)}, #\{by}",
+          shiftLanes(o.code, size, by, A, B),
+        )
+      }
+    }
+    const r = if size == 3 { "x" } else { "w" }
+    const l = ["b", "h", "s", "d"][size]
+    say(s, "dup \{v(3, size)}, \{r}30", spread(size, A, 30))
+    for k in [0, (16 >> size) - 1] {
+      const from = (16 >> size) - 1 - k
+      say(s, "mov v3.\{l}[\{k}], \{r}30", putLane(size, k, A, 30))
+      say(
+        s,
+        "mov v3.\{l}[\{k}], v30.\{l}[\{from}]",
+        copyLane(size, k, from, A, B),
+      )
+      say(
+        s,
+        "dup \{v(3, size)}, v30.\{l}[\{k}]",
+        ofLane(V_SPREAD, size, k, A, B),
+      )
+      say(s, "mov \{l}3, v30.\{l}[\{k}]", ofLane(V_ALONE, size, k, A, B))
+      say(s, "umov \{r}7, v30.\{l}[\{k}]", ofLane(V_TAKE_U, size, k, 7, B))
+      if size < 2 {
+        say(s, "smov w7, v30.\{l}[\{k}]", ofLane(V_TAKE_S, size, k, 7, B))
+      }
+    }
+    if size == 3 { continue }
+    for o in [
+      named("mul", V_MUL),
+      named("smin", V_MIN_S),
+      named("umin", V_MIN_U),
+      named("smax", V_MAX_S),
+      named("umax", V_MAX_U),
+      named("urhadd", V_MEAN),
+    ] {
+      three(o.name, o.code)
+    }
+    if size > 0 { three("sqrdmulh", V_HIGH) }
+    for o, i in [
+      named("smull", V_WIDE_S),
+      named("smull2", V_WIDE_S2),
+      named("umull", V_WIDE_U),
+      named("umull2", V_WIDE_U2),
+    ] {
+      const isLow = i % 2 == 0
+      say(
+        s,
+        "\{o.name} \{v(3, size + 1)}, \{v(30, size, isLow)}, \{v(17, size, isLow)}",
+        vector3(o.code, size, A, B, C),
+      )
+    }
+    for o in [named("saddlp", V_SUMS_S), named("uaddlp", V_SUMS_U)] {
+      say(
+        s,
+        "\{o.name} \{v(3, size + 1)}, \{v(30, size)}",
+        vector2(o.code, size, A, B),
+      )
+    }
+    for o, i in [
+      named("sqxtn", V_CUT_S),
+      named("sqxtn2", V_CUT_S2),
+      named("sqxtun", V_CUT_U),
+      named("sqxtun2", V_CUT_U2),
+    ] {
+      say(
+        s,
+        "\{o.name} \{v(3, size, i % 2 == 0)}, \{v(30, size + 1)}",
+        vector2(o.code, size, A, B),
+      )
+    }
+    for o, i in [
+      named("sshll", V_WIDER_S),
+      named("sshll2", V_WIDER_S2),
+      named("ushll", V_WIDER_U),
+      named("ushll2", V_WIDER_U2),
+    ] {
+      for by in [0, bits - 1] {
+        say(
+          s,
+          "\{o.name} \{v(3, size + 1)}, \{v(30, size, i % 2 == 0)}, #\{by}",
+          shiftLanes(o.code, size, by, A, B),
+        )
+      }
+    }
+    say(s, "addv \{l}3, \{v(30, size)}", vector2(V_SUM, size, A, B))
+    say(s, "umaxv \{l}3, \{v(30, size)}", vector2(V_GREATEST, size, A, B))
+  }
+  say(s, "mvn v3.16b, v30.16b", vector2(V_NOT, 0, A, B))
+  say(s, "cnt v3.16b, v30.16b", vector2(V_ONES, 0, A, B))
+  for size in 0 to 1 {
+    const f = (r: i32): string => v(r, size + 2)
+    for o in [
+      named("fadd", V_FADD),
+      named("fsub", V_FSUB),
+      named("fmul", V_FMUL),
+      named("fdiv", V_FDIV),
+      named("fmin", V_FMIN),
+      named("fmax", V_FMAX),
+      named("fcmeq", V_FEQ),
+      named("fcmgt", V_FGT),
+      named("fcmge", V_FGE),
+    ] {
+      say(
+        s,
+        "\{o.name} \{f(3)}, \{f(30)}, \{f(17)}",
+        vector3(o.code, size, A, B, C),
+      )
+    }
+    for o in [
+      named("fabs", V_FABS),
+      named("fsqrt", V_FSQRT),
+      named("fcvtzs", V_FCUT_S),
+      named("fcvtzu", V_FCUT_U),
+      named("scvtf", V_TO_FLOAT_S),
+      named("ucvtf", V_TO_FLOAT_U),
+    ] {
+      say(s, "\{o.name} \{f(3)}, \{f(30)}", vector2(o.code, size, A, B))
+    }
+  }
+  say(s, "fcvtn v3.2s, v30.2d", vector2(V_NARROW, 1, A, B))
+  say(s, "fcvtl v3.2d, v30.2s", vector2(V_WIDEN, 1, A, B))
+  for k in [0, 15] {
+    say(s, "ext v3.16b, v30.16b, v17.16b, #\{k}", bytesFrom(k, A, B, C))
+  }
+  say(s, "tbl v3.16b, {v30.16b}, v17.16b", pickBytes(false, A, B, C))
+  say(
+    s,
+    "tbl v3.16b, {v16.16b, v17.16b}, v30.16b",
+    pickBytes(true, A, V0 + 16, B),
+  )
+}
+
 function every(): string[] {
   const s: Said = { lines: [] }
   wholeNumbers(s)
   memory(s)
   branches(s)
   floats(s)
+  vectors(s)
   return s.lines
 }
 

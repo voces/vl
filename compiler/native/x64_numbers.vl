@@ -26,6 +26,8 @@ import {
   movBits,
   newLabel,
   placeFrom,
+  reciprocal,
+  reciprocalWide,
   regFrom,
   trapTo,
 } from "./asm"
@@ -551,13 +553,9 @@ function divide(
   mov(a, to, if rem { RDX } else { RAX })
 }
 
-// An `i32` by the constant `k`, from 2 up to 2^30, as a multiplication by the reciprocal `m / 2^s`. With the least `s`
-// where `2^(s - 31) >= k`, the product cut down is exact for every `x`, and one too low for one below 0 (Hacker's
-// Delight, 10-1). `m` is below 2^32, so the product fits in 64 bits.
+// An `i32` by the constant `k`, from 2 up to 2^30, as a multiplication (`asm.vl:reciprocal`).
 function divideByConst(a: Asm, x: Source, k: i32, rem: boolean, to: Place) {
-  let s = 32
-  while (1 << (s - 31)) < k { s += 1 }
-  const m = ((1 as i64) << s as i64) ~/ k as i64 + 1
+  const { by: m, shift: s } = reciprocal(k)
   move(a, RCX, x, "i32")
   ins(a, MOVSXD, true, RAX, RCX)
   if m <= 2147483647 {
@@ -576,23 +574,11 @@ function divideByConst(a: Asm, x: Source, k: i32, rem: boolean, to: Place) {
   mov(a, to, RCX)
 }
 
-// An `i64` by the constant `k`, as `divideByConst`: `m` is `2^(64 + s) / k` cut down plus 1, with the least `s` where
-// `2^(s + 1) >= k`. It has 64 bits with the highest set, which the signed product reads as 2^64 less, so `x` is added.
+// The same for an `i64` (`asm.vl:reciprocalWide`).
 function divideWide(a: Asm, x: Source, k: i32, rem: boolean, to: Place) {
-  let s = 0
-  while (1 << (s + 1)) < k { s += 1 }
-  let m: i64 = 1
-  let left = ((1 << (s + 1)) - k) as i64
-  for _i in 0 until 63 {
-    left = left * 2
-    m = m << 1
-    if left >= k as i64 {
-      left -= k as i64
-      m = m | 1
-    }
-  }
+  const { by: m, shift: s } = reciprocalWide(k)
   move(a, RCX, x, "i64")
-  movImm(a, RAX, m + 1)
+  movImm(a, RAX, m)
   unary(a, IMUL_WIDE, true, RCX)
   ins(a, ADD, true, RDX, RCX)
   if s > 0 { shift(a, SAR, true, RDX, s) }
