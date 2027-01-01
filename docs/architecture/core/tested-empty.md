@@ -28,9 +28,10 @@ test whose arm has no use decides nothing.
 - `opens.vl:usedIn`: notes a use, with the arm that it stands in or as one outside every arm.
 - `opens.vl:untold`: what a test on one of two paths leaves known where they meet.
 - `receivers.vl:receiverAt`, `receivers.vl:usesOut`: the walk of what a method is called on, a loop goes over or a field is
-  written in, before the code around it knows whether it uses the value. Where it does, `Instance.takenOut` keeps that by
-  node and the function is walked again from its start (`stmts.vl:walkRounds`). So each walk reads an expression once, and
-  nothing that an earlier one learnt of variables and writes is left.
+  written in, before the code around it knows whether it uses the value. Where it does, the walk is given up:
+  `Instance.takenOut` keeps what was used, by node, and the function is walked again from its start
+  (`stmts.vl:walkRounds`). Nothing else of such a walk stays: not its code, what it knew of variables and writes, what it
+  told open parts (`opens.vl:untell`), or what else one walk leaves for the next (`record.vl:putBack`).
 - `build_lists.vl:lookedAt`: another container, as empty, for code that only looks into one.
 - `build_lists.vl:fieldRead`: every read of a field. `lookedField` reads one of a tested record, or of one of several,
   and a use of it is one of that field alone (`lookOf`). `asUsed` makes the whole record ready for any other read.

@@ -97,6 +97,10 @@ export type Opens = {
   i: Instance,
   all: Map<i32, OpenType>,
   rose: boolean,
+  // Whether the rest of the walk tells no part anything, as the walk took a value that is used for one only looked at.
+  paused: boolean,
+  // By name, each part that the walk may have told something, as it was before.
+  had: Map<i32, OpenType>,
   // The key of the module that may still change its variables, or "", and whether a use here did.
   open: string,
   shared: boolean,
@@ -944,6 +948,8 @@ export function keptBy(x: Opens, h: Instance, t: i32): i32 {
     i: h,
     all: x.all,
     rose: false,
+    paused: x.paused,
+    had: x.had,
     open: x.open,
     shared: false,
     itself: false,
@@ -1337,7 +1343,9 @@ function usedOutside(x: Opens, o: OpenType) {
   o.by = "zero"
   x.rose = true
   for _k, p in x.i.opens {
-    if p.reader != "walk" || p.ty < 0 || x.all.has(p.ty) { continue }
+    if p.reader != "walk" || p.ty < 0 || x.all.has(p.ty) || !mayTell(x, p) {
+      continue
+    }
     p.ty = -1
     p.by = "zero"
   }
@@ -1451,7 +1459,45 @@ function isPlain(x: Opens, t: i32, met: Set<i32>): boolean {
 }
 
 // Whether the walk may say something of `o`: one that is `Instance.near` doesn't where other walks read it.
-function mayTell(x: Opens, o: OpenType): boolean { return !x.i.near || o.near }
+function mayTell(x: Opens, o: OpenType): boolean {
+  if x.paused || x.i.near && !o.near { return false }
+  if !x.had.has(o.name) {
+    x.had[o.name] = {
+      name: o.name,
+      ty: o.ty,
+      by: o.by,
+      reader: o.reader,
+      home: o.home,
+      owner: o.owner,
+      near: o.near,
+      arm: o.arm,
+      armSays: o.armSays,
+      armTy: o.armTy,
+      apart: o.apart,
+      outside: o.outside,
+      isLeft: o.isLeft,
+      isRest: o.isRest,
+      tested: o.tested,
+    }
+  }
+  return true
+}
+
+// Has every part be as it was before the walk, which is given up (`receivers.vl:usesOut`).
+export function untell(x: Opens) {
+  for name, was in x.had {
+    const o = x.all[name]
+    if o == null { continue }
+    o.ty = was.ty
+    o.by = was.by
+    o.arm = was.arm
+    o.armSays = was.armSays
+    o.armTy = was.armTy
+    o.apart = was.apart
+    o.outside = was.outside
+    o.tested = was.tested
+  }
+}
 
 // The part that stands for `o` and all it has met.
 function rootOf(x: Opens, o: OpenType): OpenType {
@@ -2108,6 +2154,8 @@ export function openText(
     i,
     all,
     rose: false,
+    paused: false,
+    had: Map(),
     open: "",
     shared: false,
     itself: false,
