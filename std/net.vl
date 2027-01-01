@@ -31,7 +31,7 @@ export type Address = { port: i32, host: string | null } | { path: string }
 
 // What is called for one connection.
 export type Handlers = {
-  // `connect` has reached the other side.
+  // `connect` has reached the other side. Once the program has called `end`, only `close` is called.
   open: (() => void) | null,
   // Bytes came. A message may come in several pieces, and several in one.
   data: (u8[]) => void,
@@ -138,7 +138,8 @@ export function connect(
 }
 
 // Sends `bytes`, without waiting: what the other side doesn't take yet is kept, and counts as
-// `unsent`. Nothing is sent once the connection has ended.
+// `unsent`. Nothing is sent once the connection has ended. Each call that needs no waiting is one of
+// the system's, so small pieces are best joined first.
 export function send(self: Connection, bytes: readonly u8[]) {
   if self.isEnding || bytes.length == 0 { return }
   const s = self.source
@@ -152,11 +153,12 @@ export function send(self: Connection, bytes: readonly u8[]) {
     }
     if n == bytes.length { return }
   }
-  keep(self, if n == 0 { bytes } else { bytes.slice(n, bytes.length) })
+  keep(self, bytes, n)
   look(self)
 }
 
-// Ends the connection once what is unsent is sent. No more bytes are taken or given.
+// Ends the connection once what is unsent is sent. No more bytes are taken or given. The other side
+// has 2 seconds more to read what is on its way and close, for which the program stays.
 export function end(self: Connection) {
   if self.isEnding { return }
   self.isEnding = true
@@ -228,8 +230,13 @@ function tryNext(c: Connection, first: i32, name: string) {
   let why = first
   while c.tries.length > 0 {
     const p = c.tries[0]
-    c.tries = c.tries.slice(1, c.tries.length)
     const fd = __net_connect__(p.at, p.port)
+    if fd == EAGAIN {
+      // The queue of a Unix socket is full.
+      startTimer(10, false, (_) => { tryNext(c, why, name) })
+      return
+    }
+    c.tries = c.tries.slice(1, c.tries.length)
     if fd >= 0 {
       const s = hold(fd, WRITE, (_, what) => {
         if c.isOpen {
@@ -254,9 +261,17 @@ function tryNext(c: Connection, first: i32, name: string) {
 
 function opened(c: Connection) {
   c.isOpen = true
+  const waited = c.unsent > 0
   flush(c)
-  if c.isOver { return }
+  if c.isEnding { return }
   const f = c.handlers?.open
+  if f != null { f() }
+  if waited { tellSent(c) }
+}
+
+function tellSent(c: Connection) {
+  if c.unsent > 0 || c.isEnding { return }
+  const f = c.handlers?.drained
   if f != null { f() }
 }
 
@@ -271,10 +286,7 @@ function look(c: Connection) {
 function ready(c: Connection, what: i32) {
   if (what & WRITE) != 0 && c.unsent > 0 {
     flush(c)
-    if c.unsent == 0 && !c.isEnding {
-      const f = c.handlers?.drained
-      if f != null { f() }
-    }
+    tellSent(c)
   }
   const s = c.source
   if s == null || c.isPaused || c.isEnding || (what & ~WRITE) == 0 { return }
@@ -291,9 +303,10 @@ function ready(c: Connection, what: i32) {
   }
 }
 
-// Keeps a copy of `bytes` to be sent. Small ones share a list.
-function keep(c: Connection, bytes: readonly u8[]) {
-  c.unsent += bytes.length
+// Keeps a copy of `bytes` from index `from` on to be sent. Small ones share a list. Only where nothing
+// waits has a part been sent, so `from` is 0 otherwise.
+function keep(c: Connection, bytes: readonly u8[], from: i32) {
+  c.unsent += bytes.length - from
   if c.waits.length > 0 {
     const last = c.waits[c.waits.length - 1]
     if last.length + bytes.length <= buffer.length {
@@ -301,7 +314,7 @@ function keep(c: Connection, bytes: readonly u8[]) {
       return
     }
   }
-  c.waits.push(bytes.slice(0, bytes.length))
+  c.waits.push(bytes.slice(from, bytes.length))
 }
 
 // Sends what waits, as far as the other side takes it.

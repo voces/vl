@@ -1138,8 +1138,8 @@ valid UTF-8. In very rare cases an `f32` comes back as its neighbour, because `f
 
 ### <a id="std3-11"></a>**STD3.11** Calling a function later
 
-`after(ms, f)` from `std:timer` has `f` called once, in `ms` milliseconds. `every(ms, f)` has it
-called every `ms` milliseconds, the first time in `ms`. Both return a `Timer`, and `f` receives it.
+`after(ms, f)` from `std:timer` calls `f` once, `ms` milliseconds from now. `every(ms, f)` calls it every
+`ms` milliseconds, the first time `ms` from now. Both return a `Timer`, and `f` receives it.
 
 ```vl
 import { after, cancel, every } from "std:timer"
@@ -1158,14 +1158,15 @@ ended, std makes the calls, of `std:timer` and `std:net` alike:
 - one at a time, each to its end, so no call comes while another one waits;
 - a timer never before its time, and timers that are due in the order of their times, and of their
   making where these are equal;
-- until no timer is left and no listener or connection of `std:net` is open. Then the program ends.
+- until no timer is left and no listener or connection of `std:net` is open. Then the program ends. After
+  `c.end()` that can take up to 2 seconds, if the other side doesn't close.
 
 `exit` and an error that stops the program end it at once.
 
 **`t.cancel()`** ends the calls of a timer, also inside its own `f`. After the last call it does nothing.
 
 **A call that comes late** doesn't move the later ones of `every`. Times that have passed by then are
-skipped. An `ms` below 0 counts as 0, and `every(0, f)` calls `f` again and again, with the other calls
+skipped: `every(100, f)` behind code that runs for 250 milliseconds calls `f` at 250, 300 and 400. An `ms` below 0 counts as 0, and `every(0, f)` calls `f` again and again, with the other calls
 in between.
 
 > Why: Top-level code often makes several things that belong together, and a call before all of them are there
@@ -1175,14 +1176,16 @@ in between.
 ### <a id="std3-12"></a>**STD3.12** Connections to other programs
 
 `listen(at, start)` from `std:net` takes connections from other programs, and `connect(at, start)`
-makes one. `start` receives each connection and returns the functions to call for it.
+makes one. `start` receives each connection and returns the functions to call for it. `connect` calls
+`start` before it returns, and `listen` when a connection comes, as [STD3.11](#std3-11) says.
 
 ```vl
 import { IoError, connect, end, listen, send } from "std:net"
 
-const l = listen({ port: 9000 }, (c) => ({
-  data: (bytes) => { c.send(bytes) },
-}))
+const l = listen(
+  { port: 9000 },
+  (c) => ({ data: (bytes) => { c.send(bytes) } }),
+)
 if l is IoError { print(l.msg) }
 
 connect({ port: 9000 }, (c) => {
@@ -1197,7 +1200,20 @@ connect({ port: 9000 }, (c) => {
 - Port 0 has the system choose one, which is the listener's `port`.
 - A socket's file that no program listens at any more is replaced. Any other file is left, and is an error.
 
-**The functions** of a connection. Only `data` is required. They are called as
+**Errors** are of the type `IoError`. `listen` returns one. `connect` always returns the connection, and
+`close` receives the reason if the other side can't be reached.
+
+**`l.close()`** ends a listener, and removes the file of a Unix socket. Its connections stay. `start` also
+receives the listener, as `(c, l) => …`.
+
+Clients can connect as soon as `listen` has returned. They wait until the top-level code has ended.
+
+> Why: Most programs want to serve their own machine first, and a port that is open to all by mistake is a
+> danger.
+
+### <a id="std3-12a"></a>**STD3.12a** What is called for a connection
+
+`start` ([STD3.12](#std3-12)) returns these functions. Only `data` is required. They are called as
 [STD3.11](#std3-11) says:
 
 | function | called |
@@ -1207,23 +1223,57 @@ connect({ port: 9000 }, (c) => {
 | `drained()` | when bytes had to wait, and all are sent |
 | `close(error)` | once, when the connection is over, and nothing after it; `error` is `null` unless it broke |
 
-**Errors** are of the type `IoError`. `listen` returns one. `connect` always returns the connection, and
-`close` receives the reason if the other side can't be reached.
+Once the program has called `c.end()` or `c.drop()`, only `close` is called.
 
-**What you can do with a connection:**
+When the other side has sent everything and ends, the connection ends as by `c.end()`.
+
+```vl
+import { connect, end } from "std:net"
+
+let n = 0
+connect(
+  { path: "log.sock" },
+  (c) => ({
+    open: () => { print("there") },
+    data: (bytes) => { n += bytes.length },
+    close: (error) => { print(error?.msg ?? "\{n} bytes") },
+  }),
+)
+```
+
+```vl
+import { connect } from "std:net"
+
+connect({ port: 1 }, (_) => ({ open: () => {} })) // refused: this object literal leaves out `data`
+```
+
+### <a id="std3-12b"></a>**STD3.12b** Sending, pausing and ending
+
 - **`c.send(bytes)`** sends, and never waits. What the other side doesn't take yet is kept, and
   `c.unsent` counts it. There is no limit, so a program that sends much has to look at `c.unsent`. The list
   may be changed afterwards.
 - **`c.end()`** closes the connection once everything is sent, and **`c.drop()`** at once. After either,
-  `send` does nothing and `data` isn't called.
-- **`c.pause()`** has `data` not called until **`c.resume()`**.
+  `send` does nothing. After `c.end()` the other side has 2 seconds to close too. If it still sends after
+  them, it may not receive the rest.
+- **`c.pause()`** has `data` not called until **`c.resume()`**. That the other side has ended also shows only
+  then.
 
-When the other side has sent everything and ends, the connection ends as by `c.end()`.
+```vl
+import { connect, listen, pause, resume, send } from "std:net"
 
-**`l.close()`** ends a listener. Its connections stay. `start` also receives the listener, as `(c, l) => …`.
-
-Clients can connect as soon as `listen` has returned. They wait until the top-level code has ended.
+listen({ port: 9000 }, (from) => {
+  const to = connect(
+    { path: "app.sock" },
+    (c) => ({ data: (bytes) => { from.send(bytes) }, drained: () => { from.resume() } }),
+  )
+  return {
+    data: (bytes) => {
+      to.send(bytes)
+      if to.unsent > 1000000 { from.pause() }
+    },
+  }
+})
+```
 
 > Why: `send` that waited would stop every other connection. A limit would have to throw bytes away or end the
-> connection, which only the program can choose. Most programs want to serve their own machine first, and a port
-> that is open to all by mistake is a danger.
+> connection, which only the program can choose.

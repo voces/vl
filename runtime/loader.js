@@ -621,8 +621,8 @@ function copierFor(raw) {
 
 // A host-floor row's prefix and the std module it belongs to (host-floor's prefix convention), so a
 // refusal names the module the program imported, not a row it never wrote (STD2.7).
-const FLOOR = /^__(fs|args|env|proc|io|wasm)_/;
 const FLOOR_MODULE = { fs: "std:fs", args: "std:args", env: "std:env", proc: "std:process", io: "std:io", wasm: "std:wasm", net: "std:net", timer: "std:timer" };
+const FLOOR = new RegExp(`^__(${Object.keys(FLOOR_MODULE).join("|")})_`);
 
 /**
  * Loads a module `vl build` wrote and runs its program body.

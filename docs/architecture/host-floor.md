@@ -39,7 +39,7 @@ binary refuses a program that imports one and names `vl build --target=linux-x64
 shim, does too. The checks of the other hosts' tables leave these rows out by that mark. `std/loop.vl` is the
 code above them: it keeps the sockets and timers, and `run` calls the program until none is left. A socket is
 known by a number that is never given twice, so what the system tells of one that is closed reaches no other.
-The compiler calls `run` after the last top-level statement of a program that uses a variable of that module
+The compiler calls `run` after the last top-level statement of a program that reaches a function of that module
 (`compiler/core/module.vl:walkProgram`), so no other program changes. Only std may import it
 (`compiler/driver.vl`).
 
