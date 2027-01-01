@@ -9,10 +9,13 @@ import {
 } from "../../compiler/check_intrinsics"
 import { NoProgram, setNativeTarget } from "../../compiler/cli_build"
 import { closedProgram, keepClosed } from "../../compiler/core_build"
+import { Extern } from "../../compiler/core/closed"
 import { FLOATS_MODULE } from "../../compiler/core/served"
 import { HostModule, setHostModules, setOptimized } from "../../compiler/driver"
 import { PLAIN } from "../../compiler/native/collect"
+import { Given, NOTHING } from "../../compiler/native/gen"
 import { Native, nativeFile } from "../../compiler/native/program"
+import { Wrong } from "./externs"
 import { carriedNative } from "./native_carried"
 
 // What a native program is given in place of a host.
@@ -28,42 +31,35 @@ export const servedNatively: readonly HostModule[] = [
 ]
 
 // The program that was compiled, or why there is none. `folder` is that of its file, for a program that tools are to read
-// (`program.vl:nativeFile`). `noHost` says it of what only a host has: `extern <name>` for a
-// function, the name alone for a variable or a function of `std`'s own, or null where it has nothing to say of them.
+// (`program.vl:nativeFile`). `givenTo` says what stands in for the host's of what the program declares `extern`, or why
+// nothing can.
 export function machineCode(
   inColor: boolean,
   folder: string | null,
-  noHost: (names: string[]) => string | null,
+  givenTo: (externs: readonly Extern[]) => Given | Wrong,
 ): Native | NoProgram {
   const p = closedProgram()
   if p == null { return { why: "the compiler kept no program", isBug: true } }
-  const n = nativeFile(p, true, PLAIN, inColor, folder)
+  const given = givenTo(p.externs)
+  if given is Wrong { return { why: given.why, isBug: false } }
+  const n = nativeFile(p, true, PLAIN, inColor, folder, given)
   if n.wrong.length > 0 {
     const why = "the compiler made a mistake: " + join(n.wrong, "; ")
     return { why, isBug: true }
   }
   if n.file.length > 0 { return n }
-  const host = "the host's "
-  const why = noHost(
-    n.refused
-      .filter((x) => x.startsWith(host))
-      .map((x) => x.slice(host.length, x.length)),
-  )
+  const runsModules = n.refused.some((x) => x.startsWith("the host's __wasm_"))
   return {
-    why: why
-      ?? "this build of the compiler has no machine code for "
-      + join(n.refused, ", "),
+    why: if runsModules { "`std:wasm` runs modules on the engine of a host, and a native program has none" } else { "this build of the compiler has no machine code for " + join(n.refused, ", ") },
     isBug: false,
   }
 }
 
-function refusal(names: string[]): string | null {
-  const own = names.find((x) => !nameIsFsIntrinsic(x))
-  if own == null {
-    return if names.some((x) => x.startsWith("__wasm_")) { "`std:wasm` runs modules on the engine of a host, and a native program has none" } else { null }
+function ofNoHost(externs: readonly Extern[]): Given | Wrong {
+  if externs.length == 0 { return NOTHING }
+  return {
+    why: "`\{externs[0].name}` is `extern`, so a host gives it, and a native program has none",
   }
-  const name = if own.startsWith("extern ") { own.slice(7, own.length) } else { own }
-  return "`\{name}` is `extern`, so a host gives it, and a native program has none"
 }
 
 // The texts of `servedNatively` and of no other module, since no program may import what is given here.
@@ -85,7 +81,7 @@ setNativeTarget(
       return modules()
     },
     program: (folder) => {
-      const made = machineCode(false, folder, refusal)
+      const made = machineCode(false, folder, ofNoHost)
       return if made is NoProgram { made } else { made.file }
     },
   },

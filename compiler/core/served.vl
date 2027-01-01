@@ -1,17 +1,21 @@
 // The host's functions that the program has itself, in the modules that a native one brings along (`servingModule`).
 
 import { SYSTEM_MODULE, systemName } from "../check_intrinsics"
+import { ABI_BOOL, ABI_F32, ABI_F64, ABI_I32, ABI_I64 } from "../abi_kinds"
 import { Opnd, ovOf } from "../ir"
+import { Extern } from "./closed"
 import { call, let_, stmt } from "./code"
+import { crossingOf } from "./crossing"
 import { hostCall } from "./hosts"
 import { Host, Instance, Signature, instanceOf, noteAsk } from "./record"
 import { settle } from "./solve"
 import { same } from "./shapes"
-import { NEVER, VOID } from "./table"
+import { NEVER, Types, VOID } from "./table"
 import { answerOf } from "./tops"
 import { heldAt } from "./types"
 import { Value, Walk, endsPath, event, plain } from "./values"
 import { every, mapIndexed } from "std:array"
+import { join } from "std:str"
 
 // The module that writes the floats such a program prints, with a function for each of the host's prints of one.
 export const FLOATS_MODULE = "std:native/floats"
@@ -89,15 +93,41 @@ function mayServe(name: string): boolean {
   return SERVED_EXTERNS.includes(name) || name == "vltServe"
 }
 
-// The names of `hosts` that the program has no function for.
-export function unserved(w: Walk, hosts: Host[]): string[] {
+// Those of `hosts` that the program has no function for.
+export function unserved(w: Walk, hosts: Host[]): Extern[] {
   return hosts
     .filter(
       (h) => h.kind != "function"
         || !mayServe(h.name)
         || !isServed(w, h.name, h.params, h.result),
     )
-    .map((h) => h.name)
+    .map(
+      (h) => ({
+        name: h.name,
+        isFunction: h.kind == "function",
+        type: if h.kind == "function" { numbersOf(w.ts, h) } else if crossingOf(w.ts, h.result).kind == ABI_BOOL { "boolean" } else { numberOf(w.ts, h.result) },
+      }),
+    )
+}
+
+// What host function `h` takes and gives, as the numbers of wasm.
+function numbersOf(ts: Types, h: Host): string {
+  const result = if h.result == VOID || h.result == NEVER { "" } else { numberOf(ts, h.result) }
+  return "("
+    + join(h.params.map((t) => numberOf(ts, t)), ", ")
+    + ") -> ("
+    + result
+    + ")"
+}
+function numberOf(ts: Types, t: i32): string {
+  return match crossingOf(ts, t).kind {
+    ABI_I32 => "i32"
+    ABI_BOOL => "i32"
+    ABI_I64 => "i64"
+    ABI_F32 => "f32"
+    ABI_F64 => "f64"
+    _ => "<non-scalar>"
+  }
 }
 
 // The call of the program's own function in place of the host's `name`, or null where it has none. A host has all that

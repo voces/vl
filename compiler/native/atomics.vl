@@ -1,7 +1,7 @@
 // Atomic accesses of raw memory: their address must be a multiple of their width, which is asked before their end is.
 //
 // A change is one loop for every kind and width: read the old value, work out the new one, and write that where the old
-// one still stands (`lock cmpxchg`). A program has one thread, so nobody can wake a wait and every wait is a trap.
+// one still stands (`lock cmpxchg`). A program has one thread, so nobody can wake a wait: one that would wait is a trap.
 import { RAtomic } from "../ir"
 import { Fn, Gen, inReg, mov, trapTo } from "./gen"
 import { Place } from "./machine"
@@ -9,7 +9,9 @@ import { memoryAt } from "./memory"
 import {
   ADD,
   AND,
+  CC_E,
   CC_NE,
+  CMP,
   LEA,
   MOV,
   MOV16_TO,
@@ -53,8 +55,14 @@ export function atomic(g: Gen, fn: Fn, r: RAtomic, to: Place | null) {
   const wide = bytes == 3
   const read = if bytes == 0 { MOVZX8 } else if bytes == 1 { MOVZX16 } else { MOV }
   if op < 0x10 {
-    if op != 0 { jmp(a, trapTo(g, "atomic wait on non-shared memory")) }
-    movImm(a, RAX, 0)
+    if op != 0 && !(g.p.memory?.isShared ?? false) {
+      jmp(a, trapTo(g, "atomic wait on non-shared memory"))
+    } else if op != 0 {
+      ins(a, CMP, wide, inReg(g, fn, r.amArgs[1], RDX), place)
+      jcc(a, CC_E, trapTo(g, "atomic wait that no other thread can end"))
+    }
+    // No one is woken, or the value is another than the awaited one.
+    movImm(a, RAX, if op == 0 { 0 } else { 1 })
   } else if op < 0x17 {
     ins(a, read, wide, RAX, place)
   } else if op < 0x1e {

@@ -2,7 +2,7 @@
 // `scripts/native.vl`. A program that `vl run` made takes the place of this one. For many files (`vl test`,
 // `vl run --batch`, `vl check`) it starts itself again: a copy writes the program of one file, or checks some.
 
-import { extend, find } from "std:array"
+import { extend } from "std:array"
 import { i32le } from "std:bytes"
 import { getEnv } from "std:env"
 import { parseI32, parseI64 } from "std:fmt"
@@ -67,6 +67,7 @@ import {
   variables,
 } from "../../compiler/native/linux"
 import { Native } from "../../compiler/native/program"
+import { ABSENT, NO_ROOM } from "../../compiler/native/start"
 import { spFold, spJoin, spParent } from "../../compiler/src_paths"
 import {
   EXIT_CACHE_MISMATCH,
@@ -80,6 +81,7 @@ import {
   settle,
 } from "./compile_cache"
 import {
+  behindDash,
   colorFlag,
   dropScratch,
   fault,
@@ -95,7 +97,15 @@ import {
   takeReads,
   warn,
 } from "./driver"
-import { Engine, commandOf, engineOf, notProvided, trapOf } from "./engine"
+import { Engine, commandOf, engineOf, trapOf } from "./engine"
+import {
+  Define,
+  Wrong,
+  defineOf,
+  notInTests,
+  unusedOf,
+  valuesOf,
+} from "./externs"
 import { machineCode, servedNatively } from "./linux_target"
 import { carriedNative } from "./native_carried"
 import { newProfile, profileText, timesLine, topLines, watch } from "./profile"
@@ -148,6 +158,7 @@ function begin(given: string[]) {
   roots = given.filter((a) => a.startsWith("--root="))
   if checksSome != "" { endWithStarter() }
   isMade = false
+  testDefines = []
   if cmd == "check" { beginCheck() }
   if cmd != "test" { return }
   refuseFault()
@@ -183,16 +194,6 @@ function serveSystem(isTest: boolean) {
   )
 }
 
-// Stops a command line that asks for memory, which no machine code is made for. The compiler has found it in order.
-function refuseMemory(flags: readonly string[]) {
-  for a in flags {
-    if a == "--" { return }
-    for f in ["--shared-memory", "--initial-memory", "--max-memory"] {
-      if a.startsWith(f) { unserved(f) }
-    }
-  }
-}
-
 // Stops where a fault is to be planted in the wasm module of a program that has none.
 function refuseFault() {
   if fault == "" { return }
@@ -205,34 +206,56 @@ function unserved(flag: string): never {
   stop("`\{flag}` is not served by this build of the compiler", 2)
 }
 
-// The program that was compiled, or why there is none.
-function program(): Native | NoProgram {
-  return machineCode(inColor, null, (names) => {
-    const x = names.find((x) => x.startsWith("extern "))
-    return if x == null { null } else { notProvided(x.slice(7, x.length)) }
+// The program that was compiled, or why there is none. That of a test file may lack functions of the host's. A copy has
+// the command line of several programs, and tells which of the `--extern` are this one's.
+function program(
+  defines: readonly Define[],
+  isTest: boolean,
+): Native | NoProgram {
+  return machineCode(inColor, null, (externs) => {
+    const variables = valuesOf(externs, defines, isTest, compilesTo == "")
+    if variables is Wrong {
+      return {
+        why: if isTest { BEFORE_TESTS + variables.why } else { variables.why },
+      }
+    }
+    const names = externs.filter((x) => !x.isFunction).map((x) => x.name)
+    if compilesTo != "" && names.length > 0 {
+      stderr.writeLine(USES + join(names, " "))
+    }
+    return {
+      variables,
+      absent: (name) => if isTest { notInTests(name) } else { null },
+    }
   })
 }
 
-// Stops a `vl run` or a `--batch` for what its fields ask that no machine code serves.
-function refuseFields(fields: string[]) {
-  if fields[4] != "0" { unserved("--extern") }
+// The `--extern` of a `vl run` or a `--batch`, by its fields, and the fields behind them.
+function definesIn(fields: string[]): Define[] {
+  return fields.slice(5, 5 + externsIn(fields)).map((x) => defineOf(x))
 }
-// Only one program of machine code has a profile.
-function refuseProfile(fields: string[]) {
-  if fields[2] != "" { unserved("--profile") }
+function restOf(fields: string[]): string[] {
+  return fields.slice(5 + externsIn(fields), fields.length)
+}
+function externsIn(fields: string[]): i32 { return parseI32(fields[4]) ?? 0 }
+// The arguments of the program.
+function argsOf(fields: string[]): u8[][] {
+  return [...restOf(fields).map((a) => a.bytes()), ...behindDash]
+}
+
+// Only a program of machine code has a profile.
+function refuseProfile(path: string, fields: string[]) {
+  if fields[2] == "" { return }
+  stderr.writeLine(
+    "vl run: `--profile` samples machine code, and `\{path}` is a wasm module, which this `vl` runs on a JavaScript engine; profile the program's `.vl` file, or use that engine's own profiler",
+  )
+  finish(2)
 }
 
 // The program of a `vl run` whose fields are `fields` (`cli_build.vl:buildRunData`), and the arguments behind them.
-function run(
-  fields: string[],
-  given: readonly string[],
-  keep: (program: u8[]) => void,
-): boolean {
-  refuseFields(fields)
-  if !isNative(fields[0]) {
-    refuseProfile(fields)
-    return false
-  }
+function run(fields: string[], keep: (program: u8[]) => void): boolean {
+  // The compiler refuses a profile there.
+  if !isNative(fields[0]) { return false }
   if fields[2] == "perfmap" || fields[2] == "jitdump" {
     stop(
       "`--profile=perf` and `--profile=jitdump` are for code that wasmtime makes; build this program for Linux, and `perf record -g` names its functions and lines",
@@ -242,13 +265,13 @@ function run(
   if fields[2] != "" && fields[2] != "json" {
     unserved("--profile=\{fields[2]}")
   }
-  refuseMemory(given)
   refuseFault()
+  const defines = definesIn(fields)
   if compilesTo != "" {
-    compiled()
+    compiled(defines, false)
     return true
   }
-  const made = program()
+  const made = program(defines, false)
   if made is NoProgram {
     stderr.writeLine("Error: \{made.why}")
     finish(if made.isBug { 70 } else { 1 })
@@ -258,7 +281,7 @@ function run(
   startProgram(made.file, fields)
 }
 function argvOfProgram(fields: string[]): u8[][] {
-  return ["vl", ...fields.slice(5, fields.length)].map((a) => a.bytes())
+  return ["vl".bytes(), ...argsOf(fields)]
 }
 function startProgram(file: u8[], fields: string[]): never {
   const bad = become(file, argvOfProgram(fields))
@@ -301,8 +324,7 @@ function engineFor(asks: string, path: string): Engine | string {
 }
 
 function runModule(path: string, module: u8[], fields: string[]) {
-  refuseFields(fields)
-  refuseProfile(fields)
+  refuseProfile(path, fields)
   if compilesTo != "" {
     const bad = writeFile(compilesTo + ".wasm", module)
     if bad != null { stop(bad.msg) }
@@ -314,8 +336,8 @@ function runModule(path: string, module: u8[], fields: string[]) {
     stderr.writeLine(engine)
     finish(2)
   }
-  const dir = scratchFile() + ".engine"
-  const argv = commandOf(engine, module, fields.slice(5, fields.length), dir)
+  const dir = engineDir()
+  const argv = commandOf(engine, module, argsOf(fields), dir, definesIn(fields))
   if !(argv is string[]) {
     stderr.writeLine(
       if argv.code == 2 { argv.why } else { "Error: " + argv.why },
@@ -330,6 +352,12 @@ function runModule(path: string, module: u8[], fields: string[]) {
   const trap = trapOf(engine, module, path, dir)
   if trap != null { stderr.write(trap) }
   finish(if trap == null { code } else { 1 })
+}
+
+// Where an engine finds its files: `$VL_ENGINE_DIR`, which keeps them, or a directory that goes with this program.
+const keptDir = getEnv("VL_ENGINE_DIR")
+function engineDir(): string {
+  return if keptDir is string && keptDir != "" { keptDir } else { scratchFile() + ".engine" }
 }
 
 // ── programs beside this one ─────────────────────────────────────────────────
@@ -393,8 +421,9 @@ function compileOrTake(
   goesOn: boolean,
   then: (said: string, code: i32) => void,
 ): i64 | null {
+  const told = (said: string, code: i32) => then(noteUsed(said), code)
   const action = actionOf("program", partsOf(argvOfCopy(argv)))
-  if action == null { return compile(exe, argv, goesOn, then) }
+  if action == null { return compile(exe, argv, goesOn, told) }
   const found = lookUpKept(action)
   if found != null && !found.isChecked {
     const parts = found.bytes.slice(5, found.bytes.length)
@@ -403,7 +432,7 @@ function compileOrTake(
     const end = ENDS[found.bytes[0]]
     must(writeFile(exe + end, what))
     if end == "" { letRun(exe.bytes()) }
-    then(
+    told(
       decodeUtf8Lossy(parts.slice(0, size)),
       if end == ".why" { 1 } else { 0 },
     )
@@ -417,8 +446,24 @@ function compileOrTake(
     if !settle(action, found, reads, madeBy(exe, said)) {
       finish(EXIT_CACHE_MISMATCH)
     }
-    then(said, code)
+    told(said, code)
   })
+}
+
+// How a copy begins the line that names the host variables of a program it made, and those that any program has.
+const USES = "vl: uses extern "
+const used: Set<string> = Set()
+// What a copy said, `said`, less those lines.
+function noteUsed(said: string): string {
+  if !said.includes(USES) { return said }
+  return join(
+    split(said, "\n").filter((l) => {
+      if !l.startsWith(USES) { return true }
+      for name in split(l.slice(USES.length, l.length), " ") { used.add(name) }
+      return false
+    }),
+    "\n",
+  )
 }
 // What a copy writes its result to, behind the path it was given: a program, a module, or why there is neither.
 const ENDS = ["", ".wasm", ".why"]
@@ -483,6 +528,8 @@ function compile(
 }
 
 function newCopy(exe: string, argv: string[], goesOn: boolean): Copy {
+  // One that started another for its own file would never end.
+  if compilesTo != "" { stop("a copy of this program was given no file") }
   const err = scratchFile()
   const name = if goesOn { COMPILES } else { COMPILES_ONE }
   const process = startCopy("\{name}\{processId()} \{exe}", argv, err)
@@ -564,10 +611,13 @@ type TestFile = {
   why: string | null,  // why it doesn't compile
   names: string[],
   top: string,         // what its top level printed
-  lost: string | null, // why its top level failed
+  lost: string | null, // why its top level failed, or didn't start
   ran: Map<i32, Ran>,
 }
 const files: TestFile[] = []
+// The `--extern` of a `vl test`, and how the reason begins why the program of a file can't start.
+let testDefines: Define[] = []
+const BEFORE_TESTS = "\x01"
 
 // A program that runs the tests of `file` from number `first` on, and the files that it writes.
 type Job = {
@@ -580,8 +630,10 @@ type Job = {
 
 function test(cmd: i32, ask: CliAsk) {
   match cmd {
-    7 => compiled()
-    19 => unserved("--extern")
+    7 => compiled(testDefines, true)
+    19 => {
+      testDefines.push(defineOf(ask.data))
+    }
     11 => {
       files.push(
         {
@@ -597,7 +649,6 @@ function test(cmd: i32, ask: CliAsk) {
     }
     12 => {
       const flags = split(ask.data, "\n")
-      refuseMemory(flags)
       runAll(flags)
       // The report may still find that nobody reads it, which ends this program at once.
       removeTree(files[0].exe.dirname())
@@ -630,9 +681,9 @@ function why(text: string) {
   isMade = true
 }
 
-// The one that compiles a file has done so.
-function compiled() {
-  const made = program()
+// The one that compiles a file, a test file or not, has done so.
+function compiled(defines: readonly Define[], isTest: boolean) {
+  const made = program(defines, isTest)
   if made is NoProgram {
     why(if made.isBug { "\0" + made.why } else { made.why })
     return
@@ -683,8 +734,13 @@ function ofContainer(name: string): i64 | null {
 function runAll(flags: string[]) {
   const jobs = jobsAtOnce()
   const most = copiesAtOnce(jobs, 1)
-  // This program's own flags for the run are of no use to one that makes machine code.
-  const own = flags.filter((f) => f == "--concise" || f.startsWith("--color="))
+  // Flags that a module is made by stand behind a `run`. The copy makes machine code, so only those of the memory go on.
+  const own = [
+    ...flags.filter(
+      (f) => !["run", "-O", "-O3", "--names", "--no-validate"].includes(f),
+    ),
+    ...testDefines.map((d) => "--extern=\{d.name}=\{d.value}"),
+  ]
   const waiting: Job[] = []
   let next = 0
   let compiling = 0
@@ -703,8 +759,14 @@ function runAll(flags: string[]) {
         const argv = ["test", ...own, ...roots, file.path]
         compileOrTake(file.exe, argv, true, (said, code) => {
           compiling -= 1
-          file.why = whyNone(file.path, file.exe, said, code)
-          if file.why == null { waiting.push(jobOf(file, 0)) }
+          const why = whyNone(file.path, file.exe, said, code)
+          if why == null {
+            waiting.push(jobOf(file, 0))
+          } else if why.startsWith(BEFORE_TESTS) {
+            file.lost = why.slice(1, why.length)
+          } else {
+            file.why = why
+          }
         })
       } else {
         break
@@ -782,7 +844,8 @@ function argvOfCopy(argv: string[]): string[] {
 function trapIn(lines: readonly string[]): i32 {
   let at = lines.length - 1
   while at >= 0
-    && lines[at] != "Error: out of memory"
+    && lines[at] != "Error: \{NO_ROOM}"
+    && !lines[at].startsWith("Error: \{ABSENT}")
     && !lines[at].startsWith("Error: wasm trap: ") {
     at -= 1
   }
@@ -1004,21 +1067,23 @@ const BATCH_CHUNK = 64
 // one compile a chunk of them, then their programs run one after the other in the order given. With a time limit, which
 // is wall time, one compiles at a time.
 function runBatch(fields: string[]) {
-  refuseFields(fields)
-  refuseProfile(fields)
-  if isNative(fields[0]) {
-    refuseMemory(line)
-  } else {
+  const defines = definesIn(fields)
+  if !isNative(fields[0]) {
     const engine = engineOf(fields[0])
     if engine is string {
       stderr.writeLine(engine)
       finish(2)
     }
   }
-  const rest = fields.slice(5, fields.length)
+  const rest = restOf(fields)
   const dir = rest[0]
   const seconds = parseI64(rest[1])
-  const flags = split(rest[2], "\n")
+  // A module takes its host's variables when it runs, a program of machine code has them in it.
+  const asked = fields.slice(5, 5 + defines.length).map((x) => "--extern=" + x)
+  const flags = [
+    ...split(rest[2], "\n"),
+    ...(if isNative(fields[0]) { asked } else { [] }),
+  ]
   const bad = ensureDir(dir)
   if bad != null {
     stderr.writeLine(
@@ -1048,10 +1113,22 @@ function runBatch(fields: string[]) {
     while running.length > 0 { awaitOne() }
     if from + BATCH_CHUNK >= cases.length { endIdle() }
     for c in some {
-      runCase(c, seconds != null, fields[0])
+      runCase(c, seconds != null, fields[0], defines)
       while running.length > 0 { awaitOne() }
     }
   }
+  const unused = unusedOf(defines, used)
+  if unused == null { return }
+  stderr.writeLine("Error: vl run --batch: \{unused}")
+  finish(1)
+}
+
+// The exit code of a `vl test` whose tests gave `code`: each `--extern` is for some file.
+function ends(code: i32): i32 {
+  const unused = if compilesTo == "" { unusedOf(testDefines, used) } else { null }
+  if unused == null { return code }
+  stderr.writeLine("vl test: \{unused}")
+  return max(code, 1)
 }
 
 // Does `then` when `process` ends, or once it is ended where `c` has a time limit and none is left; `then` is told
@@ -1106,7 +1183,12 @@ function whyNoCase(c: Case, said: string, code: i32): string | null {
 }
 
 // Runs the program of case `c`, and writes its `.out` and, where it failed, its `.err`.
-function runCase(c: Case, isTimed: boolean, asks: string) {
+function runCase(
+  c: Case,
+  isTimed: boolean,
+  asks: string,
+  defines: readonly Define[],
+) {
   const out = c.to + ".out"
   const told = (why: string | null) => {
     // One that an earlier run left would say that this case failed.
@@ -1133,8 +1215,8 @@ function runCase(c: Case, isTimed: boolean, asks: string) {
       told(engine)
       return
     }
-    const dir = c.exe + ".engine"
-    const argv = commandOf(engine, module, [], dir)
+    const dir = engineDir()
+    const argv = commandOf(engine, module, [], dir, defines, used)
     if !(argv is string[]) {
       closeFile(fd)
       told(argv.why)
@@ -1149,7 +1231,7 @@ function runCase(c: Case, isTimed: boolean, asks: string) {
       const trap = trapOf(engine, module, "", dir)
       const why = if isLate { TOO_LONG } else if trap != null { trap } else if code == 0 { null } else { "the program exited with code \{code}\n\{textOf(err)}" }
       removeFile(err)
-      removeTree(dir)
+      if dir != keptDir { removeTree(dir) }
       told(why)
     })
     return
@@ -1330,6 +1412,7 @@ serveCommand(
     isCopy: copiesAt != "" || checksSome != "",
     serve,
     done,
+    ends,
     leave,
   },
 )

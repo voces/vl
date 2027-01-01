@@ -209,6 +209,19 @@ function keepsResults(vl: string) {
       if readsIt { "miss stored" } else { "hit" },
     )
   }
+  // A kept program rests on the extern values that it was given, and a kept test does.
+  writeIn(dir, "given.vl", "extern const N: i32\nprint(N)\n")
+  writeIn(
+    dir,
+    "given.test.vl",
+    "import { expect, it, toEqual } from \"std:test\"\nextern const N: i32\nit(\"n\", () => { expect(N).toEqual(3) })\n",
+  )
+  for c in ["\"$0\" run given.vl", "\"$0\" test given.test.vl"] {
+    expect(ask(c + " --extern N=3", "0").trace).toEqual("miss stored")
+    expect(ask(c + " --extern N=3", "0").trace).toEqual("hit")
+    expect(ask(c + " --extern N=4", "0").trace).toEqual("miss stored")
+    expect(ask(c + " --extern N=3", "0").code).toEqual(0)
+  }
   // A run that heeds no `$VL_JOBS` doesn't say what one with a bad number said.
   writeIn(dir, "part.vl", "export const n = 3\n")
   for jobs in ["3000000000", "none"] {
@@ -460,6 +473,7 @@ function runsPrograms(vl: string) {
     true,
   )
   runsModules(vl)
+  takesFlags(vl)
   judges(vl)
 }
 
@@ -628,6 +642,142 @@ function runsModules(vl: string) {
   }
   expect(wrote("engine0/stops.vl.err").includes("in `pick`")).toEqual(true)
   expect(wrote("engine2/stops.wasm.err")).toEqual(wrote("engine0/stops.vl.err"))
+}
+
+// What its host gives a program, from the command line: extern values, its raw memory, arguments that are not text, and
+// where an engine's files go. Both hosts answer each line with the same.
+function takesFlags(vl: string) {
+  const dir = scratchDir("vl-native-flags")
+  const every = [
+    ["boolean", "B"],
+    ["i32", "I"],
+    ["i64", "L"],
+    ["f32", "F"],
+    ["f64", "D"],
+  ]
+  const lets = every.map((e) => "extern let \{e[1]}: \{e[0]}\n")
+  const prints = every.map((e) => "print(\{e[1]})\n")
+  writeIn(dir, "every.vl", join([...lets, ...prints, "L += 1\nprint(L)\n"], ""))
+  writeIn(dir, "one.vl", "extern const N: i32\nprint(N)\n")
+  writeIn(dir, "none.vl", "print(1)\n")
+  writeIn(
+    dir,
+    "hosted.vl",
+    "extern function missing(x: i32): i32\nextern function other(x: string): boolean\nprint(1)\n",
+  )
+  writeIn(
+    dir,
+    "args.vl",
+    "import { programArgs } from \"std:args\"\nconst a = programArgs()\nif a is string[] { for x in a { print(x) } } else { print(a.msg) }\n",
+  )
+  const big = "import { Buffer } from \"std:buffer\"\nprint(Buffer(1 << 20).length)\n"
+  writeIn(dir, "memory.vl", big)
+  writeIn(
+    dir,
+    "wait.vl",
+    "import { Buffer } from \"std:buffer\"\nimport { atomicWaitI32 } from \"std:atomic\"\nprint(atomicWaitI32(Buffer(64), 0, 5))\n",
+  )
+  writeIn(
+    dir,
+    "given.test.vl",
+    "import { expect, it, toEqual } from \"std:test\"\nextern const N: i32\nextern function missing(x: i32): i32\n"
+      + "it(\"value\", () => { expect(N).toEqual(3) })\nit(\"absent\", () => { print(missing(1)) })\nit(\"last\", () => {})\n",
+  )
+  writeIn(
+    dir,
+    "memory.test.vl",
+    "import { it } from \"std:test\"\nimport { Buffer } from \"std:buffer\"\nit(\"1 MiB\", () => { print(Buffer(1 << 20).length) })\n",
+  )
+  writeIn(
+    dir,
+    "plain.test.vl",
+    "import { it } from \"std:test\"\nit(\"a\", () => {})\n",
+  )
+  const answer = (exe: string, line: string) => {
+    const r = runProgram(
+      "env",
+      ["-u", "VL_STD", "NO_COLOR=1", "bash", "-c", line, exe],
+      cwd: dir,
+    )
+    return if r is IoError { r.msg } else { "\{r.code}\n\{decodeUtf8Lossy(r.stdout)}\n\{decodeUtf8Lossy(r.stderr)}" }
+  }
+  const all = "--extern B=true --extern I=-3 --extern L=0xffffffffffffffff --extern F=0.1"
+  const lines = [
+    "run \{all} --extern D=1e3 every.vl",
+    "run \{all} --extern D=-nan every.vl",
+    "run \{all} --extern D=x every.vl",
+    "run \{all} every.vl",
+    "run --extern I=2147483648 --extern B=2 every.vl",
+    "run --engine=node \{all} --extern D=-inf every.vl",
+    "run --engine=node one.vl",
+    "run --engine=node hosted.vl",
+    "run --extern N=1 --extern M=2 one.vl",
+    "run --extern N one.vl",
+    "run --extern N=1 none.vl",
+    "run --extern $'N=\\xff' one.vl",
+    "run hosted.vl",
+    "test --extern N=3 given.test.vl",
+    "test given.test.vl plain.test.vl",
+    "test --extern N=3 --extern M=1 given.test.vl plain.test.vl",
+    "test --json --extern M=1 plain.test.vl",
+    "run args.vl $'a\\xff' b",
+    "run args.vl -- b $'\\xff\\xfe'",
+    "run --engine=node args.vl -- $'\\xff\\x01\"' b",
+    "run args.vl -- é ''",
+    "$'\\xff\\x01\"é'",
+    "run --max-memory=2MiB memory.vl",
+    "run --max-memory=128KiB memory.vl",
+    "run --initial-memory=4MiB --max-memory=2MiB memory.vl",
+    "run --shared-memory=8 memory.vl",
+    "run --shared-memory=32 memory.vl",
+    "run --shared-memory=8 --engine=node none.vl",
+    "run --shared-memory=8 wait.vl",
+    "test --max-memory=2MiB memory.test.vl plain.test.vl",
+  ]
+  for line in lines {
+    // The other host has an engine's own trace between `Error: ` and the reason.
+    const parts = split(
+      answer(env("VL_BIN"), "\"$0\" \{line}"),
+      "error while executing at wasm backtrace:",
+    )
+    const want = if parts.length == 1 { parts[0] } else { parts[0] + split(parts[1], "Caused by:\n    ")[1] }
+    expect(linesOnly(answer(vl, "\"$0\" \{line}"))).toEqual(linesOnly(want))
+  }
+  const shown = (line: string, parts: string[]) => {
+    const text = answer(vl, line)
+    for p in parts {
+      if !text.includes(p) { fail("\{line}: no \{p} in\n\{text}") }
+    }
+  }
+  shown(
+    "\"$0\" test --max-memory=128KiB memory.test.vl",
+    ["1 failed", "cannot grow"],
+  )
+  shown("\"$0\" run --shared-memory=8 wait.vl", ["not-equal"])
+  // Each case of a batch gets the values it declares, and a name that none of them has ends the whole.
+  const batch = (exe: string, flags: string) => answer(
+    exe,
+    "rm -rf o; \"$0\" run --batch --out-dir o \{flags} one.vl none.vl hosted.vl; c=$?; tail -n 99 o/*; exit $c",
+  )
+  for flags in ["--extern N=3", "--extern N=3 --extern M=1", "--max-memory=128KiB"] {
+    expect(batch(vl, flags)).toEqual(batch(env("VL_BIN"), flags))
+  }
+  // The engine's files stay in the directory that is named for them.
+  shown(
+    "VL_ENGINE_DIR=ed/new \"$0\" run --engine=node --extern N=3 one.vl; ls ed/new",
+    ["0\n3\n", "config.json"],
+  )
+  // A module has no machine code to sample.
+  built(dir, ["build", "none.vl"], dir + "/none.wasm")
+  shown(
+    "\"$0\" run --profile=p.json none.wasm",
+    ["2\n", "`--profile` samples machine code, and `none.wasm` is a wasm module"],
+  )
+  const version = "\"$0\" --version"
+  shown(version, ["commit:  ", "std:     embedded ("])
+  expect(split(answer(vl, version), "\n")[1]).toEqual(
+    split(split(answer(env("VL_BIN"), version), "\n")[1], " (host")[0],
+  )
 }
 
 // It checks several files, and runs a batch.
@@ -939,6 +1089,9 @@ it("the vl host answers a command line as the native host does", () => {
 
 it("the vl host names no seed, and carries std", () => {
   const inVl = [env("VL_BIN"), "run", vlHost(), "--"]
+  expect(said([...inVl, "--version"], [], false).startsWith("0\nvl ")).toEqual(
+    true,
+  )
   expect(said([...inVl, "seed", "--path"], [], false)).toEqual(
     "0\nembedded\n\n",
   )
@@ -973,7 +1126,6 @@ it("the vl host names no seed, and carries std", () => {
   for argv in [
     ["run", "a.vl"],
     ["test"],
-    ["--version"],
     ["seed", "--cache-dir"],
     ["seed", "--compiler", "x"],
   ] {
