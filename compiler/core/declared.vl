@@ -1,6 +1,5 @@
-// The names that the text of a module declares, each with its path: its name behind those of the
-// declarations around it (`total.sum`). They are read off the syntax tree, so one that no walk meets is
-// here too.
+// The names that the text of a module declares, read off the syntax tree, so one that no walk meets
+// is here too.
 
 import {
   FieldDef,
@@ -17,17 +16,10 @@ import {
   nodeChildren,
 } from "../ast"
 import { nameTokOf } from "./hear"
-import {
-  declNameTokOf,
-  nodeAt,
-  nodeLastTok,
-  nodeStartTok,
-  readWhole,
-  tokText,
-} from "./tree"
+import { declNameTokOf, nodeAt, nodeStartTok, readWhole, tokText } from "./tree"
 
-// `kind` is one of function, parameter, binding, local, type and field.
-export type Declared = { kind: string, path: string, node: i32 }
+// `kind` is one of function, parameter, variable, type and field.
+export type Declared = { kind: string, node: i32 }
 
 // The declarations under `root`, by the token of each name.
 export function declaredIn(root: i32): Map<i32, Declared> {
@@ -35,70 +27,42 @@ export function declaredIn(root: i32): Map<i32, Declared> {
   if root < 0 { return out }
   readWhole(root)
   const p = nodeAt(root)
-  const all = if p is Program { p.progStmts } else { [] }
-  for s in all {
-    if !isBodyTyDecl(s) { walk(out, s, "") }
-  }
-  // The tree has the types that functions declare behind the rest.
-  for s in all {
-    if isBodyTyDecl(s) { walk(out, s, pathAt(out, nodeStartTok(s))) }
-  }
+  for s in if p is Program { p.progStmts } else { [] } { walk(out, s) }
   return out
 }
 
-// The path of the innermost of the functions in `out` that token `tok` is in.
-function pathAt(out: Map<i32, Declared>, tok: i32): string {
-  let path = ""
-  let from = -1
-  for _at, d in out {
-    if d.node < 0 { continue }
-    const start = nodeStartTok(d.node)
-    const n = nodeAt(d.node)
-    const f = if n is LetDecl { n.letInit } else { d.node }
-    if f < 0 || !(nodeAt(f) is FuncDecl) { continue }
-    if start > from && start <= tok && tok <= nodeLastTok(d.node) {
-      path = d.path
-      from = start
-    }
-  }
-  return path
-}
-
-function walk(out: Map<i32, Declared>, node: i32, around: string) {
+function walk(out: Map<i32, Declared>, node: i32) {
   if node < 0 { return }
   const n = nodeAt(node)
-  let path = around
   const note = (kind: string, name: string, tok: i32) => {
     // A name that the parser made stands nowhere.
-    if name == "" || tok < 0 || tokText(tok) != name { return around }
-    const own = if around == "" { name } else { around + "." + name }
-    out[tok] = { kind, path: own, node }
-    return own
+    if name != "" && tok >= 0 && tokText(tok) == name {
+      out[tok] = { kind, node }
+    }
   }
-  const value = if around == "" { "binding" } else { "local" }
   if n is FuncDecl && n.fnName != "" {
     // One of several with one name has another in the tree.
     const at = declNameTokOf(node)
-    path = note("function", if at < 0 { "" } else { tokText(at) }, at)
+    note("function", if at < 0 { "" } else { tokText(at) }, at)
   }
-  if n is LetDecl { path = note(value, n.letName, nameTokOf(node, n.letName)) }
-  if n is Param { path = note("parameter", n.parName, declNameTokOf(node)) }
-  if n is ForRange { path = note(value, n.frVar, declNameTokOf(node)) }
+  if n is LetDecl { note("variable", n.letName, nameTokOf(node, n.letName)) }
+  if n is Param { note("parameter", n.parName, declNameTokOf(node)) }
+  if n is ForRange { note("variable", n.frVar, declNameTokOf(node)) }
   if n is ForIn {
-    path = note(value, n.fiVar, nameTokOf(node, n.fiVar))
-    if n.fiVar2 != "" { note(value, n.fiVar2, nameTokOf(node, n.fiVar2)) }
+    note("variable", n.fiVar, nameTokOf(node, n.fiVar))
+    if n.fiVar2 != "" { note("variable", n.fiVar2, nameTokOf(node, n.fiVar2)) }
   }
   if n is TypeDecl {
-    path = note("type", typeName(n.tdName, node), declNameTokOf(node))
+    note("type", typeName(n.tdName, node), declNameTokOf(node))
   }
   if n is UnionDecl {
-    path = note("type", typeName(n.udName, node), declNameTokOf(node))
+    note("type", typeName(n.udName, node), declNameTokOf(node))
   }
-  if n is FieldDef { path = note("field", n.fdName, nodeStartTok(node)) }
+  if n is FieldDef { note("field", n.fdName, nodeStartTok(node)) }
   if n is MatchExpr {
-    for k in n.matchBinds { walk(out, k, path) }
+    for k in n.matchBinds { walk(out, k) }
   }
-  for k in nodeChildren(node) { walk(out, k, path) }
+  for k in nodeChildren(node) { walk(out, k) }
 }
 
 // The name of the type that `node` declares as `name`, without its parameters. In a function the tree has

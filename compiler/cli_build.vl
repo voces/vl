@@ -22,7 +22,7 @@ import {
 import { dtsAt, dtsBuild, dtsLen } from "./emit_dts"
 import { hostArgPush, hostArgReset } from "./host_arg"
 import { invalidOutAt, invalidOutLen, invalidReportOut } from "./invalid_report"
-import { optMapUrlOf, optOutBytes, optStripOf } from "./opt_scan"
+import { optMapUrlOf, optOutBytes, optSectionOf, optStripOf } from "./opt_scan"
 import {
   optPipeArgv,
   optPipeResume,
@@ -30,7 +30,9 @@ import {
   optPipeStartOf,
 } from "./opt_pipe"
 import {
+  MAP_SECTION,
   SrcRows,
+  srcMapMarked,
   srcMapText,
   srcNoRows,
   srcRowsMove,
@@ -123,6 +125,8 @@ export type Build = {
   keep: string,
   names: boolean,
   map: boolean,
+  // Whether the chain keeps places: for a map, or for the traps of a program that `vl run -O` runs.
+  placed: boolean,
   rung: i32, // 1 for `-O`, 3 for `-O3`, 0 for neither
   low: i32,  // the `--low-memory-unused` bytes, -1 for none
   // The host's facts (`--build-host=`): the chain's option bits, `1` at 2 when `vl run` asked for
@@ -173,6 +177,7 @@ export function buildBegin(
     keep: argsGet(args, "keep-invalid"),
     names: argsGet(args, "names") != "",
     map: argsGet(args, "source-map") != "",
+    placed: argsGet(args, "source-map") != "" || opt != "" && facts[2] == "1",
     rung: if opt == "O3" { 3 } else if opt != "" { 1 } else { 0 },
     low: bNum(argsGet(args, "low-memory"), -1),
     facts,
@@ -299,7 +304,7 @@ export function buildResume(
   if k == K_OPT_GOT {
     if found != 0 && bUnpack(bld, bytes) { return bAfterOpt(bld) }
     bld.optFresh = true
-    if bld.map { return bAsk(bld, BUILD_SCRATCH, "", "", [], K_MAP_SCRATCH) }
+    if bld.placed { return bAsk(bld, BUILD_SCRATCH, "", "", [], K_MAP_SCRATCH) }
     return bAsk(bld, BUILD_SCRATCH, "", "", [], K_SINK)
   }
   if k == K_MAP_SCRATCH {
@@ -335,7 +340,7 @@ export function buildResume(
   if k == K_RUNG_READ {
     if found == 0 { return bReadBack(bld, bOutLabel(bld)) }
     bld.module = bytes
-    if bld.map {
+    if bld.placed {
       return bAsk(bld, BUILD_READ_BYTES, bld.mapScratch, "", [], K_MAP_READ)
     }
     return bAfterOpt(bld)
@@ -405,7 +410,7 @@ export function buildResume(
 // The source map's rows, then the sections a build does not keep, then the `-O` chain.
 function bSections(bld: Build): i32 {
   bld.module = bld.emitted
-  if bld.map {
+  if bld.placed {
     bld.src = srcRowsRead(bld.emitted) ?? srcNoRows()
     bld.mapText = bMapJson(bld)
     // `vl-src`'s rows describe the emitter's bytes, which binaryen rewrites, so `-O` drops it;
@@ -475,7 +480,7 @@ function bNextStage(bld: Build): i32 {
     const argv: string[] = [bld.sink]
     for p in bld.stages[bld.stageAt] { argv.push(p) }
     for f in BINARYEN_FEATURES { argv.push(f) }
-    if bld.map {
+    if bld.placed {
       for a in ["--input-source-map", bld.mapScratch, "--output-source-map"] {
         argv.push(a)
       }
@@ -492,11 +497,15 @@ function bNextStage(bld: Build): i32 {
 // The module the chain ended with (or the emitter's, with no `-O`): its map and its
 // `sourceMappingURL`, named by the map's file name so the two move together.
 function bAfterOpt(bld: Build): i32 {
+  // The cache keeps the text without the mark.
+  const map = if bld.placed { srcMapMarked(bld.mapText, bld.module, bld.rung != 0) } else { "" }
   if bld.map {
     const mp = bld.out + ".map"
-    bPut(bld, BUILD_WRITE_FILE, mp, bld.mapText, [])
+    bPut(bld, BUILD_WRITE_FILE, mp, map, [])
     const url = spFileName(mp)
     bld.module = optMapUrlOf(bld.module, if url == "" { mp } else { url })
+  } else if bld.placed {
+    bld.module = optSectionOf(bld.module, MAP_SECTION, map.bytes())
   }
   if bld.out != "-" { bPut(bld, BUILD_WRITE_BYTES, bld.out, "", bld.module) }
   // Stderr: stdout carries the module and nothing else.
@@ -620,6 +629,8 @@ function bInvalidOut(): string {
 
 // The source map of the loaded rows, its sources named relative to the map's directory.
 function bMapJson(bld: Build): string {
+  // A run's report spells files as the rows do.
+  if !bld.map { return srcMapText(bld.src, "", "") }
   let root = ""
   if bld.realOut != "" && bld.realIn != "" {
     root = spRelative(bld.realOut, bld.realIn)
@@ -650,7 +661,7 @@ function bArgvOut(): string[] {
 
 function bOptions(bld: Build): i32 {
   let o = bNum(bld.facts[0], 0)
-  if bld.map { o = o | O_MAP }
+  if bld.placed { o = o | O_MAP }
   if bld.names { o = o | O_NAMES }
   if bld.wasmtime { o = o | O_ENGINE_WASMTIME }
   return o
@@ -659,7 +670,7 @@ function bOptions(bld: Build): i32 {
 // The chain's result as one stored blob: under a map, the map and a NUL; then the module.
 function bPack(bld: Build): u8[] {
   const v: u8[] = []
-  if bld.map {
+  if bld.placed {
     putText(v, bld.mapText)
     v.push(0)
   }
@@ -669,7 +680,7 @@ function bPack(bld: Build): u8[] {
 
 function bUnpack(bld: Build, b: u8[]): boolean {
   let at = 0
-  if bld.map {
+  if bld.placed {
     while at < b.length && b[at] != 0 { at = at + 1 }
     if at == b.length { return false }
     bld.mapText = __str_from_bytes__(b, 0, at)

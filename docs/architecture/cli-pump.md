@@ -40,7 +40,7 @@ compiler in a worker losing another root's record.
   was given (`NativeTarget.arm`), and asks it for the file. No program can import those modules. `tools/vl/linux_target.vl` alone gives them, so a compiler that
   doesn't import it refuses the flag. Such a build neither reads nor leaves the kept records of its modules
   (`compiler/core_build.vl:keepClosed`). The host marks the file it writes as one that can be run.
-- **A second host.** `tools/vl/driver.vl` serves `vl build`, `check`, `fmt`, `type`, `seed`, `std`, `addr2line` and
+- **A second host.** `tools/vl/driver.vl` serves `vl build`, `check`, `fmt`, `seed`, `std`, `addr2line` and
   every help screen from `std`, in one program with the compiler. It has no cache. It is the compiler, so it names
   no seed, and it carries `std` (`tools/vl/std_carried.vl`), so it is one file. `tools/vl/native.vl`
   is its build that runs programs: `driver.vl:Programs` is all that the two builds differ by.

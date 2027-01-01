@@ -8,7 +8,6 @@ A worker owns one chapter: one work order, on the files and functions its brief 
 2. **Bounded context.** Stop at the chapter's end, or when the session nears its budget (about 120k to 150k tokens on frontier models, 80k to 100k on lighter ones), and write the handoff card. A fresh session reading a card works better than a long one compacting its history.
 3. **Keep noisy output out of context.**
    - Send any command that prints more than about 40 lines (gates, corpus runs, large `git diff` or `git log`) to a file under `$TMPDIR`, then read its exit code and the lines that matter.
-   - Use `vl run scripts/fn.vl` (`--sig`, `--list`, `--calls`) and `vl type <file> <name>` instead of `grep -A` or ad-hoc probe files.
    - Where the platform has subagents (Claude Code's `Explore`, for example), give broad read-only searches to one that returns at most 20 lines of `path:function` pointers.
 4. **Handoff card.** At the end of the session, put this block (at most 30 lines) in the last PR's description and in the final message:
    ```markdown
