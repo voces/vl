@@ -670,8 +670,8 @@ calls, too.
 ### <a id="t9-5a"></a>**T9.5a** A whole-number argument can become an `i64`
 
 A whole number passed to an unannotated parameter is normally an `i32`. It is an `i64` instead when the
-function needs the parameter as an `i64`, and nothing needs it to be an `i32`. It becomes a `u32` or
-a `u64` that the function needs as well, but there a use that needs an `i32` is refused.
+function needs the parameter as an `i64`, and nothing needs it to be an `i32`, a `u32` or a `u64`. For these last two,
+see [T9.5c](#t9-5c).
 
 ```vl
 function next(x) {
@@ -751,7 +751,7 @@ print([10, 20, 30][last]) // refused: index: expected i32, got i64
 To fix that, write the type where the value is stored, as in `const p: { a: i32 } = { a: next(1) }` or
 `let last: i32 = 0`.
 
-> Why: A literal has no width of its own, so it takes the one the function needs, and arithmetic on it
+> Why: A literal has no width of its own, so it takes the one the function needs, and arithmetic on an `i64`
 > does not wrap at 32 bits. It stays a whole number either way, so `x ~/ 2` still works. Passing a
 > parameter on counts as a use, so a function gives the same answer called directly or through one that
 > only passes the number on.
@@ -870,6 +870,48 @@ turn(card) // prints spades
 > keeps its own type; any other argument takes the place's. A literal passed on to a function that
 > is itself a parameter keeps its own type.
 > A number literal is not built as an `f32` at an `f32 | null` place, and is refused there.
+
+### <a id="t9-5c"></a>**T9.5c** A whole-number argument can become a `u32` or a `u64`
+
+A literal or a constant passed to an unannotated parameter is a `u32` or a `u64` if the function assigns, passes or
+returns the parameter where that type is declared ([types.md §T1.8](types.md#t1-8)). This works through any number of
+functions, as for an `i64` ([T9.5a](#t9-5a)). Arithmetic on the parameter then wraps as for any other number of that type.
+
+```vl
+function next(x) {
+  const u: u32 = x
+  return x + 1
+}
+print(next(7)) // prints 8
+print(next(4294967295)) // prints 0
+```
+
+- **A `u32` beside an `i64` or a `u64`.** A parameter that is needed as both is a `u32`, which converts to the other.
+  So its arithmetic wraps at 32 bits:
+
+```vl
+function next(x) {
+  const u: u32 = x
+  const b: i64 = x
+  return x + 1
+}
+print(next(4294967295)) // prints 0
+```
+
+- **Any other use** must take a `u32` or a `u64` ([types.md §T2.6](types.md#t2-6)), or it is refused. An `i32` place
+  does not, such as an index, and a `u64` does not go to an `i64` or an `f64`:
+
+```vl
+function at(x) {
+  const u: u32 = x
+  return [10, 20][x]
+}
+print(at(1)) // refused: argument 1: index: expected i32, got u32
+```
+
+> Status: partial: if the function first needs the parameter as another number type, and as a `u32` or a `u64` after
+> that, the number is refused, or stays an `i32` where the first type is a small integer. A literal is also refused for
+> one that goes to a `u32 | null` or a `u64 | null`.
 
 ### <a id="t9-6"></a>**T9.6** How a call finds its type arguments
 
