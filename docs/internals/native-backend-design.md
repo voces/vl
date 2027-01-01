@@ -136,7 +136,7 @@ function append(n: i32) { list.next = { value: n, next: list.next } }
 A collector that looks only at new objects has to hear of this write. One function of the compiler makes all of them
 and is told the object, the place and the value; filling a record that was just made is not such a write. Where the value
 is a new object and `list` is not, it marks that one place. `list` is a constant that doesn't move, yet it points to a
-record that does, so a collection of all objects starts from the stack, all module variables and the constants with a
+record that does, so a marking of old objects starts from the stack, all module variables and the constants with a
 reference that can change, and one of new objects from the stack, the variables and the marks. The others refer to
 constants for good. In the compiler those are about 11,000 objects, most of them texts.
 
@@ -453,8 +453,7 @@ Small programs with lists and texts, measured the same way with 4 + 4, native an
 added up 1.43 and 1.98 s, a list of `i32` 0.38 and 0.50 s, products of two lists of `f64` 0.37 and 0.71 s, primes in a
 list of 5 million `boolean` 1.00 and 1.15 s, merges with `push` 0.78 and 0.85 s, a text cut into words and joined 0.20
 and 0.35 s, source text cut into tokens 0.14 and 0.18 s. Records, texts and lists of all sizes, replaced while about 400
-MB are in use, take 5.2 s and 1.2 GB, and 7.2 s and 4.1 GB. There 2.3 s are 28 collections, the longest 0.31 s: those of all objects. One of new
-objects takes a few ms. A loop over bytes that keeps the address of
+MB are in use, take 5.2 s and 1.2 GB, and 7.2 s and 4.1 GB. A loop over bytes that keeps the address of
 the first one, instead of the object and a place, takes 17% less time in a copy written by hand; the generator doesn't do
 that.
 
@@ -482,7 +481,7 @@ least, on x86-64: seconds of processor time, the best of three runs, and the mos
 | program | with the area | two halves |
 |---|---|---|
 | `tools/vl/main.vl`, building itself to wasm | 28 s, 0.70 GB | 37 s, 0.89 GB |
-| `binarytrees` | 1.9 s, 128 MB | 5.0 s, 189 MB |
+| `binarytrees` | 2.3 s, 153 MB | 5.0 s, 189 MB |
 | `trees` | 0.50 s, 170 MB | 0.78 s, 164 MB |
 | `live-set-churn` | 0.16 s, 13 MB | 0.35 s, 65 MB |
 | `lru-cache` | 0.6 s, 13 MB | 0.6 s, 65 MB |
