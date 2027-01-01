@@ -1,7 +1,7 @@
 // `std:client` — requests over HTTP/1.1 for `fetch` of `std:http` in native programs. Only std imports it.
 //
-// Each request has a connection of its own, which ends with the answer. An answer that two programs could read in two ways is an
-// error, as a request is to `serve`.
+// Each request has a connection of its own, which ends with the answer. An answer whose body could end in two places is an
+// error.
 
 import { EFBIG, EINVAL, EIO, IoError } from "std:fs"
 import { Site, Wire, dial, siteOf } from "std:secure"
@@ -299,7 +299,13 @@ function findAnswer(a: Asking, site: Site): Head | null {
       r.line = r.at
       continue
     }
+    // The body of one that sends on is neither read nor counted.
     if isMove(a, site, made.answer) { return null }
+    const why = giveLength(a, made)
+    if why != null {
+      end(a, why)
+      return null
+    }
     r.head = made
     if made.length != -1 { a.bytes = a.bytes.slice(r.at, a.bytes.length) }
     return made
@@ -359,7 +365,8 @@ function wrong(msg: string): IoError {
   return { code: EIO, msg: "the answer is wrong: \{msg}" }
 }
 
-// The head in `b` from `from` to `end`, whose lines all end in the two characters and hold no other control character but tabs.
+// The head in `b` from `from` to `end`, without the body's length. Its lines all end in the two characters and hold no other
+// control character but tabs.
 function readHead(a: Asking, b: u8[], from: i32, end: i32): Head | IoError {
   const start = if b[from] == '\r' { from + 2 } else { from }
   const stop = find(b, '\r', start, end)
@@ -372,6 +379,8 @@ function readHead(a: Asking, b: u8[], from: i32, end: i32): Head | IoError {
     }
   }
   if !first.startsWith("HTTP/1.")
+    || first[7] < '0'
+    || first[7] > '9'
     || first[8] != ' '
     || status < 100
     || status > 599 {
@@ -399,18 +408,19 @@ function readHead(a: Asking, b: u8[], from: i32, end: i32): Head | IoError {
     i = lineEnd + 2
   }
   const answer: Answer = { status, headers, cookies, body: [] }
-  // Packed bytes may be a little more than what they hold.
-  const packed = a.most as i64 + (a.most ~/ 1000) + 1024
-  const most = if !isGzip(headers) { a.most } else if packed > 2147483647 { 2147483647 } else { packed as! i32 }
-  const head: Head = {
-    answer,
-    length: 0,
-    most,
-    chunks: chunksInto(answer.body),
+  return { answer, length: 0, most: a.most, chunks: chunksInto(answer.body) }
+}
+
+// Packed bytes may be more than what they hold, by this.
+const MORE_PACKED = 1048576
+
+// Finds out how long the body is, or what is wrong with it.
+function giveLength(a: Asking, head: Head): IoError | null {
+  const { status, headers } = head.answer
+  if isGzip(headers) {
+    head.most = if a.most > 2147483647 - MORE_PACKED { 2147483647 } else { a.most + MORE_PACKED }
   }
-  if a.method == "HEAD" || status < 200 || status == 204 || status == 304 {
-    return head
-  }
+  if a.method == "HEAD" || status == 204 || status == 304 { return null }
   const said = headers["content-length"]
   const coding = headers["transfer-encoding"]
   if coding != null {
@@ -421,12 +431,12 @@ function readHead(a: Asking, b: u8[], from: i32, end: i32): Head | IoError {
       return wrong("a `transfer-encoding` other than `chunked`")
     }
     head.length = -1
-    return head
+    return null
   }
   head.length = -2
   // The same may be said twice.
   for part in (said?.split(",") ?? []) {
-    const n = lengthOf(part.trim(), most)
+    const n = lengthOf(part.trim(), head.most)
     if n is RequestError {
       return if n.status == 413 { longer(a) } else { wrong(n.msg) }
     }
@@ -435,7 +445,7 @@ function readHead(a: Asking, b: u8[], from: i32, end: i32): Head | IoError {
     }
     head.length = n
   }
-  return head
+  return null
 }
 
 // ── another address ──────────────────────────────────────────────────────────

@@ -15,12 +15,14 @@ const packed = (body) => Buffer.concat([
 ]);
 const answers = {
   "/plain": sized("plain"),
+  "/no-version": "HTTP/1.z 200 OK\r\ncontent-length: 2\r\n\r\nok",
   "/404": "HTTP/1.1 404 Not Found\r\ncontent-length: 4\r\n\r\nnone",
   "/wordless": "HTTP/1.1 200\r\ncontent-length: 2\r\n\r\nok",
   "/empty": "HTTP/1.1 204 No Content\r\n\r\n",
   "/same": "HTTP/1.1 304 Not Modified\r\ncontent-length: 9\r\n\r\n",
   "/early": "HTTP/1.1 103 Early Hints\r\nlink: </a>\r\n\r\n" + sized("early"),
   "/small-gzip": packed(gzipSync("plain")),
+  "/flushed": packed(Buffer.concat(Array.from({ length: 1000 }, () => gzipSync("ab")))),
   "/soon": "HTTP/1.1 103 Early Hints\r\n\r\n".repeat(3000) + sized("soon"),
   "/old": "HTTP/1.0 200 OK\r\n\r\ntill the end",
   "/chunks": "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n3;a=b\r\nabc\r\n0A\r\n0123456789\r\n0\r\nx: y\r\n\r\n",
@@ -46,6 +48,7 @@ const answers = {
   "/long-head": `HTTP/1.1 200 OK\r\nx: ${"x".repeat(100000)}\r\ncontent-length: 2\r\n\r\nok`,
   // Ways on.
   "/a/b/up": moved(302, "../c/./d?e=/../f#g"),
+  "/long-move": "HTTP/1.1 302 Found\r\nlocation: /plain\r\ncontent-encoding: gzip\r\ncontent-length: 4000\r\n\r\n" + "-".repeat(4000),
   "/query": moved(302, "?echo"),
   "/301": moved(301, "/echo"),
   "/303": moved(303, "/echo"),
