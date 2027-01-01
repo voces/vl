@@ -26,6 +26,7 @@ import { agrees, arrive, deliver } from "./deliver"
 import {
   NO,
   Place,
+  hasNoParts,
   holdsFunc,
   isAny,
   isKnown,
@@ -632,10 +633,7 @@ export function viewed(w: Walk, v: Value, node: i32): Value {
   }
   const to = viewOf(w.ts, v.ty)
   // Who holds a member by its own type may write what a test didn't find.
-  const isOne = to != NEVER
-    && !ms.some(
-    (m) => mayTakeMore(w.ts, m) && !isBesideOther(w.ts, ms, m),
-  )
+  const isOne = to != NEVER && !ms.some((m) => isGivenWider(w.ts, ms, m))
   return if isOne { viewedAs(w, v, to, node) } else { viewedApart(w, v, node) }
 }
 
@@ -831,10 +829,10 @@ function viewedApart(w: Walk, v: Value, node: i32): Value {
   const ms = membersOf(ts, v.ty)
   if !ms.some((m) => isHidden(ts, m)) { return v }
   // What one member gives without its name, where who holds it may write more, all of them do.
-  const isBare = ms.some((m) => isUnnamed(ts, m) && mayTakeMore(ts, m))
+  const isBare = ms.some((m) => isUnnamed(ts, m) && isGivenWider(ts, ms, m))
   const isRemade = (m: i32) => isHidden(ts, m) || isBare && isUnnamed(ts, m)
   testedAs(ts, w.puts, v.ty, node)
-  const asGiven = (m: i32, k: i32) => if isBesideOther(ts, ms, m) { heldAt(ts, k) } else { foundAs(ts, m, k) }
+  const asGiven = (m: i32, k: i32) => if isGivenWider(ts, ms, m) { foundAs(ts, m, k) } else { heldAt(ts, k) }
   const all: i32[] = []
   for m in ms {
     if !isRemade(m) {
@@ -888,16 +886,23 @@ function takesMore(ts: Types, own: i32, known: i32, place: Place): boolean {
 }
 
 // Whether another of `ms` takes in a field of `m` what an `m` doesn't: a record that fits both may be in a box as either
-// (`by_layout.vl:sharesLayout`), so it is read by its layout.
+// (`by_layout.vl:sharesLayout`), so it is read by its layout. Two lists say by their own layout what they hold.
 function isBesideOther(ts: Types, ms: i32[], m: i32): boolean {
   const own = typeAt(ts, structure(ts, slotType(ts, ownOf(ts, m))))
   return own.names.some((name) => {
     const had = shapeMembers(ts, fieldIn(ts, ownOf(ts, m), name))
+    const isHad = (k: i32) => had.includes(k)
+      || !hasNoParts(ts, k) && had.some((h) => isOneForm(kindOf(ts, h), kindOf(ts, k)))
     return ms.some((x) => {
       const at = fieldIn(ts, ownOf(ts, x), name)
-      return at != NEVER && shapeMembers(ts, at).some((k) => !had.includes(k))
+      return at != NEVER && !shapeMembers(ts, at).every(isHad)
     })
   })
+}
+
+// Whether others may write more to an `m` of `ms` than the test found, and what reads it is given it so.
+function isGivenWider(ts: Types, ms: i32[], m: i32): boolean {
+  return mayTakeMore(ts, m) && !isBesideOther(ts, ms, m)
 }
 
 // Whether a test found `m` to be a record that what reads it is given at another type, as others may write more there.
