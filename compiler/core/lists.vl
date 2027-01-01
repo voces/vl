@@ -38,6 +38,7 @@ import {
 } from "./code"
 import { Tree, isRun, waysOf, withParts } from "./consts"
 import { asKnown, bumpElement, stillKnown } from "./nulls"
+import { namesElement } from "./overlaps"
 import { OpenType } from "./record"
 import { elementOf, keyOf } from "./joins"
 import { areApart, areOneEach, isGeneric } from "./known_funcs"
@@ -106,6 +107,7 @@ import {
   isFunction,
   isGone,
   isNum,
+  isOfSeveral,
   isShared,
   isWritten,
   lasting,
@@ -182,7 +184,7 @@ export function readOf(w: Walk, t: i32): i32 {
 // whatever is wrong with it.
 export function intoSlot(w: Walk, got: Value, slot: i32, node: i32): Opnd {
   // One with no type yet takes the type that a new list would (`asTyped`).
-  const v = if got.named >= 0 && isOpen(w.opens, slot) { asNamed(w, got) } else { got }
+  const v = if isOfSeveral(w.ts, got) && isOpen(w.opens, slot) { asNamed(w, got) } else { got }
   const m = v.made
   // A new one that a place gave a type has that one; the numbers in any other are still open.
   const placed = m == null
@@ -544,9 +546,30 @@ function isPlain(w: Walk, v: Value): boolean {
     && !isShared(w, m)
 }
 
+// Part `name`, which is `v`, with no parts of its own.
+function partAs(
+  w: Walk,
+  v: Value,
+  name: string,
+  comes: Origin,
+  ty: i32,
+  exact: i32,
+): Part {
+  const { also } = v
+  return {
+    name,
+    comes,
+    ty,
+    exact,
+    parts: [],
+    also: if also != null { unionOf(w.ts, also.each.map((x) => x.ty)) } else if v.named >= 0 { v.named } else { -1 },
+    unsure: also != null,
+  }
+}
+
 // The values that part `name`, which is `v` and `exact`ly that, may be, or null where nothing says what one is made of.
 function valuesOf(w: Walk, v: Value, name: string, exact: i32): Part[] | null {
-  const one = (comes: Origin, ty: i32): Part[] => [{ name, comes, ty, exact, parts: [] }]
+  const one = (comes: Origin, ty: i32) => [partAs(w, v, name, comes, ty, exact)]
   if isWritten(v) || v.ty == NULL { return one("written", v.ty) }
   // A number that is not written out goes where a literal does, but to no nominal type.
   if v.tree != null { return one("named", partMade(w, v)) }
@@ -558,7 +581,10 @@ function valuesOf(w: Walk, v: Value, name: string, exact: i32): Part[] | null {
   const all: Part[] = []
   for arm in arms {
     const parts = arm.parts
-    if parts == null { return null }
+    // What a test took at a base is a part of something, and stays as it is.
+    if parts == null {
+      return if v.named >= 0 || v.also != null { one("fixed", v.ty) } else { null }
+    }
     const isApart = m != null && isShared(w, m)
     const comes: Origin = if v.read != null { if isApart { "fixed" } else { "named" } } else if isApart { "shared" } else if isHandedBack(arm) { "given" } else { "written" }
     all.push(
@@ -568,11 +594,23 @@ function valuesOf(w: Walk, v: Value, name: string, exact: i32): Part[] | null {
         ty: if isApart || m == null { v.ty } else { m.ty },
         exact: if m != null { exact } else { exactly(w, arm).exact ?? -1 },
         parts,
+        also: -1,
+        unsure: false,
       },
     )
   }
   if mayBeNull(w.ts, v.ty) {
-    all.push({ name, comes: "written", ty: NULL, exact: NULL, parts: [] })
+    all.push(
+      {
+        name,
+        comes: "written",
+        ty: NULL,
+        exact: NULL,
+        parts: [],
+        also: -1,
+        unsure: false,
+      },
+    )
   }
   return all
 }
@@ -654,6 +692,7 @@ export function rightSide(
   }
   const x = named(w, v)
   x.named = v.named
+  x.also = v.also
   writtenLike(x, v)
   x.wide = v.wide
   x.beside = v.beside
@@ -672,6 +711,7 @@ export function assignedValue(
   if !isBeside(w, v, stored.ty, node) { return stored }
   const x = plain(v.ty, lasting(w, v.op))
   x.named = v.named
+  x.also = v.also
   x.wide = v.wide
   x.beside = v.beside
   return x
@@ -858,6 +898,7 @@ function readAt(w: Walk, p: Place, node: i32): Value {
   w.b.node = node
   const v = checkedAt(w, p.list.ty, os[0], os[1])
   v.made = madeElement(w, p.list, v)
+  namesElement(w.ts, v, p.list)
   return v
 }
 

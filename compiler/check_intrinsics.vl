@@ -35,6 +35,12 @@ export const FILL = "__fill__"
 // an object that the job hasn't made in that call. Each can only be the condition of an `if` without an `else`.
 export const JOB = "__job__"
 export const JOB_KEEPS = "__job_keeps__"
+// `__job_sent__(f)` is asked in the same way, and is whether a helper may run the job on what the bytes of its input say.
+// `__job_entry__(f)` is the number of the export by which a helper serves it.
+export const JOB_SENT = "__job_sent__"
+export const JOB_ENTRY = "__job_entry__"
+// What the names of those exports start with: `__vl_job0__` and on.
+export const JOB_ENTRIES = "__vl_job"
 // All of these.
 export const STD_INTRINSICS = [
   OWN_TEXT,
@@ -46,6 +52,8 @@ export const STD_INTRINSICS = [
   FILL,
   JOB,
   JOB_KEEPS,
+  JOB_SENT,
+  JOB_ENTRY,
 ]
 
 // The intrinsic names the emitter dispatches on at the call site, by name, before it looks up a
@@ -701,8 +709,8 @@ export function memOffsetLexValue(t: string): i64 {
 // ── the host floor: one ordered table, every reader derives from it ──────────
 
 // One row per host-floor import: its name, its signature, and `memory` if the host reads or writes linear memory by address,
-// `native` if only a program without a host has the function, `loader` if only the JavaScript loader does, or `everywhere`
-// if that loader and every other host do. Append-only, since inserting a row would move every later import's wasm index. A
+// `native` if only a program without a host has the function, `loader` if only the JavaScript loader does, `loader alone` if also
+// no native program can do what it is for, or `everywhere` if that loader and every other host do. Append-only, since inserting a row would move every later import's wasm index. A
 // parameter is `u8[]`, `readonly u8[]`, `i64` or `i32`; a result is one of those or `void`, which the checker reads as `never`.
 const FS_FLOOR: string[] = [
   "__fs_read__", "(u8[]) => u8[]", "",
@@ -792,6 +800,8 @@ const FS_FLOOR: string[] = [
   // Has the JavaScript loader call the export `__vl_turn__` in so many milliseconds, or below 0 not at
   // all, in place of what an earlier call asked for. Gives 0.
   "__timer_next__", "(i32) => i32", "loader",
+  // What `std:thread` asks of the host about helpers: a question and its four arguments. 0 where there are none.
+  "__thread_jobs__", "(i32, i32, i32, i32, i32) => i32", "everywhere",
   // The WebSockets that the JavaScript loader opens for a program, each a number that is never given twice. The address is
   // UTF-8. What becomes of it comes as an event.
   "__websocket_open__", "(u8[]) => i32", "loader",
@@ -807,6 +817,19 @@ const FS_FLOOR: string[] = [
   "__websocket_next__", "() => i32", "loader",
   // What that event brought: the message, or the end's code in two bytes, the higher first, and its reason.
   "__websocket_data__", "() => u8[]", "loader",
+  // The requests that the JavaScript loader makes for a program, each a number that is never given twice. The first list is the
+  // method, the address and then the name and value of each header, with a line feed between them; the second is the body, and
+  // the number the most bytes that the answer's body may have. The end comes as an event.
+  "__http_begin__", "(u8[], readonly u8[], i32) => i32", "loader alone",
+  // Ends a request, of which nothing comes any more. Gives 0.
+  "__http_abort__", "(i32) => i32", "loader alone",
+  // Takes the next event: 4 times the request's number, and 0 for its answer, 1 for a request that can't be made, 2 for one
+  // without an answer or 3 for a body that is too large; or -1 for none. The loader calls `__vl_turn__` when there is one.
+  "__http_next__", "() => i32", "loader alone",
+  // What that event brought: the status and the name and value of each header, with line feeds as above, or what the host says
+  // of the error, which is empty where a page doesn't learn it.
+  "__http_head__", "() => u8[]", "loader alone",
+  "__http_body__", "() => u8[]", "loader alone",
 ]
 
 // How many floor slots exist. Every parallel table the emitter keeps (`gFsUse`, `gFsIdx`) is
@@ -837,7 +860,7 @@ export function fsIntrinsicNameAt(k: i32): string { return fsFloorCell(k, 0) }
 
 // Whether only the JavaScript loader serves slot `k`.
 export function fsIsLoaders(k: i32): boolean {
-  return fsFloorCell(k, 2) == "loader"
+  return fsFloorCell(k, 2).startsWith("loader")
 }
 
 // Whether that loader serves slot `k`, in a page and in Node.

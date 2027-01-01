@@ -3,6 +3,7 @@
 // another, `restored` writes what that takes.
 
 import { every, find, includes, some } from "std:array"
+import { eachProved } from "./overlaps"
 import { ObjLit } from "../ast"
 import { OImm, OStr, Opnd, ovOf, sIf } from "../ir"
 import {
@@ -28,6 +29,7 @@ import {
   Place,
   hasNoParts,
   holdsFunc,
+  holdsName,
   isAny,
   isKnown,
   isOtherNumber,
@@ -138,6 +140,7 @@ import {
   isFunction,
   isGone,
   isNum,
+  isOfSeveral,
   isTemp,
   lasting,
   mayBeNull,
@@ -702,15 +705,16 @@ export function atArm(w: Walk, v: Value, x: i32, node: i32): Value {
   return plain(provedAs(ts, to, x), viewedAs(w, v, to, node).op)
 }
 
-// The type that a new variable, list or map takes from `v`.
-export function takenType(v: Value): i32 {
-  return if v.named >= 0 { v.named } else if v.typed >= 0 { v.typed } else { v.ty }
+// The type that a new variable, list or map takes from `v`. What a test took at the base of a nominal type over one type goes
+// there as the base.
+export function takenType(ts: Types, v: Value): i32 {
+  return if isOfSeveral(ts, v) { v.named } else if v.typed >= 0 { v.typed } else { v.ty }
 }
 
 // Gives `v`, which a new variable, list or record takes its type from, the type that it is typed as there
 // (`Value.typed`), and says whether it had one. `node` is asked for a `new` type beside its base, unless it is -1.
 export function asTyped(w: Walk, v: Value, node: i32): boolean {
-  if v.named < 0 { return ofLiteral(w, v, node) }
+  if !isOfSeveral(w.ts, v) { return ofLiteral(w, v, node) }
   const own = asNamed(w, v)
   v.ty = own.ty
   v.op = own.op
@@ -1375,11 +1379,18 @@ function put(w: Walk, o: Opnd, x: Way, to: i32): Opnd {
 // `node` only reads a part of it: that part is then read as `tested_fields.vl:lookedField` says.
 export function seenAsKnown(w: Walk, v: Value, node: i32): Value {
   if !isShown(w.ts, v.ty) { return v }
-  if w.looked != bare(node) || !isOpenShown(w.opens, v.ty) {
+  if w.looked == bare(node) && isOpenShown(w.opens, v.ty) {
+    w.lent = bare(node)
+    return v
+  }
+  const all = if w.ts.brands.length == 0 { [] } else { eachProved(w.ts, v.ty) }
+  if all.length < 2 || !all.some((x) => holdsName(w.ts, x.ty)) {
     return viewed(w, v, node)
   }
-  w.lent = bare(node)
-  return v
+  const shown = plain(v.ty, lasting(w, v.op))
+  const out = viewed(w, shown, node)
+  if out.ty != v.ty { out.shown = shown }
+  return out
 }
 
 // Whether a value of type `t` is read as what its tests showed.
@@ -1549,13 +1560,35 @@ export function readNumber(
   // At one whole type its value has to fit too.
   const isWhole = tys.length == 1 && isInteger(tys[0])
   const bad = if isWhole { constAt(t, tys[0]) } else { misread(t, tys) }
-  return if badConstant(w, bad.amiss, node, if isWhole { tys[0] } else { to }, bad.text) { noValue() } else { readFor(v, tys) }
+  return if badConstant(
+    w,
+    bad.amiss,
+    node,
+    if isWhole || tys.length == 1 && isSmall(tys[0]) { tys[0] } else { to },
+    bad.text,
+  ) { noValue() } else { readFor(v, tys) }
 }
 
 // The number types among the members of `t`, where a literal is none and a nominal type is what it is made of.
 export function numberTypes(ts: Types, t: i32): i32[] {
   const all = membersOf(ts, openedType(ts, t)).map((m) => rootOf(ts, m))
   return [I32, I64, U32, U64, F32, F64].filter((n) => all.includes(n))
+}
+
+// The types that a place of type `t` reads a radix constant for: its number types, or where it has small integers alone, one
+// of those.
+export function readingTypes(ts: Types, t: i32): i32[] {
+  const all = numberTypes(ts, t)
+  if all.length > 0 { return all }
+  const small = membersOf(ts, openedType(ts, t))
+    .map((m) => rootOf(ts, m))
+    .find((m) => isSmall(m))
+  return if small == null { all } else { [small] }
+}
+
+// The same beside a value of type `t`, where a small integer is an `i32`.
+export function besideTypes(ts: Types, t: i32): i32[] {
+  return readingTypes(ts, t).map((n) => if isSmall(n) { I32 } else { n })
 }
 
 // The number type at which a place of type `to` takes `t`, a long choice, where that isn't the one that it has alone, or -1.
@@ -1592,7 +1625,7 @@ export function landsAs(ts: Types, v: Value, to: i32): i32 {
     )
   }
   if t.bits && !t.float {
-    return landsAs(ts, readFor(v, numberTypes(ts, to)), to)
+    return landsAs(ts, readFor(v, readingTypes(ts, to)), to)
   }
   const long = longAt(ts, t, to)
   if long >= 0 { return long }
@@ -1688,7 +1721,7 @@ export function literalInto(
     })
   }
   if t != null && t.bits && !t.float {
-    const read = if t.whole { readFor(v, []) } else { readNumber(w, v, numberTypes(w.ts, to), to, node) }
+    const read = if t.whole { readFor(v, []) } else { readNumber(w, v, readingTypes(w.ts, to), to, node) }
     const x = read.tree
     // What takes it is never to read it again.
     return if x == null { ovOf(-1) } else { literalInto(w, read, to, node) ?? refusedAt(w, read, x, to, node) }

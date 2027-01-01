@@ -663,6 +663,8 @@ const floor = {
   },
   // 1 when standard stream `fd` is a terminal.
   __io_terminal__: (fd) => (fd >= 0 && fd <= 2 && tty.isatty(fd) ? 1 : 0),
+  // No helpers: every call of `std:thread` runs on this thread.
+  __thread_jobs__: () => 0,
 };
 // `std:wasm`'s rows, which this shim does not serve: the loader refuses a module that imports one
 // at load, naming `std:wasm` (STD2.7). Nothing here reads it: only the engine test does, counting
