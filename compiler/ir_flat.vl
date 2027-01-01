@@ -93,6 +93,8 @@ type Facts = {
 type Scan = {
   scFacts: Map<i32, Facts>,
   scByField: Map<i32, boolean>,
+  // Whether the node being scanned counts for the cost rule: one with an earlier copy (`IrFn.irAgain`) doesn't.
+  scCounts: boolean,
 }
 
 // A function being scanned, with its definitions and uses and the variables something reads
@@ -103,13 +105,13 @@ function unitOf(f: IrFn): Unit {
   return { fuFn: f, fuDu: irDuOf(f), fuHidden: hiddenVars(f) }
 }
 
-// The wasm type of number rep `r`, or -1.
+// The wasm type that a record's field of rep `r` is stored at, or -1 where it is no number.
 function numByte(reps: Reps, r: i32): i32 {
   const n = repNodeAt(reps, r)
-  if !(n is RPrim) || n.rpPacked != 0 { return -1 }
+  if !(n is RPrim) { return -1 }
   return match n.rpK {
-    "i32" | "i64" | "f32" | "f64" => repValtype(reps, r)[0]
-    "bool" | "null" | "str" | "u8" | "v128" => -1
+    "bool" | "u8" | "i32" | "i64" | "f32" | "f64" => repValtype(reps, r)[0]
+    "null" | "str" | "v128" => -1
   }
 }
 
@@ -261,13 +263,14 @@ function reads(reps: Reps, sc: Scan, u: Unit, l: i32, v: i32, masked: boolean) {
   const f = factsOf(reps, sc, e)
   if f == null || v < 0 { return }
   if !byField(sc, u, v, []) { f.ffWhole = true }
+  if !sc.scCounts { return }
   const m = if masked { slotsRead(u, v, []) } else { -1 }
   f.ffReads = f.ffReads + (if m >= 0 { bits(m) } else { lanesOf(reps, e) })
 }
 
 // A record at rep `r` stored in a list.
 function stores(reps: Reps, sc: Scan, r: i32) {
-  const f = factsOf(reps, sc, r)
+  const f = if sc.scCounts { factsOf(reps, sc, r) } else { null }
   if f != null { f.ffStores = f.ffStores + lanesOf(reps, r) }
 }
 
@@ -275,6 +278,7 @@ function scan(sc: Scan, f: IrFn) {
   const u = unitOf(f)
   for n, id in f.irNodes {
     if u.fuDu.duParent[id] == -2 { continue } // in no body
+    sc.scCounts = !f.irAgain.has(id)
     match n {
       SLet => scanRhs(f.reps, sc, u, n.lRhs, n.lDst)
       SEffect => scanRhs(f.reps, sc, u, n.efRhs, -1)
@@ -366,7 +370,7 @@ function hasBack(rows: FlatRow[], back: i32): boolean {
 // `unitLinkRest` gives each flat backing its type.
 export function flatDecideUnits(rs: Recs, of: Map<i32, IrFn>) {
   const rows: FlatRow[] = []
-  const sc: Scan = { scFacts: Map(), scByField: Map() }
+  const sc: Scan = { scFacts: Map(), scByField: Map(), scCounts: true }
   for pos, f in of { noteParams(sc, pos, f) }
   for _pos, f in of { scan(sc, f) }
   const boxed = boxedBacks(rs.gen.reps, of)
