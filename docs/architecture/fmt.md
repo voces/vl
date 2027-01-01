@@ -37,8 +37,9 @@ the invariant, and each is checked over every case and spec example (below).
 5. **The width rule.** A construct that fits in 80 columns at its indent is laid out on one line
    when the author wrote it on one line or it has a one-line form that never needs the author's
    consent (a one-statement block); one that does not fit breaks at its outermost break point
-   (list items, chain links, clauses, after the `=>` of a lambda whose body is an expression, after
-   the `=` of a type that is no union). Joining across the author's lines is limited to those
+   (list items, chain links, clauses, after
+   the `=` of a type that is no union). An expression behind a `=>` breaks there only where the author
+   did. Joining across the author's lines is limited to those
    one-line forms; a `;` run or an `else if` chain is never introduced across lines.
 
 ## How it works
