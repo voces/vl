@@ -16,7 +16,7 @@ branches leave, and whether a use of it stands in its own function or in one ins
 | the name that this record has | `values.vl:needsName` | `values.vl:handsNumbers`, `functions.vl:bringAround` |
 | whether a use keeps a parameter an `i32` | `compiler/core/calls.vl:isBlamed`, over `Code.calls` and `Code.checks` | `calls.vl:nearest` |
 | what a variable or a parameter is used as | `Instance.raised`, `Instance.narrow`, `Instance.uses` | `values.vl:holderOf`, `calls.vl:useOf` |
-| whether a variable stays an `i32` for what a place that began empty took | `compiler/core/module.vl:asksOwn`, in `Run.short` | `values.vl:widen` |
+| which size a variable's number begins with for what a place that began empty took | `compiler/core/module.vl:asksOwn`, in `Run.sizes` | `module.vl:beginsWith`, `values.vl:widen` |
 
 ## How it works
 
@@ -92,10 +92,10 @@ the function, or one that it hands the number on to, puts it in, the first place
 `Use.least`, at the end of its walk. Each has a place of its own (`values.vl:wideAt`, `firstAt`, `leastAt`). The one
 that made or called the function takes them at the end of its own walk (`hearsNeeds`), and is walked again if that is
 over. It alone decides whether an `i64` goes back to an `i32`. Where it says no (`values.vl:isFirm`), it is walked again
-and hands the number over as a plain `i64` (`Binding.wide`), so that the use in the function inside is refused there. One that nothing in its block calls
-is asked too (`uncalled.vl:walkAlone`). `handsNumbers` notes which functions it handed numbers to. So needs go outwards
-one function at a time, and no function's name tells of who made it, but that a number was widened and may go back.
-Where functions share the variable itself (`commonHolder`), its record keeps them.
+and hands the number over as a plain `i64` (`Binding.wide`), so that the use in the function inside is refused there.
+One that nothing in its block calls is asked too (`uncalled.vl:walkAlone`). `handsNumbers` notes which functions it
+handed numbers to. So needs go outwards one function at a time, and no function's name tells of who made it, but that a
+number was widened and may go back. Where functions share the variable itself (`commonHolder`), its record keeps them.
 
 **A new size begins the function again.** What a walk found before a number changed its size rests on a type that is no
 more: the element type of a list that began empty, or a function value that captured the number. So the function begins
@@ -111,10 +111,11 @@ the functions. Only a place where an `i32` would fit takes an `i64` back (`value
 number at both sizes.
 
 **An `i64` that is stored in a `let`** makes that one larger too (`exprs.vl:store`, a `false` in `Instance.narrow`). It may
-have come from another number that goes back to an `i32` later. So each that goes back has the function forget the sizes
-which stores alone gave (`record.vl:dropStored`), and the next walk finds those that still hold. A `let` goes back
-although an `i64` was stored in it, once (`Run.retried`). If the next walk stores one again, the number stays an `i64`, and
-the use that needs an `i32` is refused. So a number changes its size a few times at most, and this ends. A walk that only tries a function
+have come from another number that goes back to an `i32` in the same round or a later one, which changes nothing of the
+first. So a `let` goes back where a use needs it to although an `i64` was stored in it, at most `MOST_BACKS` times
+(`Run.retried`). If the store then says it once more, the number stays an `i64` (`values.vl:isFirm`), and the use is
+refused. A module in which numbers go back again and again has `MOST_FORGOT` such rounds too, and then each goes back
+once. So each number changes its size a fixed number of times, and this ends. A walk that only tries a function
 (`Instance.near`) begins again too, and never has the module go round.
 
 **Places that take numbers of two sizes.** A place that began empty or as `null` and got an `i32` and an `i64` is an
@@ -124,15 +125,21 @@ and `findAnew` keeps the number of a function that is not walked again. `exprs.v
 
 **What an `i64` makes wrong keeps an `i32`.** A place that began empty takes the `i64` of a number and may go on to where only
 an `i32` or a float fits, where nothing tells of the number any more. So where something is wrong in a module that has
-settled, and a place that began empty took an `i64` there, `module.vl:asksOwn` finds the numbers to blame. It asks all
-that became `i64`s, whichever function has the number and whichever the place. What a place still has of a
-number's old size is no reason, so a round first begins the shared places empty. Then all such numbers stay `i32`s
-(`Run.short`) in a round that begins from nothing. If no less is wrong, all get their `i64` back. If less is, two rounds for each bit of a number's place among them have those with the bit as `i64`s, and then the others:
-the rounds in which a fault shows spell the one number that is to blame. Those that a fault needs together are found by
-halves. Only a program that is wrong with each of its numbers an `i64` pays for these rounds, so one that is refused for
-another reason does too. It is the rule of a call's
-argument (`solve.vl:asksFirm`) for a variable. One that a list or record was written with is refused, as
-[T9.5a](../../spec/functions.md#t9-5a) says for an argument.
+settled, and a place that began empty took an `i64` there, `module.vl:asksOwn` finds the numbers to blame among all that
+became `i64`s, whichever function has the number and whichever the place. What a place still has of a number's old size
+is no reason, so a round first begins the shared places empty. Each round of the search then begins from nothing but the
+sizes that it gives the numbers (`Run.sizes`). One begins as an `i64`, so the round shows what is wrong with that,
+whether or not another use would have made it one. Or it begins as an `i32`, which a store may change and a use may not.
+
+The first round has all as `i32`s. What is wrong in it too is no number's fault, and if that is all there is, each gets
+its `i64` back. Else two rounds for each bit of a number's place among them have those with the bit as `i64`s, and then
+the others: the rounds in which a fault shows spell a number that is alone to blame. Then the rest are `i64`s together,
+or, where that is wrong, one half after the other, each beside those that are right. A number that a use takes back
+itself was no `i64` in that round, so the round says nothing for it, and it is tried once more at the end. In the end
+all but those to blame are `i64`s, as where a use takes the one to blame back itself, and if no less is wrong than
+before the search, all are. Only a program that is wrong with each of its numbers an `i64` pays for these rounds, so one
+that is refused for another reason does too. It is the rule of a call's argument (`solve.vl:asksFirm`) for a variable.
+One that a list or record was written with is refused, as [T9.5a](../../spec/functions.md#t9-5a) says for an argument.
 
 **Without a sign.** A `u32` or a `u64` ([T1.8](../../spec/types.md#t1-8)) is a type of its own in the checker and the
 machine's `i32` or `i64` in the program: `table.vl:machineOf` gives that one, and `unit.vl:mintedPrim` leaves the mark
@@ -189,7 +196,9 @@ forms of the same calculations side by side.
 `tests/cases/inference/number-begun-by-a-literal-goes-through-a-choice.vl` overflow an `i32` in each place, and
 `tests/cases/inference/number-begun-by-a-literal-goes-through-a-choice-to-a-generic-call.vl` where the place is known only
 once the call is. `tests/cases/inference/whole-number-that-a-function-inside-needs-as-an-i64.vl` has the uses in functions
-inside and below tests.
+inside and below tests, and
+`tests/cases/inference/whole-number-to-blame-beside-others-that-are-stored-in-each-other.vl` has numbers that go back to an
+`i32` beside some that don't.
 
 ## Gaps
 
@@ -204,6 +213,8 @@ inside and below tests.
   So that number stays an `i32`: `const c = []`, `ap(() => { c.push(5) })`, `c.push(x)`, `to64(x)`. It is refused where a
   generic call gives it, `c.push(id(x))`, and no other place that began empty has an `i64`.
 - A place of one function that took an `i64` may stay one where the number goes back to an `i32` after it.
+- Two numbers that are only right as `i64`s together, such as the two sides of an `==`, may both stay `i32`s where a third
+  one is to blame and the search halves them apart.
 - Where faults each need two or more numbers together to be `i32`s, or are found one after another, the work of
   `module.vl:asksOwn` grows with the square of the numbers.
 - Of a chain of more than a dozen numbers, each of which goes to the next through a list, map or variable that began

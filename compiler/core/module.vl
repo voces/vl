@@ -64,10 +64,10 @@ import {
   Saved,
   Signature,
   Source,
+  Widths,
   again,
   asideOf,
   beforeOf,
-  dropStored,
   forget,
   holdNames,
   instanceOf,
@@ -142,7 +142,6 @@ import {
   lambdaAt,
   mayBeNull,
   newWalk,
-  numberKey,
 } from "./values"
 import {
   declNameTokOf,
@@ -292,11 +291,11 @@ export function newRun(
     grown: false,
     forgot: 0,
     clears: false,
-    short: Set(),
+    sizes: Map(),
     doubted: Map(),
     doubting: Set(),
     shrank: false,
-    retried: Set(),
+    retried: Map(),
     hands: Map(),
     waited: false,
     takes: { on: false, wanted: false },
@@ -620,7 +619,7 @@ function settleModule(
   run.grown = false
   run.forgot = 0
   run.doubted = Map()
-  run.retried = Set()
+  run.retried = Map()
   run.filled = Map()
   run.bases = Map()
   m.start = start
@@ -720,6 +719,9 @@ function settleModule(
       const shared = [start]
         .concat(m.cells)
         .concat(run.commons.values().slice(commons, run.commons.length))
+      if trial.goes {
+        for i in shared { freshen(i) }
+      }
       clearShared(run, shared, !isReset)
       if tellsMore {
         for i in shared { i.shorts = Set() }
@@ -730,9 +732,8 @@ function settleModule(
         forgets(run, trial)
       }
       if trial.goes {
-        for i in shared { freshen(i) }
         run.doubted = Map()
-        run.retried = Set()
+        run.retried = Map()
         trial.goes = false
       }
       if tellsMore {
@@ -757,6 +758,7 @@ function settleModule(
     goRound(run, before, isReset)
   }
   run.all.widths = Map()
+  run.sizes = Map()
   run.mayWait = false
   closeCommons(run)
   lentBy(run, start, run.lent.slice(lent, run.lent.length))
@@ -805,22 +807,30 @@ function beginRound(run: Run, mayWait: boolean) {
   run.retold = Map()
 }
 
+// The number of the variable at `node` of the instance with key `of`, whether it is an `i64` as a search begins, and whether
+// the round leaves it that.
+type Sized = { of: string, node: i32, long: boolean, stays: boolean }
+
 // A search for the numbers that stay `i32`s (`asksOwn`).
 type Trial = {
-  // How much is wrong at best so far.
+  // How much is wrong before the search, and at best since.
+  first: i32,
   wrong: i32,
   // All numbers that it is about, those that are `i64`s for certain, and those that the round has as `i64`s beside them.
-  all: string[],
-  good: string[],
-  now: string[],
+  all: Sized[],
+  good: Sized[],
+  now: Sized[],
   // Groups still to be given back.
-  left: string[][],
+  left: Sized[][],
   // By node, what is wrong for one of the numbers, with the bits of the numbers' places in `all` whose rounds show it: in
   // `ones` a round has the numbers with that bit as `i64`s, and in `zeros` the others.
   ones: Map<i32, i32>,
   zeros: Map<i32, i32>,
   bit: i32,
-  at: "before" | "all" | "ones" | "zeros" | "groups" | "over",
+  at: "before" | "all" | "ones" | "zeros" | "groups" | "last" | "over",
+  // Those that a use took back while the search tried them, and whether it tries them once more.
+  back: Sized[],
+  again: boolean,
   // Whether the next round begins from nothing.
   goes: boolean,
   // How many rounds had the places that outlive one forget what they took, before the search.
@@ -829,11 +839,14 @@ type Trial = {
 
 function newTrial(): Trial {
   return {
+    first: 0,
     wrong: 0,
     all: [],
     good: [],
     now: [],
     left: [],
+    back: [],
+    again: false,
     ones: Map(),
     zeros: Map(),
     bit: 1,
@@ -869,17 +882,17 @@ function asksOwn(
     }
     t.all = if wrong == 0 { [] } else { suspects(run, own, reached, commons) }
     t.at = if t.all.length == 0 { "over" } else { "all" }
-    t.wrong = wrong
+    t.first = wrong
     for node in faults { t.ones[node] = 0 }
     return t.at == "all" && tries(run, t, [])
   }
   if t.at == "all" {
-    if wrong >= t.wrong {
+    t.wrong = wrong
+    for node in faults { t.ones.delete(node) }
+    if t.ones.length == 0 {
       t.at = "over"
       return tries(run, t, t.all)
     }
-    t.wrong = wrong
-    for node in faults { t.ones.delete(node) }
     t.at = "zeros"
     return triesBit(run, t)
   }
@@ -899,13 +912,19 @@ function asksOwn(
       }
     }
     t.at = "groups"
-    const rest: string[] = []
+    const rest: Sized[] = []
     for k, n in t.all {
       if !bad.has(n) { rest.push(k) }
     }
     return gives(run, t, rest)
   }
-  if wrong > t.wrong {
+  if t.at == "last" { return ends(run, t, wrong) }
+  // A use may take one back itself in this round, which then shows nothing of it as an `i64`.
+  const back = wentBack(holders(run, own, reached, commons), t.good.concat(t.now))
+  const isWorse = wrong > t.wrong
+    || faults.some((node) => t.ones.has(node))
+    || back.some((k) => t.good.includes(k))
+  if isWorse {
     // Some only make something wrong together: both halves are tried by themselves.
     const half = t.now.length ~/ 2
     if half > 0 {
@@ -914,18 +933,38 @@ function asksOwn(
     }
   } else {
     t.wrong = wrong
-    t.good = t.good.concat(t.now)
+    t.good = t.good.concat(t.now.filter((k) => !back.includes(k)))
+    t.back = t.back.concat(back)
   }
   if t.left.length > 0 { return gives(run, t, t.left.pop()) }
+  // One that stood alone in its round may stay an `i64` beside all that do.
+  if t.back.length > 0 && !t.again {
+    t.again = true
+    return gives(run, t, t.back)
+  }
+  if !isWorse && back.length == 0 { return ends(run, t, wrong) }
+  t.at = "last"
+  return tries(run, t, t.good)
+}
+
+// Ends a search whose last round has `wrong` faults. Where that is no less than before it, all are `i64`s again.
+function ends(run: Run, t: Trial, wrong: i32): boolean {
   t.at = "over"
-  return wrong > t.wrong && tries(run, t, t.good)
+  return wrong >= t.first && tries(run, t, t.all)
+}
+
+// Those of `tried` that a use took back in this round, in one of `all`.
+function wentBack(all: Instance[], tried: Sized[]): Sized[] {
+  const gone: Map<string, Instance> = Map()
+  for i in all { gone[i.key] = i }
+  return tried.filter((k) => k.long && gone[k.of]?.narrow[k.node] == true)
 }
 
 // Has the next round try the numbers by the next bit of their places.
 function triesBit(run: Run, t: Trial): boolean {
   t.at = if t.at == "ones" { "zeros" } else { "ones" }
   const isOne = t.at == "ones"
-  const all: string[] = []
+  const all: Sized[] = []
   for k, n in t.all {
     if (n & t.bit != 0) == isOne { all.push(k) }
   }
@@ -933,15 +972,21 @@ function triesBit(run: Run, t: Trial): boolean {
 }
 
 // Has the next round try `group` beside those that are `i64`s for certain.
-function gives(run: Run, t: Trial, group: string[]): boolean {
+function gives(run: Run, t: Trial, group: Sized[]): boolean {
   t.now = group
   return tries(run, t, t.good.concat(group))
 }
 
-// Has the next round begin from nothing with those of `wide` as `i64`s and the others of `Trial.all` as `i32`s.
-function tries(run: Run, t: Trial, wide: string[]): boolean {
-  for k in t.all { run.short.add(k) }
-  for k in wide { run.short.delete(k) }
+// Has the next round begin from nothing but this: those of `wide` are what they are in `Trial.all`, and the others `i32`s.
+function tries(run: Run, t: Trial, wide: Sized[]): boolean {
+  run.sizes = Map()
+  for k in t.all { k.stays = false }
+  for k in wide { k.stays = true }
+  for k in t.all {
+    if k.stays && !k.long { continue }
+    if !run.sizes.has(k.of) { run.sizes[k.of] = Map() }
+    run.sizes[k.of]![k.node] = if k.stays { I64 } else { I32 }
+  }
   t.goes = true
   return true
 }
@@ -953,23 +998,20 @@ function suspects(
   own: Instance[],
   reached: Instance[],
   commons: i32,
-): string[] {
-  const out: string[] = []
+): Sized[] {
+  const out: Sized[] = []
+  const seen: Set<string> = Set()
   const add = (i: Instance) => {
+    if seen.has(i.key) { return }
+    seen.add(i.key)
     for node, ty in i.raised {
       // A place may still have the `i64` of one that went back to an `i32`.
       if node >= 0 && (ty == I64 || ty == I32 && i.narrow[node] == true) {
-        out.push(numberKey(i, node))
+        out.push({ of: i.key, node, long: ty == I64, stays: true })
       }
     }
   }
-  const shared = run.commons
-    .values()
-    .slice(commons, run.commons.length)
-    .filter((h) => !holdsNeeds(h))
-  const all = reached
-    .concat(shared)
-    .concat(own.filter((i) => !reached.some((x) => x === i)))
+  const all = holders(run, own, reached, commons)
   const holds64 = (t: i32) => t >= 0 && hasPart(run.ts, t, [I64])
   const tookOne = all.some((i) => {
     return i.opens.values().some((o) => holds64(o.ty))
@@ -979,6 +1021,22 @@ function suspects(
     for i in all { add(i) }
   }
   return out
+}
+
+// The instances whose numbers a search is about.
+function holders(
+  run: Run,
+  own: Instance[],
+  reached: Instance[],
+  commons: i32,
+): Instance[] {
+  const shared = run.commons
+    .values()
+    .slice(commons, run.commons.length)
+    .filter((h) => !holdsNeeds(h))
+  return reached
+    .concat(shared)
+    .concat(own.filter((i) => !reached.some((x) => x === i)))
 }
 
 // The instances in `from`, and those that they call or only look into.
@@ -1001,8 +1059,7 @@ function withChecks(run: Run, from: Instance[]): Instance[] {
 // them for the sizes of their own numbers.
 function clearShared(run: Run, shared: Instance[], keeps: boolean) {
   for i in shared {
-    if run.shrank { dropStored(i) }
-    const widths = if keeps { widthsOf(i) } else { null }
+    const widths = if keeps { widthsOf(i) } else { beginsWith(run, i.key) }
     i.raised = Map()
     if widths != null { keepWidths(i, widths) }
     i.compared = NO_COMPARED
@@ -1026,14 +1083,28 @@ function freshen(i: Instance) {
   i.shorts = Set()
 }
 
+// What `Run.sizes` has the numbers of the instance with key `of` begin with.
+function beginsWith(run: Run, of: string): Widths | null {
+  const sizes = run.sizes[of]
+  if sizes == null { return null }
+  const raised: Map<i32, i32> = Map()
+  for node, t in sizes {
+    if t == I64 { raised[node] = t }
+  }
+  return { raised, narrow: Map() }
+}
+
 // Lets go of the instances after the first `count` for another round, which begins with their `Widths`, or with none where
 // it `isReset`.
 function goRound(run: Run, count: i32, isReset: boolean) {
   const { list } = run.all
   const { length } = list
   run.all.widths = Map()
+  for key in run.sizes.keys() {
+    const widths = beginsWith(run, key)
+    if widths != null { run.all.widths[key] = widths }
+  }
   for k in (if isReset { length } else { count }) until length {
-    if run.shrank { dropStored(list[k]) }
     const widths = widthsOf(list[k])
     if widths != null { run.all.widths[list[k].key] = widths }
   }
@@ -1099,7 +1170,7 @@ function askStill(
   run.grown = false
   run.forgot = 0
   run.doubted = Map()
-  run.retried = Set()
+  run.retried = Map()
   const most = () => 4 * (run.commons.length - commons + run.remade.length) + 4
   while true {
     beginRound(run, waits < most())
@@ -1125,15 +1196,17 @@ function askStill(
     const isReset = tellsMore || trial.goes
     if run.clears || trial.goes {
       const shared = run.commons.values().slice(commons, run.commons.length)
+      if trial.goes {
+        for i in shared { freshen(i) }
+      }
       clearShared(run, shared, !trial.goes)
       for name in run.filled.keys().slice(filled, run.filled.length) {
         run.filled.delete(name)
       }
       forgets(run, trial)
       if trial.goes {
-        for i in shared { freshen(i) }
         run.doubted = Map()
-        run.retried = Set()
+        run.retried = Map()
         trial.goes = false
       }
       rounds = 0
@@ -1141,6 +1214,7 @@ function askStill(
     if isDone || rounds > most() {
       run.mayWait = false
       run.all.widths = Map()
+      run.sizes = Map()
       closeCommons(run)
       return out
     }
