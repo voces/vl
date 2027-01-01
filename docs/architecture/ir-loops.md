@@ -106,8 +106,8 @@ are.
 
 ## How it is checked
 
-- `tests/cases/loops/`: `unrolled-range-loops.vl`, `partial-unroll-range-loops.vl`, `const-list-walk-control.vl` and
-  `loop-control-matrix.vl` print what the rolled loops print.
+- `tests/cases/loops/`: `unrolled-range-loops.vl`, `partial-unroll-range-loops.vl`, `const-list-walk-control.vl`,
+  `loop-control-matrix.vl`, `walk-reads-module-lists.vl` and `walked-list-replaced-in-body.vl` print what the rolled loops print.
 - `tests/cases/records/record-passed-to-helpers-that-write-it.vl` holds the order of reads, writes and returns in copied helpers,
   and `tests/vl-opt/melted_arguments.test.vl` the allocations left at every rung.
 - `tests/vl-opt/` holds the shape of the built code, and `tests/vl/ir_unit/` runs random functions both ways.
