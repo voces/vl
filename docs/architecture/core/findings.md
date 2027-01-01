@@ -314,6 +314,8 @@ The cases of `tests/cases/` name theirs with `@hint`, `@info` and `@warning`.
 - What is kept outside a body, such as the type of a shared variable, isn't worked out again by the walks that are compared.
   `Exact.shares`, `Seen.drifts` and `Instance.narrow` keep the `let` or annotation where that could matter, also where it
   doesn't. Walks with cells of their own would do without them.
+- The annotation of an empty map or list of `i64`s can be told redundant and be needed where a call of a function with no
+  written result type fills it, as in `q.set("a", g())`. Such cells would repair that too.
 - An annotation or a `let` is kept, though it changes nothing, where a statement has a hexadecimal number that an `i32` and an
   `i64` read otherwise and names the variable, where a constant goes to a place of several number types, and where eight rounds aren't
   enough (`typed_numbers.vl:TURNS`).
