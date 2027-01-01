@@ -1,0 +1,260 @@
+// The report of `vl run --profile=lines`, made when the program has ended. For each source line it joins the time spent
+// there with the objects made there, what they lose between their fields, and why a list filled there is not stored flat.
+//
+// The host stages the module (`src_rows.vl:srcInLoad`, `srcRowsLoad`) and what the run gave: the numbers of the module's
+// `vl:counts` in one line, then for each stack that it sampled a line of how often, and the module offsets of its frames,
+// innermost first. `line_counts.vl` writes the section that names the counts.
+import { join, split } from "std:str"
+import { parseI64 } from "std:fmt"
+import { argsI64Str } from "./cli_args"
+import { i32ToStr } from "./ast"
+import { sortStable } from "./listutil"
+import {
+  SrcRow,
+  srcNoRows,
+  srcRowsRead,
+  srcSectionText,
+  srcStagedBytes,
+} from "./src_rows"
+import { cpAccLoad, cpAccNew, cpAccReset, cpAccTake } from "./strutil"
+
+// How many lines it lists, and the least share of one.
+const TOP = 20
+const LEAST = 0.005
+// How many reasons it adds for lines that it does not list.
+const NOTES = 5
+const TEXT_MAX = 90
+
+type Made = { what: string, count: i64, bytes: i64 }
+// What is known of one source line.
+type Line = {
+  name: string,
+  text: string,
+  samples: i64,
+  bytes: i64,
+  made: Made[],
+  notes: string[],
+}
+
+const staged = cpAccNew()
+let report: u8[] = []
+
+export function lineInReset(): i32 {
+  cpAccReset(staged)
+  report = []
+  return 0
+}
+
+export function lineInLoad(count: i32): i32 {
+  cpAccLoad(staged, count)
+  return 0
+}
+
+// Makes the report of what is staged.
+export function lineInCommit(): i32 {
+  report = lineReport(cpAccTake(staged)).bytes()
+  return 0
+}
+
+export function lineReportLen(): i32 { return report.length }
+export function lineReportAt(i: i32): i32 { return report[i] }
+
+function lineReport(measured: string): string {
+  const module = srcStagedBytes()
+  const src = srcRowsRead(module, "vl-line") ?? srcNoRows()
+  const all: Map<string, Line> = Map()
+  const at = (name: string): Line => {
+    const had = all[name]
+    if had != null { return had }
+    const l: Line = {
+      name,
+      text: "",
+      samples: 0,
+      bytes: 0,
+      made: [],
+      notes: [],
+    }
+    all[name] = l
+    return l
+  }
+  const facts = split(measured, "\n")
+  const counts = numbers(facts[0])
+  let objects: i64 = 0
+  let total: i64 = 0
+  let row = 0
+  for said in split(srcSectionText(module, "vl-lines") ?? "", "\n") {
+    if said == "" { continue }
+    const tab = said.indexOf("\t")
+    const name = said.slice(1, tab)
+    const rest = said.slice(tab + 1, said.length)
+    if said[0] == 'C' {
+      const n = parseI64(name) ?? 0
+      if n > 0 {
+        const bytes = parseI64(rest) ?? 0
+        at("").made.push({ what: "constant", count: n, bytes })
+        at("").bytes += bytes
+        objects += n
+        total += bytes
+      }
+    }
+    if said[0] == 'T' { at(name).text = rest }
+    if said[0] == 'N' { at(name).notes.push(rest) }
+    if said[0] != 'R' { continue }
+    const count = counts[2 * row]
+    const bytes = counts[2 * row + 1]
+    row += 1
+    if count == 0 { continue }
+    const l = at(name)
+    l.bytes += bytes
+    l.made.push({ what: rest, count, bytes })
+    objects += count
+    total += bytes
+  }
+  let samples: i64 = 0
+  for s in facts.slice(1, facts.length) {
+    const stack = numbers(s)
+    samples += stack[0]
+    at(ownLine(src.files, src.rows, stack.slice(1, stack.length))).samples += stack[0]
+  }
+  // The share of the time or of the bytes, whichever is more, says how much a line matters.
+  const weight = (l: Line) => {
+    const time = if samples == 0 { 0.0 } else { (l.samples as f64) / (samples as f64) }
+    const space = if total == 0 { 0.0 } else { (l.bytes as f64) / (total as f64) }
+    return if time > space { time } else { space }
+  }
+  const lines = [...all.values()].filter((l) => l.samples > 0 || l.bytes > 0)
+  sortStable(lines, (a, b) => weight(a) > weight(b))
+  const out = [
+    "vl: profile: "
+      + grouped(objects)
+      + " objects, "
+      + sized(total)
+      + "; "
+      + grouped(samples)
+      + " samples of the time",
+    "vl: profile: time is sampled where a loop or a function begins, so a loop's line has the time of the lines in it",
+    "  time  bytes  line",
+  ]
+  let shown = 0
+  const told: Set<string> = Set()
+  for l in lines {
+    if shown == TOP || weight(l) < LEAST { break }
+    shown += 1
+    const name = if l.name == "" { "(no known line)" } else { l.name }
+    const copied = l.name != "" && l.text == ""
+    const text = if copied { "(code of std that `-O` copied there, alone or with a function)" } else if l.text.length > TEXT_MAX { cut(l.text) } else { l.text }
+    out.push(
+      "  "
+        + share(l.samples, samples)
+        + "   "
+        + share(l.bytes, total)
+        + "  "
+        + name
+        + "  "
+        + text,
+    )
+    sortStable(l.made, (a, b) => a.bytes > b.bytes)
+    for m in l.made { out.push("               - " + madeText(m)) }
+    if l.name != "" {
+      for n in l.notes {
+        out.push("               - " + n)
+        told.add(n)
+      }
+    }
+  }
+  // A reason that no line above has.
+  let more = 0
+  for l in all.values() {
+    for n in l.notes {
+      if l.name == "" || told.has(n) || more == NOTES { continue }
+      told.add(n)
+      more += 1
+      out.push("  " + l.name + "  " + n)
+    }
+  }
+  for n in all[""]?.notes ?? [] { out.push("  " + n) }
+  if lines.length > shown {
+    out.push("  lines with less, left out: " + i32ToStr(lines.length - shown))
+  }
+  return join(out, "\n") + "\n"
+}
+
+function numbers(s: string): i64[] {
+  return split(s, " ").filter((x) => x != "").map((x) => parseI64(x) ?? 0)
+}
+
+// The line that the innermost of the module offsets `frames` that counts for one does, as `line_counts.vl` names it, or "".
+function ownLine(files: string[], rows: SrcRow[], frames: i64[]): string {
+  for off in frames {
+    let lo = 0
+    let hi = rows.length
+    while lo < hi {
+      const mid = (lo + hi) ~/ 2
+      if rows[mid].from as i64 <= off { lo = mid + 1 } else { hi = mid }
+    }
+    if lo == 0 || off >= rows[lo - 1].to as i64 { continue }
+    const r = rows[lo - 1]
+    const file = files[r.file]
+    return if r.line == 0 { file } else { file + ":" + i32ToStr(r.line) }
+  }
+  return ""
+}
+
+// `line_counts.vl:whatOf` as a sentence.
+function madeText(m: Made): string {
+  const n = grouped(m.count)
+  const each = grouped(m.bytes ~/ m.count)
+  const s = if m.count == 1 { "" } else { "s" }
+  const size = " of " + each + " bytes (" + sized(m.bytes) + ")"
+  const mean = if m.count == 1 { " of " + each + " bytes" } else { ", " + each + " bytes on average (" + sized(m.bytes) + ")" }
+  if m.what.slice(0, 7) == "object " {
+    const lost = m.what.slice(7, m.what.length)
+    return n
+      + " object"
+      + s
+      + size
+      + (if lost == "0" { "" } else { ", " + lost + " bytes of each lost between its fields" })
+  }
+  return match m.what {
+    "list" => n + " list" + s + size + " without elements"
+    "text" => n + " text" + s + size + " without characters"
+    "elements" => n + " array" + s + " of list elements" + mean
+    "constant" => n + " object" + s + " of constants, made at the start" + mean
+    "bytes" => n + " array" + s + " of bytes or characters" + mean
+    _ => n + " object" + s + " made in std or the runtime for it" + mean
+  }
+}
+
+function share(n: i64, of: i64): string {
+  if n == 0 || of == 0 { return "   -" }
+  const p = (n * 100 + of ~/ 2) ~/ of
+  if p == 0 { return " <1%" }
+  return (if p < 10 { "  " } else if p < 100 { " " } else { "" })
+    + argsI64Str(p)
+    + "%"
+}
+
+function sized(n: i64): string {
+  if n < 1000 { return argsI64Str(n) + " bytes" }
+  if n < 1_000_000 { return argsI64Str((n + 500) ~/ 1000) + " KB" }
+  const tenths = (n + 50_000) ~/ 100_000
+  return grouped(tenths ~/ 10) + "." + argsI64Str(tenths % 10) + " MB"
+}
+
+// `n` with a comma between each three digits.
+function grouped(n: i64): string {
+  const s = argsI64Str(n)
+  let out = ""
+  for i in 0 until s.length {
+    if i > 0 && (s.length - i) % 3 == 0 { out += "," }
+    out += s.slice(i, i + 1)
+  }
+  return out
+}
+
+// The start of `s`, up to a whole character.
+function cut(s: string): string {
+  let n = TEXT_MAX
+  while n > 0 && (s.charCodeAt(n) & 0xc0) == 0x80 { n -= 1 }
+  return s.slice(0, n) + "…"
+}
