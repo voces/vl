@@ -164,7 +164,7 @@ faster: the loader times both, and short loops stay on the page's thread.
 - For a test that should always use them, pass `helpers: { count: 3, always: true }`. `load` then waits until they are ready, and
   fails with a `VlLoadError` if they can't be had.
 - Some functions always run on the page's thread: those that compare objects with `===` or look them up by identity, clone a value with a list, map or set of objects in it, read a
-  constant whose making did more than calculate from other constants, or take or give a type that holds itself. `vl check` warns of these at a call of `background`. In the background, so do
+  constant whose making did more than calculate from other constants, or take or give a type that holds itself. In the background, so do
   those whose result may have parts of an input that has one object in two places. In a loop, so do those that
   give a record with another one inside. And so does everything in a program that
   gets a memory or a variable from the page, or that is loaded with `deferStart: false`.

@@ -627,22 +627,6 @@ function pair<R>(job: (input: i32, i: i32) => R): R[] {
 print("\{pair((q, i) => q + i)[1]} \{pair((_q, i) => "no. \{i}")[1]}") // prints 6 no. 1
 ```
 
-A job of `background` that no other thread can run is legal and gives the same result, but the program stands still while
-it runs. Where vl can tell, it warns at the call and says why ([diagnostics.md §D3.1](diagnostics.md#d3-1)):
-
-```vl
-import { background } from "std:thread"
-
-type Tree = { value: i32, next: Tree | null }
-function last(t: Tree): i32 {
-  const { next } = t
-  return if next == null { t.value } else { last(next) }
-}
-const tree: Tree = { value: 1, next: null }
-background(last, tree).detach() // warns: this job runs on the thread that calls `background`
-background((xs: i32[]) => xs.length, [1, 2]).detach()
-```
-
 > Why: A program that is right on one thread is then right on any number of them, and a mistake shows when it is compiled.
 
 > Status: partial: some functions that only calculate are refused, among them those that use `std:regex`.

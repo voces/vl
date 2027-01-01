@@ -22,26 +22,10 @@ import { Fault, faultAt } from "./asked"
 import { Callee, Code, Global, JOB_FACT, UNTOLD, imm } from "./code"
 import { Effects, newEffects } from "./effects"
 import { holdsFunc, ownOf } from "./fits"
-import {
-  Made,
-  Stay,
-  givesNew,
-  madeBy,
-  readsAlike,
-  whyNotSent,
-} from "./job_copies"
-import { Makings, makersOf, newMakings, whyNotThere } from "./job_makes"
+import { Made, canBeSent, givesNew, madeBy, readsAlike } from "./job_copies"
+import { Makings, isThere, makersOf, newMakings } from "./job_makes"
 import { reachedBy } from "./job_reach"
-import {
-  Finding,
-  Jobs,
-  calledJob,
-  findingsOf,
-  jobWords,
-  makesInside,
-  newJobs,
-  viaWords,
-} from "./jobs"
+import { Finding, Jobs, findingsOf, jobWords, newJobs } from "./jobs"
 import { Instance, isStd } from "./record"
 import { close, open } from "./saved_code"
 import { structure } from "./shapes"
@@ -49,8 +33,6 @@ import { I32, Types, typeAt } from "./table"
 import { placeOf } from "./functions"
 import { nodeAt } from "./tree"
 import { Run, bare } from "./values"
-import { shownName } from "./early"
-import { lineOf } from "./words"
 
 // The module whose functions ask.
 const THREAD = "std:thread"
@@ -70,8 +52,6 @@ type Asked = {
   made: Made,
   faults: Fault[],
   told: Set<i32>,
-  stays: JobStay[],
-  isHelped: boolean,
   done: Set<string>,
   // The instances that run in a job, where the program's host may have helpers.
   inJobs: Set<string>,
@@ -85,17 +65,13 @@ type Asked = {
 // Function `code` of `std:thread`, which takes the job `job` alone.
 export type Entry = { number: i32, code: Instance, job: Instance }
 
-// What is wrong with the calls that ask, and where nothing is, how helpers serve the jobs.
-// `makers` are to run before the first job. `stays` is the same whether or not the program's host has helpers.
+// What is wrong with the calls that ask, and where nothing is, how helpers serve the jobs: `makers` are to run
+// before the first one.
 export type JobAnswers = {
   faults: Fault[],
   entries: Entry[],
   makers: Instance[],
-  stays: JobStay[],
 }
-
-// A call at `node` of `background` whose job no helper can run, and the words for it.
-export type JobStay = { node: i32, text: string }
 
 // The answers to the calls among `seen`. Where there are no faults, the functions that ask have them in their code.
 export function jobAnswers(
@@ -103,9 +79,7 @@ export function jobAnswers(
   seen: Instance[],
   isHelped: boolean,
 ): JobAnswers {
-  if !asksForJobs(run) {
-    return { faults: [], entries: [], makers: [], stays: [] }
-  }
+  if !asksForJobs(run) { return { faults: [], entries: [], makers: [] } }
   const jobs = newJobs(run)
   const made = madeBy(run.ts, seen)
   const a: Asked = {
@@ -116,8 +90,6 @@ export function jobAnswers(
     made,
     faults: [],
     told: Set(),
-    stays: [],
-    isHelped,
     done: Set(),
     inJobs: Set(),
     entries: [],
@@ -129,8 +101,8 @@ export function jobAnswers(
   }
   // These come first, since a job that calls itself by such a call would be judged with the question to the host in it.
   for by in seen {
-    if questionOf(run, by, JOB_SENT) != null
-      && (a.inJobs.has(by.key) || !isHelped && senderOf(run, by)?.name != ALONE) {
+    if (!isHelped || a.inJobs.has(by.key))
+      && questionOf(run, by, JOB_SENT) != null {
       a.done.add(by.key)
       answer(run.ts, by.code, false)
     }
@@ -140,7 +112,6 @@ export function jobAnswers(
     faults: a.faults,
     entries: a.entries,
     makers: makersOf(a.makings, a.reads),
-    stays: a.stays,
   }
 }
 
@@ -175,12 +146,6 @@ function namedBy(run: Run, by: Instance, g: Global): Instance | null {
   return if at < 0 { null } else { jobOf(run, by, at) }
 }
 
-// What sends the jobs that `by` asks about: that of a loop, or `ALONE` for one in the background.
-function senderOf(run: Run, by: Instance): Instance | null {
-  return calledBy(run, by).find((i) => i.name.startsWith("sent"))
-}
-const ALONE = "sentAlone"
-
 // Answers the question of `by`, if it has one. A job that asks for jobs itself is judged by what is left of it then.
 function settle(a: Asked, by: Instance) {
   if by.home.key != THREAD || a.done.has(by.key) { return }
@@ -191,13 +156,10 @@ function settle(a: Asked, by: Instance) {
   const named = namedBy(run, by, g)
   // One question stands in a function.
   const asks = g.key.slice(JOB_FACT.length, g.key.indexOf(" ", JOB_FACT.length))
-  const sender = if asks == JOB_SENT { senderOf(run, by) } else { null }
+  const sender = if asks == JOB_SENT { calledBy(run, by).find((i) => i.name.startsWith("sent")) } else { null }
   // Who may send the job gives the number.
   if asks == JOB_ENTRY { return }
   let isSame = true
-  // Code that stops for want of a type must not run, so the job stays on the caller's thread.
-  const isUntold = sender != null
-    && reachedBy(run, sender, []).globals.has(UNTOLD)
   for c in askedAt(a.seen, by) {
     const job = named ?? handedAt(run, c)
     if job != null {
@@ -214,34 +176,26 @@ function settle(a: Asked, by: Instance) {
     }
     // Who asks takes the input before the job, and the list of the results behind it.
     const last = by.params.length - 1
-    if asks == JOB || asks == JOB_KEEPS {
-      const alike = if asks == JOB { readsAlike(run, by.params[1], job, a.made) } else { givesNew(run, a.fx, elementOf(run.ts, by.params[last]), job) }
-      if !alike { isSame = false }
-      continue
+    const alike = match asks {
+      JOB => readsAlike(run, by.params[1], job, a.made)
+      JOB_KEEPS => givesNew(run, a.fx, elementOf(run.ts, by.params[last]), job)
+      _ => named == null
+        || !canBeSent(
+        run,
+        by.params[1],
+        elementOf(run.ts, by.params[last]),
+        job,
+        a.made,
+        sender?.name == "sentAlone",
+        (g) => isThere(a.makings, g),
+      )
     }
-    const stay = if named == null { NOT_TOLD } else { whyNotSent(
-      run,
-      by.params[1],
-      elementOf(run.ts, by.params[last]),
-      job,
-      a.made,
-      sender?.name == ALONE,
-      (g) => whyNotThere(a.makings, g),
-    ) }
-    if stay == null {
-      isSame = false
-      continue
-    }
-    // A function that nothing calls has no job yet.
-    if sender?.name == ALONE && !isUntold {
-      const why = stayWords(a.jobs, job, stay, c.node)
-      const had = a.stays.find((s) => s.node == c.node)
-      // A place has one warning of a code, and a call in a function that hands on jobs may have several.
-      if had == null { a.stays.push({ node: c.node, text: STAYS + why }) }
-      else if !had.text.includes(why) { had.text += ". Also, " + why }
-    }
+    if !alike { isSame = false }
   }
-  if sender != null && (!a.isHelped || isUntold) { isSame = true }
+  // Code that stops for want of a type must not run, so the job stays on the caller's thread.
+  if sender != null && reachedBy(run, sender, []).globals.has(UNTOLD) {
+    isSame = true
+  }
   answer(run.ts, by.code, !isSame)
   if isSame || named == null || sender == null { return }
   const code = calledBy(run, sender).find((i) => i.name.startsWith("serve"))
@@ -249,25 +203,6 @@ function settle(a: Asked, by: Instance) {
   number(run.ts, sender.code, a.entries.length)
   for key in reachedBy(run, named, []).globals.keys() { a.reads.add(key) }
   a.entries.push({ number: a.entries.length, code, job: named })
-}
-
-const NOT_TOLD: Stay = {
-  why: "has types that each call chooses, and can't go to another thread by its name",
-  at: -1,
-  instead: "write a lambda that calls it, with the type of its parameter",
-}
-
-const STAYS = "this job runs on the thread that calls `background`, so the program, such as a web page, stands still meanwhile: "
-
-// Why no helper can run `job`, for the warning at call `node`.
-function stayWords(j: Jobs, job: Instance, s: Stay, node: i32): string {
-  // A function that hands on a job has the call, and the lambda is elsewhere.
-  const isElsewhere = shownName(job) == "" && !makesInside(node, job.decl)
-  return (if isElsewhere { "the lambda" + lineOf(job.decl) } else { calledJob(job) })
-    + " "
-    + viaWords(j, job, s.at)
-    + s.why
-    + (if s.instead == "" { "" } else { "; " + s.instead })
 }
 
 // What to do about finding `f` of `job`.

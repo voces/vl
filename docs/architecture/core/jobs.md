@@ -138,10 +138,10 @@ helper has finished it. Helpers take parts from the end. So:
 runs. So no `Buffer` holds any of them, `bufferPeak` doesn't count them, and a job that stops leaves nothing behind. Results
 that wait for the last part are with the loader (`KEEP`).
 
-**Who may go to a helper** is settled by `whyNotSent`, and `__job_sent__(f)` asks. The bytes are of the types alone, and one object that
+**Who may go to a helper** is settled by `canBeSent`, and `__job_sent__(f)` asks. The bytes are of the types alone, and one object that
 stands in two places becomes two. So it takes more than `__job__`: no operation that the job reaches tells objects apart or marks them, as `clone` does
 with lists, a loop's result holds no object in
-another, neither type holds itself or a function, and the helper has each variable that the job reads (`job_makes.vl:whyNotThere`).
+another, neither type holds itself or a function, and the helper has each variable that the job reads (`job_makes.vl:isThere`).
 A call inside a job is the plain loop (`inJobs`), so a job asks the host for nothing. Any other job runs on the caller's thread.
 
 **The entry.** Each job that may be sent has a number, which `__job_entry__(f)` gives, and an export `__vl_job<number>__`
@@ -158,9 +158,6 @@ the modules. So each helper has its own objects, which are the program's to a jo
 there, nor is one that `parallel` makes, which asks the host. A test may let code write into a `readonly` list, map or set that is in a record (see Gaps). So where the program makes a record with such
 a field that may hold a list, map or set of the constant, the constant is there only if all that the program does with it is to read it by its name, also in the functions that it is handed to
 (`job_makes.vl:isOpened`, `job_constants.vl:isOnlyNamed`). A job that reads one of these stays.
-
-**A job that stays** on the thread of a `background` is a warning at the call, `job-stays-on-thread`, since a page stands still for it. `whyNotSent` gives the reason, and `jobAnswers` gives the
-warnings for every host alike, so that `vl check` has them. A `parallel` has none: its caller waits in any case.
 
 **A type that nothing says**, as in a generic function that nothing calls, has no bytes. Where `std:parcel` chooses by one, the code stops, and reads the
 variable `UNTOLD` there (`kinds.vl:toldAt`). A job whose sender reaches that isn't sent. Only `std:parcel` has this rule: the
@@ -196,7 +193,7 @@ the workers, which are others than those of the loops.
   places, which the helper looks for (`std/parcel.vl:isInTwo`). The loader keeps the input for that. So a job that stops the program
   does so on the program's own thread, with its reason.
 - **An input with an object in two places** goes to no helper if the result may have parts of the input (`std/thread.vl:mayShow`): on the helper
-  they would be two, and nobody could see it there. These two looks are why `whyNotSent` may let results with objects inside go.
+  they would be two, and nobody could see it there. These two looks are why `canBeSent` may let results with objects inside go.
 - **A record that is several members of a union** is the same one of them in a copy, in the bytes and for `isInTwo`, since all three
   ask `std/member.vl:isMore`.
 - **A result comes as an event** (`hostThings`), which the program takes in a turn (`std/loop.vl:eachTurn`).
@@ -211,8 +208,8 @@ A worker that doesn't begin, as under a page's policy against workers, sends all
 | why can't this instance be a job | `compiler/core/jobs.vl:findingsOf`, `compiler/core/jobs.vl:jobWords` | `job_calls.vl`, tests |
 | which calls ask for a job | `compiler/core/job_calls.vl:jobAnswers` | `program.vl` |
 | does the job need a copy | `compiler/core/job_copies.vl:readsAlike`, `compiler/core/job_copies.vl:givesNew` | `job_calls.vl` |
-| why can no helper run the job | `compiler/core/job_copies.vl:whyNotSent` | `job_calls.vl` |
-| has a helper this constant, and what makes it | `compiler/core/job_makes.vl:whyNotThere`, `compiler/core/job_makes.vl:makersOf` | `job_calls.vl` |
+| may a helper run the job | `compiler/core/job_copies.vl:canBeSent` | `job_calls.vl` |
+| has a helper this constant, and what makes it | `compiler/core/job_makes.vl:isThere`, `compiler/core/job_makes.vl:makersOf` | `job_calls.vl` |
 | does a value have an object in two places | `std/parcel.vl:isInTwo` | `std:thread` |
 | which member of its union is a record | `std/member.vl:isMore` | `std:copy`, `std:parcel` |
 | who runs a job in the background | `runtime/loader.js:hostJobs` | `std:thread` |
@@ -229,7 +226,6 @@ A worker that doesn't begin, as under a page's policy against workers, sends all
 - A new kind of statement that is let through because nobody thought of it.
 - A new kind of operation that can tell a copy from the original, and is run without one.
 - A job sent to a helper that can tell its bytes from its input, or whose result shows the difference.
-- A job in the background that stays on the page's thread, and nobody is told.
 
 ## How it is checked
 
@@ -243,8 +239,8 @@ jobs and plants one act at a random place in what they run; the check has to fin
 
 ## Gaps
 
-- A job that clones a list or compares objects has no helpers, nor has a loop whose results have a record in them. For a loop, nothing
-  tells the author.
+- A job that clones a list or compares objects has no helpers, nor has a loop whose results have a record in them. Nothing tells the
+  author.
 - Each helper makes all constants that any job of the program reads, before its first job.
 - A constant made from a `let` is not made on helpers, also where nothing changes the `let` before, nor is one made by `parallel`, or one cut out of a union by a
   test at the top level.
@@ -253,7 +249,6 @@ jobs and plants one act at a random place in what they run; the check has to fin
   a pattern made before can go in the input.
 - A function whose types each call chooses can't go to a helper where the call names it, only in a lambda: its argument has the function type that `std:thread`
   writes, which doesn't say which function it is (`compiler/core/job_calls.vl:namedBy`).
-- Whether an input is too large, or has an object in two places, is known only as the program runs, so no warning says it.
 - A `new` type made from a union with a record, list, map or set in it has no bytes, so a job with one has no helpers.
 - A type that holds itself has no bytes, so a job with linked records runs on the program's thread. In the background the page stands
   still for it.
@@ -263,7 +258,7 @@ jobs and plants one act at a random place in what they run; the check has to fin
 - A helper reads the whole input, also the fields that the job doesn't look at.
 - `vl run` and native programs have no helpers.
 - A call through a wrapper whose parameter has no type is told at the call in the wrapper, and doesn't say which use of the
-  wrapper is at fault. The warning for a job that stays is at the same place, with the reason of each such job.
+  wrapper is at fault.
 - A job that compares objects, where an object of the input could stand at two types, gets a copy of all of its input.
 - A job that gives no value is refused by errors that point into `std:thread`.
 - `__job__` stands in the condition of an `if` without an `else`, at the top of a function that asks only one question.

@@ -233,7 +233,6 @@ A warning, an info or a hint is called a finding. Each has a `code`, a name that
 | `deep-record-compare` | warning | `==` or `!=` between records that hold a list, which can take long. See below the table |
 | `filled-shares-value` | warning | `filled(n, v)` or `xs.fill(v)` from `std:array` with a list, map, set or record `v` that can be changed: every slot holds the same one |
 | `debug-call` | warning | a call of `debug` from `std:debug`, which is for trying something out |
-| `job-stays-on-thread` | warning | a call of `background` from `std:thread` whose job VL can tell no other thread can run, so that the program, such as a web page, stands still while it runs. It is the same for every host ([std.md §STD3.16](std.md#std3-16)) |
 | `non-home-to-string` | warning | a `toString(self: T)` outside the module that declares `T`, in a file that puts a `T` into a string, where the one of that module is used |
 | `prefer-const` | info | a `let` that is never assigned again, unless a `const` could change a number ([D3.3a](#d3-3a)) |
 | `prefer-interpolation` | info | a string built with `+` that has three or more string literals among its pieces |
@@ -644,9 +643,20 @@ keeps a change, and drops one that would stop a building file from building.
 - **Braces.** A body of an `if`, an `else` or a loop that begins on the same line gets its missing
   braces ([statements.md §S4.1](statements.md#s4-1)): `if (c) return x` becomes `if (c) { return x }`.
   It stays if there is another syntax error in it or right behind it.
+- **Names that std had.** If std only renamed or moved something, or gave its arguments names, every use is
+  rewritten: `indexOfFrom(s, x, i)` becomes `indexOf(s, x, from: i)`. All uses stay if one of them can't be
+  rewritten, as where a function whose arguments changed is used as a value. They also stay if the file may have
+  the new name for something else, or if `s.indexOfFrom(x, i)` may call something of your own. This goes at v1 with
+  the notes it follows ([std.md §STD2.3](std.md#std2-3)).
+- **Division.** A refused `/` or `/=` between two integers becomes `~/` or `~/=` if its result goes to a place whose type
+  is `i32`, `i64`, `u32` or `u64`, as in `xs[n / 2]`, `ys.push(n / 2)` or `const half: i32 = n / 2`. Anywhere else it stays,
+  because you may want the fraction ([expressions.md §E2.3](expressions.md#e2-3)): in a variable without a written type, in an
+  assignment to a field or an element, and as a part of a larger expression, where `done / all * 100` would become 0.
 - **Values in strings.** A reported `${n}` becomes `\{n}`, so the string then holds the value. This
   is the only change that makes the program do something else, and is made only in a file without
   errors.
+
+> Status: partial: a refused `/` also stays in a function with type parameters, or with a parameter that has no written type.
 
 ### <a id="d4-6"></a>**D4.6** The order of messages
 
