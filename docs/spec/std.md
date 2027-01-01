@@ -1271,9 +1271,10 @@ print("\{b.hp} \{b.pos.x} \{b.pos.y} \{b.target == null}") // prints 0 5 2 true
   also a field that can be `null`. The same goes for one whose inner record leaves out a field.
 - Any other value replaces the old one and goes in as it is. So `world.clone({ player: world.units[1] })` has that very
   unit as its player.
-- A whole record that exists already is refused where it stores a field differently than the record there does, as an `i32` for
-  an `f64`, and so is one of another `new` type, as anywhere ([records.md §T4.5](records.md#t4-5),
-  [functions.md §T10.2](functions.md#t10-2)).
+- A whole record that exists already has to fit its field as anywhere. It is refused if it stores a field differently, as an
+  `i32` for an `f64`, unless that field is `readonly` ([records.md §T4.5](records.md#t4-5)).
+- A record of a `new` type is never merged into one of another type, and replaces one only with `as`
+  ([functions.md §T10.2](functions.md#t10-2)).
 - A list, a map, a set, a union and a record that may be `null` are never merged, so the changes give them whole. If `x` itself is
   no record, the changes are its new value.
 
@@ -1330,9 +1331,11 @@ print(unit.clone({ target: unit.target }).target === enemy) // prints true
 > `clone` and `with` check changes like this. A function of yours takes them as a parameter without a type.
 
 > Status: partial: `clone(changes: c, self: x)`, with the changes first, is refused for some changes that fit, and so
-> may be changes in a variable that hold a function. In changes that are a variable or a parameter, or that an `if` or a
-> `match` gives, a string literal for a choice of literals, as `"b"` for `"a" | "b"`, may be refused, and so may a whole record
-> written out with whole numbers for `f64` fields or with a `null`. Write them in the call, or give them their type first. A value with a field whose type is a union of a list and a `readonly`
+> may be changes in a variable that hold a function. In changes that are a variable or a parameter, and in a record with some of the
+> fields that an `if` or a `match` gives, what you write out has the type that it would have alone. So it may be refused
+> where its field has another: `"b"` for `"a" | "b"`, `1` for a `u8`, `[1]` for an `f64[]`, a record for a `new` type, or a
+> whole record with `1` for an `f64` or an `i32 | null`. Write it in the call of `clone` or `with` itself, or give it its type first.
+> A value with a field whose type is a union of a list and a `readonly`
 > list of the same elements cannot be copied.
 
 ### <a id="std3-11a"></a>**STD3.11a** What a value holds in two places, copied

@@ -96,9 +96,10 @@ import {
   typeAt,
 } from "./table"
 import { isPlace } from "./tops"
+import { AskedFit } from "./asked"
 import { tokOf } from "./record"
 import { partKey, repeatedParts } from "./repeats"
-import { listOf, mapOf, recordOf, slotType } from "./types"
+import { heldAt, listOf, mapOf, recordOf, slotType } from "./types"
 import {
   BY_NAME,
   Value,
@@ -305,11 +306,11 @@ export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
 export function changesFor(w: Walk, node: i32, t: i32): Value {
   const v = changesAt(w, node, t, "")
   if recordIn(w, t) != null || !saysType(w, v.ty) || v.ty == VOID { return v }
-  return plain(t, intoSlot(w, v, t, node))
+  return plain(heldAt(w.ts, t), intoSlot(w, v, t, node))
 }
 
 // The same, or a part of them, for field `of`, "" for the whole value. This alone decides whether a change is merged: one
-// that replaces what is there has the very type `t`, and a record that is merged lacks a field of it, or has a part that is merged
+// that replaces what is there is what a slot of type `t` holds, and a record that is merged lacks a field of it, or has a part that is merged
 // (STD3.11). The record for a whole value is always merged.
 function changesAt(w: Walk, node: i32, t: i32, of: string): Value {
   const n = nodeAt(bare(node))
@@ -363,7 +364,9 @@ function addChange(
   node: i32,
 ) {
   p.names.push(name)
-  p.types.push(if recordIn(w, t) == null { t } else { v.ty })
+  p.types.push(
+    if recordIn(w, t) == null || v.ty == heldAt(w.ts, t) { t } else { v.ty },
+  )
   p.nodes.push(node)
   p.vs.push(v)
   p.marks.push(w.b.at.length)
@@ -444,6 +447,7 @@ export function changesOf(
 
 // `v` as the whole `t` that field `of` holds from then on, by the rules of any place of type `t`.
 function replacing(w: Walk, v: Value, node: i32, t: i32, of: string): Value {
+  const name = if of == "" { "" } else { "field `" + of + "`" }
   const isIn = isOpen(w.opens, v.ty)
     || deliver(w.ts, v.ty, t, false).how != "refused"
   // A field whose own functions are known by their names takes one more, from the next round on.
@@ -458,18 +462,15 @@ function replacing(w: Walk, v: Value, node: i32, t: i32, of: string): Value {
     || (if v.made == null { isRecord } else { !isNew(w.ts, knownAs(w.ts, v.ty)) }) {
     const faults = w.faults.length
     const o = intoSlot(w, v, t, node)
-    return if w.faults.length > faults { noValue() } else { plain(t, o) }
+    for f in w.faults.slice(faults) {
+      const a = f.asked
+      if a is AskedFit && a.q == "expected" && a.name == "" {
+        f.asked = { q: a.q, to: a.to, from: a.from, name }
+      }
+    }
+    return if w.faults.length > faults { noValue() } else { plain(heldAt(w.ts, t), o) }
   }
-  fault(
-    w,
-    node,
-    {
-      q: "expected",
-      to: t,
-      from: v.ty,
-      name: if of == "" { "" } else { "field `" + of + "`" },
-    },
-  )
+  fault(w, node, { q: "expected", to: t, from: v.ty, name })
   return noValue()
 }
 
