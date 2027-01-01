@@ -1488,7 +1488,7 @@ and the reason, and ends the connection:
 | --- | --- |
 | a first line that isn't a method, an address and a version with one space between them, or an address that begins neither with `/` nor as `http://` or `https://` with a host, or has a `#` (`OPTIONS` may also have `*`) | 400 |
 | a line that ends in a line feed or a carriage return alone, not in both; a header that goes on in the next line; a space before its colon; a control character | 400 |
-| two headers of a name that the standard gives one value: `Authorization`, `Content-Range`, `Content-Type`, `From`, `If-Modified-Since`, `If-Range`, `If-Unmodified-Since`, `Max-Forwards`, `Origin`, `Proxy-Authorization`, `Range`, `Referer` or `User-Agent` | 400 |
+| two of one of the headers `Authorization`, `Content-Range`, `Content-Type`, `From`, `If-Modified-Since`, `If-Range`, `If-Unmodified-Since`, `Max-Forwards`, `Origin`, `Proxy-Authorization`, `Range`, `Referer` or `User-Agent` | 400 |
 | `Content-Length` twice, not a whole number, or beside `Transfer-Encoding` | 400 |
 | a `Host` that comes twice, that is neither empty nor a host, that differs from the one in a whole address, or that is missing in HTTP/1.1 | 400 |
 | a path, query or header that is not UTF-8, or a `%` without two hexadecimal digits | 400 |
@@ -1506,7 +1506,7 @@ program. What is left out is as here:
 | `bodyBytes` | 1048576 | status 413 |
 | `headerSeconds` | 60 from the first byte until the headers are there | status 408 |
 | `requestSeconds` | 300 until the body is there | status 408 |
-| `requestSeconds` | 300 for a client to read all that waits for it, or 1000 bytes a second of it | the end |
+| `requestSeconds` | as counted below, 300 for a client to read all that waits for it, or 1000 bytes a second of it | the end |
 | `idleSeconds` | 75 without a request | the end |
 | `connections` | 10000 sockets at once | see below |
 
@@ -1627,7 +1627,7 @@ const _ = serve({ port: 8080, request: app })
 
 **For tests**, on any host:
 - **`testRequest(method, target, body)`** makes a request, with a `host` and, if there is a body, a `content-length`. It
-  stops the program where `serve` would refuse the request.
+  stops the program where `serve` would refuse the first line. The length of the body isn't checked.
 - **`readRequest(bytes)`** reads one from the bytes that a client would send, with the limits of
   [STD3.13a](#std3-13a). It gives `{ request, used }`, where `used` is how many bytes it takes, a `RequestError`,
   `{ status, msg }`, or `null` if more has to come.

@@ -97,8 +97,8 @@ export type RequestError = { status: i32, msg: string }
 
 // What a client may take, at most: bytes of the request line and headers together (16384) and of the body (1048576),
 // seconds until the headers are there (60), until all is (300) and without a request (75), and connections at once (10000).
-// In `requestSeconds` it also has to read its responses, or 1000 bytes a second of them as the system counts, which is in
-// steps of megabytes. What is left out has the value in brackets. `serve` stops the program if one is below 1, but for `bodyBytes`, which may be 0.
+// In `requestSeconds` it also has to read its responses, or 1000 bytes a second of them, counted in steps of megabytes. What
+// is left out has the value in brackets. `serve` stops the program if one is below 1, but for `bodyBytes`, which may be 0.
 export type ServeLimits = {
   headerBytes: i32 | null,
   bodyBytes: i32 | null,
@@ -199,7 +199,7 @@ export function queryAll(self: Request, name: string): string[] {
 }
 
 // A request for tests: `testRequest("POST", "/notes?tag=a", "[1]")`. Its `headers` have a `host`, and with a body a
-// `content-length`; add what else the test needs. It stops the program where `serve` would refuse the request.
+// `content-length`; add what else the test needs. It stops the program where `serve` would refuse the first line.
 export function testRequest(
   method: string,
   target: string,
@@ -629,7 +629,10 @@ function isSix(s: string): boolean {
 function isFour(s: string): boolean {
   const parts = s.split(".")
   for p in parts {
-    if p.length < 1 || p.length > 3 { return false }
+    // A leading 0 would be octal to some programs.
+    if p.length < 1 || p.length > 3 || p.length > 1 && p[0] == '0' {
+      return false
+    }
     let n = 0
     for c in p.bytes() {
       if c < '0' || c > '9' { return false }
@@ -1230,14 +1233,20 @@ function makeRoom(s: Server) {
   }
   if some.length == 0 { return }
   s.isMaking = true
+  // The second timer comes after the sockets are read, also if a handler takes longer than the first.
   after(50, (_) => {
-    s.isMaking = false
-    for c in some {
-      if c.other == null && isIdle(c) && s.second - c.since > 1 {
-        c.connection.drop()
+    after(0, (_) => {
+      s.isMaking = false
+      let isAny = false
+      for c in some {
+        if c.other == null && isIdle(c) && s.second - c.since > 1 {
+          c.connection.drop()
+          isAny = true
+        }
       }
-    }
-    admit(s)
+      // Each that is dropped calls it as it closes.
+      if !isAny { admit(s) }
+    })
   })
 }
 
