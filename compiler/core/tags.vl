@@ -7,7 +7,7 @@ import { join as joinText } from "std:str"
 import { sortStable } from "../listutil"
 import { Fault, typesOf } from "./asked"
 import { objectOf } from "./free_names"
-import { Instance, OffBy, TagTest, Tags, Trial } from "./record"
+import { Instance, OffBy, TagTest, Tags, Trial, TrialOf } from "./record"
 import {
   allMembers,
   isLiteral,
@@ -40,8 +40,8 @@ function tagKey(names: string[], name: string): string {
   return name + " of " + all.joinText(" ")
 }
 
-// How many walks of a module may leave out fields.
-const MOST_TRIALS = 300
+// How many statements of code the walks of a module that leave out fields may go over, which is about half a second.
+const MOST_SPENT = 100000
 
 // None, for the records of the module of key `home`, after those of the module `before`.
 export function newTags(home: string, before: Tags | null): Tags {
@@ -55,7 +55,9 @@ export function newTags(home: string, before: Tags | null): Tags {
     off: Map(),
     trial: null,
     tried: Set(),
-    walks: 0,
+    shared: Set(),
+    spent: 0,
+    cost: 0,
     uses: Map(),
     tested: Set(),
     barred: if before == null { Map() } else { before.barred },
@@ -66,7 +68,7 @@ export function newTags(home: string, before: Tags | null): Tags {
 }
 
 // Notes that the test of `node` asks whether field `name` of a value of type `of` is the literal `x`. Most modules are right
-// without, so only what is refused finds out which fields that is of (`reads`).
+// without, so only what is refused finds out which fields that is of (`readsTests`).
 export function asksTag(w: Walk, of: i32, name: string, x: i32, node: i32) {
   if of < 0 || x < 0 || isGone(of) || isGone(x) { return }
   const note = { by: w.i.key, of, name, x, node }
@@ -127,7 +129,17 @@ export function keepsTags(run: Run, all: Instance[]): boolean {
   const faults: Fault[] = []
   for i in all { faults.push(...i.faults) }
   const now = places(all)
+  tags.cost = 1
+  for i in all { tags.cost += i.code.ats.length }
   const trial = tags.trial
+  if trial != null && trial.each.length > 0 {
+    tags.trial = null
+    tags.on = trial.all
+    for e in trial.each {
+      if !now.has(e.place) { takesOff(tags, [e.key], e.by) }
+    }
+    return true
+  }
   if trial != null {
     const found = tried(tags, trial, now)
     if found == null { return true }
@@ -157,6 +169,9 @@ export function endsTrial(tags: Tags) {
   const t = tags.trial
   if t == null { return }
   tags.trial = null
+  for e in t.each {
+    if !tags.off.has(e.key) { tags.off[e.key] = e.by }
+  }
   takesOff(tags, t.all.values().filter((key) => !tags.on.has(key)), t.by)
 }
 
@@ -219,7 +234,9 @@ function isNew(tags: Tags, f: Fault): boolean {
 // whether there is one: of those that the literals didn't bring where `isOld`, and else of the others.
 function tries(run: Run, all: Instance[], isOld: boolean): boolean {
   const tags = run.tags
-  if tags.on.length == 0 || isOld && tags.walks > MOST_TRIALS { return false }
+  if tags.on.length == 0 || isOld && tags.spent > MOST_SPENT { return false }
+  const each: TrialOf[] = []
+  let one: { held: string[], of: TrialOf } | null = null
   for i in all {
     for f in i.faults {
       const place = placeOf(f)
@@ -228,37 +245,60 @@ function tries(run: Run, all: Instance[], isOld: boolean): boolean {
         || tags.tried.has(place) {
         continue
       }
-      const w = newWalk(run, i)
-      const types = typesOf(f.asked)
-      const has = heldIn(w, types)
-      const held = tags.on.values().filter((key) => has.has(key))
+      const has = heldIn(newWalk(run, i), typesOf(f.asked))
+      const held = has.values().filter((key) => tags.on.has(key))
       if isOld && held.length == 0 { continue }
       const by = {
         node: nodeOf(f),
         isBeside: held.length == 0 && i.home.key == tags.home,
       }
-      tags.tried.add(place)
-      if !isOld && tags.on.length == 1 {
-        takesOff(tags, tags.on.values(), by)
-        return true
-      }
-      const others = tags.on.values().filter((key) => !has.has(key))
-      tags.trial = {
-        place,
-        by,
-        all: tags.on,
-        held,
-        left: if isOld { [] } else { others.concat(held) },
-        at: 0,
-        alone: held.length > 0,
-        beside: places(all),
-        hides: [],
-      }
-      leaves(tags, tags.trial)
-      return true
+      const of = { place, key: if held.length == 1 { held[0] } else { "" }, by }
+      if !isOld && of.key != "" && !tags.shared.has(place) { each.push(of) }
+      else if one == null { one = { held, of } }
     }
   }
-  return false
+  if each.length > 1 {
+    for e in each { tags.shared.add(e.place) }
+    return begins(tags, all, each[0], [], each)
+  }
+  if one == null && each.length > 0 {
+    one = { held: [each[0].key], of: each[0] }
+  }
+  if one == null { return false }
+  const { held, of } = one
+  tags.tried.add(of.place)
+  // Once the walks took too long, what is in its types has to do.
+  if !isOld && (tags.on.length == 1 || tags.spent > MOST_SPENT) {
+    takesOff(tags, if held.length > 0 { held } else { tags.on.values() }, of.by)
+    return true
+  }
+  return begins(tags, all, of, held, [])
+}
+
+// Begins the walks for mistake `of`, with the fields `held` in its types, or the one for those of `each`.
+function begins(
+  tags: Tags,
+  all: Instance[],
+  of: TrialOf,
+  held: string[],
+  each: TrialOf[],
+): boolean {
+  const others = tags.on.values().filter((key) => !held.includes(key))
+  const t: Trial = {
+    place: of.place,
+    by: of.by,
+    all: tags.on,
+    held,
+    left: if tags.base.has(of.place) { [] } else { others.concat(held) },
+    at: 0,
+    alone: held.length > 0,
+    beside: places(all),
+    hides: [],
+    each,
+  }
+  tags.trial = t
+  leaves(tags, t)
+  return true
 }
 
 // `all` but the one at `at`.
@@ -267,12 +307,11 @@ function without(all: string[], at: i32): string[] {
 }
 
 // Has the next walk leave out what `t` asks about.
-function leaves(tags: Tags, t: Trial | null) {
-  if t == null { return }
-  tags.walks += 1
+function leaves(tags: Tags, t: Trial) {
+  tags.spent += tags.cost
   const out = besides(
     tags,
-    if t.alone { [t.held[t.at]] } else { without(t.left, t.at) },
+    if t.each.length > 0 { t.each.map((e) => e.key) } else if t.alone { [t.held[t.at]] } else { without(t.left, t.at) },
   )
   tags.on = Set()
   for key in t.all {
@@ -303,9 +342,8 @@ function tried(tags: Tags, t: Trial, now: Set<string>): string[] | null {
     t.at += 1
   }
   if !t.alone && (t.at == t.left.length || t.left.length == 1) { return t.left }
-  // No more walks than a person waits for.
-  if tags.walks > MOST_TRIALS {
-    return if t.hides.length > 0 { t.hides } else { t.left }
+  if tags.spent > MOST_SPENT {
+    return if t.hides.length > 0 { t.hides } else if t.held.length > 0 { t.held } else { t.left }
   }
   leaves(tags, t)
   return null
@@ -370,8 +408,12 @@ function heldIn(w: Walk, types: i32[]): Set<string> {
   const out: Set<string> = Set()
   const seen: Set<i32> = Set()
   const todo = types.slice(0, types.length)
-  while todo.length > 0 {
-    const t = todo.pop()
+  // What is passed comes before its parts.
+  let k = -1
+  while true {
+    k += 1
+    if k >= todo.length { break }
+    const t = todo[k]
     if t < 0 || isGone(t) { continue }
     const s = structure(ts, t)
     if seen.has(s) { continue }

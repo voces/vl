@@ -27,7 +27,8 @@ more than the literals. At a store the field is the one that the value goes to, 
 value goes somewhere, no one place has the field, and the walk itself says which it is: the module is walked without one
 of those in the types of the mistake (`asked.vl:typesOf`, `tags.vl:heldIn`), and the mistake is about the first one
 without which it is gone and no other comes, or else the first without which it is gone. Where none is enough alone, all are left out, and each that the mistake stays gone with is put
-back (`Tags.trial`, `tags.vl:tries`, `tags.vl:tried`). So nothing but the check that refuses a value decides whether it fits.
+back (`Tags.trial`, `tags.vl:tries`, `tags.vl:tried`). A record that is passed is asked about before those in it. The mistakes with one field each in their types share one walk
+without all of these, and only one that stays is asked about alone. So nothing but the check that refuses a value decides whether it fits.
 
 The question doesn't matter, but for a pattern that no record has, which the literals rightly refuse. A place that was
 wrong in the first walk too may have a second cause, so it is asked about last, and there a field is taken back only where
@@ -57,7 +58,7 @@ module that is refused with one of those in it is walked again with none before 
 | `Tags.notes` | `asksTag`, at each test (`nulls.vl`) | `readsTests` |
 | `Tags.asked`, `Tags.beside` | `readsTests`, after a round that is refused | `wanted`, `besides` |
 | `Tags.uses` | `makesTag`, `storesTag`, at each store (`records.vl`) | `storesMore` |
-| `Tags.trial`, `Tags.tried` | `tries`, `tried` | `keepsTags`, `endsTrial` |
+| `Tags.trial`, `Tags.tried`, `Tags.shared`, `Tags.spent` | `tries`, `tried` | `keepsTags`, `endsTrial` |
 | `Tags.on` | `keepsTags`, between rounds (`module.vl:tellsIn`) | `tagOf`, `tagRead` |
 | `Tags.off` | `takesOff` | `wanted`, `readsTests` |
 | `Tags.barred` | `readsTests`, of a field that is off | `barredNote` |
@@ -76,8 +77,9 @@ module that is refused with one of those in it is walked again with none before 
 - Where a mistake is gone without either of two fields, the first alone is taken back. A mistake also counts as gone where
   another one hides it, so where each field brings others, one that nothing writes may be taken back.
 - A place that was wrong without the literals too and needs two fields taken back keeps its mistake.
-- Each mistake that no store names costs up to two walks of the module for each field that counts. After 300 in a module
-  (`tags.vl:MOST_TRIALS`) each field that could be it is taken back, so a module with dozens of both may be refused.
+- The walks that leave out fields stop once they went over 100,000 statements of code (`tags.vl:MOST_SPENT`), since an
+  editor checks at every pause. From there on each field in the types of a mistake is taken back, so a large module with
+  several writes of whole records that have several such fields may be refused though it is right.
 - A field is known by its name and the names of all the fields of its record, so what takes it back in one counts for every
   new record of the module with the same names.
 - Records keep what the module that makes them gave them: an import with no written result has the bases, and so has a
