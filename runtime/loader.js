@@ -883,11 +883,173 @@ function copierFor(raw) {
   };
 }
 
+// ── WebSockets ───────────────────────────────────────────────────────────────
+
+/**
+ * The page's or Node's own WebSockets, as `std:websocket` opens them: the floor's `__websocket_…__` rows, by which std sends, and
+ * takes what came. `arrived` is called for an event, never while a row runs, and `opened` for a new socket.
+ * @param {{ bytesOf: (list: unknown) => Uint8Array, listOf: (bytes: Uint8Array) => unknown, opened: () => void, arrived: () => void }} to
+ */
+function hostSockets(to) {
+  /** @typedef {{ ws: WebSocket | null, early: (string | Uint8Array)[], waiting: number, isClosing: boolean, why: string }} Held */
+  /** @type {Map<number, Held>} */
+  const open = new Map();
+  /** @type {{ event: number, data: Uint8Array }[]} */
+  let events = [];
+  // How many of them the turn takes: none that came of the turn itself, so that the event loop gets its time.
+  let toTake = 0;
+  /** @type {Uint8Array} */
+  let data = new Uint8Array(0);
+  let made = 0;
+  let isInRow = false;
+  let isDropped = false;
+  // How many sockets were opened by what still runs, which may be `load`: one that fails at once may say so too early.
+  let fresh = 0;
+  /** @param {number} id @param {number} kind @param {Uint8Array} [bytes] */
+  const add = (id, kind, bytes = new Uint8Array(0)) => {
+    if (!open.has(id)) return;
+    events.push({ event: id * 4 + kind, data: bytes });
+    if (isInRow) setTimeout(arrive, 0);
+    else if (fresh === 0) arrive();
+  };
+  // What a turn before took is no event any more.
+  const arrive = () => {
+    if (events.length > 0) to.arrived();
+  };
+  /** @param {number} id @param {number} code @param {string} reason */
+  const over = (id, code, reason) => {
+    const s = enc.encode(reason);
+    const b = new Uint8Array(s.length + 2);
+    b[0] = code >> 8;
+    b[1] = code & 255;
+    b.set(s, 2);
+    add(id, 3, b);
+  };
+  /** @param {number} id @param {string} url @param {Held} s */
+  const begin = (id, url, s) => {
+    if (typeof WebSocket === "undefined") return over(id, 1006, "this host has no WebSocket");
+    try {
+      s.ws = new WebSocket(url);
+    } catch (e) {
+      return over(id, 1006, e instanceof Error ? e.message : String(e));
+    }
+    const ws = s.ws;
+    ws.binaryType = "arraybuffer";
+    ws.onopen = () => {
+      for (const m of s.early) ws.send(/** @type {any} */ (m));
+      s.early = [];
+      s.waiting = 0;
+      add(id, 0);
+    };
+    ws.onmessage = (e) => (typeof e.data === "string" ? add(id, 1, enc.encode(e.data)) : add(id, 2, new Uint8Array(e.data)));
+    // Node says here why a connection failed; a page doesn't.
+    ws.onerror = (e) => {
+      const why = /** @type {any} */ (e).message;
+      if (typeof why === "string") s.why = why;
+    };
+    ws.onclose = (e) => over(id, e.code, e.reason || (e.code === 1006 ? s.why : ""));
+  };
+  /** @template T @param {() => T} f @returns {T} */
+  const row = (f) => {
+    isInRow = true;
+    try {
+      return f();
+    } finally {
+      isInRow = false;
+    }
+  };
+  return {
+    isLeft: () => open.size > 0,
+    /** A turn begins. */
+    begin() {
+      toTake = events.length;
+    },
+    /** Ends them all, tells nothing more of them, and opens none from now on. */
+    drop() {
+      isDropped = true;
+      const all = [...open.values()];
+      open.clear();
+      events = [];
+      for (const s of all) row(() => s.ws?.close());
+    },
+    rows: {
+      /** @param {unknown} url */
+      __websocket_open__: (url) =>
+        row(() => {
+          // std counts in `i32`, with the kind of an event beside the number.
+          if (made === 2 ** 29) throw new VlLoadError("the program has opened 536870912 WebSockets, and can't open another");
+          const id = made++;
+          if (isDropped) return id;
+          /** @type {Held} */
+          const s = { ws: null, early: [], waiting: 0, isClosing: false, why: "" };
+          open.set(id, s);
+          to.opened();
+          fresh++;
+          setTimeout(() => {
+            fresh--;
+            arrive();
+          }, 0);
+          begin(id, utf8(false).decode(to.bytesOf(url)), s);
+          return id;
+        }),
+      /** @param {number} id @param {unknown} list @param {number} isText */
+      __websocket_send__: (id, list, isText) =>
+        row(() => {
+          const s = open.get(id);
+          // One that the server has ended takes nothing more.
+          if (!s?.ws || s.ws.readyState > 1) return 0;
+          const b = to.bytesOf(list);
+          const m = isText ? utf8(false).decode(b) : b;
+          if (s.ws.readyState === 0) {
+            s.early.push(m);
+            s.waiting += b.length;
+          } else s.ws.send(/** @type {any} */ (m));
+          return 0;
+        }),
+      /** @param {number} id */
+      __websocket_unsent__: (id) => {
+        const s = open.get(id);
+        if (!s?.ws || (s.ws.readyState > 1 && !s.isClosing)) return 0n;
+        return BigInt(s.waiting + s.ws.bufferedAmount);
+      },
+      /** @param {number} id @param {number} code @param {unknown} reason */
+      __websocket_close__: (id, code, reason) =>
+        row(() => {
+          const s = open.get(id);
+          if (!s?.ws || (s.isClosing && code !== 1006)) return 0;
+          const why = utf8(false).decode(to.bytesOf(reason));
+          const ws = s.ws;
+          s.isClosing = true;
+          if (code !== 1006) {
+            ws.close(code, why);
+            return 0;
+          }
+          // What becomes of it is nobody's business any more.
+          ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
+          s.ws = null;
+          s.waiting = 0;
+          ws.close();
+          over(id, code, why);
+          return 0;
+        }),
+      __websocket_next__: () => {
+        const e = toTake > 0 ? events.shift() : undefined;
+        if (!e) return -1;
+        toTake--;
+        data = e.data;
+        if (e.event % 4 === 3) open.delete(Math.floor(e.event / 4));
+        return e.event;
+      },
+      __websocket_data__: () => to.listOf(data),
+    },
+  };
+}
+
 // ── load ─────────────────────────────────────────────────────────────────────
 
 // A host-floor row's prefix and the std module it belongs to (host-floor's prefix convention), so a
 // refusal names the module the program imported, not a row it never wrote (STD2.7).
-const FLOOR_MODULE = { fs: "std:fs", args: "std:args", env: "std:env", proc: "std:process", io: "std:io", wasm: "std:wasm", net: "std:net", timer: "std:timer" };
+const FLOOR_MODULE = { fs: "std:fs", args: "std:args", env: "std:env", proc: "std:process", io: "std:io", wasm: "std:wasm", net: "std:net", timer: "std:timer", websocket: "std:websocket" };
 // Those that only a native program has.
 const FLOOR_NATIVE = ["net"];
 const FLOOR = new RegExp(`^__(${Object.keys(FLOOR_MODULE).join("|")})_`);
@@ -963,25 +1125,31 @@ export async function load(source, options = {}) {
     if (isStarted) setTurn();
     return 0;
   };
+  const isLeft = () => nextIn >= 0 || sockets.isLeft();
+  const keepWaiting = () => {
+    if (!waits && !isOver) ended = new Promise((end, endWith) => (waits = { end, endWith }));
+  };
   const setTurn = () => {
     clearTimeout(nextTurn);
     if (isOver) return;
-    if (nextIn < 0) {
+    if (nextIn >= 0) nextTurn = setTimeout(takeTurn, nextIn);
+    if (!isLeft()) {
       // Code that runs now may make another timer.
       queueMicrotask(atRest);
       return;
     }
-    nextTurn = setTimeout(takeTurn, nextIn);
-    if (!waits) ended = new Promise((end, endWith) => (waits = { end, endWith }));
+    keepWaiting();
   };
   // An error ends the later calls, since the program's data may be half changed.
   const takeTurn = () => {
     clearIndex();
+    sockets.begin();
     try {
       rawExports?.__vl_turn__();
     } catch (e) {
       isOver = true;
       clearTimeout(nextTurn);
+      sockets.drop();
       waits?.endWith(e);
       failed(e);
       atRest();
@@ -991,7 +1159,7 @@ export async function load(source, options = {}) {
   };
   // Once nothing more is to come from the program by itself, a partial line goes out too.
   const atRest = () => {
-    if (nextIn >= 0 && !isOver) return;
+    if (isLeft() && !isOver) return;
     waits?.end();
     waits = null;
     flushPend(0);
@@ -1005,6 +1173,16 @@ export async function load(source, options = {}) {
     failedIndex();
     if (e && typeof e === "object") Object.assign(e, { codeOffsetDelta: delta });
   };
+  const sockets = hostSockets({
+    bytesOf: (l) => cx.fromU8(l),
+    listOf: (b) => cx.toU8(b),
+    opened: () => {
+      if (isStarted) keepWaiting();
+    },
+    arrived: takeTurn,
+  });
+  /** @type {Record<string, Function>} */
+  const socketRows = sockets.rows;
   const prints = printImports(sink, trapWith, write);
   const ioWrite = ioWriteImport(write, () => ioMem());
   // `std:io`'s read: the `stdin` option's bytes (none unless given), handed out in order by both
@@ -1146,6 +1324,7 @@ export async function load(source, options = {}) {
       else if (imp.name === "__io_read__") imports.imports[imp.name] = ioRead;
       else if (imp.name === "__io_terminal__") imports.imports[imp.name] = () => 0;
       else if (imp.name === "__timer_next__") imports.imports[imp.name] = turnIn;
+      else if (Object.hasOwn(socketRows, imp.name)) imports.imports[imp.name] = socketRows[imp.name];
       else if (FLOOR.test(imp.name)) {
         const prefix = FLOOR.exec(imp.name)?.[1] ?? "";
         const mod = FLOOR_MODULE[/** @type {keyof typeof FLOOR_MODULE} */ (prefix)];
@@ -1256,6 +1435,7 @@ export async function load(source, options = {}) {
       raw[startExport]();
     } catch (e) {
       isOver = true;
+      sockets.drop();
       failed(e);
       throw e;
     } finally {
@@ -1264,7 +1444,7 @@ export async function load(source, options = {}) {
     }
   }
   isStarted = true;
-  if (nextIn >= 0) setTurn();
+  if (isLeft()) setTurn();
   return {
     exports,
     instance,

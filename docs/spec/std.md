@@ -274,9 +274,9 @@ Some std modules need something from the host, such as files.
 
 | host | provides |
 | --- | --- |
-| `vl run`, `vl test` | every std module but `std:net` ([STD3.12](#std3-12)), `std:timer` ([STD3.11](#std3-11)) and `serve` of `std:http` ([STD3.13](#std3-13)) |
-| `vl run --engine=node`, `bun`, `deno` or `js` | those of `vl run` and `std:timer`, but not `std:wasm` ([STD3.8](#std3-8)) |
-| the JavaScript loader | `std:io`, `std:time`, `std:random` and `std:timer`, but not `std:fs`, `std:process`, `std:env`, `std:args`, `std:wasm`, `std:net` or `serve` of `std:http` |
+| `vl run`, `vl test` | every std module but `std:net` ([STD3.12](#std3-12)), `std:timer` ([STD3.11](#std3-11)), `serve` of `std:http` ([STD3.13](#std3-13)) and `connect` of `std:websocket` ([STD3.14](#std3-14)) |
+| `vl run --engine=node`, `bun`, `deno` or `js` | those of `vl run`, `std:timer` and `connect` of `std:websocket`, but not `std:wasm` ([STD3.8](#std3-8)) |
+| the JavaScript loader | `std:io`, `std:time`, `std:random`, `std:timer` and `connect` of `std:websocket`, but not `std:fs`, `std:process`, `std:env`, `std:args`, `std:wasm`, `std:net` or `serve` of `std:http` |
 | a program from `vl build --target=linux-x64` | every one but `std:wasm` |
 
 Every other std module works on any host.
@@ -305,7 +305,7 @@ because the loader gives a program no more in Node than in a page; `vl run --eng
 reach is decided before `-O` removes code. A program that is not refused becomes the same WebAssembly module as without a target.
 
 **No std host function calls back into your program** before it returns. It runs none of the
-program's exports, on every host, also on one that you write. What `std:timer` and `std:net` call later,
+program's exports, on every host, also on one that you write. What `std:timer`, `std:net` and `std:websocket` call later,
 std calls once the top-level code has ended, one call at a time ([STD3.11](#std3-11)).
 
 > Why: A program that needs files can do nothing without them, so it is best to know before it starts, by the
@@ -359,7 +359,7 @@ std calls once the top-level code has ended, one call at a time ([STD3.11](#std3
 | `std:utf16` | strings as UTF-16 code units, and back |
 | `std:utf8` | UTF-8 bytes to strings, checked or repaired |
 | `std:wasm` | loading a WebAssembly module into this program ([STD3.8](#std3-8)) |
-| `std:websocket` | WebSockets for an HTTP server ([STD3.14](#std3-14)) |
+| `std:websocket` | WebSockets, for an HTTP server and for a program that connects to one ([STD3.14](#std3-14)) |
 
 ### <a id="std3-1"></a>**STD3.1** The same name in two modules
 
@@ -1284,7 +1284,7 @@ print("first")
 ```
 
 **When the calls come.** Nothing that is called later runs while the top-level code does. Once that has
-ended, std makes the calls, of `std:timer` and `std:net` alike:
+ended, std makes the calls, of `std:timer`, `std:net` and `std:websocket` alike:
 - one at a time, each to its end, so no call comes while another one waits;
 - a timer never before its time, and timers that are due in the order of their times, and of their
   making where these are equal;
@@ -1338,6 +1338,7 @@ export function stop() { t?.cancel() }
 - **The first call** comes after the JavaScript loader's `load` has returned.
 - **Exports** that the page calls by itself run between the calls, and may make and cancel timers. Timers that are due
   together may be called without a pause.
+- **WebSockets** that `connect` of `std:websocket` opened are called in the same way, and count as timers do below.
 - **When no timer is left**, the page can still call the program's exports, and these may make new timers.
   `vl run --engine=node` ends then, as a native program does.
 - **An error in a call** is reported like one in the top-level code, and std makes no more calls, also none of timers that
@@ -1769,6 +1770,23 @@ print(upgrade(q, (_) => ({})).status) // prints 101
 q.headers["origin"] = "https://other.example"
 print(upgrade(q, (_) => ({})).status) // prints 403
 ```
+
+**To connect to a server**, call `connect(url, start)`, in a web page, in Node and in a native program. `start` is called at
+once and gives the same functions as for `upgrade`, and `open`, which is called once the server has agreed:
+
+```vl
+import { connect } from "std:websocket"
+
+const s = connect("ws://127.0.0.1:8080/play?name=Ann", (_) => ({
+  open: () => { print("open") },
+  message: (m) => { if m is string { print(m) } },
+  close: (c) => { print("closed: \{c.code}") },
+}))
+s.send("hello") // goes out once it is open
+```
+
+If there is no connection, or `s.close` comes before `open`, `close` gets 1006, and what was sent before is lost. `s.close` takes
+only the codes 1000 and 3000 to 4999 here. What differs by host, such as `limits` and `wss:`, is in the module's source.
 
 > Why: A browser lets each page open a WebSocket to each server and sends the user's cookies along, so a server that
 > took every page would let other websites act for its users. Functions for `message` and `close`, and not a loop that waits,

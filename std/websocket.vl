@@ -5,9 +5,9 @@
 //     const echo = (q: Request) => upgrade(q, (s) => ({ message: (m) => { s.send(m) } }))
 //     const server = serve({ port: 8080, request: echo })
 //
-// `connect("ws://localhost:8080/", …)` opens one. Pings are answered and split messages joined here. NOT here: compressed
-// messages, and `wss:`, which for a server one such as nginx in front adds. That has to pass on `upgrade`, and `host` unless
-// `origins` has the site.
+// `connect("ws://localhost:8080/", …)` opens one, in a web page, in Node and in a native program; `upgrade` needs `serve`.
+// NOT here: compression and `wss:` in native programs. For a server, one such as nginx in front adds `wss:`. That has to pass
+// on `upgrade`, and `host` unless `origins` has the site.
 
 import { encodeBase64 } from "std:base64"
 import { i32be, i64be, u16be } from "std:bytes"
@@ -19,7 +19,7 @@ import {
   end as endOf,
   send as sendTo,
 } from "std:net"
-import { callSoon } from "std:loop"
+import { callSoon, eachTurn } from "std:loop"
 import { cancel, every } from "std:timer"
 import { randomBytes } from "std:random"
 import { stderr, writeLine } from "std:io"
@@ -42,7 +42,8 @@ export type Socket = new {
 }
 
 // How a socket ended. `code` and `reason` are the other side's, with 1005 if it gave none, or those sent to one that broke a
-// rule. The code is 1006 if the connection ended without a goodbye, and `reason` then says why as far as it is known.
+// rule. The code is 1006 if the connection ended without a goodbye, and `reason` then says why as far as it is known. In a page
+// and in Node it is 1006 too where a server broke a rule.
 export type Closed = { code: i32, reason: string }
 
 // What is called for one socket: `message` with a text or with bytes, and `close` once, after which nothing is. `open` is for
@@ -55,7 +56,8 @@ export type SocketHandlers = {
 
 // What the other side may take, at most: bytes of one message (1048576), bytes that wait for it when another is sent (16777216),
 // and the seconds from one ping to the next (30), in which something has to come from it, or if much waits, 1000 bytes a second
-// have to leave. What is left out has the value in brackets. One below 1 stops the program.
+// have to leave. What is left out has the value in brackets. One below 1 stops the program. In a page and in Node `connect`
+// keeps to `unsentBytes` alone: the host sends no pings, and takes messages of any length.
 export type SocketLimits = {
   messageBytes: i32 | null,
   unsentBytes: i32 | null,
@@ -172,45 +174,22 @@ export function upgrade(
   }
 }
 
-// Opens a WebSocket from a native Linux program to `url`, as `"ws://127.0.0.1:8080/play"`: so far without TLS, and only to a
-// host in numbers or `localhost`. `start` is called at once for what to call later. What is sent before `open` goes out with
-// it, unless `close` comes first. If there is no connection within 20 seconds, or the server refuses, `close` gets 1006 and
-// the reason.
+// Opens a WebSocket to `url`, as `"ws://127.0.0.1:8080/play"`: in a web page and in Node with the host's own, and in a native
+// Linux program, which so far has no TLS and reaches only a host in numbers or `localhost`. `start` is called at once for
+// what to call later. What is sent before `open` goes out with it, unless `close` comes first. If there is no connection, or
+// the server refuses, `close` gets 1006, and the reason as far as the host tells it. A native program waits 20 seconds, and it
+// alone keeps to all of `limits`.
 export function connect(
   url: string,
   start: (Socket) => SocketHandlers,
   limits: SocketLimits | null = null,
 ): Socket {
   const bounds = boundsOf(limits, "connect")
-  const d: Dial = {
-    to: null,
-    early: [],
-    waits: 0,
-    isOpen: false,
-    head: [],
-    seconds: 0,
+  if __is_native__() {
+    return openByNet(url, start, bounds)
+  } else {
+    return openByHost(url, start, bounds.unsentBytes)
   }
-  const s = newPeer(lineOf(d), bounds, true)
-  const socket = begin(s, start, (code, reason) => {
-    if code != 1000 && (code < 3000 || code > 4999) {
-      __trap__("std:websocket.close: \{code} is no code for one who connected")
-    }
-    if d.isOpen {
-      part(s, code, reason)
-    } else {
-      lose(s, "closed before it was open")
-    }
-  })
-  const site = siteOf(url)
-  const raw = handlersOf(s)
-  const over = () => {
-    const f = raw.close
-    if f != null { f(null) }
-  }
-  if site is string { lose(s, site) }
-  if s.isOver { callSoon(over) }
-  else if !(site is string) { dial(d, s, raw, site) }
-  return socket
 }
 
 // Sends a message. It never waits, and does nothing once the socket is closing. Bytes of a text that aren't UTF-8 become
@@ -220,7 +199,7 @@ export function send(self: Socket, message: string | readonly u8[]) {
   f(message)
 }
 
-// How many bytes still wait to be sent, as the other side is slower than the program.
+// About how many bytes still wait to be sent, as the other side is slower than the program.
 export function unsent(self: Socket): i64 {
   const f = self.waiting
   return f()
@@ -367,11 +346,15 @@ function pushBig(out: u8[], x: i64, n: i32) {
 // open()
 // ```
 //
-// - It needs `vl build --target=linux-x64`.
+// - In a page (`vl build --target=browser`) and in Node (`--target=node`, from version 22) the host opens the socket. So it
+//   can be a `wss:` one, and from a page of `https:` it has to be. The host may send cookies and an `origin`. A page doesn't
+//   learn why a connection failed.
+// - A native program (`--target=linux-x64`) sends no `origin` and offers no compression.
 // - An address that is none doesn't stop the program: `close` gets 1006 and the reason, as for a server that isn't there.
-// - Each of the two sides pings the other, and ends a connection on which nothing comes back.
-// - It sends no `origin`, and offers no protocols and no compression. A server that chooses one is refused.
-// - Redirects aren't followed.
+// - It offers no protocols and follows no redirects. A server that chooses a protocol is refused.
+// - The server pings, and ends a connection on which nothing comes back. So does a native program. A page and Node don't, so
+//   there a server that has vanished is noticed only when the system gives up. If a server never answers the goodbye, a Node
+//   process stays alive until the server ends the connection, though `close` was called.
 
 // A server to connect to.
 type Site = { host: string, port: i32, name: string, path: string }
@@ -391,6 +374,27 @@ type Dial = {
 // How long a server has to agree, in seconds.
 const OPENING = 20
 const MOST_HEAD = 16384
+const TOO_EARLY = "closed before it was open"
+const NO_GOODBYE = "no answer to the goodbye"
+
+// Stops the program for a code that one who connected may not send.
+function checkOwnCode(code: i32) {
+  if code != 1000 && (code < 3000 || code > 4999) {
+    __trap__(
+      "std:websocket.close: \{code} is no code for one who connected: use 1000, or 3000 to 4999",
+    )
+  }
+}
+
+// Why `url` is no address of a WebSocket, as far as its beginning and its end tell, or null.
+function faultOfAddress(url: string): string | null {
+  const split = url.indexOf("://")
+  const scheme = if split < 0 { "" } else { url.slice(0, split).toLowerAscii() }
+  if scheme != "ws" && scheme != "wss" {
+    return "the address doesn't begin with `ws://` or `wss://`"
+  }
+  return if url.indexOf("#") >= 0 { "the address has a `#`" } else { null }
+}
 
 function lineOf(d: Dial): RawConnection {
   return {
@@ -413,17 +417,15 @@ function forget(d: Dial) {
 
 // The server that `url` names, or why it names none.
 function siteOf(url: string): Site | string {
-  const split = url.indexOf("://")
-  const scheme = if split < 0 { "" } else { url.slice(0, split).toLowerAscii() }
-  if scheme == "wss" { return "`wss:` isn't there yet in native programs" }
-  if scheme != "ws" { return "the address doesn't begin with `ws://`" }
+  const fault = faultOfAddress(url)
+  if fault != null { return fault }
+  const from = url.indexOf("://") + 3
+  if from != 5 { return "`wss:` isn't there yet in native programs" }
   const b = url.bytes()
-  const from = split + 3
   let end = from
   while end < b.length && b[end] != '/' && b[end] != '?' && b[end] != '#' {
     end += 1
   }
-  if b.includes('#') { return "the address has a `#`" }
   const name = url.slice(from, end)
   // The port is behind the last colon, but for an IPv6 address, which has more and stands in brackets.
   const close = name.indexOf("]")
@@ -475,6 +477,37 @@ function siteOf(url: string): Site | string {
     name: if port == 80 { host } else { "\{host}:\{port}" },
     path: path.decodeUtf8Lossy(),
   }
+}
+
+// Opens a WebSocket over a connection of `std:net`.
+function openByNet(
+  url: string,
+  start: (Socket) => SocketHandlers,
+  bounds: Bounds,
+): Socket {
+  const d: Dial = {
+    to: null,
+    early: [],
+    waits: 0,
+    isOpen: false,
+    head: [],
+    seconds: 0,
+  }
+  const s = newPeer(lineOf(d), bounds, true)
+  const site = siteOf(url)
+  if site is string { lose(s, site) }
+  const socket = begin(s, start, (code, reason) => {
+    checkOwnCode(code)
+    if d.isOpen { part(s, code, reason) } else { lose(s, TOO_EARLY) }
+  })
+  const raw = handlersOf(s)
+  const over = () => {
+    const f = raw.close
+    if f != null { f(null) }
+  }
+  if s.isOver { callSoon(over) }
+  else if !(site is string) { dial(d, s, raw, site) }
+  return socket
 }
 
 // Connects, asks the server for a WebSocket, and passes on what comes once it has agreed.
@@ -709,7 +742,7 @@ function pass(s: Peer) {
     // `end` has its own time for the other side.
     if s.isOver { return }
     s.parting += 1
-    if s.parting == PARTING { lose(s, "no answer to the goodbye") }
+    if s.parting == PARTING { lose(s, NO_GOODBYE) }
     return
   }
   s.next -= 1
@@ -886,4 +919,111 @@ function isCode(code: i32): boolean {
   return code >= 1000 && code <= 1003
     || code >= 1007 && code <= 1014
     || code >= 3000 && code <= 4999
+}
+
+// ── a host's own sockets ─────────────────────────────────────────────────────
+
+type Hosted = {
+  handlers: SocketHandlers | null,
+  isOpen: boolean,
+  isClosing: boolean,
+}
+
+// Those that haven't ended, by the host's number.
+const hosted: Map<i32, Hosted> = Map()
+
+// Opens a WebSocket by the host's own, as a web page has them, for which no more than `most` bytes may wait.
+function openByHost(
+  url: string,
+  start: (Socket) => SocketHandlers,
+  most: i32,
+): Socket {
+  const fault = faultOfAddress(url)
+  const own: Hosted = {
+    handlers: null,
+    isOpen: false,
+    isClosing: fault != null,
+  }
+  eachTurn(takeEvents)
+  const id = if fault == null { __websocket_open__(url.bytes()) } else { -1 }
+  // With the code 1006 the host ends it at once, and gives the reason back.
+  const end = (code: i32, reason: string) => {
+    own.isClosing = true
+    __websocket_close__(id, code, cut(reason))
+  }
+  const socket: Socket = {
+    give: (m) => {
+      if own.isClosing { return }
+      if __websocket_unsent__(id) > most {
+        end(BROKEN, "more than \{most} bytes unread")
+      } else if m is string {
+        __websocket_send__(id, m.bytes(), 1)
+      } else {
+        __websocket_send__(id, m, 0)
+      }
+    },
+    waiting: () => __websocket_unsent__(id),
+    part: (code, reason) => {
+      checkOwnCode(code)
+      if own.isClosing { return }
+      if !own.isOpen {
+        end(BROKEN, TOO_EARLY)
+        return
+      }
+      end(code, reason)
+      // A host may wait for ever for the server's goodbye.
+      let passed = -1
+      every(1000, (t) => {
+        if !hosted.has(id) {
+          t.cancel()
+        } else if __websocket_unsent__(id) == 0 {
+          passed += 1
+          if passed == PARTING { end(BROKEN, NO_GOODBYE) }
+        }
+      })
+    },
+  }
+  if fault == null {
+    hosted[id] = own
+  } else {
+    callSoon(() => {
+      const f = own.handlers?.close
+      if f != null { f({ code: BROKEN, reason: fault }) }
+    })
+  }
+  own.handlers = start(socket)
+  return socket
+}
+
+// Calls for what came on them. One that the program closes hears of its end alone.
+function takeEvents() {
+  while true {
+    const event = __websocket_next__()
+    if event < 0 { return }
+    const id = event ~/ 4
+    const kind = event % 4
+    const data = __websocket_data__()
+    const own = hosted[id]
+    if own == null || own.isClosing && kind != 3 { continue }
+    if own.handlers == null && kind != 3 {
+      // `start` failed, and the page went on.
+      own.isClosing = true
+      __websocket_close__(id, BROKEN, [])
+      continue
+    }
+    if kind == 0 {
+      own.isOpen = true
+      const f = own.handlers?.open
+      if f != null { f() }
+    } else if kind == 3 {
+      own.isClosing = true
+      hosted.delete(id)
+      const reason = data.slice(2, data.length).decodeUtf8Lossy()
+      const f = own.handlers?.close
+      if f != null { f({ code: data.u16be(0), reason }) }
+    } else {
+      const f = own.handlers?.message
+      if f != null { f(if kind == 1 { data.decodeUtf8Lossy() } else { data }) }
+    }
+  }
 }
