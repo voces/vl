@@ -20,32 +20,36 @@ type LetStmt = Extract<Stmt, { k: "let" }>;
 // i32 = JS number, i64 = bigint, f64/f32 = Flt, exact constant (E9.1, T2.4) = Lit.
 export class Flt { v: number; w: 32 | 64; constructor(v: number, w: 32 | 64) { this.v = v; this.w = w; } }
 // A float constant also carries its exact rational value `q` while it has one (E9.1).
-// `radix` is 0, or the pattern width of the widest radix literal in the tree (32 or 64, T2.3).
-// `wideDec`: the tree holds a decimal literal outside i32, which makes a radix tree i64-wide.
+// `radix`: a hexadecimal, binary or octal number is in the tree, so `at` has its value, each such number read for the type
+// asked for (T2.3). `i` is then only what the digits spell.
+// `wideDec`: the tree holds a number outside i32 or a shift by 32 or more, which makes it an `i64` where no type is asked for.
 // `join`: the value of an `if` whose arms are constants. It adopts its use's type like a constant
 // but is no part of an exact tree, since E9.1 does not list `if`.
 // The value `if` and `match` nodes that are another join's arm value.
 const nestedJoins = new WeakSet<object>();
+// The value of a constant tree read for an `i32`, for an `i64` and by the digits of its numbers; null where that is refused (T2.3).
+type Reading = "i32" | "i64" | "digits";
+type Readings = Record<Reading, bigint | null>;
+const READINGS: Reading[] = ["i32", "i64", "digits"];
+// A radix literal is negative read as an `i32` or an `i64`, or no `f32` or `f64` holds it exactly. The last two go for a
+// number alone: of a calculation at a float, only the result must be exact (T2.3).
+const NEG32 = 1, NEG64 = 2, NOT32 = 4, NOT64 = 8;
 export class Lit {
   wideDec = false;
   join = false;
   derived = false; // computed by an operator, not written
-  lone = false; // a radix literal as written, not a tree of them (owner ruling 4.1 is about these)
-  negLone = false; // a chain of negations over one such literal
-  // A radix tree whose value depends on its width and that no use has fixed yet carries its
-  // 64-bit reading too: `i` is the 32-bit one (ruling A: it computes at the use's width).
-  w64: bigint | null = null;
-  trap64 = false; // its 64-bit reading divides by zero
-  countRadix = false; // its radix leaves are only shift counts, which choose no width (T2.3)
+  lone = false; // a radix literal alone or after one minus sign, whose cast to a float reads its digits (E8.1a)
+  at: Readings | null = null; // null for a number as written, which each type that holds it reads as `i`
+  sized = false; // a decimal tree with `>>>` of a negative number in it, whose value the type asked for decides
+  marks = 0; // what its radix literals rule out (`NEG32` and the others)
   longShift = false; // decimal, with a shift by 32 to 63 in it: an `i64` where no type is asked for (E6.2)
-  ex: bigint | null = null; // a radix tree's exact value, its leaves their digits' values, where `i` is not
   arm: Expr | null = null; // a join's taken float constant arm, for an f32 peer to fold again (Q9)
 
   i: bigint | null;
   f: number | null;
-  radix: number | boolean;
+  radix: boolean;
   q: [bigint, bigint] | null;
-  constructor(i: bigint | null, f: number | null, radix: number | boolean, q: [bigint, bigint] | null = null) { this.i = i; this.f = f; this.radix = radix; this.q = q; }
+  constructor(i: bigint | null, f: number | null, radix: boolean, q: [bigint, bigint] | null = null) { this.i = i; this.f = f; this.radix = radix; this.q = q; }
 }
 export class Rec { f: Map<string, Val>; constructor(f: Map<string, Val>) { this.f = f; } }
 
@@ -59,12 +63,62 @@ function bigToF32(n: bigint): number {
   return n < 0n ? -v : v;
 }
 
-// The 64-bit reading of an integer constant: its `w64` when the tree depends on its width.
-function v64(l: Lit): bigint {
-  if (l.trap64) throw new Trap("integer divide by zero");
-  return l.w64 ?? l.i!;
+function within(x: bigint, k: Reading): boolean {
+  return k === "i32" ? x >= BigInt(I32_MIN) && x <= BigInt(I32_MAX) : k === "i64" ? x >= I64_MIN && x <= I64_MAX : true;
 }
-function widthDep(l: Lit): boolean { return l.w64 !== null || l.trap64; }
+// The integer constant `l` read as `k` says, before its own value must fit; null where a number in it does not fit.
+function reading(l: Lit, k: Reading): bigint | null {
+  return l.at ? l.at[k] : within(l.i!, k) ? l.i : null;
+}
+// The 64-bit reading of an integer constant.
+function v64(l: Lit): bigint { return l.sized ? l.at!.i64 ?? l.i! : l.i!; }
+// A radix literal `n`, read for each type: an integer takes its bits, a float the number that its digits spell (T2.3).
+function radixLit(n: bigint): Lit {
+  if (n >= 1n << 64n) throw new TypeFault(`0x${n.toString(16)} has more than 64 bits`);
+  const l = new Lit(n, null, true);
+  l.at = { i32: n < 1n << 32n ? BigInt.asIntN(32, n) : null, i64: wrap64(n), digits: n };
+  l.wideDec = n >= 1n << 32n;
+  l.lone = true;
+  l.marks = (l.at.i32 !== null && l.at.i32 < 0n ? NEG32 : 0) | (l.at.i64! < 0n ? NEG64 : 0) |
+    (BigInt(Math.fround(Number(n))) !== n ? NOT32 : 0) | (BigInt(Number(n)) !== n ? NOT64 : 0);
+  return l;
+}
+// `-` or `~` over the integer constant `v`; `written` where the sign is part of the number.
+function unaryLit(v: Lit, f: (x: bigint) => bigint, written: boolean): Lit {
+  const n = new Lit(f(v.i!), null, v.radix);
+  n.wideDec = written && !v.radix ? !within(n.i!, "i32") : v.wideDec;
+  n.join = v.join;
+  n.derived = v.radix || v.derived;
+  n.longShift = v.longShift;
+  n.sized = v.sized;
+  n.marks = written ? v.marks : v.marks & (NEG32 | NEG64);
+  n.lone = v.lone && !v.derived;
+  if (v.radix || !written) {
+    n.at = { i32: null, i64: null, digits: null };
+    for (const k of READINGS) { const x = reading(v, k); n.at[k] = x === null ? null : f(x); }
+  }
+  return n;
+}
+// The decimal number `x`, whose spelling no longer counts.
+function decimal(x: bigint): Lit {
+  const d = new Lit(x, null, false);
+  d.wideDec = !within(x, "i32");
+  return d;
+}
+// The radix constant `l` as the decimal number that it is at the number type `k` (T2.3). A calculation at a small integer
+// is worked out as at an `i32` (T1.3a).
+function radixAs(l: Lit, k: string): Lit {
+  const float = k === "f32" || k === "f64", small = k in SUBWORD;
+  const x = reading(l, k === "i64" ? "i64" : k === "i32" || (small && l.derived) ? "i32" : "digits");
+  if (x === null) throw new TypeFault(`a radix constant with a number that does not fit ${k}`);
+  if ((k === "i32" || k === "i64") && !within(x, k)) throw new TypeFault(`constant ${x} overflows ${k}`);
+  if (float && l.marks & (k === "f32" ? NOT32 : NOT64)) throw new LitFault(`literal typed from uses: 0x${l.i!.toString(16)} is not exact at ${k}`);
+  const d = decimal(x);
+  d.join = l.join;
+  d.derived = l.derived;
+  d.longShift = l.longShift && k !== "i32" && !small;
+  return d;
+}
 
 // A read of a decimal `const` is its value written in place (T2.4), so its width is the value's,
 // not its spelling's; a radix tree's read computes the tree at its own use, so it keeps it.
@@ -74,6 +128,7 @@ function constRead(l: Lit): Lit {
   c.join = l.join;
   c.derived = l.derived;
   c.longShift = l.longShift;
+  if (l.sized) { c.at = l.at; c.sized = true; }
   c.wideDec = l.longShift || l.i < BigInt(I32_MIN) || l.i > BigInt(I32_MAX);
   return c;
 }
@@ -682,33 +737,24 @@ function f32Finite(f: number, r: number): number {
 }
 // `cast` marks an `as` conversion; anywhere else a float constant stays a float.
 function litTo(l: Lit, k: string, cast = false): Val {
+  if (l.radix) l = radixAs(l, k);
   if (l.i !== null) {
     const x = l.i;
     switch (k) {
       case "i32":
-        // T2.3/E9.1: a radix tree is a bit pattern at the use's width; a ring operator commutes
-        // with wrapping, so wrapping the exact value is the same as computing at the width.
-        // T2.3: a pattern wider than 32 bits is i64, which an i32 does not hold.
-        if (l.radix === 64) throw new LitFault(`literal typed from uses: a pattern wider than 32 bits at i32`);
         if (l.longShift) throw new LitFault(`literal typed from uses: a shift by 32 or more at i32`);
-        if (l.radix) return wrap32(x);
         if (l.join && l.derived) return wrap32(x);
         if (x < BigInt(I32_MIN) || x > BigInt(I32_MAX)) throw new LitFault(`literal typed from uses: constant ${x} overflows i32`);
         return Number(x);
       case "i64":
-        if (l.radix || widthDep(l)) return wrap64(v64(l));
+        if (l.sized) return wrap64(v64(l));
         // A tree over a literal join is no constant (E9.1 does not list `if`): it wraps.
         if (l.join) return wrap64(x);
         if (x < I64_MIN || x > I64_MAX) throw new LitFault(`literal typed from uses: constant ${x} overflows i64`);
         return x;
       case "f64":
-        if (l.radix && l.lone) return radixFloat(x, 64, false);
-        // T2.3: a radix tree computes exactly, and the float must hold its value exactly.
-        if (l.radix) { const v = radixValue(l); return new Flt(intAtFloat(v, Number(v), "f64"), 64); }
         return new Flt(intAtFloat(x, Number(x), "f64"), 64);
       case "f32":
-        if (l.radix && l.lone) return radixFloat(x, 32, false);
-        if (l.radix) { const v = radixValue(l); return new Flt(intAtFloat(v, bigToF32(v), "f32"), 32); }
         return new Flt(intAtFloat(x, Math.fround(Number(x)), "f32"), 32);
       case "u8": case "u16": case "u32": case "i8": case "i16": return litTo(l, "i32", cast);
     }
@@ -728,41 +774,10 @@ function litTo(l: Lit, k: string, cast = false): Val {
   }
   throw new TypeFault(`constant at ${k}`);
 }
-// T2.3: a radix tree in a value context is computed exactly, as a decimal tree is; a tree whose
-// 64-bit reading a width-dependent operator set keeps that reading.
-function radixValue(l: Lit): bigint {
-  if (l.ex !== null) return l.ex;
-  return widthDep(l) && !l.countRadix ? wrap64(v64(l)) : l.i!;
-}
-
-// T2.3: the radix constant `l` read beside several number types, or none, as the decimal of its value.
-// With `hasI64` a leaf wider than 32 bits, or one negated, is the `i64` with its bits.
-function radixDecimal(l: Lit, hasI64 = true): Lit {
-  const x = hasI64 && isWideLeaf(l) ? wrap64(l.i!) : radixValue(l);
-  const d = new Lit(x, null, 0);
-  d.wideDec = x < BigInt(I32_MIN) || x > BigInt(I32_MAX);
-  return d;
-}
-
-// Whether `l` is a radix literal of more than 32 bits, or one negated.
-function isWideLeaf(l: Lit): boolean {
-  return (l.lone || l.negLone) && l.radix === 64;
-}
-
-// T2.3 (owner ruling 4.1): a radix literal in a float context is the value its digits spell.
-// At a destination or a peer the float must hold it exactly, as a decimal literal must;
-// only `as f32` / `as f64` rounds. The bit-pattern reading is for integer contexts only.
-function radixFloat(u: bigint, w: 32 | 64, round: boolean): Flt {
-  const v = w === 32 ? Math.fround(Number(u)) : Number(u);
-  if (!round && BigInt(v) !== u) throw new TypeFault(`constant ${u} is not exact at f${w}`);
-  return new Flt(v, w);
-}
 function litDefault(l: Lit): Val {
   if (l.f !== null) return new Flt(l.f, 64);
   const x = l.i!;
-  // T2.3: a pattern of 32 bits or fewer is the i32 with those bits; a wider one is i64.
-  // T2.3: a tree of patterns of 32 bits or fewer is the i32 with those bits; a wider one is i64.
-  if (l.radix) return l.radix === 64 || l.wideDec ? wrap64(v64(l)) : wrap32(x);
+  if (l.radix) return litTo(l, l.wideDec ? "i64" : "i32");
   if (l.longShift) return litTo(l, "i64");
   // A tree over a literal join is typed by its arms, not its value, and wraps there.
   if (l.join && l.derived) return l.wideDec ? wrap64(x) : wrap32(x);
@@ -828,27 +843,21 @@ export function ratToF32(n: bigint, d: bigint): number {
   return neg ? -v : v;
 }
 
-// A constant's default type beside another constant: a radix pattern of 32 bits beside a decimal
-// whose default is i64 is read at i64, its peer's width (T2.3).
+// The type of a constant beside another: a radix one beside a float or an `i64` constant is read for that type (T2.3).
 function pairDefault(l: Lit, other: Lit): Val {
-  const d = litDefault(l);
-  // T2.3: a pattern beside a constant whose default is i64, radix or decimal, is zero-extended.
-  if (l.radix === 32 && !l.wideDec && other.i !== null && numKind(litDefault(other)) === "i64") return litTo(l, "i64");
-  // a constant whose value depends on its width (`(-1) >>> 30`) takes that i64 too
-  if (widthDep(l) && other.i !== null && numKind(litDefault(other)) === "i64") return litTo(l, "i64");
-  return d;
+  if (l.radix && other.f !== null) return litTo(l, "f64");
+  const wide = other.i !== null && (other.radix ? other.wideDec : numKind(litDefault(other)) === "i64");
+  return wide && (l.radix || l.sized) ? litTo(l, "i64") : litDefault(l);
 }
 
 function asJoin(l: Lit): Lit {
   const j = new Lit(l.i, l.f, l.radix, l.q);
   j.wideDec = l.wideDec;
   j.longShift = l.longShift;
-  j.w64 = l.w64;
-  j.trap64 = l.trap64;
-  j.ex = l.ex;
-  // the arm's own literal, so a use reads it as it reads that literal (T2.3)
+  j.at = l.at;
+  j.sized = l.sized;
+  j.marks = l.marks;
   j.lone = l.lone;
-  j.negLone = l.negLone;
   j.join = true;
   return j;
 }
@@ -934,17 +943,18 @@ function isJoinTree(e: Expr): boolean {
   return e.k === "bin" && ["+", "-", "*", "/", "~/", "%", "&", "|", "^", "<<", ">>", ">>>"].includes(e.op) && isJoinTree(e.l) && isJoinTree(e.r);
 }
 
+// The paths of a calculation with a radix number in it, whose size counts every number that they hold (T2.3).
+const radixPaths = new WeakSet<object>();
 // E9.1: a literal tree over `if` and `match` joins has one value per path: the tree with each join
 // replaced by that path's arm. Pushing the tree into a join's tails gives each path that tree,
 // with the conditions run once. Only where each join's tails are literal trees of one kind
-// (decimal, radix, float), so the arms' meet (T3.6, T2.3) changes no tail; null otherwise.
+// (whole number, float), so the arms' meet (T3.6, T2.3) changes no tail; null otherwise.
 const perPathMemo = new WeakMap<object, Expr | null>();
-function perPathJoin(e: Expr): Expr | null {
+function perPathJoin(e: Expr, value: (t: Expr) => Val): Expr | null {
   if (perPathMemo.has(e)) return perPathMemo.get(e)!;
   const OPS = ["+", "-", "*", "/", "~/", "%", "&", "|", "^", "<<", ">>", ">>>"];
   const litTree = (x: Expr): boolean => isNumLit(x) || (x.k === "un" && (x.op === "-" || x.op === "~") && litTree(x.e)) ||
     (x.k === "bin" && OPS.includes(x.op) && litTree(x.l) && litTree(x.r));
-  const kind = (x: Expr) => (treeHas(x, "float") ? 1 : 0) | (treeHas(x, "radix") ? 2 : 0);
   const tailOf = (b: Stmt[] | Expr | null): Expr | null => {
     if (b === null) return null;
     if (!Array.isArray(b)) return b;
@@ -968,10 +978,18 @@ function perPathJoin(e: Expr): Expr | null {
     if (x.k === "un") return (x.op === "-" || x.op === "~") && shape(x.e);
     return x.k === "bin" && OPS.includes(x.op) && shape(x.l) && shape(x.r);
   };
+  // Beside a radix number, a branch with only decimal ones counts as the one number that it gives.
+  const counted = (t: Expr): Expr => {
+    if (t.k !== "bin" || treeHas(t, "float") || !joinHasRadix(e) || treeHas(t, "radix")) return t;
+    const v = value(t);
+    if (!(v instanceof Lit) || v.i === null || v.sized) return t;
+    const n: Expr = { k: "int", v: v.i < 0n ? -v.i : v.i, radix: false };
+    return v.i < 0n ? { ...t, k: "un", op: "-", e: n } as Expr : n;
+  };
   let r: Expr | null = null;
   const oneKind = (jn: Expr): boolean => {
     const ls: Expr[] = [];
-    return tails(jn, ls) && ls.length > 0 && ls.every((l) => kind(l) === kind(ls[0]));
+    return tails(jn, ls) && ls.length > 0 && ls.every((l) => treeHas(l, "float") === treeHas(ls[0], "float"));
   };
   // a tail tree that holds another join is read per path again when it is evaluated
   if ((e.k === "bin" || e.k === "un") && shape(e) && joins.length >= 1 && joins.every(oneKind)) {
@@ -982,8 +1000,9 @@ function perPathJoin(e: Expr): Expr | null {
       const tail = (b: Stmt[] | Expr | null): Stmt[] | Expr | null => {
         const t = tailOf(b);
         if (b === null || t === null) return b;
-        const nt = t.k === "if" || t.k === "match" ? into(t) : put(e, t);
+        const nt = t.k === "if" || t.k === "match" ? into(t) : put(e, counted(t));
         if (nt !== t && (t.k === "if" || t.k === "match")) nestedJoins.add(nt);
+        else if (joinHasRadix(e)) radixPaths.add(nt);
         if (!Array.isArray(b)) return nt;
         const last = b[b.length - 1];
         return [...b.slice(0, -1), { ...last, e: nt } as Stmt];
@@ -1008,12 +1027,6 @@ function pure(e: Expr): boolean {
   }
 }
 
-function negatedRadix(e: Expr): boolean {
-  if (e.k === "id") { const d = constInits.get(e.name); return !!d && negatedRadix(d); }
-  if (e.k === "un" && e.op === "-") return negatedRadix(e.e);
-  return e.k === "int" && !!e.radix;
-}
-
 // Whether an arithmetic tree, constant or not, has a radix literal among its operands.
 function radixShaped(e: Expr): boolean {
   if (e.k === "int") return !!e.radix;
@@ -1035,11 +1048,11 @@ function joinHasRadix(e: Expr): boolean {
   return treeHas(e, "radix");
 }
 const SHIFTS = new Set(["<<", ">>", ">>>"]);
-// T2.3: read as a value, a radix leaf outside a shift's count makes the tree 64 bits wide.
-function valueHasRadix(e: Expr): boolean {
-  if (e.k === "id") { const d = constInits.get(e.name); return !!d && valueHasRadix(d); }
-  if (e.k === "un") return valueHasRadix(e.e);
-  if (e.k === "bin") return valueHasRadix(e.l) || (!SHIFTS.has(e.op) && valueHasRadix(e.r));
+// Whether a constant tree has a radix number outside a shift's count, which makes it a radix constant (T2.3).
+function valueHasRadix(e: Expr, env?: Env): boolean {
+  if (e.k === "id") { const d = env?.lookup(e.name)?.tree ?? constInits.get(e.name); return !!d && valueHasRadix(d, env); }
+  if (e.k === "un") return valueHasRadix(e.e, env);
+  if (e.k === "bin") return valueHasRadix(e.l, env) || (!SHIFTS.has(e.op) && valueHasRadix(e.r, env));
   return treeHas(e, "radix");
 }
 function treeHas(e: Expr, what: "radix" | "float", env?: Env): boolean {
@@ -1055,7 +1068,7 @@ const I32_TY: Ty = { k: "name", name: "i32", args: [] };
 
 function litHolds(l: Lit, k: string): boolean {
   if (l.i === null) return k === "f64" || k === "f32";
-  if (l.radix) return k !== "i32" || (l.radix === 32 && !l.wideDec);
+  if (l.radix) return k !== "i32" || !l.wideDec;
   if (l.longShift && k === "i32") return false;
   if (k === "i32") return l.i >= BigInt(I32_MIN) && l.i <= BigInt(I32_MAX);
   if (k === "i64") return l.i >= I64_MIN && l.i <= I64_MAX;
@@ -1089,56 +1102,24 @@ let f32Fold = false
 // True while a cast's operand is evaluated, which E8.1 reads at the cast's width.
 let castOperand = false
 
-// E9.1 / ruling 4.2: a radix constant is a bit pattern at its use's width under every operator.
-// The width is 64 at an i64 or f64 use, 32 at an i32 one, and with no use the tree's default
-// (T2.3). Ring operators commute with wrapping, so only these need the width before they run.
-function radixWidth(op: string, a: Lit, b: Lit, expK: string | null): 32 | 64 {
-  if (expK === "i64" || expK === "f64" || expK === "f32") return 64;
-  // Q8: a constant shift count of 32 to 63 makes the untyped left operand i64, beside a peer
-  // too (an i32 destination refuses it at check, E6.2).
-  if (["<<", ">>", ">>>"].includes(op) && b.i !== null && b.i >= 32n && b.i <= 63n) return 64;
-  if (expK) return 32;
-  return a.radix === 64 || b.radix === 64 || a.wideDec || b.wideDec ? 64 : 32;
+// The shift count `b`, a number of its own, for which no type is asked (T2.3).
+function ownCount(b: Lit): Lit { return b.radix ? radixAs(b, b.wideDec ? "i64" : "i32") : b; }
+// The value of `op` over integer constants at a reading `k`, or null where it has none.
+function foldAt(op: string, a: Lit, b: Lit, k: Reading): bigint | null {
+  const shift = SHIFTS.has(op), x = reading(a, k), y = shift ? b.i : reading(b, k);
+  if (x === null || y === null) return null;
+  const bits = k === "i32" ? 32 : 64;
+  if (shift && (y < 0n || y >= BigInt(bits))) return null;
+  // Both sides of a division and the left side of a shift must fit the integer type asked for (T2.3).
+  if ((shift || op === "~/" || op === "%") && !(within(x, k) && (shift || within(y, k)))) return null;
+  return (op === "~/" || op === "%") && y === 0n || op === ">>>" && x < 0n && k === "digits" ? null : exactOp(op, x, y, bits);
 }
-function radixAtWidth(op: string, a: Lit, b: Lit, expK: string | null): Lit {
-  const w = radixWidth(op, a, b, expK);
-  const at = (w: 32 | 64, p: bigint, q: bigint): bigint => {
-    const W = BigInt(w), x = BigInt.asIntN(w, p), y = BigInt.asIntN(w, q), n = y & (W - 1n);
-    if ((op === "~/" || op === "%") && y === 0n) throw new Trap("integer divide by zero");
-    if (op === "~/" && y === -1n && x === -(1n << (W - 1n))) throw new Trap("integer overflow");
-    const r = op === "~/" ? x / y : op === "%" ? x % y : op === "&" ? x & y : op === "|" ? x | y : op === "^" ? x ^ y
-      : op === "<<" ? x << n : op === ">>" ? x >> n : BigInt.asUintN(w, x) >> n;
-    return BigInt.asIntN(w, r);
-  };
-  // A shift count is typed by itself, never by the left operand (Q8): it keeps its own reading.
-  const shift = op === "<<" || op === ">>" || op === ">>>";
-  const cnt = (): bigint => b.radix === 64 || b.wideDec ? v64(b) : b.i!;
-  const q64 = (): bigint => shift ? cnt() : v64(b);
-  // T2.3: a leaf wider than 32 bits is i64, so an i32 use cannot hold the tree.
-  if (expK === "i32" && (a.radix === 64 || (!shift && b.radix === 64))) throw new LitFault("literal typed from uses: a pattern wider than 32 bits at i32");
-  const l = new Lit(w === 64 ? at(64, v64(a), q64()) : at(32, a.i!, b.i!), null, w);
-  l.derived = true;
-  l.countRadix = shift && (!a.radix || a.countRadix);
-  // No use has fixed the width: keep the 64-bit reading for a use that turns out to be i64.
-  if (w === 32 && !expK) {
-    try {
-      const r = at(64, v64(a), q64());
-      if (r !== l.i) l.w64 = r;
-    } catch (x) {
-      if (!(x instanceof Trap)) throw x;
-      l.trap64 = true;
-    }
-  }
-  const e = exactOp(op, exactOf(a), exactOf(b));
-  if (e !== null && e !== l.i) l.ex = e;
-  return l;
-}
-
-// The exact value of radix operator `op` over exact operands, or null where it has none.
-function exactOp(op: string, x: bigint, y: bigint): bigint | null {
-  if ((op === "~/" || op === "%") && y === 0n) return null;
-  if ((op === "<<" || op === ">>" || op === ">>>") && (y < 0n || y > 1024n)) return null;
+// `op` over exact operands; `>>>` of a negative number works at `bits`.
+function exactOp(op: string, x: bigint, y: bigint, bits: number): bigint {
   switch (op) {
+    case "+": return x + y;
+    case "-": return x - y;
+    case "*": return x * y;
     case "~/": return x / y;
     case "%": return x % y;
     case "&": return x & y;
@@ -1146,62 +1127,41 @@ function exactOp(op: string, x: bigint, y: bigint): bigint | null {
     case "^": return x ^ y;
     case "<<": return x << y;
     case ">>": return x >> y;
-    case ">>>": return x >= 0n ? x >> y : null;
+    case ">>>": return x >= 0n ? x >> y : BigInt.asIntN(bits, BigInt.asUintN(bits, x) >> y);
   }
-  return null;
+  throw new TypeFault(`operator ${op} on constants`);
 }
-function exactOf(l: Lit): bigint { return l.ex ?? l.i!; }
 
 // E2.3: `/` takes a float on at least one side.
 const DIVIDES_FLOATS = "`/` between two integers";
 
 function litArith(op: string, a: Lit, b: Lit, expK: string | null = null): Val {
-  // T2.3: a radix literal that is only a shift's count counts as the decimal of its value.
-  if ((op === "<<" || op === ">>") && !a.radix && b.lone) b = radixDecimal(b);
-  // a radix literal meeting a float constant is the value its digits spell (T2.3); a radix tree
-  // beside that f64 computes at 64 bits (ruling 4.2)
-  const atFloat = (x: Lit) => x.lone ? radixFloat(x.i!, 64, false) : new Flt(Number(wrap64(v64(x))), 64);
-  if ((a.f !== null && b.radix) || (b.f !== null && a.radix)) return arith(op, a.radix ? atFloat(a) : a, b.radix ? atFloat(b) : b);
+  const shift = SHIFTS.has(op);
+  if (shift) b = ownCount(b);
+  // A radix constant beside a float one is the number that its digits spell (T2.3).
+  if (a.f !== null && b.radix) b = radixAs(b, f32Fold || expK === "f32" ? "f32" : "f64");
+  if (b.f !== null && a.radix) a = radixAs(a, f32Fold || expK === "f32" ? "f32" : "f64");
   if (a.i !== null && b.i !== null) {
-    const x = a.i, y = b.i, radix = Math.max(Number(a.radix), Number(b.radix));
-    const shift = SHIFTS.has(op), long = a.longShift || (shift ? y >= 32n && y <= 63n : b.longShift);
-    // T2.3: the divisor is read at the calculation's size, where it may be zero or not.
-    const zero = (radix && radixWidth(op, a, b, expK) === 64 ? wrap64(v64(b)) : y) === 0n;
-    const L = (r: bigint) => { const l = new Lit(r, null, radix); l.longShift = long; l.wideDec = a.wideDec || b.wideDec || long; return l; };
-    // An operand's 64-bit reading is carried through.
-    const ring = (f: (p: bigint, q: bigint) => bigint): Lit => {
-      const l = L(f(x, y));
-      if (a.ex !== null || b.ex !== null) { const e = f(exactOf(a), exactOf(b)); if (e !== l.i) l.ex = e; }
-      if (widthDep(a) || widthDep(b)) {
-        try { const r = f(v64(a), v64(b)); if (r !== l.i) l.w64 = r; } catch (t) { if (!(t instanceof Trap)) throw t; l.trap64 = true; }
-      }
-      return l;
-    };
-    switch (op) {
-      case "+": return ring((p, q) => p + q);
-      case "-": return ring((p, q) => p - q);
-      case "*": return ring((p, q) => p * q);
-      // the checker refuses a decimal tree's zero divisor; what reaches here runs, and traps (T1.2);
-      // a radix tree's divisor is read at its width, which may make it zero (ruling A)
-      // D2.3: a constant integer division by zero has no value, so it is refused, radix or not.
-      case "/": throw new TypeFault(DIVIDES_FLOATS);
-      case "~/": if (zero) throw new TypeFault("division by zero in a constant expression"); if (radix) return radixAtWidth(op, a, b, expK); return ring((p, q) => p / q);
-      case "%": if (zero) throw new TypeFault("division by zero in a constant expression"); if (radix) return radixAtWidth(op, a, b, expK); return ring((p, q) => p % q);
-      case "&": case "|": case "^": case "<<": case ">>": case ">>>":
-        if (radix) return radixAtWidth(op, a, b, expK);
-        if (op === "&") return ring((p, q) => p & q);
-        if (op === "|") return ring((p, q) => p | q);
-        if (op === "^") return ring((p, q) => p ^ q);
-        if (op === "<<") return ring((p, q) => p << q);
-        if (op === ">>") return ring((p, q) => p >> q);
-        // `>>>` of a non-negative constant is `>>`; of a negative one it needs a width: i64 at an
-        // i64 use or under Q8's count of 32 to 63, else the default.
-        if (x >= 0n) return L(x >> y);
-        if (expK === "i64" || (y >= 32n && y <= 63n)) return arith(">>>", litTo(a, "i64"), litDefault(b));
-        if (expK || a.wideDec || y < 0n || y > 31n) return arith(">>>", litDefault(a), litDefault(b));
-        // No use has fixed the width: the 32-bit reading, with the 64-bit one for an i64 use.
-        { const l = L(BigInt.asIntN(32, BigInt.asUintN(32, x) >> y)), r = BigInt.asUintN(64, x) >> y; if (r !== l.i) l.w64 = r; return l; }
+    const x = a.i, y = b.i;
+    // D2.3: a constant integer division by zero has no value, so it is refused.
+    if (op === "/") throw new TypeFault(DIVIDES_FLOATS);
+    if ((op === "~/" || op === "%") && y === 0n) throw new TypeFault("division by zero in a constant expression");
+    const l = new Lit(null, null, a.radix || (!shift && b.radix));
+    l.longShift = a.longShift || (shift ? y >= 32n && y <= 63n : b.longShift);
+    l.wideDec = a.wideDec || (!shift && b.wideDec) || l.longShift;
+    l.at = { i32: null, i64: null, digits: null };
+    for (const k of READINGS) l.at[k] = foldAt(op, a, b, k);
+    l.sized = a.sized || (!shift && b.sized) || (op === ">>>" && x < 0n);
+    l.marks = (a.marks | (shift ? 0 : b.marks)) & (NEG32 | NEG64);
+    if (l.radix) { l.derived = true; l.i = l.at.digits ?? 0n; return l; }
+    // `>>>` of a negative number needs a width: i64 at an i64 use or under a count of 32 to 63, else the default.
+    if (op === ">>>" && x < 0n) {
+      if (expK === "i64" || (y >= 32n && y <= 63n)) return arith(">>>", litTo(a, "i64"), litDefault(b));
+      if (expK || a.wideDec || y < 0n || y > 31n) return arith(">>>", litDefault(a), litDefault(b));
     }
+    l.i = exactOp(op, x, y, 32);
+    if (l.sized) l.at.i64 = (op === "~/" || op === "%") && v64(b) === 0n ? null : exactOp(op, v64(a), v64(b), 64);
+    return l;
   } else {
     // E9.1: a float constant folds in IEEE, as at run time; an integer
     // operand converts to the nearest double first. JS numbers are IEEE doubles, `%` is `fmod`.
@@ -1226,6 +1186,7 @@ function litArith(op: string, a: Lit, b: Lit, expK: string | null = null): Val {
 // peer computes at a wider destination instead, the peer widened (E9.1: an i64
 // binding, return, argument or operator peer adopts the literal tree).
 function arith(op: string, a: Val, b: Val, expK: string | null = null): Val {
+  if (SHIFTS.has(op) && !(a instanceof Lit) && b instanceof Lit && b.radix) b = litDefault(b);
   // A typed count never types the operand (Q8): an `i64` count shifts an `i32` value by
   // the count modulo 32, as the wasm shift takes it.
   if (["<<", ">>", ">>>"].includes(op) && typeof a === "number" && typeof b === "bigint") b = Number(BigInt.asUintN(5, b));
@@ -1271,7 +1232,7 @@ function arith(op: string, a: Val, b: Val, expK: string | null = null): Val {
   // a spec gap here.
   if (["<<", ">>", ">>>"].includes(op) && b instanceof Lit && b.join && b.i !== null && ka === "i64") {
     const d = litDefault(b);
-    if (BigInt(d as number | bigint) !== wrap64(v64(b))) throw new Unsupported("spec gap: a literal-join shift count's width beside a typed i64 (Q8)");
+    if (!b.radix && BigInt(d as number | bigint) !== wrap64(v64(b))) throw new Unsupported("spec gap: a literal-join shift count's width beside a typed i64 (Q8)");
   }
   const cnt = b;
   const x = toKind(a, k), y = ["<<", ">>", ">>>"].includes(op) ? toKind(cnt, k === "i64" ? (kb === "i32" || numKind(cnt) === "i32" ? "i32" : "i64") : k) : toKind(b, k);
@@ -1986,7 +1947,7 @@ export class Interp {
     if (ra.k === "union") return ra.arms.every((x) => this.subTy(x, ea, rb, eb, [...open, [ra, rb]]));
     if (ra.k === "lit") {
       if (typeof ra.v !== "bigint") return this.fits(ra.v, rb, eb);
-      try { return this.fits(this.convert(new Lit(ra.v, null, 0), rb, eb), rb, eb); } catch { return false; }
+      try { return this.fits(this.convert(new Lit(ra.v, null, false), rb, eb), rb, eb); } catch { return false; }
     }
     if (rb.k === "union") return rb.arms.some((y) => this.subTy(ra, ea, y, eb, [...open, [ra, rb]]));
     if (ra.k === "list" && rb.k === "list") return this.subTy(ra.el, ea, rb.el, eb, [...open, [ra, rb]]);
@@ -2088,16 +2049,10 @@ export class Interp {
       arms = rs && rs.k === "union" ? this.unionArms(rs, env) : [];
     } catch { return v; }
     const has = (k: string) => arms.some((a) => a.k === "name" && a.name === k);
-    // A radix constant is read as a delivery there reads it (T2.3).
-    if (v.radix && ["i32", "i64", "f32", "f64"].filter(has).length > 1) {
-      const bits = has("i64") && isWideLeaf(v);
-      v = radixDecimal(v, has("i64"));
-      if (bits) return toKind(v, "i64");
-      if (!litHolds(v, has("i64") ? "i64" : "i32")) return has("f64") ? toKind(v, "f64") : has("f32") ? toKind(v, "f32") : v;
-    }
+    if (v.radix && arms.length) v = this.radixFor(v, { k: "union", arms }, env);
     if (has("i32") && litHolds(v, "i32")) return toKind(v, "i32");
     if (has("i64") && litHolds(v, "i64")) return toKind(v, "i64");
-    if (has("i32") || has("i64") || arms.some((a) => a.k === "lit" && typeof a.v === "bigint")) return v;
+    if (arms.some((a) => a.k === "lit" && a.v === (v as Lit).i)) return v;
     if (has("f64")) return toKind(v, "f64");
     return has("f32") ? toKind(v, "f32") : v;
   }
@@ -2581,28 +2536,8 @@ export class Interp {
     const r = this.resolve(t, env);
     // An integer constant delivered at a union holding its own literal type stays in that arm,
     // not the union's float member, through a nested or alias union too (T3.1).
-    const lm = v instanceof Lit ? this.litMemberOf(v, r, env) : null;
-    if (lm !== null && v instanceof Lit) {
-      if (lm === v.i && !v.radix) return v;
-      // The member's value, read as the decimal it is, not a radix pattern a use re-reads.
-      const m = new Lit(lm, null, 0);
-      m.wideDec = lm < BigInt(I32_MIN) || lm > BigInt(I32_MAX);
-      return m;
-    }
-    // T2.3: beside several number types a radix literal is the value its digits spell, and a tree
-    // over one computes exactly, as a decimal tree does: the result is that value, a decimal.
-    if (v instanceof Lit && v.i !== null && typeof v.radix === "number" && v.radix > 0 && r.k === "union") {
-      let names: string[] = [];
-      try { names = this.unionArms(r, env).flatMap((a) => this.unionArms(this.resolve(a, env), env)).map((a) => this.resolve(a, env)).filter((a) => a.k === "name").map((a) => (a as { name: string }).name); } catch { /* none */ }
-      if (new Set(names.filter((n) => ["i32", "i64", "f32", "f64"].includes(n))).size > 1) {
-        const d = radixDecimal(v, names.includes("i64")), x = d.i!;
-        if (names.includes("i64") && isWideLeaf(v)) return toKind(d, "i64");
-        // A value no `i64` holds lands on a float member, as a decimal one does (T3.1).
-        const floats = names.includes("f64") || names.includes("f32");
-        if (x !== wrap64(x) && !floats) throw new TypeFault(`constant ${x} fits no member of i32 | i64`);
-        v = d;
-      }
-    }
+    if (v instanceof Lit && v.radix) v = this.radixFor(v, r, env);
+    if (v instanceof Lit && this.litMemberOf(v, r, env) !== null) return v;
     const nk = (v instanceof Lit || numKind(v)) ? this.numTarget(v, r, env) : null;
     if (nk) return toKind(v, nk);
     if (v instanceof Lit) return v;
@@ -2905,16 +2840,12 @@ export class Interp {
         let v: Val = null;
         if (s.e) {
           f32Fold = !!s.ty && this.foldsAt(s.e, env) && this.isF32(s.ty, env);
-          // A radix-tree `const` computes nothing where it is declared: every read computes the
-          // tree at its own width and traps there if it must.
-          const lazy = s.kind === "const" && !s.ty && isConstTree(s.e) && treeHas(s.e, "radix") && !treeHas(s.e, "float");
-          try { v = this.eval(s.e, env, s.ty); } catch (x) {
-            if (!lazy || !(x instanceof Trap)) throw x;
-            v = new Lit(0n, null, 32);
-          } finally { f32Fold = false; }
+          try { v = this.eval(s.e, env, s.ty); } finally { f32Fold = false; }
           // T2.4: an unannotated literal `const` stays an exact constant; a `let` takes i32/f64.
           if (s.ty) v = this.deliver(this.litSetAtFloat(v, s.e, s.ty, env), s.ty, env, `binding '${s.name}'`);
           else if (v === VOID) throw new TypeFault(`binding '${s.name}' to a void value`);
+          // A `const` of a join is no constant: it has the type that the value has where none is asked for (E9.1a).
+          else if (v instanceof Lit && v.radix && v.join && !isConstTree(s.e, env)) v = litDefault(v);
         } else if (!s.ty) throw new Unsupported("let without type or initialiser");
         const tree = s.kind === "const" && !s.ty && s.e && isConstTree(s.e, env) && (treeHas(s.e, "float", env) || treeHas(s.e, "radix", env)) ? s.e : undefined;
         env.pending.delete(s.name);
@@ -3035,29 +2966,39 @@ export class Interp {
     return v;
   }
 
-  // The literal member of union `t` (nested or aliased) integer constant `v` is, or null (T3.1); a
-  // radix pattern of 32 bits or fewer is read at the member's integer type (T2.3).
+  // The literal member of union `t` (nested or aliased) integer constant `v` is, or null (T3.1).
   litMemberOf(v: Lit, t: Ty, env: Env): bigint | null {
     const r = this.resolve(t, env);
     if ((r.k !== "union" && r.k !== "lit") || v.i === null) return null;
     const arms = (r.k === "lit" ? [r] : this.unionArms(r, env)).map((a) => this.resolve(a, env));
-    // T2.3: a union with an `i32` member and no `i64` one is an `i32` context for a radix pattern.
-    const has = (n: string) => arms.some((a) => a.k === "name" && a.name === n);
-    const i32Ctx = has("i32") && !has("i64");
-    // T2.3: beside both `i32` and `i64`, or with neither and a float member, a radix literal is the
-    // value its digits spell.
-    const floats = has("f64") || has("f32");
-    const valueCtx = (has("i32") && has("i64")) || (!has("i32") && !has("i64") && floats);
-    const pat = typeof v.radix === "number" && v.radix > 0 && v.radix <= 32 && !v.derived;
-    const own = pat && i32Ctx ? BigInt.asIntN(32, v.i) : v.i;
-    for (const x of arms) {
-      if (x.k !== "lit" || typeof x.v !== "bigint") continue;
-      if (x.v === own) return x.v;
-      const narrow = typeof v.radix === "number" && v.radix > 0 && v.radix <= 32 && !v.derived && !i32Ctx && !valueCtx;
-      const inI32 = x.v >= BigInt(I32_MIN) && x.v <= BigInt(I32_MAX);
-      if (narrow && (inI32 ? BigInt.asIntN(32, v.i) : BigInt.asUintN(32, v.i)) === x.v) return x.v;
-    }
-    return null;
+    if (v.radix) { try { v = this.radixFor(v, r, env); } catch { return null; } }
+    return arms.some((x) => x.k === "lit" && x.v === v.i) ? v.i : null;
+  }
+  // The number types among the members of `t`, or null where `t` is open or has neither those nor a whole-number literal.
+  numbersOf(t: Ty | null, env: Env): string[] | null {
+    if (!t || mentionsParam(t, env)) return null;
+    const flat = (t: Ty): Ty[] => { const r = this.resolve(t, env); return r.k === "union" ? this.unionArms(r, env).flatMap((a) => a === t ? [a] : flat(a)) : [r]; };
+    let arms: Ty[];
+    try { arms = flat(t); } catch { return null; }
+    const ks = [...new Set(arms.filter((a) => a.k === "name" && NUMERIC.has(a.name)).map((a) => (a as { name: string }).name))];
+    return ks.length || arms.some((a) => a.k === "lit" && typeof a.v === "bigint") ? ks : null;
+  }
+  // The radix constant `v` as the decimal number that it is where `t` is asked for (T2.3): one number type reads it, whatever
+  // else is in the union. For several, or for literal types alone, the digits count, unless an integer of the union would read
+  // a number in it as a negative one. Where `t` has no number, `v` stays as it is.
+  radixFor(v: Lit, t: Ty | null, env: Env): Lit {
+    const ks = this.numbersOf(t, env);
+    if (!ks) return v;
+    if (ks.length === 1) return radixAs(v, ks[0]);
+    if ((v.marks & NEG32 && ks.includes("i32")) || (v.marks & NEG64 && ks.includes("i64"))) throw new TypeFault(`a radix number may stand for its bits or its digits in ${showTy(t!)}`);
+    return radixAs(v, "digits");
+  }
+  // The radix constant `v` beside values of the number types `ks`, where no type is asked for (T3.6).
+  radixBeside(v: Lit, ks: string[], env: Env): Lit {
+    if (!ks.length) return v;
+    if (ks.length > 1) return this.radixFor(v, { k: "union", arms: ks.map((name) => ({ k: "name", name, args: [] })) }, env);
+    const k = ks[0] in SUBWORD ? "i32" : ks[0];
+    return radixAs(v, (k === "i32" && v.wideDec) || (k === "f32" && !joinFits(radixAs(v, "digits"), k)) ? "i64" : k);
   }
   // A value whose static type is a set of integer literals, or a join that is i64 only because an
   // integer literal outgrew i32, converts to a float destination when every member is exact there.
@@ -3522,9 +3463,9 @@ export class Interp {
     this.tick();
     switch (e.k) {
       case "int": {
-        const l = new Lit(e.v, null, e.radix ? (e.v > 0xffffffffn ? 64 : 32) : 0);
-        l.wideDec = !e.radix && e.v > BigInt(I32_MAX);
-        l.lone = !!e.radix;
+        if (e.radix) return radixLit(e.v);
+        const l = new Lit(e.v, null, false);
+        l.wideDec = e.v > BigInt(I32_MAX);
         return l;
       }
       case "float": return new Lit(null, e.v, false, parseRat(e.raw));
@@ -3536,8 +3477,8 @@ export class Interp {
         const b = env.lookup(e.name);
         // T2.5: a `let` slot holding a constant takes its type from later stores; a read
         // until then sees the default. A `const` constant is the exact value (T2.4).
-        // A read of a radix tree `const` computes the tree at that read's own width.
-        if (b?.tree && b.v instanceof Lit && b.v.radix && !b.v.lone && !f32Fold && !(exp && this.isF32(exp, env))) return this.eval(b.tree, b.home!, exp);
+        // A `const` of `>>>` that took a size where nothing asks for one takes that of each read.
+        if (b?.tree && b.v !== undefined && !(b.v instanceof Lit) && exp && !f32Fold) return this.eval(b.tree, b.home!, exp);
         if (b?.tree && !f32Fold && exp && this.isF32(exp, env)) {
           f32Fold = true;
           try { return this.eval(b.tree, b.home!, null); } finally { f32Fold = false; }
@@ -3562,7 +3503,7 @@ export class Interp {
         // `[...a, ...b]` with no context is `a + b`.
         if (!el && e.items.length === 2 && e.items.every((x) => x.k === "spread")) {
           const [xa, xb] = e.items.map((x) => this.eval((x as Extract<Expr, { k: "spread" }>).e, env, null));
-          if (Array.isArray(xa) && Array.isArray(xb)) return this.settleLits(this.concatLists(xa, xb), true);
+          if (Array.isArray(xa) && Array.isArray(xb)) return this.settleLits(this.concatLists(xa, xb), env, true);
         }
         const out: Val[] = [];
         // T3.6: a literal element beside a typed number takes that number at a union element type,
@@ -3583,6 +3524,8 @@ export class Interp {
               if (d instanceof Lit && d.i !== null && !d.radix && numKind(litDefault(d)) === "i64") wide = true;
               continue;
             }
+            // A join of literals has no type of its own beside the others.
+            if (constLike(it)) continue;
             try { const st = this.staticTy(it, env); const k = st ? this.resolve(st, env) : null; ks.add(k && k.k === "name" && NUMERIC.has(k.name) ? k.name : this.staticKind(it, env) ?? "?"); } catch { ks.add("?"); }
           }
           if (wide && ks.size) ks.add("i64");
@@ -3598,11 +3541,9 @@ export class Interp {
             // constants a join adopts (E15.2).
             out.push(...xs.map((x) => x instanceof Lit && !el ? litDefault(x) : x));
           } else {
-            // A place with several number types reads a radix element by itself (T2.3).
-            if (el && isConstTree(it) && treeHas(it, "radix") && this.severalAt(el, env)) { out.push(this.convert(this.eval(it, env, el), el, env)); continue; }
-            // A radix tree computes at the typed elements' one integer type (T2.3).
-            const intK = (typedK === "i32" || typedK === "i64") && isConstTree(it) && treeHas(it, "radix") ? typedK : null;
-            let v = this.litSetAtFloat(this.eval(it, env, intK ? { k: "name", name: intK, args: [] } : el), it, el, env);
+            // A radix element is read for the type asked for, whatever stands beside it (T3.6).
+            let v = this.litSetAtFloat(this.eval(it, env, el), it, el, env);
+            if (v instanceof Lit && v.radix) v = this.radixFor(v, el, env);
             // A float literal takes the join's number too (T3.6): `[0.1, x32()]` lands 0.1 at f32.
             if (typedK && v instanceof Lit && (v.i !== null || v.f !== null) && elU && this.litMemberOf(v, elU, env) === null) { try { v = litTo(v, typedK); } catch { /* keeps its own */ } }
             out.push(el ? this.convert(v, el, env) : v);
@@ -3612,7 +3553,7 @@ export class Interp {
         const arm = !el && la.length > 1 ? this.listArmFor(la as Extract<Ty, { k: "list" }>[], out, env) : null;
         if (arm) for (let i = 0; i < out.length; i++) out[i] = this.convert(out[i], arm.el, env);
         // E15.2: no context, the elements join; a constant takes the join's numeric type.
-        const lv = this.settleLits(out, e.items.some((x) => x.k === "spread"));
+        const lv = this.settleLits(out, env, e.items.some((x) => x.k === "spread"));
         // T3.1: a constant delivered onto its literal member stays there; the join does not settle it.
         if (el && Array.isArray(lv) && lv !== out) out.forEach((x, i) => { if (x instanceof Lit && this.litMemberOf(x, el, env) !== null) lv[i] = x; });
         if (e.items.length === 0 && Array.isArray(lv)) siteOf.set(lv, e);
@@ -3641,35 +3582,27 @@ export class Interp {
         return rec;
       }
       case "un": {
-        const pp = perPathJoin(e);
+        const pp = perPathJoin(e, (t) => this.eval(t, env, null));
         if (pp) return this.eval(pp, env, exp);
         const v = this.eval(e.e, env, e.op === "-" || e.op === "~" ? asOperandTy(exp) : exp);
         if (e.op === "!") return !this.asBool(v, "operand of !");
         // E8.8: `x!` is its operand, or traps on `null`.
         if (e.op === "p!") { if (v === null) throw new Trap("! on null"); return v; }
         if (e.op === "-") {
-          if (v instanceof Lit && v.i !== null) { const n = new Lit(-v.i, null, v.radix); n.wideDec = e.e.k === "int" ? !v.radix && (-v.i < BigInt(I32_MIN) || -v.i > BigInt(I32_MAX)) : v.wideDec; n.join = v.join; n.longShift = v.longShift; n.w64 = v.w64 === null ? null : -v.w64; n.ex = v.ex === null ? null : -v.ex; n.trap64 = v.trap64; n.negLone = v.lone || v.negLone; return n; } // `-2147483648` is an i32 literal (T2.1), the minus folded in
+          if (v instanceof Lit && v.i !== null) return unaryLit(v, (x) => -x, e.e.k === "int"); // `-2147483648` is an i32 literal (T2.1), the minus folded in
           if (v instanceof Lit) { const n = new Lit(null, -v.f!, false, v.q ? [-v.q[0], v.q[1]] : null); n.join = v.join; return n; }
           if (v instanceof Flt) return new Flt(-v.v, v.w);
           return arith("-", typeof v === "bigint" ? 0n : 0, v);
         }
         if (e.op === "~") {
-          if (v instanceof Lit && v.i !== null && !v.radix) { const n = new Lit(-v.i - 1n, null, false); n.join = v.join; n.derived = true; n.wideDec = v.wideDec; n.longShift = v.longShift; return n; }
-          // a radix constant's `~` keeps the pattern exact, so its use's width reads it (ruling A)
-          if (v instanceof Lit && v.i !== null) {
-            const n = new Lit(~v.i, null, v.radix);
-            n.join = v.join; n.derived = true; n.wideDec = v.wideDec; n.longShift = v.longShift; n.trap64 = v.trap64;
-            if (v.w64 !== null) n.w64 = ~v.w64;
-            if (v.ex !== null) n.ex = ~v.ex;
-            return n;
-          }
+          if (v instanceof Lit && v.i !== null) { const n = unaryLit(v, (x) => ~x, false); n.derived = true; n.lone = false; return n; }
           if (typeof v === "number") return ~v;
           if (typeof v === "bigint") return wrap64(~v);
           throw new Unsupported("~ on " + show(v));
         }
         return v;
       }
-      case "bin": { const pp = perPathJoin(e); return pp ? this.eval(pp, env, exp) : this.binary(e, env, exp); }
+      case "bin": { const pp = perPathJoin(e, (t) => this.eval(t, env, null)); return pp ? this.eval(pp, env, exp) : this.binary(e, env, exp); }
       case "assign": return this.assign(e, env);
       case "incdec": {
         const target = this.freeze(e.target, env);
@@ -3978,19 +3911,17 @@ export class Interp {
     return this.execBlock(body, e);
   }
 
-  settleLits(xs: Val[], spread = false): Val[] {
+  settleLits(xs: Val[], env: Env, spread = false): Val[] {
     if (!xs.some((x) => x instanceof Lit)) return xs;
     const kinds = new Set(xs.filter((x) => !(x instanceof Lit)).map(numKind).filter((k) => k));
     // T3.6: a literal element beside one typed member adopts it when it fits. With
     // several members it keeps its default type, absorbed into a member that type widens into
     // (T2.6); the ruling names one typed value, so that half follows today's compiler.
     const fit = (l: Lit) => {
-      // Beside both integers a radix element is the value its digits spell (T2.3).
-      if (l.radix && kinds.has("i32") && kinds.has("i64")) return litDefault(radixDecimal(l));
+      if (l.radix) l = this.radixBeside(l, [...kinds] as string[], env);
       const k = kinds.size === 1 ? [...kinds][0]! : null;
       if (k && joinFits(l, k)) { try { return litTo(l, k); } catch { /* falls to the default */ } }
-      // Beside a float that does not hold it a radix element is the value its digits spell, as in decimal (T3.6).
-      const d = litDefault(l.radix && (k === "f32" || k === "f64") ? radixDecimal(l, false) : l), dk = numKind(d)!;
+      const d = litDefault(l), dk = numKind(d)!;
       if (kinds.has(dk)) return d;
       const into = WIDENS[dk]?.find((w) => kinds.has(w));
       return into ? toKind(d, into) : d;
@@ -4006,13 +3937,11 @@ export class Interp {
     // beside a float one is a float constant, as the join `if c { 2.5 } else { 5 }` is f64 (T3.6).
     if (spread || !xs.every((x) => x instanceof Lit)) return xs;
     const lits = xs as Lit[];
-    if (lits.some((l) => l.f !== null) && lits.some((l) => l.i !== null && !l.radix)) {
-      return lits.map((l) => l.i !== null && !l.radix ? new Lit(null, Number(l.i), false, [l.i, 1n]) : l);
+    if (lits.some((l) => l.f !== null) && lits.some((l) => l.i !== null)) {
+      return lits.map((l) => { if (l.i === null) return l; if (l.radix) l = radixAs(l, "f64"); return new Lit(null, Number(l.i), false, [l.i!, 1n]); });
     }
-    // Beside an `i64` constant a radix element of 32 bits is one too (T3.6).
-    if (lits.some((l) => l.i !== null && numKind(litDefault(l)) === "i64")) {
-      return lits.map((l) => { if (l.radix !== 32 || l.wideDec) return l; const w = asJoin(l); w.join = l.join; w.wideDec = true; return w; });
-    }
+    // Beside an `i64` constant a radix element is read for one too (T3.6).
+    if (lits.some((l) => l.radix ? l.wideDec : l.i !== null && numKind(litDefault(l)) === "i64")) return lits.map((l) => l.radix ? radixAs(l, "i64") : l);
     return xs;
   }
 
@@ -4128,32 +4057,33 @@ export class Interp {
       // T3.6: a numeric literal on the right adapts to the left's type; one that cannot (2.5
       // against i32) makes the join the wider type, and a non-null left value widens to it. A
       // destination delivers the left by its own member instead, as the `if` it spells does.
-      const litR = isNumLit(e.r);
-      if (litR) { const d = this.eval(e.r, env, null) as Lit; refuseWideBesideInt(d, this.coalTarget(d, e.l, env)); }
+      // A radix default is read for the type asked for, else for the left's (T2.3, T3.6), and is then a decimal one.
+      const hexR = isConstTree(e.r) && treeHas(e.r, "radix") && !treeHas(e.r, "float"), litR = isNumLit(e.r) || hexR;
+      const right = (): Lit => read(this.eval(e.r, env, null) as Lit);
+      const read = (d: Lit): Lit => {
+        if (!d.radix) return d;
+        let lt: Ty | null = null;
+        try { lt = this.declTy(e.l, env) ?? this.staticTy(e.l, env); } catch { /* no type to read it for */ }
+        return this.numbersOf(exp, env) ? this.radixFor(d, exp, env) : this.radixBeside(d, this.numbersOf(lt, env) ?? [], env);
+      };
+      if (isNumLit(e.r) && !hexR) { const d = right(); refuseWideBesideInt(d, this.coalTarget(d, e.l, env)); }
       const l = this.eval(e.l, env, exp);
       if (l !== null) {
         const k = numKind(l);
         if (!litR || !k) return l;
         if (exp && !(exp.k === "name" && exp.name === "any")) return l;
-        const lit = this.eval(e.r, env, null) as Lit;
+        const lit = right();
         if (joinFits(lit, k)) return l;
         // A default that lands on the left's float member leaves the left value as it is (T3.1).
         if (this.coalFloatDefault(lit, e.l, env)) return l;
         const dk = numKind(litDefault(lit))!;
         return WIDENS[dk]?.includes(k) || WIDENS[k]?.includes(dk) ? toKind(l, wider(dk, k)) : l;
       }
-      const several = isConstTree(e.r) && treeHas(e.r, "radix") ? this.severalAt(exp, env) ?? this.severalNumbers(e.l, env) : null;
-      if (several) return this.atSeveral(e.r, several, env);
-      const placed = isConstTree(e.r) ? this.radixAt(this.eval(e.r, env, null), e.r, exp, env) : null;
-      if (placed) return placed;
-      // Beside a left of one integer type the default takes it before the destination does (T3.6).
-      const lk = !litR && isConstTree(e.r) && treeHas(e.r, "radix") ? this.coalIntKind(e.l, env) : null;
-      if (lk) {
-        const d = this.eval(e.r, env, { k: "name", name: lk, args: [] });
-        return d instanceof Lit && d.i !== null && joinFits(d, lk) ? litTo(d, lk) : d;
+      if (!litR) {
+        const r = this.eval(e.r, env, exp);
+        return r instanceof Lit && r.radix ? read(r) : r;
       }
-      if (!litR) return this.eval(e.r, env, exp);
-      const lit = this.eval(e.r, env, null) as Lit;
+      const lit = right();
       // T3.1: a default the destination holds as a literal member is delivered there alone (T3.6).
       if (exp && !(exp.k === "name" && exp.name === "any") && this.litMemberOf(lit, exp, env) !== null) return lit;
       const dl = this.declTy(e.l, env);
@@ -4161,14 +4091,15 @@ export class Interp {
       if (t && joinFits(lit, t)) { try { return litTo(lit, t); } catch { /* the join widens */ } }
       const ft = this.coalFloatDefault(lit, e.l, env);
       if (ft) return litTo(lit, ft);
-      if (!exp && lit.radix && (t === "f32" || t === "f64")) return litDefault(radixDecimal(lit, false));
       return exp ? lit : litDefault(lit);
     }
     // A numeric context flows into both operands of arithmetic (a literal tree adopts it).
     const arithOp = ["+", "-", "*", "/", "~/", "%", "&", "|", "^", "<<", ">>", ">>>"].includes(op);
     exp = asOperandTy(exp);
+    // A constant with a radix number holds its value for every type that may be asked for (T2.3).
+    if (arithOp && isConstTree(e, env) && valueHasRadix(e, env) && !treeHas(e, "float", env)) exp = null;
     // A bitwise operator is integer-only (E6.1), so a float context does not reach its operands;
-    // a radix constant tree at an f64 computes at 64 bits instead (ruling 4.2).
+    // and a radix constant there has the value that its digits give (T2.3).
     if (exp && ["&", "|", "^", "<<", ">>", ">>>"].includes(op)) {
       try {
         const x = this.resolve(exp, env);
@@ -4177,7 +4108,7 @@ export class Interp {
           // join of radix arms included, and a decimal left's own type otherwise.
           const shr = !castOperand && op === ">>>" && constLike(e.l) && isConstTree(e.r);
           const src = shr ? e.l : isConstTree(e) || constShift(e) ? (isConstTree(e) ? e : e.l) : null;
-          const radix = !!src && (shr ? valueHasRadix(src) || (isJoinTree(src) && joinHasRadix(src)) : treeHas(src, "radix"));
+          const radix = !!src && !isConstTree(e) && (shr ? valueHasRadix(src) || (isJoinTree(src) && joinHasRadix(src)) : treeHas(src, "radix"));
           // A join is no constant tree, so its 64-bit value is the float's here, as a tree's is.
           if (x.name === "f64" && radix && shr && !isConstTree(src!)) {
             const v = this.binary(e, env, I64_TY);
@@ -4185,7 +4116,7 @@ export class Interp {
             return v;
           }
           // A decimal left outside `i32` is `i64` (T2.3), and at an `f64` its exact value is the float's.
-          if (x.name === "f64" && shr && !radix) {
+          if (x.name === "f64" && shr && !radix && !treeHas(src!, "radix")) {
             const lv = this.eval(src!, env, null);
             if (lv instanceof Lit && lv.i !== null && !litHolds(lv, "i32")) {
               const v = this.binary(e, env, I64_TY);
@@ -4194,7 +4125,7 @@ export class Interp {
             }
           }
           if (x.name === "f64" && radix) exp = I64_TY;
-          else if (shr && isConstTree(src!)) {
+          else if (shr && isConstTree(src!) && !treeHas(src!, "radix")) {
             const lv = this.eval(src!, env, null);
             exp = lv instanceof Lit && lv.i !== null && lv.i < 0n ? (litHolds(lv, "i32") ? I32_TY : I64_TY) : null;
           } else exp = null;
@@ -4203,7 +4134,8 @@ export class Interp {
     }
     // E6.2: a constant shift count is non-negative and below the operand's width; 32 to 63 widen
     // a constant left to i64 (Q8), so 64 bounds every left and 32 a typed `i32` one, below.
-    const constCount = ["<<", ">>", ">>>"].includes(op) && isConstTree(e.r) ? this.eval(e.r, env, null) : null;
+    let constCount = ["<<", ">>", ">>>"].includes(op) && isConstTree(e.r) ? this.eval(e.r, env, null) : null;
+    if (constCount instanceof Lit) constCount = ownCount(constCount);
     if (constCount instanceof Lit && constCount.i !== null) {
       if (constCount.i < 0n) throw new TypeFault(`shift count ${constCount.i} is negative`);
       if (constCount.i > 63n) throw new TypeFault(`shift count ${constCount.i} is out of range`);
@@ -4220,9 +4152,7 @@ export class Interp {
       if (exp) { try { const x = this.resolve(exp, env); if (x.k === "name" && (x.name === "i32" || x.name === "i64")) k = x.name; } catch { /* none */ } }
       const lv = this.eval(e.l, env, k ? exp : null);
       const rv = this.eval(e.r, env, null);
-      // A radix pattern Q8 made 64 bits wide stays i64 under an i32 context.
-      const q8Wide = lv instanceof Lit && !!lv.radix && (lv.radix === 64 || lv.wideDec);
-      const left = lv instanceof Lit ? (k && !(k === "i32" && q8Wide) ? litTo(lv, k) : litDefault(lv)) : lv;
+      const left = lv instanceof Lit ? (k ? litTo(lv, k) : litDefault(lv)) : lv;
       // The count is masked to the left's width (E6.2), so it converts to that width's integer.
       const count = typeof left === "bigint" && typeof rv === "number" ? BigInt(rv)
         : typeof left === "number" && typeof rv === "bigint" ? Number(BigInt.asIntN(32, rv)) : rv;
@@ -4245,12 +4175,6 @@ export class Interp {
         return arith(op, l, this.eval(e.r, env, rs ? I64_TY : null));
       }
     }
-    // A radix tree beside a float constant has that f64 as its peer (ruling 4.2).
-    if (arithOp && !exp && isConstTree(e.l) && isConstTree(e.r)) {
-      const radixL = treeHas(e.l, "radix") && !treeHas(e.l, "float"), radixR = treeHas(e.r, "radix") && !treeHas(e.r, "float");
-      if (radixR && treeHas(e.l, "float") && !radixL) return arith(op, this.eval(e.l, env, null), this.eval(e.r, env, F64_TY));
-      if (radixL && treeHas(e.r, "float") && !radixR) return arith(op, this.eval(e.l, env, F64_TY), this.eval(e.r, env, null));
-    }
     // A constant operand takes its typed peer's type as its context (E9.1: an operator
     // peer adopts the literal tree). A constant has no effects, so its side may run second.
     // A shift of a constant by a variable count takes a peer's type as a constant does (Q8).
@@ -4263,7 +4187,7 @@ export class Interp {
       // A join of constant-like arms takes the peer's type as a constant does; its arms decide a
       // widening themselves, and it is evaluated once.
       if (x.k === "if" && constLike(x)) return true;
-      const c = x.k === "bin" && ["<<", ">>", ">>>"].includes(x.op) && isConstTree(x.l) ? x.l : isConstTree(x) && treeHas(x, "radix") ? x : null;
+      const c = x.k === "bin" && ["<<", ">>", ">>>"].includes(x.op) && isConstTree(x.l) ? x.l : null;
       if (!c) return false;
       let v: Val;
       try { v = this.eval(c, env, k === "i64" ? I64_TY : null); } catch (t) { if (t instanceof Trap) return false; throw t; }
@@ -4276,11 +4200,7 @@ export class Interp {
       const v = this.eval(x, env, null);
       return v instanceof Lit && v.i !== null && !litHolds(v, "i32") ? null : kTy;
     };
-    // A comparison of a radix tree with a float constant reads the tree at that f64.
     const cmpOp = ["<", "<=", ">", ">=", "==", "!="].includes(op);
-    const cmpConst = cmpOp && isConstTree(e.l) && isConstTree(e.r);
-    const lF64 = cmpConst && treeHas(e.l, "radix") && !treeHas(e.l, "float") && treeHas(e.r, "float");
-    const rF64 = cmpConst && treeHas(e.r, "radix") && !treeHas(e.r, "float") && treeHas(e.l, "float");
     let l: Val, r: Val;
     const rExp = arithOp && !["<<", ">>", ">>>"].includes(op) ? exp : null;
     // A join of literal trees beside a float is read as at that float destination (T2.3).
@@ -4302,12 +4222,20 @@ export class Interp {
     } else {
       // A constant shifted by a variable count, or a calculation with a choice, compared with an `i64`, is one too.
       const besideI64 = (x: Expr, o: Expr) => cmpOp && !isConstTree(x) && constLike(x) && this.staticKind(o, env) === "i64" ? I64_TY : null;
-      l = lF64 ? this.convert(this.eval(e.l, env, F64_TY), F64_TY, env) : this.eval(e.l, env, arithOp ? exp : besideI64(e.l, e.r));
+      l = this.eval(e.l, env, arithOp ? exp : besideI64(e.l, e.r));
       const k = numKind(l);
       const kTy: Ty | null = k ? { k: "name", name: k, args: [] } : null;
       const shiftOp = ["<<", ">>", ">>>"].includes(op);
-      r = rF64 ? this.convert(this.eval(e.r, env, F64_TY), F64_TY, env) : this.eval(e.r, env, arithOp && !shiftOp && !(l instanceof Lit) && atPeer(e.r, k) ? kTy : rExp ?? (arithOp && !exp && k && peerTyped(e.r) && !shiftOp ? peerCtx(e.r, kTy) : besideI64(e.r, e.l)));
+      r = this.eval(e.r, env, arithOp && !shiftOp && !(l instanceof Lit) && atPeer(e.r, k) ? kTy : rExp ?? (arithOp && !exp && k && peerTyped(e.r) && !shiftOp ? peerCtx(e.r, kTy) : besideI64(e.r, e.l)));
     }
+    // A radix constant beside a value of a union with several number types is read for that union (T2.3).
+    const besideUnion = (v: Val, o: Val, peer: Expr): Val => {
+      if (!(v instanceof Lit) || !v.radix || o instanceof Lit) return v;
+      let t: Ty | null = null;
+      try { t = this.staticTy(peer, env); } catch { /* no type to read it for */ }
+      return (this.numbersOf(t, env) ?? []).length > 1 ? this.radixFor(v, t, env) : v;
+    };
+    if (arithOp || cmpOp) { l = besideUnion(l, r, e.r); if (!SHIFTS.has(op)) r = besideUnion(r, l, e.l); }
     // Over a set of integer literals spanning i32 and i64, arithmetic computes at i64.
     if (arithOp && typeof l === "number" && this.mixedWidthSet(e.l, env)) l = BigInt(l);
     if (arithOp && typeof r === "number" && this.mixedWidthSet(e.r, env)) r = BigInt(r);
@@ -5014,9 +4942,8 @@ export class Interp {
       // constant does.
       const f32Peer = e.args.some((a) => !floatJoinTree(a.e) && !isConstTree(a.e) && this.staticKind(a.e, env) === "f32");
       const plain = !e.args.some((a) => a.name || a.e.k === "spread");
-      const pattern = (x: Expr) => pk === "i64" && isConstTree(x) && treeHas(x, "radix") && !treeHas(x, "float");
-      const args = pk && e.args.some((a) => shifted(a.e) || pattern(a.e)) && plain
-        ? e.args.map((a) => this.eval(a.e, env, shifted(a.e) || pattern(a.e) ? { k: "name", name: pk, args: [] } : null))
+      const args = pk && e.args.some((a) => shifted(a.e)) && plain
+        ? e.args.map((a) => this.eval(a.e, env, shifted(a.e) ? { k: "name", name: pk, args: [] } : null))
         : f32Peer && plain && e.args.some((a) => floatJoinTree(a.e))
         ? e.args.map((a) => this.eval(a.e, env, floatJoinTree(a.e) ? { k: "name", name: "f32", args: [] } : null))
         : this.evalArgs(e.args, env);
@@ -5249,19 +5176,12 @@ export class Interp {
         return Number(BigInt.asIntN(32, x));
       }
     }
-    // T2.4: a radix constant tree takes a 64-bit cast target as its width (ruling 4.2); an `i32`
-    // target reads a wide tree at i64 before its range check, below. `as% i64` reads it at its
-    // exact value too.
     const to64 = e.ty.k === "name" && (e.ty.name === "i64" || e.ty.name === "f64");
-    const wide = to64 && (e.mode !== "as%" || (e.ty.k === "name" && e.ty.name === "i64"));
-    // `as%` to any integer target applies to a radix tree's exact value, computed at i64.
-    const wrapExact = e.mode === "as%" && e.ty.k === "name" && (e.ty.name === "i32" || e.ty.name in SUBWORD) &&
-      isConstTree(e.e) && treeHas(e.e, "radix");
     // E8.1: the operand is read at the cast's width, a `>>>` in it included.
     const was = castOperand;
     castOperand = true;
     let v: Val;
-    try { v = this.eval(e.e, env, wrapExact ? I64_TY : wide && ((isConstTree(e.e) && valueHasRadix(e.e)) || (!isConstTree(e.e) && constLike(e.e))) ? e.ty : null); }
+    try { v = this.eval(e.e, env, to64 && !isConstTree(e.e) && constLike(e.e) ? e.ty : null); }
     finally { castOperand = was; }
     const t = this.resolve(e.ty, env);
     if (t.k !== "name" || !NUMERIC.has(t.name) || (typeof v !== "boolean" && !(v instanceof Lit) && !numKind(v))) {
@@ -5281,29 +5201,24 @@ export class Interp {
     if (e.mode === "as%" && (k === "f64" || k === "f32")) throw new TypeFault("as% to a float");
     if (k === "u32") throw new Unsupported("no type `u32`");
     if (typeof v === "boolean") v = v ? 1 : 0; // E8.5
+    // E8.1a: a radix literal, alone or after a minus sign, is its digits' number for a cast to a float. A calculation is read
+    // as an `i64` for `i64` and `f64`, else as where no type is asked for; `as%` works on the exact number (E8.4a).
+    if (v instanceof Lit && v.radix) {
+      const digits = e.mode === "as%" || ((k === "f64" || k === "f32") && v.lone);
+      if (!digits) v = radixAs(v, k === "i64" || k === "f64" || v.wideDec ? "i64" : "i32");
+      else if (reading(v, "digits") === null) throw new TypeFault("`>>>` of a negative radix constant with no size");
+      else v = decimal(reading(v, "digits")!);
+      v.derived = v.longShift = false;
+    }
     // A literal join tree is no constant: it takes its type before the cast converts it.
     if (v instanceof Lit && v.join && v.derived && v.i !== null) v = litDefault(v);
     // T2.4: a constant operand takes the cast's target as its context, so `0xFFFFFFFF as i64`
     // is 4294967295; one the target cannot hold is a failed cast.
-    if (v instanceof Lit && v.radix && v.lone && (k === "f64" || k === "f32")) return radixFloat(v.i!, k === "f64" ? 64 : 32, true);
-    // E8.1: a radix tree computes at 64 bits under `as f64` or where a leaf makes it i64, and at 32
-    // under `as f32`. A negated literal is no tree: it is its value negated (T2.3). A radix
-    // shift count makes no tree a radix tree.
-    if (v instanceof Lit && v.radix && !v.lone && (k === "f64" || k === "f32") && (v.join ? joinHasRadix(e.e) : valueHasRadix(e.e))) {
-      const w64 = k === "f64" || v.radix === 64 || v.wideDec;
-      // A second minus makes it a calculation, which `as f32` wraps at 32 bits.
-      const digits = v.join && v.negLone || negatedRadix(e.e) && !(k === "f32" && e.e.k === "un" && e.e.e.k === "un");
-      const n = digits ? v.i! : w64 ? wrap64(v64(v)) : BigInt.asIntN(32, v.i!);
-      return radixFloat(n, k === "f64" ? 64 : 32, true);
-    }
-    // a radix tree as wide as i64 (a pattern over 32 bits, or a decimal leaf outside i32) is read
-    // at i64 before an integer cast checks its range
-    if (v instanceof Lit && v.radix && (v.radix === 64 || v.wideDec) && k !== "f64" && k !== "f32" && e.mode !== "as%") v = litTo(v, "i64");
     // `as` gives its operand no context: a float constant is its f64 default, which `as f32`
     // then converts, rounding twice (E8.1).
     if (v instanceof Lit && v.f !== null && k === "f32") return new Flt(f32Finite(v.f, Math.fround(v.f)), 32);
     // 4.1 / `as f32` / `as f64` rounds an integer constant to the nearest float, once.
-    if (v instanceof Lit && v.i !== null && !v.radix && (k === "f32" || k === "f64")) return k === "f64" ? new Flt(Number(v.i), 64) : new Flt(bigToF32(v.i), 32);
+    if (v instanceof Lit && v.i !== null && (k === "f32" || k === "f64")) return k === "f64" ? new Flt(Number(v.i), 64) : new Flt(bigToF32(v.i), 32);
     if (v instanceof Lit && e.mode !== "as%") {
       let r: Val;
       // E8.2: a cast of a constant that can never succeed is refused.
@@ -5317,16 +5232,7 @@ export class Interp {
       if (k in SUBWORD && ((r as number) < SUBWORD[k][2] || (r as number) > SUBWORD[k][3])) return never(`${String(r)} as ${k}`);
       return r;
     }
-    // Under `as% i64` a radix literal, or a chain of negations over one, is the
-    // constant its digits spell, and a radix tree is its exact value.
-    if (v instanceof Lit && v.radix && e.mode === "as%" && k === "i64") {
-      if (v.lone || negatedRadix(e.e)) return wrap64(v.i!);
-      return wrap64(v64(v));
-    }
-    if (wrapExact && v instanceof Lit && !v.lone && !negatedRadix(e.e)) {
-      const x = v64(v);
-      return k in SUBWORD ? lowBits(x, k) : wrap32(x);
-    }
+    if (v instanceof Lit && e.mode === "as%" && v.i !== null) return k in SUBWORD ? lowBits(v.i, k) : k === "i64" ? wrap64(v.i) : wrap32(v.i);
     if (v instanceof Lit) v = litDefault(v);
     const src = numKind(v);
     if (!src) throw new TypeFault("cast of " + show(v));
@@ -5396,61 +5302,28 @@ export class Interp {
     const k = ok && ok.k === "expr" ? this.staticKind(ok.e, env) : null;
     return k === "i32" || k === "i64" ? { k: "name", name: k, args: [] } : exp;
   }
-  // The constant tree `e` read beside values of several number types `at` (T2.3).
-  atSeveral(e: Expr, at: Ty, env: Env): Val {
-    const v = this.convert(this.eval(e, env, at), at, env);
-    return v instanceof Lit ? litDefault(v) : v;
-  }
-  // The one integer type `e`'s non-null type is, or null.
-  coalIntKind(e: Expr, env: Env): string | null {
-    try {
-      const t = this.staticTy(e, env);
-      const ks = t && !mentionsParam(t, env) ? this.unionArms(this.resolve(t, env), env).map((x) => this.resolve(x, env)).filter((x) => x.k !== "null").map((x) => x.k === "name" ? x.name : "") : [];
-      return ks.length === 1 && (ks[0] === "i32" || ks[0] === "i64") ? ks[0] : null;
-    } catch { return null; }
-  }
-  // `e`'s type where it is a union with several number types, else null (T2.3).
-  severalNumbers(e: Expr, env: Env): Ty | null {
-    try { return this.severalAt(this.staticTy(e, env), env); } catch { return null; }
-  }
-  // The radix constant `v` that `e` gives, read for `t`, where that has one number type, whatever it meets (T3.6),
-  // else null.
-  radixAt(v: Val, e: Expr, t: Ty | null, env: Env): Val | null {
-    const all = t && !mentionsParam(t, env) ? this.unionArms(this.resolve(t, env), env).map((x) => this.resolve(x, env)) : [];
-    const nums = all.filter((x) => x.k === "name" && NUMERIC.has(x.name));
-    const r = nums.length === 1 && all.every((x) => x === nums[0] || x.k === "null" || x.k === "name") ? nums[0] : null;
-    if (r?.k !== "name" || !NUMERIC.has(r.name) || !(v instanceof Lit) || !v.radix || treeHas(e, "float") || this.litMemberOf(v, t!, env) !== null) return null;
-    return this.convert(isConstTree(e) ? this.eval(e, env, r) : v, r, env);
-  }
-  // `t` where it is a union with several number types, else null.
-  severalAt(t: Ty | null, env: Env): Ty | null {
-    try {
-      const r = t && !mentionsParam(t, env) ? this.resolve(t, env) : null;
-      if (r?.k !== "union") return null;
-      const ns = this.unionArms(r, env).map((x) => this.resolve(x, env)).map((x) => x.k === "name" ? x.name : "");
-      return new Set(ns.filter((n) => NUMERIC.has(n))).size > 1 ? r : null;
-    } catch { return null; }
-  }
-  // The number type that `t` is, alone or with `null`, else null.
-  numberPlace(t: Ty, env: Env): string | null {
-    if (mentionsParam(t, env)) return null;
-    const all = this.unionArms(this.resolve(t, env), env).map((x) => this.resolve(x, env));
-    const nums = all.filter((x) => x.k !== "null");
-    return nums.length === 1 && nums[0].k === "name" && NUMERIC.has(nums[0].name) ? nums[0].name : null;
-  }
   litJoin(v: Val, tk: Stmt | null, ok: Stmt | null, env: Env, exp: Ty | null, nested = false): Val {
-    const kOther = ok && ok.k === "expr" ? this.staticKind(ok.e, env) : null;
-    // A place with several number types reads a radix arm by itself, as the decimal of its value (T2.3).
-    if (v instanceof Lit && v.radix && this.severalAt(exp, env)) {
-      const x = this.convert(v, exp!, env);
-      return x instanceof Lit ? this.litJoin(x, null, ok, env, exp, nested) : x;
+    // The other arm's constant tails, through nested joins of constants; null when one is not.
+    const tails = (x: Expr): Expr[] | null => {
+      if (x.k === "if") {
+        const arm = (b: Stmt[] | null) => { const t = b && b.length ? b[b.length - 1] : null; return t && t.k === "expr" ? tails(t.e) : null; };
+        const a = arm(x.t), b = arm(x.f);
+        return a && b ? [...a, ...b] : null;
+      }
+      const paths = isConstTree(x) ? null : perPathJoin(x, (t) => this.eval(t, env, null));
+      return paths ? tails(paths) : isConstTree(x) ? [x] : null;
+    };
+    const others = ok?.k === "expr" ? tails(ok.e) : null, leaves = ok && ["return", "break", "continue"].includes(ok.k);
+    const kOther = ok && ok.k === "expr" && !others ? this.staticKind(ok.e, env) : null;
+    // A radix arm is read for the type asked for, whatever stands beside it, else for the types of the other arms (T2.3, T3.6).
+    // Beside literals alone it waits for its use, as in one calculation with them.
+    if (v instanceof Lit && v.radix && leaves) return asJoin(v);
+    if (v instanceof Lit && v.radix && !others) {
+      let ot: Ty | null = null;
+      if (ok?.k === "expr") { try { ot = this.staticTy(ok.e, env); } catch { /* no type to read it for */ } }
+      if (this.numbersOf(exp, env)) v = this.radixFor(v, exp, env);
+      else v = this.radixBeside(v, kOther ? [kOther] : this.numbersOf(ot, env) ?? [], env);
     }
-    const several = v instanceof Lit && v.radix && tk?.k === "expr" && isConstTree(tk.e) && ok?.k === "expr" ? this.severalNumbers(ok.e, env) : null;
-    if (several && tk?.k === "expr") return this.atSeveral(tk.e, several, env);
-    const placed = kOther && tk?.k === "expr" ? this.radixAt(v, tk.e, exp, env) : null;
-    if (placed) return placed;
-    // A tree wider than 32 bits meets a float literal at `i64 | f64`, where it is the number it works out to (T2.3, T3.6).
-    if (v instanceof Lit && v.radix === 64 && !v.lone && !v.negLone && ok?.k === "expr" && isConstTree(ok.e) && treeHas(ok.e, "float")) return litDefault(radixDecimal(v));
     // 4.3 with Q9: a float constant arm that adopts an `f32` arm folds in f32 arithmetic, as
     // at run time; a constant tree is pure, so the taken arm is evaluated again.
     // A literal f32 cannot hold keeps its default (T3.6), so only one that fits folds at f32.
@@ -5460,52 +5333,35 @@ export class Interp {
       try { r = this.eval(tk.e, env, null); } finally { f32Fold = false; }
       return r instanceof Lit ? litTo(r, "f32") : r;
     }
-    // 4.3: the join decides a radix tree's context before its destination does, so beside a typed
-    // integer arm the tree runs at that arm's width (`0xFFFFFFFF << 26` beside an i32 is the i32
-    // pattern), and only then is the join widened. A constant tree is pure, so it runs again.
-    if (
-      exp && (kOther === "i32" || kOther === "i64") && tk && tk.k === "expr" && isConstTree(tk.e) &&
-      treeHas(tk.e, "radix") &&
-      // A tree holding a decimal outside i32 is i64-wide, so an i32 arm widens to it instead
-      !(kOther === "i32" && v instanceof Lit && v.wideDec)
-    ) {
-      let r: Val;
-      try { r = this.eval(tk.e, env, { k: "name", name: kOther, args: [] }); } catch (x) { if (x instanceof Trap) throw x; r = v; }
-      if (r instanceof Lit) { try { return litTo(r, kOther); } catch { return asJoin(r); } }
-      return r;
-    }
     // A generic's erased parameter (`any`) is no context: the join settles here. With a
     // context, a constant arm beside a typed one still takes that type when it fits.
     // An integer arm beside a decimal arm outside i32 is the pair's i64, under a destination too
-    // (4.3; T2.3 for a radix arm, as `pairDefault`).
-    // The other arm's constant tails, through nested joins of constants; null when one is not.
-    const tails = (x: Expr): Expr[] | null => {
-      if (x.k === "if") {
-        const arm = (b: Stmt[] | null) => { const t = b && b.length ? b[b.length - 1] : null; return t && t.k === "expr" ? tails(t.e) : null; };
-        const a = arm(x.t), b = arm(x.f);
-        return a && b ? [...a, ...b] : null;
-      }
-      const paths = isConstTree(x) ? null : perPathJoin(x);
-      return paths ? tails(paths) : isConstTree(x) ? [x] : null;
-    };
+    // (T3.6). Beside a radix arm each of them is read as in one calculation (T2.3).
     const wideOther = (): boolean => {
-      if (!(v instanceof Lit) || v.i === null || kOther || !ok || ok.k !== "expr") return false;
-      return (tails(ok.e) ?? []).some((t) => {
+      if (!(v instanceof Lit) || v.i === null || !others) return false;
+      if (v.radix && v.wideDec) return true;
+      return others.some((t) => {
         // the arm did not run: a trap in its constant is no trap of the program
         let o: Val;
         try { o = this.eval(t, env, null); } catch (x) { if (x instanceof Trap) return false; throw x; }
         if (!(o instanceof Lit) || o.i === null) return false;
-        // a radix tree is i64 when it holds a wider pattern or a decimal outside i32
-        if (o.radix) return o.radix === 64 || o.wideDec;
+        // A branch with only decimal numbers counts as the number that it gives (E9.1a).
+        if (o.radix || radixPaths.has(t)) return o.wideDec;
         return o.longShift || (o.i < BigInt(I32_MIN) || o.i > BigInt(I32_MAX)) && o.i >= I64_MIN && o.i <= I64_MAX;
       });
     };
     // A nested join of constants is its hoisted twin, which has no destination.
-    const twin = nested && v instanceof Lit && !kOther && !!ok && ok.k === "expr" && isConstTree(ok.e);
+    const twin = nested && v instanceof Lit && !kOther && !!ok && ok.k === "expr" && isConstTree(ok.e) && !v.radix;
     if (exp && !(exp.k === "name" && exp.name === "any") && !twin) {
-      const at = this.numberPlace(exp, env);
-      const placed = (at === "f64" || at === "f32") && v instanceof Lit && (v.lone || v.negLone);
-      if (!placed && wideOther()) return litTo(v as Lit, "i64");
+      // E9.1a: the branches of a join in a calculation get one type first, so beside a float an integer is one.
+      if (v instanceof Lit && v.i !== null && others && operandTys.has(exp) && others.some((t) => treeHas(t, "float"))) return litTo(v, "f64");
+      // T3.6: where a type is asked for, a literal beside literals goes to it on its own.
+      if (v instanceof Lit && others) {
+        if (!v.radix || v.wideDec || !wideOther()) return v;
+        v = asJoin(v);
+        v.wideDec = true;
+        return v;
+      }
       // T3.1: a constant arm the destination holds as a literal member is delivered there alone.
       if (v instanceof Lit && this.litMemberOf(v, exp, env) !== null) return v;
       // T3.6: an arm of a join whose arms are all literals is delivered at the member its own
@@ -5521,11 +5377,14 @@ export class Interp {
       return j;
     }
     if (v instanceof Lit) {
-      // A float arm makes the join a float context, where a radix arm is its digits' value (4.1).
-      if (v.radix && v.i !== null && !kOther && ok && ok.k === "expr" && isConstTree(ok.e) && treeHas(ok.e, "float")) {
-        return v.lone ? radixFloat(v.i, 64, false) : new Flt(Number(wrap64(v64(v))), 64);
+      if (v.radix && others?.some((t) => treeHas(t, "float"))) v = radixAs(v, "f64");
+      if (wideOther()) {
+        // With a radix number in it, the calculation still takes the type of what it meets (E9.1a).
+        if (!v.radix && !others!.some((t) => treeHas(t, "radix"))) return litTo(v, "i64");
+        v = asJoin(v);
+        v.radix = v.wideDec = true;
+        return v;
       }
-      if (wideOther()) return litTo(v, "i64");
       const otherTails = !kOther && ok?.k === "expr" ? tails(ok.e) : null;
       if (otherTails) {
         // An integer constant beside a float one is a float: `if c { 3 } else { 2.5 }` is f64 (T3.6).
@@ -5541,7 +5400,6 @@ export class Interp {
       }
       if (!kOther) return litDefault(v);
       if (joinFits(v, kOther)) { try { return litTo(v, kOther); } catch { /* the default */ } }
-      if (v.radix && (kOther === "f32" || kOther === "f64")) return litDefault(radixDecimal(v, false));
       const d = litDefault(v), dk = numKind(d)!;
       return WIDENS[kOther]?.includes(dk) ? d : WIDENS[dk]?.includes(kOther) ? toKind(d, kOther) : d;
     }
@@ -5649,13 +5507,11 @@ export class Interp {
       }
       // 4.3: one join rule for every join form, so a `match` joins its arms as an `if` does.
       const others = e.arms.filter((a) => a !== arm).map(armTail), peer = this.joinPeer(others, env);
-      const r = Array.isArray(arm.body)
+      let r = Array.isArray(arm.body)
         ? this.execBlock(arm.body, new Env(armEnv))
         : this.eval(arm.body, armEnv, this.radixArmCtx(armTail(arm), peer, env, exp));
-      const kinds = r instanceof Lit && r.radix ? others.map((o) => o?.k === "expr" ? this.staticKind(o.e, env) : null) : [];
-      const own = armTail(arm);
-      const nums = [...new Set(kinds)].filter((k) => k !== null && NUMERIC.has(k)) as string[];
-      if (nums.length > 1 && own?.k === "expr") return this.radixAt(r, own.e, exp, env) ?? this.atSeveral(own.e, { k: "union", arms: nums.map((name) => ({ k: "name", name, args: [] })) }, env);
+      const kinds = others.map((o) => o?.k === "expr" ? this.staticKind(o.e, env) : null).filter((k) => k !== null);
+      if (r instanceof Lit && r.radix && !this.numbersOf(exp, env)) r = this.radixBeside(r, [...new Set(kinds)], env);
       return this.litJoin(r, armTail(arm), peer, env, exp);
     }
     throw new TypeFault("no match arm fits " + show(v));
@@ -5671,9 +5527,9 @@ export class Interp {
     if (flt) return flt;
     const wide = others.find((s) => {
       const t = tree(s);
-      if (t === null || treeHas(t, "radix")) return false;
+      if (t === null) return false;
       const o = this.eval(t, env, null);
-      return o instanceof Lit && o.i !== null && (o.i < BigInt(I32_MIN) || o.i > BigInt(I32_MAX));
+      return o instanceof Lit && o.i !== null && (o.radix || radixPaths.has(t) ? o.wideDec : o.i < BigInt(I32_MIN) || o.i > BigInt(I32_MAX));
     });
     return wide ?? others.find((s) => tree(s) !== null) ?? others[0] ?? null;
   }

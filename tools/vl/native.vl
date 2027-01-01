@@ -2,6 +2,8 @@
 // `scripts/native.vl`. A program that `vl run` made takes the place of this one. For many files (`vl test`,
 // `vl run --batch`, `vl check`) it starts itself again: a copy writes the program of one file, or checks some.
 
+import { extend, find } from "std:array"
+import { i32le } from "std:bytes"
 import { getEnv } from "std:env"
 import { parseI32, parseI64 } from "std:fmt"
 import {
@@ -46,8 +48,11 @@ import {
   endBeside,
   endWithStarter,
   endsWithin,
+  entropyU64,
+  factsOf,
   goOn,
   letRun,
+  makeDirs,
   newFile,
   nextEnded,
   pause,
@@ -57,20 +62,38 @@ import {
   startBeside,
   startHere,
   startWatched,
+  touch,
+  userId,
+  variables,
 } from "../../compiler/native/linux"
 import { Native } from "../../compiler/native/program"
 import { spFold, spJoin, spParent } from "../../compiler/src_paths"
+import {
+  EXIT_CACHE_MISMATCH,
+  TRACE,
+  actionOf,
+  beginReads,
+  endReads,
+  jobsIn,
+  keepBy,
+  noteReads,
+  settle,
+} from "./compile_cache"
 import {
   colorFlag,
   dropScratch,
   fault,
   finish,
+  lookUpKept,
   must,
   noteStd,
   osError,
+  partsOf,
   scratchFile,
   serveCommand,
   stop,
+  takeReads,
+  warn,
 } from "./driver"
 import { Engine, commandOf, engineOf, notProvided, trapOf } from "./engine"
 import { machineCode, servedNatively } from "./linux_target"
@@ -200,7 +223,11 @@ function refuseProfile(fields: string[]) {
 }
 
 // The program of a `vl run` whose fields are `fields` (`cli_build.vl:buildRunData`), and the arguments behind them.
-function run(fields: string[], given: readonly string[]): boolean {
+function run(
+  fields: string[],
+  given: readonly string[],
+  keep: (program: u8[]) => void,
+): boolean {
   refuseFields(fields)
   if !isNative(fields[0]) {
     refuseProfile(fields)
@@ -226,10 +253,21 @@ function run(fields: string[], given: readonly string[]): boolean {
     stderr.writeLine("Error: \{made.why}")
     finish(if made.isBug { 70 } else { 1 })
   }
-  const argv = ["vl", ...fields.slice(5, fields.length)].map((a) => a.bytes())
-  if fields[2] != "" { profiled(made, argv, fields[3]) }
-  const bad = become(made.file, argv)
+  if fields[2] != "" { profiled(made, argvOfProgram(fields), fields[3]) }
+  keep(made.file)
+  startProgram(made.file, fields)
+}
+function argvOfProgram(fields: string[]): u8[][] {
+  return ["vl", ...fields.slice(5, fields.length)].map((a) => a.bytes())
+}
+function startProgram(file: u8[], fields: string[]): never {
+  const bad = become(file, argvOfProgram(fields))
   stop("cannot start the program: os error \{-bad}")
+}
+// Starts what an earlier `vl run` made: a program, or a module for an engine.
+function startAgain(program: u8[], fields: string[]) {
+  if isNative(fields[0]) { startProgram(program, fields) }
+  runModule("", program, fields)
 }
 
 // Runs a program beside this one, writes where its time went to `path`, and ends as it did.
@@ -347,6 +385,61 @@ function endIdle() {
   idle = []
 }
 
+// Writes the program of command line `argv` to `exe`, and then calls `then` with what was said and the exit code: by what
+// an earlier compile gave, or by a copy of this program, whose process it gives.
+function compileOrTake(
+  exe: string,
+  argv: string[],
+  goesOn: boolean,
+  then: (said: string, code: i32) => void,
+): i64 | null {
+  const action = actionOf("program", partsOf(argvOfCopy(argv)))
+  if action == null { return compile(exe, argv, goesOn, then) }
+  const found = lookUpKept(action)
+  if found != null && !found.isChecked {
+    const parts = found.bytes.slice(5, found.bytes.length)
+    const size = found.bytes.i32le(1)
+    const what = parts.slice(size, parts.length)
+    const end = ENDS[found.bytes[0]]
+    must(writeFile(exe + end, what))
+    if end == "" { letRun(exe.bytes()) }
+    then(
+      decodeUtf8Lossy(parts.slice(0, size)),
+      if end == ".why" { 1 } else { 0 },
+    )
+    return null
+  }
+  return compile(exe, argv, goesOn, (said, code) => {
+    const reads = beginReads()
+    const text = readTextFile(exe + ".reads")
+    noteReads(if text is string { text } else { null })
+    endReads(reads)
+    if !settle(action, found, reads, madeBy(exe, said)) {
+      finish(EXIT_CACHE_MISMATCH)
+    }
+    then(said, code)
+  })
+}
+// What a copy writes its result to, behind the path it was given: a program, a module, or why there is neither.
+const ENDS = ["", ".wasm", ".why"]
+// What the copy that wrote to `exe` and said `said` made, to be kept: which of `ENDS`, then `said` behind its length, and
+// the file. It is null where the copy didn't get that far, or made a mistake.
+function madeBy(exe: string, said: string): u8[] | null {
+  if !isDone(exe) { return null }
+  let i = ENDS.length - 1
+  while i > 0 && pathExists(exe + ENDS[i]) != true { i -= 1 }
+  const what = readFile(exe + ENDS[i])
+  if what is IoError || i == 2 && what.length > 0 && what[0] == 0 {
+    return null
+  }
+  const text = said.bytes()
+  const all: u8[] = [i as! u8]
+  for k in 0 until 4 { all.push((text.length >> (8 * k)) as% u8) }
+  all.extend(text)
+  all.extend(what)
+  return all
+}
+
 // Has a copy of this program write the program of command line `argv` to `exe`, and then calls `then` with what it said
 // and its exit code. It gives the process.
 function compile(
@@ -370,12 +463,17 @@ function compile(
     const text = if all is IoError { [] } else { all }
     const said = saidBy(decodeUtf8Lossy(text.slice(c.said, text.length)))
     c.said = text.length
+    if code == EXIT_CACHE_MISMATCH {
+      stderr.write(said)
+      finish(code)
+    }
     if code == PAUSED { idle.push(c) }
     if isDone(exe) {
       then(said, if pathExists(exe + ".why") == true { 1 } else { 0 })
     } else if had != null {
       // It may have ended for what it kept of other files, or while it had none, so a fresh one tries again.
       removeFile(exe + ".why")
+      removeFile(exe + ".reads")
       compile(exe, argv, goesOn, then, true)
     } else {
       then(said, code)
@@ -409,6 +507,8 @@ function pagesNow(): i32 {
 function done(): string[] | null {
   if compilesTo == "" { return null }
   if !isMade { why(cliAsked().data) }
+  const reads = takeReads()
+  if reads != null { must(writeFile(compilesTo + ".reads", reads.bytes())) }
   must(writeFile(compilesTo + ".done", []))
   if !goesOn || pagesNow() > PAGES_AT_MOST { return null }
   while recordTake() != 0 {}
@@ -438,11 +538,19 @@ function serve(cmd: i32, ask: CliAsk) {
 }
 
 // What a copy of this program wrote to stderr, `said`, less its note that `$VL_STD` replaces the carried `std`, which
-// this program says once for all.
+// this program says once for all, and less what the compile cache did, which this one passes on.
 function saidBy(said: string): string {
-  if !said.startsWith("vl: using std from ") { return said }
-  noteStd()
-  return said.slice(said.indexOf("\n") + 1, said.length)
+  let rest = said
+  if said.startsWith("vl: using std from ") {
+    noteStd()
+    rest = said.slice(said.indexOf("\n") + 1, said.length)
+  }
+  if !rest.includes(TRACE) { return rest }
+  const lines = split(rest, "\n")
+  for l in lines {
+    if l.startsWith(TRACE) { stderr.writeLine(l) }
+  }
+  return join(lines.filter((l) => !l.startsWith(TRACE)), "\n")
 }
 
 // ── vl test ──────────────────────────────────────────────────────────────────
@@ -540,9 +648,9 @@ function jobsAtOnce(): i32 {
   if asked > 0 { return asked }
   const own = getEnv("VL_JOBS")
   if own is string {
-    const n = parseI32(trim(own))
-    if n != null && n > 0 { return n }
-    stderr.writeLine("vl: ignoring VL_JOBS=\"\{own}\": want a positive integer")
+    const n = jobsIn(own)
+    if n != null { return n }
+    warn("vl: ignoring VL_JOBS=\"\{own}\": want a positive integer")
   }
   return processors()
 }
@@ -593,7 +701,7 @@ function runAll(flags: string[]) {
         next += 1
         compiling += 1
         const argv = ["test", ...own, ...roots, file.path]
-        compile(file.exe, argv, true, (said, code) => {
+        compileOrTake(file.exe, argv, true, (said, code) => {
           compiling -= 1
           file.why = whyNone(file.path, file.exe, said, code)
           if file.why == null { waiting.push(jobOf(file, 0)) }
@@ -763,7 +871,11 @@ function whyEnded(
   for l in lines.slice(at + 1, lines.length) {
     const mark = "    at "
     if l.startsWith(mark + "std:native/tests:") { break }
-    if !l.startsWith(mark) || l.startsWith(mark + "std:test:") { continue }
+    if !l.startsWith(mark)
+      || l.startsWith(mark + "std:test:")
+      || l.startsWith(mark + "std:loop:") {
+      continue
+    }
     const place = l.slice(mark.length, l.length)
     const from = if place.startsWith("std:") { "" } else { spParent(path) }
     shown.push("  at \{spFold(spJoin(from, place))}")
@@ -968,9 +1080,10 @@ function awaitCase(
 function compileCase(c: Case, flags: string[], isTimed: boolean) {
   c.exe = scratchFile()
   const argv = ["run", ...flags, ...roots, c.path]
-  const process = compile(c.exe, argv, !isTimed, (said, code) => {
+  const process = compileOrTake(c.exe, argv, !isTimed, (said, code) => {
     c.why = whyNoCase(c, trimEnd(said), code)
   })
+  if process == null { return }
   const ended = running[process]
   awaitCase(c, isTimed, process, (code, isLate) => {
     if isLate { c.why = TOO_LONG } else if ended != null { ended(code) }
@@ -1002,6 +1115,7 @@ function runCase(c: Case, isTimed: boolean, asks: string) {
     removeFile(c.exe)
     removeFile(c.exe + ".why")
     removeFile(c.exe + ".done")
+    removeFile(c.exe + ".reads")
   }
   const fd = made(out)
   if c.why != null {
@@ -1106,7 +1220,11 @@ function checked(payload: string) {
   const bad = appendTextFile(checksTo, "\{text.length}\n\{text}")
   if bad != null { stop(bad.msg) }
   checksNext += 1
-  if !isDone || checksNext == checksEnd { finish(0) }
+  if !isDone || checksNext == checksEnd {
+    const reads = takeReads()
+    if reads != null { must(writeFile(checksTo + ".reads", reads.bytes())) }
+    finish(0)
+  }
   cliCheckRoots(2, checksNext, [])
 }
 
@@ -1144,6 +1262,8 @@ function checkAll(owed: string) {
       running[startCopy(name, line, err)] = (code) => {
         const from = readChecked("\{list}.\{some.from}", some.from, did)
         const said = saidBy(textOf(err))
+        const reads = readTextFile("\{list}.\{some.from}.reads")
+        noteReads(if reads is string { reads } else { null })
         if from == some.end { return }
         // One that has checked others first may have ended for what it kept of them, so a fresh one tries again.
         const isFresh = from == some.from
@@ -1189,4 +1309,27 @@ function whyUnchecked(said: string, err: string, code: i32): Checked {
   return { status: 2, text: whyEnded("", err, code, false) }
 }
 
-serveCommand({ source, begin, compiles, run, runModule, serve, done, leave })
+// What is only to be read once is no plain file: a pipe, a terminal.
+function isPlain(path: string): boolean {
+  const f = factsOf(path.bytes())
+  return f == null
+    || (f.mode & 0o170000) == 0o100000
+    || (f.mode & 0o170000) == 0o040000
+}
+
+keepBy({ factsOf, userId, makeDirs, touch, variables, random: entropyU64 })
+serveCommand(
+  {
+    source,
+    begin,
+    compiles,
+    run,
+    start: startAgain,
+    runModule,
+    isPlain,
+    isCopy: copiesAt != "" || checksSome != "",
+    serve,
+    done,
+    leave,
+  },
+)
