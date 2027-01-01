@@ -31,7 +31,7 @@ those of `std:io`, `__io_write__` on its line sinks and `__io_read__` from its `
 option. It refuses a module that imports any other row before it runs, naming the module the row's
 prefix names through `FLOOR_MODULE` ([STD2.7](../spec/std.md#std2-7)), which reads the
 prefix convention; the engine test refuses an `FS_FLOOR` prefix `FLOOR_MODULE` lacks. A native program has no host:
-`compiler/native/linux.vl` exports a function for each row but those of `std:wasm` and those marked `loader`, which
+`compiler/native/linux.vl` exports a function for each row but those of `std:wasm` and those marked `loader` or `loader alone`, which
 `tests/vl/core/linked/native_host.vl` checks, and one at other types than its row's is never called
 ([native-code](native-code.md)).
 

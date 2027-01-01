@@ -971,8 +971,9 @@ for (const flags of [[], ...(WASM_OPT ? [["-O3"]] : [])]) {
       assertEq((await answer("http://127.0.0.1:9/")).startsWith("29 "), true, "no server");
       assertEq((await answer("/echo", "A B")).startsWith("28 "), true, "a method that is none");
       assertEq((await answer("/echo", "GET", "x")).startsWith("28 "), true, "a body that GET can't have");
-      assertEq(await answer("file:///etc/passwd"), "28 the address doesn't begin with `http:` or `https:` false", "a file");
-      assertEq((await answer("search?at=12:30")).includes("http:"), false, "a colon in an address without a scheme, which Node refuses itself");
+      for (const other of ["file:///etc/passwd", "fi\tle:///etc/passwd", "da\tta:,hi", " data:,hi", "DATA:,hi"]) {
+        assertEq(await answer(other), "28 the address is not one of `http:` or `https:` false", other);
+      }
       assertEq(await answer("/a\nb"), "28 an address with a control character false", "a line feed");
 
       const before = server.seen.cut;

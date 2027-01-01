@@ -3624,10 +3624,12 @@ fn register_fs_imports(
         if lacking(name) {
             let module = name.trim_start_matches('_').split('_').next().unwrap_or_default();
             if mark.starts_with("loader") {
+                // `std:http` has more, which works here.
+                let what = if module == "http" { "`fetch` of " } else { "" };
                 let instead =
                     if *mark == "loader" { ", or build it with `vl build --target=linux-x64`" } else { "" };
                 bail!(
-                    "the program uses `std:{module}`, which this engine does not provide: run it with \
+                    "the program uses {what}`std:{module}`, which this engine does not provide: run it with \
                      `vl run --engine=node`{instead}"
                 );
             }

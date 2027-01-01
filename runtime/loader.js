@@ -75,7 +75,7 @@ export class VlLoadError extends Error {
  *   codeOffsetDelta: number,
  * }} Loaded
  *   `ended` is for the timers, sockets and requests of the moment: it resolves once none is left, at once where there is none, and rejects
- *   with the error that a timer's function ended in. Read it again after a call that makes timers.
+ *   with the error that a function called for one ended in. Read it again after a call that makes one.
  */
 
 // Random words drawn 512 at a time, since one draw costs about as much as a full pool. A word is
@@ -1125,6 +1125,8 @@ function hostRequests(to) {
       // A `Blob`, since Node can't send a list of bytes again after a redirect.
       const body = sent.length > 0 ? new Blob([/** @type {BlobPart} */ (sent)]) : undefined;
       q = new Request(utf8(false).decode(textBytes(url)), { method, headers, body, signal: stop.signal });
+      // Some hosts read files, too.
+      if (!/^https?:/.test(q.url)) throw new TypeError("the address is not one of `http:` or `https:`");
     } catch (e) {
       return over(id, 1, enc.encode(whyFailed(e)));
     }
