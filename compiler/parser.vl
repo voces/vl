@@ -1448,6 +1448,13 @@ function parseTypeName(cx: ParseCx) {
   // own root, so a union closes over exactly the region above this.
   const tm = tsMark()
   let members = 1
+  if peekKind() == "PIPE" {
+    dgMarkLossless(P.diags.length)
+    parseErr(
+      "only a `type` declaration may have a `|` before the first member: drop this `|`",
+    )
+    advance()
+  }
   let name = parseTypeIsect(cx)
   // Inline union annotation `A | B | null`. In type position a `|` is a union separator,
   // against the bitwise-or operator in expression position. Encoded as the synthetic name
@@ -1644,6 +1651,8 @@ function parseParenTypeAtom(cx: ParseCx, tm: i32): string {
   const pnameText = fnTypeParamNamesText(pnames, ptoks, isFunc)
   if isFunc {
     expectArrow()
+    // Without a result type, the error is at this line's end.
+    if !isStmtKeyword(kindPastLines(P.pos)) { skipNewlines() }
     // The return type extends as far right as it can: `(i32) => i32 | null` is a function
     // returning `i32 | null`, not a nullable function — parenthesize the function for
     // that. This grouping is no choice of the parser's: the checker takes a top-level
@@ -2193,13 +2202,13 @@ function parsePrimary(cx: ParseCx) {
     return mkErr("expr", P.pos, p0)
   }
   // `foo(` and then `const x` on the next line: the line above is the unfinished one.
-  if isStmtKeyword(k)
+  // So is one that ends in `=>`, whatever follows.
+  const end = lastTokBefore(P.pos)
+  const arrow = kindAt(end) == "GT" && kindAt(end - 1) == "EQUAL"
+  if (isStmtKeyword(k) || arrow)
     && kindAt(P.pos - 1) == "NEWLINE"
     && !faultedBefore(P.pos, false) {
-    parseErr(
-      "expected an expression but found end of line",
-      lastTokBefore(P.pos),
-    )
+    parseErr("expected an expression but found end of line", end)
   } else if (isCloser(k) || k == "ELSE") && isSyncKind(kindAt(P.pos - 1)) {
     refuseHere(strayTokMsg(P.pos), true)
   } else {
@@ -3641,18 +3650,14 @@ function parseTypeDeclRow(cx: ParseCx, flatAt: i32): i32 {
   }
   expect("EQUAL")
   // A long body may start on the next line (`type Tag =` then the members, one per line).
-  while peekKind() == "NEWLINE" { advance() }
-  if peekKind() == "PIPE" {
-    dgMarkLossless(P.diags.length)
-    parseErr("a union starts with its first member: drop this first `|`")
-    advance()
-    while peekKind() == "NEWLINE" { advance() }
-  }
+  skipNewlines()
   // A nominal newtype: `type EntityId = new i32` declares a type distinct from its body in
   // the checker and erased at emit. `new` is a contextual keyword recognized only here, one
   // token of lookahead, so it stays a legal identifier everywhere else. The guard is the
   // second token: `type N = new` alone still means an alias of the type named `new`.
   const isNew = parseTypeDeclNewMarker()
+  // A `|` may stand before the first member too; `vl fmt` drops it.
+  if isNew == 0 && accept("PIPE") { skipNewlines() }
   // Mark the scope row as having a value-position spelling, so a `TV.size`
   // fold renames with its annotation (`btValueName`). Read here rather than at the
   // push because `new` sits after the `=`, and the row has to exist before the
@@ -4638,6 +4643,7 @@ function parseArrowLambda(cx: ParseCx, p0: i32) {
   let ret = -1
   if accept("COLON") { ret = parseType(cx) }
   expectArrow()
+  skipNewlines()
   const noTyParams: string[] = []
   cx.arrowNext = true
   const f = parseFuncBodyAndBuild(cx, "", noTyParams, params, ret, -1, p0)
