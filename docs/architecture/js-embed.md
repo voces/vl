@@ -270,9 +270,8 @@ vl.instance;               // the raw instance
 - **Start.** The program's top level runs after the instance exists, so an extern it calls can read `memory`.
   `vl.codeOffsetDelta` is how far that moved every code offset in a trap's stack.
 - **Later calls.** In a module with timers the loader calls `__vl_turn__` from `setTimeout`
-  ([host-floor](host-floor.md)), first after `load` has resolved. `vl.ended` resolves once no timer is left, at once in a
-  module without any, and rejects with the error that ended a call. If timers that an export made later fail after that, the error is thrown
-  to the event loop.
+  ([host-floor](host-floor.md)), first after `load` has resolved. `vl.ended` is a promise for the timers of the moment: it
+  resolves once none is left and rejects with the error that ended a call. An export that makes a timer where none is left starts a new one.
 - **Default externs.** The clock and entropy externs are the native host's `EXTERN_FNS`
   registry. A test asserts that the loader's default names equal that list.
 - **Print and trap.** Print reaches the `print` sink. A trap's reason ends at its own import,
@@ -291,7 +290,7 @@ vl.instance;               // the raw instance
 - **Producer:** `compiler/core/crossing.vl:crossingOf`, which `abi.vl:abiOf`, `hosts.vl:declareHosts`, `host_entries.vl:nullHelpers`,
   `live.vl:livesOf`, `unit.vl:helpersOf` and `boundary.vl` read. `crossing.vl:boxesNull` says which types have their `null` in a
   box. `abi.vl:refsOf` numbers the kind-8 types, for the section and for the names that `host_entries.vl:boxedNullHelpers`
-  gives. `livesOf` gives `Walked.lives`, and `live.vl:slotLives` writes `Layouts.slotted`, which says which structs have a slot. `compiler/emit_dts.vl` writes `VlApi`, the loader's view
+  gives. `host_entries.vl:turnHelper` writes `__vl_turn__` from `Walked.turn`. `livesOf` gives `Walked.lives`, and `live.vl:slotLives` writes `Layouts.slotted`, which says which structs have a slot. `compiler/emit_dts.vl` writes `VlApi`, the loader's view
   of the module, written from the same rows as `VlExports`: its `Boundary`. `VlExterns`, what the loader takes
   as `externs`, and the `extern` member of `VlImports` are written from its extern rows.
 - **Readers:**

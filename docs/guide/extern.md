@@ -223,6 +223,9 @@ await load(bytes, {
 });
 ```
 
+Functions that the program gives to `after` and `every` of `std:timer` are called from the event loop, after `load` has
+returned. `await vl.ended` waits until no timer is left, and throws the error that a timer's function ended in.
+
 `vl.memory.u8()` is a view that follows the memory when it grows.
 
 `vl build --dts app.d.ts` writes a TypeScript declaration with these parts:
@@ -240,7 +243,9 @@ TypeScript also accepts a plain object where a parameter has one of these interf
 **Without the loader.** A compiled module has two import namespaces:
 
 * `extern` holds your externs.
-* `imports` holds the `__print_*__` functions that `print` calls, and `__trap_flush__`.
+* `imports` holds the `__print_*__` functions that `print` calls, and `__trap_flush__`. A module with timers also has
+  `__timer_next__(ms)`, which asks you to call the export `__vl_turn__` in so many milliseconds in place of when it asked
+  before, and below 0 not at all. Return 0, and call `__vl_turn__` only while no code of the program runs.
 
 `WebAssembly.Module.imports(module)` lists the ones this module needs. At this level a string, a
 list, a record, or a number or `boolean` that may be `null`, is an opaque reference, and a `boolean` is 0 or 1. A

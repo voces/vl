@@ -114,8 +114,14 @@ so export a function that makes the change. To keep a copy of a list, use `struc
 ## Timers
 
 A program can use `after` and `every` from `std:timer`. They run on the page's or Node's own event loop, the first one
-after `load` has returned. `await vl.ended` waits until no timer is left, and throws if a timer's function failed. Node
-stays alive until then. A program with a timer that repeats for ever should export a function that cancels it.
+after `load` has returned, and Node stays alive while one is left. A program with a timer that repeats for ever should
+export a function that cancels it.
+
+`await vl.ended` waits until no timer is left. Read `vl.ended` again after a call that makes timers.
+
+If a timer's function fails, `vl.ended` rejects with the error, and no timer of the program is called again, also none that
+an export makes later: load the program anew. To handle the error, attach to `vl.ended` right after `load`, as it is an
+unhandled rejection otherwise. An error in an export that you call goes to you, and the timers go on.
 
 ## TypeScript
 

@@ -600,8 +600,11 @@ for (const flags of [[], ...(WASM_OPT ? [["-O3"]] : [])]) {
     plain.vl.exports.start(20, "cancelled");
     plain.vl.exports.stop();
     plain.vl.exports.start(1, "again");
-    await pause(40);
+    await plain.vl.ended;
     assertEq(plain.lines.slice(5), ["again"], "timers of a program at rest");
+    plain.vl.exports.fail(1, 1);
+    const late = await plain.vl.ended.then(() => null, (e: unknown) => e);
+    assertEq(late instanceof WebAssembly.RuntimeError, true, "`ended` of timers that an export made");
 
     const waits = await begun((x) => x.start(2 ** 31 - 1, "never"));
     await pause(20);
@@ -617,6 +620,18 @@ for (const flags of [[], ...(WASM_OPT ? [["-O3"]] : [])]) {
     assertEq(bad.reasons, ["index 3 is out of range for length 1"], "the reason");
   });
 }
+
+test("loader: `ended` rejects also when the `trap` option throws", { skip: SKIP }, async () => {
+  const bytes = build(`import { after } from "std:timer"\nconst a = [1]\nlet n = 3\nafter(1, (_) => { print(a[n]) })\n`);
+  const thrown: unknown[] = [];
+  const note = (e: unknown) => thrown.push(e);
+  process.once("uncaughtException", note);
+  const vl = await load(bytes, { print: () => {}, trap: () => { throw new Error("from trap"); } });
+  const e = await vl.ended.then(() => null, (e: unknown) => e);
+  await pause(5);
+  process.off("uncaughtException", note);
+  assertEq([e instanceof WebAssembly.RuntimeError, String(thrown)], [true, "Error: from trap"], "both errors");
+});
 
 test("loader: a program without timers has ended once it is loaded", { skip: SKIP }, async () => {
   const vl = await load(build("print(1)\n"), { print: () => {} });

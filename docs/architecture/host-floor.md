@@ -25,12 +25,12 @@ unreached export ([STD2.7](../spec/std.md#std2-7)). `build.rs` reads the same ta
 `floor` object and `NEEDS` in `scripts/vl-host/src/engine_shim.mjs`, and `deno_permissions` in
 `js_engine.rs` with its copy `denoAllows` in `tools/vl/engine.vl`. The host agreement test and the engine test refuse a name only one side holds; the shim's
 `withheld` set (the `__wasm_*` rows) counts as held, and the shim serves the loader every row but
-those, so the loader refuses a `std:wasm` module at load. The plain JS loader (`runtime/loader.js`)
+those and the ones marked `native` or `loader`, so the loader refuses a `std:wasm` module at load. The plain JS loader (`runtime/loader.js`)
 serves the `std:io` rows: `__io_write__` on its line sinks and `__io_read__` from its `stdin`
 option. It also serves `__timer_next__` (below). It refuses a module that imports any other row before it runs, naming the module the row's
 prefix names through `FLOOR_MODULE` ([STD2.7](../spec/std.md#std2-7)), which reads the
 prefix convention; the engine test refuses an `FS_FLOOR` prefix `FLOOR_MODULE` lacks. A native program has no host:
-`compiler/native/linux.vl` exports a function for each row but those of `std:wasm`, which
+`compiler/native/linux.vl` exports a function for each row but those of `std:wasm` and those marked `loader`, which
 `tests/vl/core/linked/native_host.vl` checks, and one at other types than its row's is never called
 ([native-code](native-code.md)).
 
@@ -41,18 +41,18 @@ the engine test holds to the mark. The checks of the other hosts' tables leave t
 code above them: it keeps the sockets and timers, and in a native program `run` calls the program until none is left. A socket is
 known by a number that is never given twice, so what the system tells of one that is closed reaches no other.
 The compiler calls `run` after the last top-level statement of a program that reaches a function of that module
-(`compiler/core/module.vl:walkProgram`), so no other program changes. In a wasm module it calls `begin` instead. Only std may import it:
+(`compiler/core/module.vl:walkProgram`), so no other program changes. Only std may import it:
 a module `std:…`, or a file of the checkout's `std/` (`driver.vl:modVisit`). This keeps out an event of a closed
 socket that reaches the one that got its number, a program with timers that ends without running them, and a
 call of the program's while its top-level code runs.
 
-**Later calls on the host's event loop.** A JavaScript host can't be made to wait, so a wasm module that reaches
-`std/loop.vl` exports `turn` of that module as `__vl_turn__` (`compiler/core/host_entries.vl:turnHelper`). `turn` calls
-the timers that are due and returns. By the row `__timer_next__`, marked `loader`, std says in how many milliseconds
+**Later calls on the host's event loop.** A JavaScript host can't be made to wait. So in a program that reaches
+`std/loop.vl` and doesn't hold `compiler/native/linux.vl`, the compiler calls `begin` in place of `run`, and the wasm module exports `turn` of that module as `__vl_turn__` (`compiler/core/host_entries.vl:turnHelper`). `turn` calls
+what is due, by the same function as `run`, and returns. By the row `__timer_next__`, marked `loader`, std says in how many milliseconds
 `turn` is to be called next: behind the top-level code, at the end of each `turn`, and when code that an export runs makes
-or cancels the first timer. `runtime/loader.js` keeps one `setTimeout` for it and calls `turn` from nowhere else. So no call comes
-while code of the program runs, and the order of timers is decided by the same vl code as in a native program. After an
-error in `turn` the loader doesn't call it again. The `vl` binary's wasmtime host doesn't serve the row, and refuses the program.
+or cancels the first timer. `runtime/loader.js` keeps one `setTimeout` for it and calls `turn` from nowhere else. After an error in `turn` it doesn't
+call it again. This keeps out a call into the program while its code runs, and an order of timers that differs by host,
+since `std/loop.vl` alone orders what is due.
 
 **One errno, one capture.** `__fs_errno__` reads the last failure. A wasm import answers one
 value, so a call with several results answers one and leaves the rest in a per-instance cell read
@@ -73,6 +73,10 @@ that are not UTF-8, never another name; Node and Bun open such a path as its byt
 
 ## Gaps
 
+- The `vl` binary's wasmtime host serves no `__timer_next__`, so it refuses a program with timers, and names `--engine=node`
+  and the native build. A loop in the host that calls `__vl_turn__` would close it.
+- `std/loop.vl:patience` gives -1 for a program that has open sockets and no timer, which the loader takes for its end. No
+  JavaScript host serves sockets; one that does has to count them.
 - `std/http.vl:admit` has the loop pause a listener by the private `source` of `std:net`, as `net.vl:rest` does. Exports
   of `std:net` that pause and resume a listener would give this one place.
 - The host agreement test checks names only; a row's permission entry in `NEEDS`, `deno_permissions` and `denoAllows` is

@@ -294,10 +294,8 @@ is a native one, and the error names the module. So the JavaScript loader refuse
 calls `readTextFile`, and names `std:fs`.
 
 **No std host function calls back into your program** before it returns. It runs none of the
-program's exports, on every host, also on one that you write. What `std:timer` and `std:net` are to call
-later is called by std once the top-level code has ended, one call at a time, each to its end, and never while
-other code of the program runs ([STD3.11](#std3-11)). In a native program, std waits for the next call itself.
-Under JavaScript the page or Node waits, and the loader then calls std.
+program's exports, on every host, also on one that you write. What `std:timer` and `std:net` call later,
+std calls once the top-level code has ended, one call at a time ([STD3.11](#std3-11)).
 
 > Why: A program that needs files can do nothing without them, so it is best to know before it starts, by the
 > name of the module that you imported. A program that loads on a host today still loads there later, because
@@ -1278,15 +1276,10 @@ ended, std makes the calls, of `std:timer` and `std:net` alike:
   making where these are equal;
 - until no timer is left and no listener or connection of `std:net` is open. Then the program ends. A
   connection that was ended counts as open until the other side has closed too, but, once everything is
-  sent, for 2 seconds at most ([STD3.12b](#std3-12b)).
+  sent, for 2 seconds at most ([STD3.12b](#std3-12b)). Under JavaScript it goes on
+  ([STD3.11a](#std3-11a)).
 
 `exit` and an error that stops the program end it at once.
-
-**Under JavaScript**, in a page or in Node, the calls and their order are the same, and the host's own event loop makes
-them: `load` returns before the first one, and the page goes on between them. What the page calls of the
-program's exports runs between two of them, and may make and cancel timers too. An error in a call is reported like one in the
-top-level code, and after it std calls the program no more. A browser may make calls later than asked: timers that follow each other come at most about every 4
-milliseconds, and about once a second in a tab that is hidden.
 
 **`t.cancel()`** ends the calls of a timer, also inside its own `f`. After the last call it does nothing.
 
@@ -1309,6 +1302,32 @@ const t = every(50, (_) => { t.cancel() }) // refused: `t` may be read before it
 
 > Why: Top-level code often makes several things that belong together, and a call before all of them are there
 > would find some missing. `f` receives the timer, since it can't read the variable that `every` is to fill.
+
+### <a id="std3-11a"></a>**STD3.11a** Timers under JavaScript
+
+In a web page and under Node, the host's own event loop makes the calls of [STD3.11](#std3-11), the same ones in the same
+order.
+
+```vl
+import { Timer, cancel, every } from "std:timer"
+
+let t: Timer | null = null
+let n = 0
+export function start() {
+  t?.cancel()
+  t = every(1000, (_) => { n += 1; print("\{n}") })
+}
+export function stop() { t?.cancel() }
+```
+
+- **The first call** comes after the JavaScript loader's `load` has returned.
+- **Exports** that the page calls by itself run between the calls, and may make and cancel timers. Timers that are due
+  together are called without a pause.
+- **When no timer is left**, the program doesn't end: the page can still call its exports.
+- **An error in a call** is reported like one in the top-level code, and std calls the program no more. An error in an
+  export goes to the page that called it, and the timers go on.
+- **A browser may call later than asked:** timers that follow each other come at most about every 4 milliseconds, and in a
+  tab that is hidden they may be late by a minute or more.
 
 ### <a id="std3-12"></a>**STD3.12** Connections to other programs
 

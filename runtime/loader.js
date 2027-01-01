@@ -71,11 +71,11 @@ export class VlLoadError extends Error {
  *   instance: WebAssembly.Instance,
  *   memory: MemoryView | null,
  *   abi: Abi | null,
- *   ended: Promise<void>,
+ *   readonly ended: Promise<void>,
  *   codeOffsetDelta: number,
  * }} Loaded
- *   `ended` settles once the program has no timer left, at once for one without any: it rejects with the error that
- *   ended a later call.
+ *   `ended` is for the timers of the moment: it resolves once none is left, at once where there is none, and rejects
+ *   with the error that a timer's function ended in. Read it again after a call that makes timers.
  */
 
 // Random words drawn 512 at a time, since one draw costs about as much as a full pool. A word is
@@ -952,25 +952,28 @@ export async function load(source, options = {}) {
   let nextIn = -1;
   /** @type {any} what `setTimeout` gives, which differs by host */
   let nextTurn;
+  // `Loaded.ended`, which is a new promise when the program gets a timer while it has none, and what settles it.
+  /** @type {Promise<void>} */
+  let ended = Promise.resolve();
+  /** @type {{ end: () => void, endWith: (e: unknown) => void } | null} */
+  let waits = null;
   /** @param {number} ms */
   const turnIn = (ms) => {
     nextIn = ms;
     if (isStarted) setTurn();
-    if (ms < 0) queueMicrotask(atRest);
     return 0;
   };
   const setTurn = () => {
     clearTimeout(nextTurn);
-    if (nextIn >= 0 && !isOver) nextTurn = setTimeout(takeTurn, nextIn);
+    if (isOver) return;
+    if (nextIn < 0) {
+      // Code that runs now may make another timer.
+      queueMicrotask(atRest);
+      return;
+    }
+    nextTurn = setTimeout(takeTurn, nextIn);
+    if (!waits) ended = new Promise((end, endWith) => (waits = { end, endWith }));
   };
-  let end = () => {};
-  /** @type {(e: unknown) => void} */
-  let endWith = () => {};
-  /** @type {Promise<void>} */
-  const ended = new Promise((resolve, reject) => {
-    end = resolve;
-    endWith = reject;
-  });
   // An error ends the later calls, since the program's data may be half changed.
   const takeTurn = () => {
     clearIndex();
@@ -978,25 +981,21 @@ export async function load(source, options = {}) {
       rawExports?.__vl_turn__();
     } catch (e) {
       isOver = true;
+      clearTimeout(nextTurn);
+      waits?.endWith(e);
       failed(e);
-      endWith(e);
-      const isLate = hasEnded;
       atRest();
-      // One whose timers were made after `ended` had settled has nobody else to tell.
-      if (isLate) throw e;
     } finally {
       drain();
     }
   };
-  let hasEnded = false;
   // Once nothing more is to come from the program by itself, a partial line goes out too.
   const atRest = () => {
     if (nextIn >= 0 && !isOver) return;
+    waits?.end();
+    waits = null;
     flushPend(0);
     flushPend(1);
-    if (!isStarted) return;
-    hasEnded = true;
-    end();
   };
   // Reports an error of the top-level code or of a later call. A trap's stack offsets are into the rewritten bytes;
   // `codeOffsetDelta` maps them back.
@@ -1265,9 +1264,17 @@ export async function load(source, options = {}) {
     }
   }
   isStarted = true;
-  atRest();
-  setTurn();
-  return { exports, instance, memory, abi, ended, codeOffsetDelta: delta };
+  if (nextIn >= 0) setTurn();
+  return {
+    exports,
+    instance,
+    memory,
+    abi,
+    get ended() {
+      return ended;
+    },
+    codeOffsetDelta: delta,
+  };
 }
 
 /**
