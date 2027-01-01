@@ -48,17 +48,18 @@ reads it.
   (`records.vl:memberAsked`), so a field that tells the members apart, such as a literal tag, is needed. A record that
   fits both members has no answer. So the walk logs the read (`values.vl:readsBy`), and `writes.vl:readTwice` refuses
   it once all logs are closed, where such a record comes as a member that the read doesn't test for. It is asked with
-  the writes, so a check and a build say the same, at the read or where a module above puts the record. Each put says
-  whether the value comes as that member or is only `aside` in its slot, since a test may find it to be one
-  (`storage.vl:pairsFresh`). Where a test does, by the record, a union or what holds the record, it comes as the
-  tested one from there on (`values.vl:comesAs`). Such a put is marked `found`: a read counts it, and no write is
-  judged by it (`storage.vl:heldIn`), since the value's own puts say what a write there reaches. Only the type of a
-  record that the program makes counts (`storage.vl:makesOne`): what a test shows of a record has the fields of two
-  types. A record that another member of a union reads a number in as another type is logged where it goes there
-  (`fits.vl:isReadApart`). A test by the text has an answer, and past it the field reads as the tested type says
-  (`joins.vl:recordIs`), whichever member the value came as. `==` takes such a record as a member that the other side
-  has too, if there is one (`unions.vl:waysFrom`). Two records that differ in `readonly` alone are read alike in a
-  union, and `unit.vl:castTo` gives one that is taken out its own layout.
+  the writes, so a check and a build say the same, at the read or where a module above puts the record. A read whose
+  text is asked for, or that a cast makes one number type of, is the same by each, so its log is dropped
+  (`values.vl:readAsText`, `readAsOne`). Each put says whether the value comes as that member or is only `aside` in
+  its slot, since a test may find it to be one (`storage.vl:pairsFresh`). Where a test does, by the record, a union or
+  what holds the record, it comes as the tested one from there on (`values.vl:comesAs`). Such a put is marked `found`:
+  a read counts it, and no write is judged by it (`storage.vl:heldIn`), since the value's own puts say what a write
+  there reaches. Only the type of a record that the program makes counts (`storage.vl:makesOne`): what a test shows of
+  a record has the fields of two types. A record that another member of a union reads a number in as another type is
+  logged where it goes there (`fits.vl:isReadApart`). A test by the text has an answer, and past it the field reads as
+  the tested type says (`joins.vl:recordIs`), whichever member the value came as. `==` takes such a record as a member
+  that the other side has too, if there is one (`unions.vl:waysFrom`). Two records that differ in `readonly` alone are
+  read alike in a union, and `unit.vl:castTo` gives one that is taken out its own layout.
 - A field that isn't `readonly` keeps the rule of a place that writes, also inside a `readonly` one.
 - **Equality and hashes** read a field that the place names as the type that it is there, and the others as they are
   stored. `equals.vl:shownAs` finds the type that the place knows a value at, and `shownIn` logs the value's own layout
@@ -87,9 +88,10 @@ reads it.
   the field (`if x is { n: i32 } { x.n = 4 }`).
 - A number stored beside other types is not converted: `{ n: i32 | null }` doesn't meet `{ readonly n: f64 | null }`, nor
   `{ xs: i32[] | null }` the type `{ readonly xs: readonly f64[] | null }`.
-- Not built: a read of a field that two records of a union have as numbers of two types, where the program puts a record
-  that fits both in a place for the two, or in one for each alone. A record with the fields of one of them is taken, and so
-  is a read after a test.
+- Not built: a read of a field that two records of a union have as numbers of two types, where the program puts a
+  record that fits both in a place for the two, or in one for each alone. A record with the fields of one of them is
+  taken, and so are a read after a test, one of its text, unless one is an `f32`, and one that a cast makes an `f64`.
+  Of two `new` types the refusal speaks of a test, since the read makes one.
 - The message for a record that fits two members may name a type that a test made of one of them.
 - After a test for one of two such records, a test for the other is false for a record that fits both.
 - Not built: a test between records that read a field as numbers of two types, unless their other fields tell them

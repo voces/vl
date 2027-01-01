@@ -663,17 +663,127 @@ it("finds a record that fits two members equal to itself", () => {
   )
 })
 
+it(
+  "reads a number of two types where its text or a cast is the same by each",
+  () => {
+    const types = (a: string, b: string, n: string) => [
+      "type A = { readonly n: \{a}, a: i32 }",
+      "type B = { readonly n: \{b}, b: i32 }",
+      "const s: { n: \{n}, a: i32, b: i32 } = { n: 7, a: 1, b: 2 }",
+      "const v: A = s",
+      "const w: B = s",
+    ]
+    const uses = (read: string) => ["function f(x: A | B) { \{read} }", "f(v)", "f(w)"]
+    expect(
+      prints(
+        "readonly-two-alike",
+        types("i64", "f64", "i32")
+          .concat(
+            [
+              "function t(x: A | B): string { return \"<\\{x.n}>\" }",
+              "function c(x: A | B): f64 { return (x.n as f64) / 2 }",
+              "print(t(v)); print(t(w)); print(c(v)); print(c(w))",
+            ],
+          )
+          .concat(uses("print(x.n); print((x.n) as! f64)")),
+      ),
+    ).toEqual(
+      "<7> <7> 3.5 3.5 7 7 7 7",
+    )
+    // What tells the two types apart is still asked of the record, and the text of an `f32` is another as an `f64`.
+    const reads = [
+      "print(x.n is f64)",
+      "print((x.n as? i64) ?? 0)",
+      "const y = x.n; print(y)",
+      "print(x.n); print(x.n is f64)",
+    ]
+    for read in reads {
+      const src = types("i64", "f64", "i32").concat(uses(read)).join("\n")
+      expect(wrong(src).includes("fits both")).toEqual(true)
+    }
+    const short = types("f32", "f64", "f32")
+      .concat(uses("print(x.n)"))
+      .join("\n")
+    expect(wrong(short).includes("fits both")).toEqual(true)
+  },
+)
+
+it("reads a number by a text that tells the two types apart", () => {
+  expect(
+    prints(
+      "readonly-told-by-kind",
+      [
+        "type Count = { kind: \"count\", readonly value: i64, unit: string }",
+        "type Level = { kind: \"level\", readonly value: f64, scale: i32 }",
+        "const n: i32 = 7",
+        "const a = { kind: \"count\", value: n, unit: \"kg\", scale: 2 }",
+        "const b = { kind: \"level\", value: n, unit: \"kg\", scale: 2 }",
+        "const ls: Level[] = [b]",
+        "function f(r: Count | Level) { print(r.value is f64) }",
+        "function g(r: Count | Level) { if r.kind == \"level\" { print(r.value / 2) } else { print(r.value) } }",
+        "f(a)",
+        "f(ls[0])",
+        "g(a)",
+        "g(ls[0])",
+      ],
+    ),
+  ).toEqual(
+    "false true 7 3.5",
+  )
+})
+
+it("reads a number of a `new` type only where no record fits two", () => {
+  const types = [
+    "type Count = new { readonly value: i64, unit: string }",
+    "type Level = new { readonly value: f64, scale: i32 }",
+    "const n: i32 = 7",
+    "function f(r: Count | Level) { print(r.value is f64) }",
+  ]
+  expect(
+    prints(
+      "readonly-new-apart",
+      types.concat(
+        [
+          "f({ value: n, unit: \"kg\" } as Count)",
+          "f({ value: n, scale: 2 } as Level)",
+        ],
+      ),
+    ),
+  ).toEqual(
+    "false true",
+  )
+  const both = types.concat(
+    ["const both = { value: n, unit: \"kg\", scale: 2 }"],
+  )
+  const why = "not built yet: a test that only a `new` type inside the value decides"
+  expect(
+    wrong(both.concat(["f(both as Count)", "f(both as Level)"]).join("\n")),
+  ).toEqual(
+    why,
+  )
+  expect(
+    wrong(
+      both.concat(["const ls: Level[] = [both as Level]", "f(ls[0])"]).join("\n"),
+    ),
+  ).toEqual(
+    why,
+  )
+})
+
 it("refuses a read where nothing tells the type of the number", () => {
   const told = (more: string[]) => wrong(BOTH.concat(more).join("\n"))
-  expect(told(["function f(x: A | B) { print(x.n) }", "f(w)"])).toEqual(
-    "not built yet: the {n: i32, a: i32, b: i32} that line 8 puts here fits both A and B, which read its `n` as numbers of two types: give it a record with the fields of one of them",
+  expect(told(["function f(x: A | B) { print(x.n is f64) }", "f(w)"])).toEqual(
+    "not built yet: the {n: i32, a: i32, b: i32} that line 8 puts here fits both A and B, which read its `n` as numbers of two types: give it a record with the fields of one of them, or tell the types apart by a field like `kind: \"a\"`",
   )
   expect(
     told(
-      ["function f(c: boolean) { print((if c { v } else { w }).n) }", "f(true)"],
+      [
+        "function f(c: boolean) { print((if c { v } else { w }).n is f64) }",
+        "f(true)",
+      ],
     ),
   ).toEqual(
-    "not built yet: the {n: i32, a: i32, b: i32} that line 6 puts here fits both A and B, which read its `n` as numbers of two types: give it a record with the fields of one of them",
+    "not built yet: the {n: i32, a: i32, b: i32} that line 6 puts here fits both A and B, which read its `n` as numbers of two types: give it a record with the fields of one of them, or tell the types apart by a field like `kind: \"a\"`",
   )
   // One that came as the second of them, which has all fields of the first.
   expect(
@@ -690,7 +800,7 @@ it("refuses a read where nothing tells the type of the number", () => {
       ),
     ),
   ).toEqual(
-    "not built yet: the {n: i32, a: i32, b: i32} that line 6 puts here fits both A and B, which read its `n` as numbers of two types: give it a record with the fields of one of them",
+    "not built yet: the {n: i32, a: i32, b: i32} that line 6 puts here fits both A and B, which read its `n` as numbers of two types: give it a record with the fields of one of them, or tell the types apart by a field like `kind: \"a\"`",
   )
   // None of the program's records is both of these, or none of both goes to a place for the two.
   expect(
@@ -846,7 +956,7 @@ it(
     const read = ["function r(x: A | B) { print(x.n is f64) }"]
     const at = (line: string) => "not built yet: the {n: i32, a: i32, b: i32} that line "
       + line
-      + " puts here fits both A and B, which read its `n` as numbers of two types: give it a record with the fields of one of them"
+      + " puts here fits both A and B, which read its `n` as numbers of two types: give it a record with the fields of one of them, or tell the types apart by a field like `kind: \"a\"`"
     const made = BOTH.slice(0, 5).concat(read)
     expect(
       wrong(
@@ -892,7 +1002,7 @@ it(
           "type HB = { readonly h: B, q: i32 }",
           "const s: { n: i32, a: i32, b: i32 } = { n: 7, a: 1, b: 2 }",
           "const v: A = s",
-          "function r(x: A | B) { print(x.n) }",
+          "function r(x: A | B) { print(x.n is \{a}) }",
         ]
         for t in tests {
           expect(
@@ -968,10 +1078,12 @@ it(
     )
     expect(
       wrong(
-        made.concat(["function f(x: A | B) { print(x.n) }", "f(l[0])"]).join("\n"),
+        made
+          .concat(["function f(x: A | B) { print(x.n is f64) }", "f(l[0])"])
+          .join("\n"),
       ),
     ).toEqual(
-      "not built yet: the {n: i32, a: i32, b: i32} that line 7 puts here fits both A and B, which read its `n` as numbers of two types: give it a record with the fields of one of them",
+      "not built yet: the {n: i32, a: i32, b: i32} that line 7 puts here fits both A and B, which read its `n` as numbers of two types: give it a record with the fields of one of them, or tell the types apart by a field like `kind: \"a\"`",
     )
   },
 )
