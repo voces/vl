@@ -776,7 +776,8 @@ print(++i) // prints 3
 ### <a id="e8-1a"></a>**E8.1a** Casting a literal
 
 A cast does not give its literal a type. The literal first gets the type that it has where no type is
-asked for ([types.md §T2.1](types.md#t2-1), [§T2.2](types.md#t2-2)), and then the cast converts it.
+asked for ([types.md §T2.1](types.md#t2-1), [§T2.2](types.md#t2-2)), and then the cast converts it. The table below has
+the exceptions.
 
 **A calculation with decimal literals** is exact ([E9.1](#e9-1)), and has the type that it has where
 none is asked for. It is refused if it does not fit `i64`, as in `9223372036854775808 as f64`. There are two
@@ -838,6 +839,8 @@ For `as%`, see [E8.4a](#e8-4a).
 
 > Why: A cast converts a value and does not annotate a literal. If it did, `300 as% u8` would be refused,
 > since 300 is no `u8`, but it should give 44.
+
+> Status: partial: where a `u32` is asked for or cast to, `>>>` and `~` of a decimal number past 32 bits drop its high bits.
 
 ### <a id="e8-2"></a>**E8.2** What happens when a cast fails
 
@@ -1028,7 +1031,8 @@ print(f("x")) // prints -1
 ```
 
 **A union of numbers is converted** if no member can fail. That is always so for a float type. For `i32`, `i64`, `u32`
-and `u64` it is so if the type holds every value of every member. Otherwise the cast picks a member, as above:
+and `u64` it is so if the type holds every value of every member. Otherwise `as`, `as?` and `as!` pick a member, as
+above, and the type must be one. `as%` converts every member:
 
 ```vl
 function wide(x: u32 | i32): i64 { return x as i64 }
@@ -1037,6 +1041,8 @@ print(wide(-1)) // prints -1
 function unsigned(x: u32 | i32): u32 | null { return x as? u32 }
 print(unsigned(4000000000 as u32)) // prints 4000000000
 print(unsigned(5)) // prints null
+function bits(x: u32 | i32): u32 { return x as% u32 }
+print(bits(-1)) // prints 4294967295
 ```
 
 **A plain `as` hands the other members to the caller.** If the value is not a `T`, the function

@@ -357,7 +357,7 @@ print(0 - a) // prints 4294967291
 print(-a) // refused: `-` is not defined for u32, which holds no number below zero
 ```
 
-**An index, the end of a range and a `length`** are `i32`s. Cast a `u32` that you use as one:
+**An index, the start and end of a range, and a `length`** are `i32`s. Cast a `u32` that you use as one:
 
 ```vl
 const names = ["a", "b"]
@@ -384,14 +384,25 @@ print(name(5 as u32)) // prints u32
 
 ### <a id="t1-8a"></a>**T1.8a** Unsigned integers beside other numbers
 
-**A number written in the code** takes the unsigned type that is asked for, and has to be in its range. Beside a `u32`
-or a `u64` it takes that type too, and a negative number is refused there. With an operator other than `==` and `!=`,
-a number beside a `u32` that is too large for one makes the calculation one of `i64`s:
+A `u32` or a `u64` can be used with another number if no number can be lost.
+
+**A number written in the code** takes the unsigned type that is asked for, and has to be in its range. As the other
+operand of a `u32` or a `u64` it takes that type too, and `-1` is refused there. In a shift, each side keeps its own type
+([expressions.md §E6.1](expressions.md#e6-1)).
+
+```vl
+const a: u32 = 4000000000
+print(a - 1) // prints 3999999999
+print(a + -1) // refused: constant -1 overflows u32
+```
+
+A number that fits neither a `u32` nor an `i32`, such as `5000000000` or `-3000000000`, makes a calculation with a `u32`
+one of `i64`s, and is never equal to a `u32`:
 
 ```vl
 const a: u32 = 4000000000
 print(a + 5000000000) // prints 9000000000
-const n: u32 = -1 // refused: constant -1 overflows u32
+print(a == 5000000000) // prints false
 ```
 
 **Beside a signed integer**, arithmetic, `&`, `|`, `^` and `<` work only if one of the two converts to the type of the other
@@ -426,13 +437,16 @@ print(at(4000000001)) // prints 20
 > Why: Neither `i32` nor `u32` holds every number of the other, so a mix that converted by itself would change some of
 > them.
 
+> Status: partial: the start or end of a range needs a cast for a calculation that shows the number to fit.
+
 ## <a id="t2"></a>T2. Literals and inference
 
 ### <a id="t2-1"></a>**T2.1** Whole numbers
 
 A whole number is an `i32`, unless the place it goes to asks for another type. If it is too large for
 `i32` but fits `i64`, it is an `i64`. One that does not fit `i64` either is refused, unless the place asks for a `u64`
-or a float that holds it exactly, or it stands beside a number of such a type.
+or a float that holds it exactly, or it stands beside a number of such a type. A cast to `u64` and `as%` take it too
+([expressions.md §E8.1a](expressions.md#e8-1a)).
 
 ```vl
 let a = 0
@@ -638,7 +652,7 @@ n = 2.5 // refused: `n` is an integer (from `1`); write `let n = 1.0` to make it
 ```
 
 - **No use makes it unsigned.** Write the type. (A literal passed to an unannotated parameter differs: [functions.md
-  §T9.5a](functions.md#t9-5a).)
+  §T9.5c](functions.md#t9-5c).)
 
 ```vl
 function put(u: u32) { print(u) }

@@ -667,10 +667,11 @@ calls, too.
 > parameters share also says that they agree. An assignment on one line must not turn an integer
 > on another line into a float, so it converts the value and leaves the parameter alone.
 
-### <a id="t9-5a"></a>**T9.5a** A whole-number argument can become an `i64`, a `u32` or a `u64`
+### <a id="t9-5a"></a>**T9.5a** A whole-number argument can become an `i64`
 
 A whole number passed to an unannotated parameter is normally an `i32`. It is an `i64` instead when the
-function needs the parameter as an `i64`, and nothing needs it to be an `i32`.
+function needs the parameter as an `i64`, and nothing needs it to be an `i32`, a `u32` or a `u64`. For these last two,
+see [T9.5c](#t9-5c).
 
 ```vl
 function next(x) {
@@ -681,25 +682,6 @@ function outer(x) { return next(x) }
 const k = 2147483647
 print(next(k)) // prints 2147483648
 print(outer(k)) // prints 2147483648
-```
-
-**Where the function needs a `u32` or a `u64`**, the number is one, and arithmetic on it wraps as for any other
-([types.md §T1.8](types.md#t1-8)). If the function needs a parameter both as a `u32` and as an `i64` or a `u64`, it is a
-`u32`, the one type that fits both. A use that needs an `i32` is refused there:
-
-```vl
-function next(x) {
-  const u: u32 = x
-  const b: i64 = x // a u32 converts to it
-  return x + 1
-}
-print(next(7)) // prints 8
-print(next(4294967295)) // prints 0
-function at(x) {
-  const u: u32 = x
-  return [10, 20][x]
-}
-print(at(1)) // refused: argument 1: index: expected i32, got u32
 ```
 
 **What needs an `i64`.** The function assigns, passes or returns the parameter where `i64` or
@@ -774,8 +756,7 @@ To fix that, write the type where the value is stored, as in `const p: { a: i32 
 > parameter on counts as a use, so a function gives the same answer called directly or through one that
 > only passes the number on.
 
-> Status: partial: a parameter that is needed as an `i64` or a `u64` first and as a `u32` after that is refused, and so
-> is a literal for one that goes to a `u32 | null` or a `u64 | null`. Numbers whose types must agree with each other may all stay `i32`s. A number stays an
+> Status: partial: numbers whose types must agree with each other may all stay `i32`s. A number stays an
 > `i32` if a function written in the call has the same type parameter, as in `ap(1, (v) => v)` for
 > `ap<T>(x: T, f: (t: T) => T)`. It may also stay one if it, or what the call gives, is stored in an
 > unannotated list, map or record field, even where the list then holds `i64`s. Where the result keeps a
@@ -889,6 +870,47 @@ turn(card) // prints spades
 > keeps its own type; any other argument takes the place's. A literal passed on to a function that
 > is itself a parameter keeps its own type.
 > A number literal is not built as an `f32` at an `f32 | null` place, and is refused there.
+
+### <a id="t9-5c"></a>**T9.5c** A whole-number argument can become a `u32` or a `u64`
+
+A literal or a constant passed to an unannotated parameter is a `u32` or a `u64` if the function assigns, passes or
+returns the parameter where that type is declared ([types.md §T1.8](types.md#t1-8)). This works through any number of
+functions, as for an `i64` ([T9.5a](#t9-5a)). Arithmetic on the parameter then wraps as for any other number of that type.
+
+```vl
+function next(x) {
+  const u: u32 = x
+  return x + 1
+}
+print(next(7)) // prints 8
+print(next(4294967295)) // prints 0
+```
+
+- **A `u32` beside an `i64` or a `u64`.** A parameter that is needed as both is a `u32`, which converts to the other.
+  So its arithmetic wraps at 32 bits:
+
+```vl
+function next(x) {
+  const u: u32 = x
+  const b: i64 = x
+  return x + 1
+}
+print(next(4294967295)) // prints 0
+```
+
+- **An `i64` beside a `u64`** is refused, since neither converts to the other.
+- **An `i32`.** A use that needs one is refused, such as an index:
+
+```vl
+function at(x) {
+  const u: u32 = x
+  return [10, 20][x]
+}
+print(at(1)) // refused: argument 1: index: expected i32, got u32
+```
+
+> Status: partial: a parameter that is needed as an `i64` or a `u64` first and as a `u32` after that is refused, and so
+> is a literal for one that goes to a `u32 | null` or a `u64 | null`.
 
 ### <a id="t9-6"></a>**T9.6** How a call finds its type arguments
 
