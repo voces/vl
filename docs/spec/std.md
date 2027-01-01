@@ -1773,7 +1773,10 @@ fields, because the old one isn't written:
 ```vl
 import { assign } from "std:copy"
 
-const t: { readonly id: i32, readonly at: { x: i32, y: i32 } } = { id: 1, at: { x: 1, y: 2 } }
+const t: { readonly id: i32, readonly at: { x: i32, y: i32 } } = {
+  id: 1,
+  at: { x: 1, y: 2 },
+}
 t.assign({ at: { x: 5 } })
 print(t.at.x) // prints 5
 t.assign({ id: 2 }) // refused: `id` is read-only
