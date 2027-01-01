@@ -70,8 +70,9 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
    field that holds an open container, by each member of a field of several types. A test of a part, `s.v is i32[]` or
    `s[0] is i32[]`, also says of each value around it that this passes the test for one with such a part
    (`nulls.vl:showsAround`), by the same `split` as a test written for the whole. Of a nominal value that is its own
-   type, with the arguments that the part says (`opens.vl:asSaid`). So `take(s)` and `const t = s` use the part, in the
-   arm as in a function there.
+   type, with the arguments that the part says (`opens.vl:asSaid`). An element says it of its list or map only where all
+   the others are of the same undecided type: `s[0] is i32[]` for `[[], "x"]` says nothing of `s`. So `take(s)` and
+   `const t = s` use the part, in the arm as in a function there.
 2. **A use.** `exprs.vl:expr` calls `goesOn` for the value of every expression but one named in `Walk.looks` or
    `Walk.passed`. The default is a use, so a new kind of expression counts without being named anywhere. What a new
    function captures is no expression, and neither is what a call hands a local function: both are looks
@@ -137,7 +138,7 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
    type. What arms said outlives the round that ends with them (`opens.vl:saidAs`), and what
    a function said in an arm outlives a round of its caller that is given up (`opens.vl:untell`). An element read in the
    second arm is used at the type of that arm's test, though the first gave the container its type in the same round
-   (`joins.vl:isAtOdds`).
+   (`joins.vl:atOdds`).
 9. **A generic nominal type.** `mk()` for `type N<T> = new { v: T[] }` and `mk<T>(): N<T>` gives an `N` whose argument
    nothing decided. Its tests ask what it is stored as, which has no names in it (`shapes.vl:nameless`): it passes one
    for an `N` with another argument there if some value of that does (`fits.vl:isUndecidedOf`), and in the arm it is of
@@ -239,8 +240,8 @@ in records, are compared with outputs worked out from the rule.
   shape of every container and record keeps the open members of its parts.
 - Not a use of the tested container: one by another name for it that was given before the test, one under a test whose
   answer a name holds (`const c = xs is i32[]`), and a module's container in a lambda.
-- Two arms that disagree aren't refused where one hands on a function in a record, `{ k: () => { s[0].v.push(1) } }`, for an
-  element of a list that comes by a parameter, nor where both hand on a function that uses a `new` value by one name, `h`.
+- Two arms that disagree aren't refused where one hands on a function in a record or a list, `{ k: () => { s[0].v.push(1) } }`, for an
+  element of a list that comes by a parameter or a field of several types, nor where both hand on a function that uses a `new` value by one name, `h`.
   The step that removes both: `opens.vl:untell` keeps what each function said by where it is made.
 - Two arms that each write a function into one `let` aren't refused where the functions need the list at two types:
   `if s is i32[] { hold = () => ints(s); hold() }` and then `if s is string[] { hold = () => texts(s); hold() }`. The step
