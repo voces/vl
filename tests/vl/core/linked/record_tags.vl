@@ -1,0 +1,162 @@
+// The literals that tell new records apart (`compiler/core/tags.vl`) in a build that takes what it can of the one before.
+
+import { expect, it } from "std:test"
+import { inspect } from "std:debug"
+import { compileCore } from "../../../../compiler/core/program"
+import { Saved } from "../../../../compiler/core/record"
+import { Text, forgetTexts, sourcesOf, use } from "../../support/core_program"
+
+// How many mistakes each of `all` has, each built after the one before and seen to say what a build from nothing says.
+function mistakes(all: Text[][]): i32[] {
+  forgetTexts()
+  const out: i32[] = []
+  let before: Saved | null = null
+  for texts in all {
+    const s = sourcesOf(texts)
+    const taken = compileCore(s, before, true)
+    const fresh = compileCore(s, null, false)
+    expect(taken.wrong.map((w) => inspect(w)).join("; ")).toEqual(
+      fresh.wrong.map((w) => inspect(w)).join("; "),
+    )
+    expect(taken.bytes).toEqual(fresh.bytes)
+    out.push(fresh.wrong.length)
+    before = taken.saved
+  }
+  return out
+}
+
+const MAKE = "export function mk(c: boolean) { return if c { { k: \"a\", v: 1 } } else { { k: \"b\", e: \"s\" } } }\n"
+const TEST = "const r = mk([1].length > 0)\nif r.k == \"a\" { print(r.v) }\n"
+
+it(
+  "says what keeps a field from telling records apart after an edit of another module",
+  () => {
+    const of = (a: string, b: string): Text[] => [{ key: "a", src: a, uses: [] }, { key: "b", src: b, uses: [use("mk", "a")] }]
+    const wrong = MAKE + TEST + "r.k = \"c\"\n"
+    expect(
+      mistakes(
+        [
+          of(wrong, "print(1)\n"),
+          of(wrong, "print(2)\n"),
+          of(MAKE + TEST, "print(2)\n"),
+          of(MAKE + TEST, "print(mk(true).k)\n"),
+          of(wrong, "print(mk(true).k)\n"),
+        ],
+      ),
+    ).toEqual(
+      [1, 1, 0, 0, 1],
+    )
+  },
+)
+
+it("says so of a write in a module that is taken", () => {
+  const set = "export function setk(r) { r.k = \"z\" }\n"
+  const own = "const r = if [1].length > 0 { { k: \"a\", v: 1 } } else { { k: \"b\", e: \"s\" } }\nsetk(r)\nif r.k == \"a\" { print(r.v) }\n"
+  const of = (a: string, b: string): Text[] => [{ key: "a", src: a, uses: [] }, { key: "b", src: b, uses: [use("setk", "a")] }]
+  expect(
+    mistakes([of(set, own), of(set, own + "// x\n"), of("// y\n" + set, own)]),
+  ).toEqual(
+    [1, 1, 1],
+  )
+})
+
+it(
+  "takes back what was wrong in a function of another module once the write is gone",
+  () => {
+    const see = "export function see(q) { if q.k == \"b\" { print(q.w) } else { print(\"v\") } }\n"
+    const own = "const r = if [1].length > 0 { { k: \"a\", v: 7 } } else { { k: \"b\", w: \"no\" } }\nsee(r)\n"
+    const of = (b: string): Text[] => [
+      { key: "a", src: see, uses: [] },
+      { key: "b", src: b, uses: [use("see", "a")] },
+    ]
+    expect(
+      mistakes([of(own + "r.k = \"b\"\n"), of(own), of(own + "print(1)\n")]),
+    ).toEqual(
+      [1, 0, 0],
+    )
+  },
+)
+
+it(
+  "does so through a third module, and for a function that nothing called before",
+  () => {
+    const see = "export function mk(c: boolean) { return if c { { k: \"a\", v: 7 } } else { { k: \"b\", w: \"no\" } } }\nexport function see(q) { if q.k == \"a\" { print(q.v + 1) } else { print(q.w) } }\n"
+    const go = "export function go(x) { see(x) }\nexport function un(c) { const r = mk(c)\nsee(r) }\n"
+    const own = "const r = if [1].length > 0 { { k: \"a\", v: 7 } } else { { k: \"b\", w: \"no\" } }\n"
+    const of = (b: string, c: string): Text[] => [
+      { key: "a", src: see, uses: [] },
+      { key: "b", src: b, uses: [use("see", "a"), use("mk", "a")] },
+      { key: "c", src: c, uses: [use("go", "b"), use("un", "b")] },
+    ]
+    const steps = [
+      of(go, own + "go(r)\n"),
+      of(go + "const z = mk(true)\nsee(z)\n", own + "go(r)\n"),
+      of(go, own + "go(r)\n"),
+      of(go, own + "print(1)\n"),
+      of(go, own + "un(true)\n"),
+    ]
+    expect(mistakes(steps).length).toEqual(5)
+  },
+)
+
+it(
+  "gives the walks without a field as long as a build from nothing does, whatever it takes of another module",
+  () => {
+    const lots = "export function lots(q) {\nlet t = 0\n"
+      + "t += q.zz\n".repeat(5000)
+      + "return t }\n"
+    let own = "const c = [1].length > 0\n"
+    const held: string[] = []
+    for n in 0 until 10 {
+      const k = "\{n}"
+      own += "const r"
+        + k
+        + " = if c { { k"
+        + k
+        + ": \"a\", v: 7 } } else { { k"
+        + k
+        + ": \"b\", v: \"no\" } }\n"
+      own += "const s" + k + " = { t" + k + ": \"a\", n: 1 }\n"
+      own += "if r"
+        + k
+        + ".k"
+        + k
+        + " == \"a\" && s"
+        + k
+        + ".t"
+        + k
+        + " == \"a\" { print(r"
+        + k
+        + ".v + s"
+        + k
+        + ".n) }\n"
+      held.push("y" + k + ": s" + k + ", z" + k + ": r" + k)
+    }
+    own += "function of<T>(_x: T): ((T) => void)[] { return [] }\nconst hs = of({ "
+      + held.join(", ")
+      + " })\n"
+    for n in 0 until 10 {
+      const k = "\{n}"
+      own += "hs.push((x: { y"
+        + k
+        + ": { t"
+        + k
+        + ": string, n: i32 } }) => { x.y"
+        + k
+        + ".t"
+        + k
+        + " = \"z\" })\n"
+    }
+    const of = (b: string): Text[] => [
+      { key: "a", src: lots, uses: [] },
+      { key: "b", src: b, uses: [use("lots", "a")] },
+    ]
+    expect(
+      mistakes(
+        [of("print(lots({ zz: 1 }))\n"), of(own + "print(lots({ zz: 1 }))\n")],
+      ),
+    ).toEqual(
+      [0, 0],
+    )
+  },
+)

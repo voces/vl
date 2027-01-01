@@ -372,7 +372,8 @@ print(f({ kind: "m", x: 6 })) // prints 6
 ```
 
 Where `c.kind == "m"` holds, `c` has the members whose `kind` can be `"m"`. Where it fails, `c` has the
-members whose `kind` can be something else.
+members whose `kind` can be something else. Records written without a type can be told apart so too
+([records.md §T4.10](records.md#t4-10)).
 
 ### <a id="n2-5"></a>**N2.5** Combining tests with `!`, `&&` and `||`
 
