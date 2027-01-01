@@ -179,8 +179,13 @@ export function holdsType(ts: Types, t: i32, of: i32): boolean {
   const all = if of == I32 { [I32, I64, U32, U64, F32, F64] } else if of == I64 { [I64, U32, U64, F32, F64] } else { [of] }
   const seen: Set<i32> = Set()
   const is_ = isInside(ts, t, of, all, seen)
-  // A part that isn't known yet may say more.
-  if !seen.has(-1) { ts.holding[key] = is_ }
+  // A part that isn't known yet may say more. Where no part has it, none of them has it in itself either.
+  if !seen.has(-1) {
+    ts.holding[key] = is_
+    if !is_ {
+      for one in seen { ts.holding[pairKey(one, of)] = false }
+    }
+  }
   return is_
 }
 
@@ -198,18 +203,27 @@ function isInside(
   }
   const had = ts.holding[pairKey(t, of)]
   if had != null { return had }
-  // A small integer and a literal are stored as the number type that they belong to.
-  const forms = [t, asStored(ts, t)]
-  if forms.some((x) => all.includes(x))
-    || numberTypes(ts, t).some((n) => all.includes(n)) {
-    return true
-  }
-  return forms.some((x) => {
-    const own = structure(ts, x)
-    const isSeen = own < 0 || seen.has(own)
+  const own = structure(ts, t)
+  if all.includes(t) || all.includes(own) { return true }
+  if own < 0 || seen.has(own) || ts.holding[pairKey(own, of)] == false {
     seen.add(own)
-    return !isSeen
-      && typeAt(ts, own).kids.some((kid) => isInside(ts, kid, of, all, seen))
+    return false
+  }
+  seen.add(own)
+  const { form, kids } = typeAt(ts, own)
+  if form == "prim" { return isSmall(own) && all.includes(I32) }
+  if form == "strLit" || form == "boolLit" { return false }
+  if kids.length > 0 && form != "new" {
+    return kids.some((kid) => isInside(ts, kid, of, all, seen))
+  }
+  // A literal is stored as the number type that it belongs to.
+  const stored = asStored(ts, t)
+  return all.includes(stored)
+    || numberTypes(ts, t).some((n) => all.includes(n))
+    || [own, stored].some((x) => {
+    return typeAt(ts, structure(ts, x)).kids.some(
+      (kid) => isInside(ts, kid, of, all, seen),
+    )
   })
 }
 
