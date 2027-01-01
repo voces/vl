@@ -18,6 +18,7 @@ import { YES, knownAs, numeralFits } from "./fits"
 import { join, settle } from "./joins"
 import { numeralIn } from "./made"
 import {
+  asStored,
   isLiteral,
   isNew,
   isSmall,
@@ -25,6 +26,7 @@ import {
   membersOf,
   same,
   shapeOf,
+  structure,
   unionOf,
 } from "./shapes"
 import {
@@ -43,10 +45,12 @@ import {
   VOID,
   isInteger,
   isUnsigned,
+  pairKey,
   typeAt,
 } from "./table"
 import { literalOf, numberFor, numberTypes, readNumber } from "./unions"
 import {
+  CHOSEN_BITS,
   Value,
   Walk,
   bare,
@@ -149,11 +153,82 @@ export function isMixed(t: Tree): boolean {
 
 // Whether a value of choice `v` is held as the bits of a radix constant that spells another number.
 export function holdsBits(v: Value): boolean {
-  if v.tree == null { return v.bits }
+  if v.tree == null { return v.numbers === CHOSEN_BITS }
   if !v.tree.bits { return false }
   return waysOf(v.tree).some(
     (k) => k.bits && !k.whole && constAt(k, I32).bits != constAt(k, I64).bits,
   )
+}
+
+// Whether type `t`, or a part of it, is a number.
+export function holdsNumber(ts: Types, t: i32): boolean {
+  return holdsType(ts, t, I32)
+}
+
+// Whether type `t`, or a part of it, may read a radix constant as another number than an `i32` does.
+export function readsWider(ts: Types, t: i32): boolean {
+  return holdsType(ts, t, I64)
+}
+
+const NUMBERS: readonly i32[] = [I32, I64, U32, U64, F32, F64]
+const WIDER: readonly i32[] = [I64, U32, U64, F32, F64]
+
+// Whether `of` is type `t` or a part of it: a type parameter, `I32` for any number type, or `I64` for any but an `i32`.
+// A type that holds itself has its parts behind its name.
+export function holdsType(ts: Types, t: i32, of: i32): boolean {
+  if t < 0 { return false }
+  const key = pairKey(t, of)
+  const had = ts.holding[key]
+  if had != null { return had }
+  const all = if of == I32 { NUMBERS } else if of == I64 { WIDER } else { [of] }
+  const seen: Set<i32> = Set()
+  const is_ = isInside(ts, t, of, all, seen)
+  // A part that isn't known yet may say more. Where no part has it, none of them has it in itself either.
+  if !seen.has(-1) {
+    ts.holding[key] = is_
+    if !is_ {
+      for one in seen { ts.holding[pairKey(one, of)] = false }
+    }
+  }
+  return is_
+}
+
+// The same, where `all` are the types that `of` stands for, past the types `seen`, which have none.
+function isInside(
+  ts: Types,
+  t: i32,
+  of: i32,
+  all: readonly i32[],
+  seen: Set<i32>,
+): boolean {
+  if t < 0 {
+    seen.add(-1)
+    return false
+  }
+  const had = ts.holding[pairKey(t, of)]
+  if had != null { return had }
+  const own = structure(ts, t)
+  if all.includes(t) || all.includes(own) { return true }
+  if own < 0 || seen.has(own) || ts.holding[pairKey(own, of)] == false {
+    seen.add(own)
+    return false
+  }
+  seen.add(own)
+  const { form, kids } = typeAt(ts, own)
+  if form == "prim" { return isSmall(own) && all.includes(I32) }
+  if form == "strLit" || form == "boolLit" { return false }
+  if kids.length > 0 && form != "new" {
+    return kids.some((kid) => isInside(ts, kid, of, all, seen))
+  }
+  // A literal is stored as the number type that it belongs to.
+  const stored = asStored(ts, t)
+  return all.includes(stored)
+    || numberTypes(ts, t).some((n) => all.includes(n))
+    || [own, stored].some((x) => {
+    return typeAt(ts, structure(ts, x)).kids.some(
+      (kid) => isInside(ts, kid, of, all, seen),
+    )
+  })
 }
 
 // The type of the written values that constant `v` chooses between, or -1 where one of them has none.
