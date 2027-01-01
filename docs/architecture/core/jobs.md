@@ -249,7 +249,8 @@ jobs and plants one act at a random place in what they run; the check has to fin
 - A constant made from a `let` is not made on helpers, also where nothing changes the `let` before, nor is one made by `parallel`, or one cut out of a union by a
   test at the top level.
 - A constant list, map or set that is exported, put into another value or handed to a function that does more than read is not made on helpers where the program makes a
-  record with a `readonly` field of such a type, also where no test meets it.
+  record with a `readonly` field of such a type, also where no test meets it or only std makes such a record. `std:regex` does, so a job that calls `regex` stays, and
+  a pattern made before can go in the input.
 - A function whose types each call chooses can't go to a helper where the call names it, only in a lambda: its argument has the function type that `std:thread`
   writes, which doesn't say which function it is (`compiler/core/job_calls.vl:namedBy`).
 - Whether an input is too large, or has an object in two places, is known only as the program runs, so no warning says it.
