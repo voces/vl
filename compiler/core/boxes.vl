@@ -38,6 +38,7 @@ import {
 import {
   BOX_IS,
   BOX_LOOK,
+  BOX_MAY,
   BOX_PUT,
   BOX_SLOT,
   BOX_TAKE,
@@ -144,7 +145,9 @@ export function addBoxes(gen: Module, b: Boxing, s: Steps, c: Code) {
     const r = n.lRhs
     if !(r is RRawOp)
       || r.rwOp != "call"
-      || r.rwHeap != BOX_SLOT && (r.rwHeap > BOX_PUT || r.rwHeap < BOX_VIEW) {
+      || r.rwHeap != BOX_SLOT
+        && r.rwHeap != BOX_MAY
+        && (r.rwHeap > BOX_PUT || r.rwHeap < BOX_VIEW) {
       continue
     }
     const w: Writer = {
@@ -158,12 +161,12 @@ export function addBoxes(gen: Module, b: Boxing, s: Steps, c: Code) {
       lRhs: match r.rwHeap {
         BOX_PUT => putIn(gen, b, w, o, r.rwImm)
         BOX_TAKE => takenOut(gen, b, w, o, b.storage(typeOf(c, o)), b.storage(r.rwImm), to)
-        BOX_IS => isOneOf(
+        BOX_IS | BOX_MAY => isOneOf(
           b,
           w,
           o,
           b.storage(typeOf(c, o)),
-          heapsAt(gen, b, b.storage(typeOf(c, o)), r.rwImm),
+          heapsAt(gen, b, b.storage(typeOf(c, o)), r.rwImm, r.rwHeap == BOX_MAY),
         )
         BOX_VIEW => asHeap(o, refHeapOf(gen, to))
         BOX_SLOT => slotted(gen, b, s, o, typeOf(c, o), r.rwImm, id)
@@ -365,8 +368,15 @@ function asHeap(o: Opnd, heap: i32): Rhs {
 }
 
 // The heap types that a value stored at `r` may be on where it is the member written at layout `at`. One in
-// a narrower slot, read through a `readonly` view of that, is on the type of its own layout.
-function heapsAt(gen: Module, b: Boxing, r: i32, at: i32): i32[] {
+// a narrower slot, read through a `readonly` view of that, is on the type of its own layout. `orOther` says whether a layout
+// that is another member's own is one of them too.
+function heapsAt(
+  gen: Module,
+  b: Boxing,
+  r: i32,
+  at: i32,
+  orOther: boolean = false,
+): i32[] {
   const own = b.key(at)
   const out = [heapOf(gen, b, at)]
   const n = repAt(b.ls, r)
@@ -385,7 +395,7 @@ function heapsAt(gen: Module, b: Boxing, r: i32, at: i32): i32[] {
       continue
     }
     for l in layouts {
-      if others.includes(b.key(l)) { continue }
+      if !orOther && others.includes(b.key(l)) { continue }
       const heap = heapOf(gen, b, l)
       if !out.includes(heap) { out.push(heap) }
     }
