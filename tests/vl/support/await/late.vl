@@ -1,0 +1,102 @@
+// Which statements use a value after a wait that they read before it, from something that others can change.
+import { Exp, Fn, Stm, need } from "./tree"
+
+// 0 no, 1 maybe (a list's content: it rests on who else has the list), 2 yes.
+type Ctx = { f: Fn, shared: Map<i32, boolean> }
+function most(a: i32, b: i32): i32 { return if a > b { a } else { b } }
+function waits(e: Exp): boolean {
+  if e.k == "wait" || e.k == "got" { return true }
+  for x in e.a {
+    if waits(x) { return true }
+  }
+  return false
+}
+let found = 0
+let mending = false
+// What the value of `e` rests on. `found` rises by what is used late in it.
+function rests(c: Ctx, e: Exp): i32 {
+  const k = e.k
+  if k == "lit" || k == "got" { return 0 }
+  if k == "glob" || k == "bump" { return 2 }
+  if k == "var" { return if c.shared.has(need(e.v).id) { 2 } else { 0 } }
+  if k == "if" || k == "sw" || k == "or" || k == "and" || k == "or2" {
+    let out = 0
+    for x in e.a { out = most(out, rests(c, x)) }
+    return out
+  }
+  let out = 0
+  for x, i in e.a {
+    const has = rests(c, x)
+    out = most(out, has)
+    let later = false
+    for j in i + 1 until e.a.length { later = later || waits(e.a[j]) }
+    if has > 0 && later {
+      if mending { scrub(c, x) } else { found = most(found, has) }
+    }
+  }
+  if k == "wait" { return 0 }
+  if (k == "len" || k == "sum" || k == "str" && e.a[0].ty == "l") {
+    out = most(out, 1)
+  }
+  return out
+}
+function lit(e: Exp) {
+  e.k = "lit"
+  e.a = []
+  e.v = null
+  e.n = 2
+  e.s = "m"
+}
+// Leaves nothing in `e` that others can change.
+function scrub(c: Ctx, e: Exp) {
+  const k = e.k
+  if k == "glob"
+    || k == "bump"
+    || k == "len" && !waits(e)
+    || k == "sum" && !waits(e)
+    || k == "str" && !waits(e)
+    || k == "var" && c.shared.has(need(e.v).id) {
+    lit(e)
+    return
+  }
+  if k == "len" || k == "sum" || k == "str" {
+    lit(e)
+    return
+  }
+  for x in e.a { scrub(c, x) }
+}
+function body(c: Ctx, b: Stm[]) {
+  for s in b {
+    const e = s.e
+    const f = s.f
+    if f != null { all([f], mending) }
+    if e != null && s.k != "clo" {
+      found = 0
+      rests(c, e)
+      s.late = found
+    }
+    body(c, s.body)
+    body(c, s.els)
+  }
+}
+function writes(b: Stm[], to: Map<i32, boolean>, inner: boolean) {
+  for s in b {
+    const e = s.e
+    const f = s.f
+    if s.k == "clo" { to[need(need(e).v).id] = true }
+    if s.k == "set" && inner { to[need(s.v).id] = true }
+    if f != null { writes(f.body, to, true) }
+    writes(s.body, to, inner)
+    writes(s.els, to, inner)
+  }
+}
+export function all(fns: Fn[], mend: boolean) {
+  mending = mend
+  for f in fns {
+    const shared = Map()
+    writes(f.body, shared, false)
+    for v in f.caps { shared[v.id] = true }
+    // Twice, as what is mended leaves less.
+    body({ f, shared }, f.body)
+  }
+}

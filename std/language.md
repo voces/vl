@@ -135,6 +135,15 @@ if text is IoError {
 A function that can fail returns its result or an error, so test it before use. `exit(1)` of
 `std:process` ends the program, and `programArgs()` of `std:args` gives its arguments.
 
+## Waiting
+
+- `const r = await t` waits for a `Task<T>`, work that runs already, and gives its `T`. There is no `async`: a function with an `await`
+  in its body returns a `Task`, so a written result type is `Task<T>`.
+- Wait for a task, keep it, or write `.detach()`. End a file with `main().detach()`: there is no `await` at the top level.
+- `total += await f()` is refused if others can change `total`: write `const x = await f()` on a line before.
+- When a function with an `await` ends, the tasks that it kept in its own variables are cancelled. One that others may have runs on.
+- A function that waits for a cancelled task ends too. Clean up in `t.onEnd(() => { … })`.
+
 ## Imports, methods, tests
 
 ```vl
