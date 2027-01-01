@@ -162,9 +162,9 @@ program uses of the host.
 
 > Why: Every function that the host can call must be kept in the output, so exporting those of all modules
 > would keep code that nobody calls. A number crosses to the host as it is, a `u32` or a `u64` as
-> its bits, which JavaScript reads as signed. A string, a list, a record or a number that may be `null` crosses
+> its bits, which JavaScript reads as signed. A string, a list, a record or a number or `boolean` that may be `null` crosses
 > as a reference that the host cannot read or build itself. The module has helper functions, with which the
-> JavaScript loader copies a string or a `u8[]` and turns such a number into a JavaScript one.
+> JavaScript loader copies a string or a `u8[]` and turns such a number or `boolean` into a JavaScript one.
 
 ## <a id="m3"></a>M3. Imports
 
@@ -1009,7 +1009,7 @@ The host's function may call what the entry module exports before it returns ([s
 The parameters and the result of an `extern function` can be:
 
 - **a number** of any type, a `boolean`, a `string`, a `u8[]` or a `readonly u8[]`;
-- **a choice** of written strings, or of whole numbers that one number type holds: `"red" | "blue"`, `1 | 2 | 3`;
+- **a choice** of written strings, or of whole numbers that all fit `i32` or all don't: `"red" | "blue"`, `1 | 2 | 3`;
 - **any of these or `null`**: `string | null`.
 
 Another name for such a type is fine too. The result can also be `void` or `never` ([M8.1](#m8-1)).
@@ -1026,11 +1026,13 @@ extern function show(names: string[]): void // refused: extern `show` takes `str
 
 No other type is accepted. To share bytes without a copy, put them in a buffer and pass its `base` and `length`
 ([std.md §STD3.3](std.md#std3-3)). To pass a record or another list, pass its JSON text ([std.md
-§STD3.10](std.md#std3-10), [§STD3.10a](std.md#std3-10a)). For a `new` type, pass the type it is made of.
+§STD3.10](std.md#std3-10), [§STD3.10a](std.md#std3-10a)). For a `new` type of one of the types above, pass
+that type.
 
 **What JavaScript sees.** An `i64` or a `u64` is a `BigInt`, any other number a `number`, a `u8[]` a `Uint8Array`, and a
 written string or `null` is itself. The loader checks each value that comes from JavaScript: if it doesn't fit its
-type, the call fails, and the error names the function. Nothing is converted, so `undefined` is not `null`:
+type, the call fails, and the error names the function. `undefined` is not taken for `null`. A
+result of `1` or `0` is taken for `true` or `false`, and a number for an `f32` is rounded:
 
 ```js
 const externs = {
@@ -1053,17 +1055,20 @@ export function saveTwice(data: u8[]) {
 ```
 
 The JavaScript loader makes the copy. The call also fails if a string is not valid UTF-8 ([types.md
-§T1.7](types.md#t1-7)). Two programs that are linked without the loader can share the list, so pass only plain numbers
-and booleans between them.
+§T1.7](types.md#t1-7)). Two programs that are linked without the loader can share the list, so pass only numbers and
+booleans between them, without a choice or `| null`, which nothing checks there.
 
-> Why: Every host has numbers, text, bytes and some form of null of its own, so these can be copied. It has nothing that
+> Why: Every host has numbers, text, bytes and some form of null of its own, which can be copied, but nothing that
 > matches a record of VL. A JavaScript function that forgets its `return` gives `undefined`, so taking that for `null`
-> would hide the mistake.
+> would hide the mistake. A `new` type is refused because the host could make a value of it that no `as` in the program
+> allowed.
+
+> Status: partial: a type that uses `typeof` is refused in an `extern` as not built yet.
 
 ### <a id="m8-3"></a>**M8.3** `extern let` and `extern const`
 
 These are variables that the host or another program owns. You write the type, which is `i32`, `i64`, `f32`, `f64` or
-`boolean`, and no value:
+`boolean`, and no value. Another name for one of these is fine too:
 
 ```vl
 extern let counter: i64
@@ -1084,3 +1089,5 @@ extern let counter: i64 = 0 // refused: `extern let counter` has no initializer
 ```
 
 `vl run` takes the values from `--extern counter=5`.
+
+> Status: partial: a type that uses `typeof` is refused here too.

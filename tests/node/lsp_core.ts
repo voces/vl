@@ -1,14 +1,13 @@
 // The editor's answers (`compiler/core_ask.vl`): what a name is, where it is declared and
 // what can stand there, in a checked file and while a statement of it is typed.
 //
-import { writeFileSync } from "node:fs";
 import { test } from "node:test";
 import { completionsAt, definitionAt, hoverAt, signatureHelpAt } from "../../lsp/src/features.ts";
 import { type StdSurfaceCache, wrapStdReader } from "../../lsp/src/editorText.ts";
 import type { WasmChecker } from "../../lsp/src/wasmChecker.ts";
 import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
 import { LITERAL_PLACES, MATCH_ARMS, RECORD_PLACES, TYPES } from "./support/expected.ts";
-import { assertEq, COMPILER, exec, SKIP, VL, withDir } from "./support/vl.ts";
+import { assertEq, COMPILER, SKIP } from "./support/vl.ts";
 
 const skip = SKIP;
 
@@ -29,17 +28,11 @@ const at = (marked: string, caret = "|") => {
   const ctx = { checker: checker!, entryKey: "/w/main.vl", reader, log: () => {} };
   return { text, pos, ctx, check: () => checker!.check(text, "/w/main.vl", reader) };
 };
-const hover = async (marked: string): Promise<string | null> => {
-  const { text, pos, ctx, check } = at(marked);
+const hover = async (marked: string, caret = "|"): Promise<string | null> => {
+  const { text, pos, ctx, check } = at(marked, caret);
   await check();
   return await hoverAt(text, pos, ctx);
 };
-// What `vl type` lists of `text`.
-const listing = (text: string, ...asks: string[]) =>
-  withDir("vl-type", (dir) => {
-    writeFileSync(`${dir}/a.vl`, text);
-    return exec(VL, ["type", `${dir}/a.vl`, ...asks, "--compiler", COMPILER]);
-  });
 // The labels offered at the caret when `checked` is the text that the editor had checked last.
 const offers = async (checked: string, marked: string): Promise<string[]> => {
   const { text, pos, ctx } = at(marked);
@@ -283,7 +276,12 @@ print(many(1))
   assertEq(wrong, [], "answers");
 });
 
-test("lsp-core: vl type lists every name that a file declares, with the types of its calls", { skip }, async () => {
+test("lsp-core: hover names the type of each declaration, use and builtin", { skip }, async () => {
+  const wrong: string[] = [];
+  const says = async (marked: string, want: string, caret = "|") => {
+    const said = await hover(marked, caret);
+    if (!said?.startsWith(`\`\`\`vl\n${want}\n\`\`\``)) wrong.push(`${want}: ${said}`);
+  };
   const text = `type Point = { x: i32, y: i32 }
 function first<T>(xs: T[]): T { return xs[0] }
 const inc = (n) => n + 1
@@ -292,42 +290,26 @@ function total(ps: Point[]) {
   for p in ps { sum = sum + p.x }
   return sum
 }
-function tag(self: i32) { return "i" }
-function tag(self: string) { return "s" }
+const ages: Map<string, i32> = Map()
+for who, age in ages { print(age + who.length) }
 print(inc(first([1])) + total([{ x: 1, y: 2 }]))
-print(1.tag() + "a".tag())
 `;
-  assertEq((await listing(text)).out, `1:6 type Point: {x: i32, y: i32}
-1:16 field Point.x: i32
-1:24 field Point.y: i32
-2:10 function first: <T>(xs: T[]) => T
-2:19 parameter first.xs: T[]
-3:7 binding inc: (n: i32) => i32
-3:14 parameter inc.n: i32
-4:10 function total: (ps: Point[]) => i32
-4:16 parameter total.ps: Point[]
-5:7 local total.sum: i32
-6:7 local total.p: Point
-9:10 function tag: (self: i32) => string
-9:14 parameter tag.self: i32
-10:10 function tag: (self: string) => string
-10:14 parameter tag.self: string
-`, "the listing");
-  assertEq((await listing(text, "sum", "--at", "6:31", "--at", "11:1", "--at", "11:11")).out, `5:7 local total.sum: i32
-6:31 member x: i32
-11:1 builtin print: (i32 | i64 | u32 | u64 | f32 | f64 | boolean | string) => void
-11:11 function first: (xs: i32[]) => i32
-`, "one name and three places");
-  // An import names what the other module has, whatever this one calls by that name.
-  const renamed = `import { count as last } from "std:array"\nconst count = "x"\nprint(last([1], 1))\nprint(count)\n`;
-  assertEq((await listing(renamed, "--at", "1:10")).out.includes("=>"), true, "a name imported under another");
-  // A function inside a generic one that reads its variable.
-  const inside = "function g<T>(r: T): T {\n  const f = () => r\n  return f()\n}\nprint(g(1))\n";
-  assertEq((await listing(inside, "r", "f", "g")).out, `1:10 function g: <T>(r: T) => T
-1:15 parameter g.r: T
-2:9 local g.f: () => i32
-`, "a lambda in a generic function");
-  // A type that a function declares, the names of a pattern, and fields with keywords for names.
+  for (const [mark, want] of [
+    ["first<T>", "first: <T>(xs: T[]) => T"],
+    ["inc =", "inc: (n: i32) => i32"],
+    ["n) =>", "n: i32"],
+    ["total(ps:", "total: (ps: Point[]) => i32"],
+    ["sum = 0", "sum: i32"],
+    ["p in", "p: Point"],
+    ["who, age in", "who: string"],
+    ["age in", "age: i32"],
+    ["first([1])", "first: (xs: i32[]) => i32"],
+  ]) await says(text.replace(mark, `|${mark}`), want);
+  await says("function g<T>(r: T): T {\n  const |f = () => r\n  return f()\n}\nprint(g(1))\n", "f: () => i32");
+  await says('function |same<T>(x: T) { return x }\nprint(same(1))\nprint(same("s"))\n', "same: <T>(x: T) => T");
+  // A type error elsewhere leaves the answers standing.
+  await says('let |n = 1\nconst s: string = 2\nprint(n)\n', "n: i32");
+  // The names of a pattern, and a type that a function declares.
   const places = `type Move = { plain: i32, type: i32 }
 function f(m: Move | null): i32 {
   type P = { x: i32 }
@@ -337,27 +319,12 @@ function f(m: Move | null): i32 {
     null => 0
   }
 }
-const top = f({ plain: 1, type: 2 })
-print(top)
+print(f({ plain: 1, type: 2 }))
 `;
-  assertEq((await listing(places)).out, `1:6 type Move: {plain: i32, type: i32}
-1:15 field Move.plain: i32
-1:27 field Move.type: i32
-2:10 function f: (m: Move | null) => i32
-2:12 parameter f.m: Move | null
-3:8 type P: {x: i32}
-3:14 field f.P.x: i32
-4:9 local f.p: P
-6:10 local f.plain: i32
-6:23 local f.t: i32
-10:7 binding top: i32
-`, "names in a function's own type and in a pattern");
-  // What a generic function gives, whatever its calls hand it.
-  assertEq((await listing("function same<T>(x: T) { return x }\nprint(same(1))\nprint(same(\"s\"))\n", "same")).out,
-    "1:10 function same: <T>(x: T) => T\n", "a generic function's result");
-  const none = await listing(text, "nope", "--at", "6:9");
-  assertEq(none.code, 1, "exit code");
-  assertEq(none.err.split("\n").length, 3, "lines about what has no answer");
+  for (const [mark, want] of [["p: P", "p: P"], ["plain, type", "plain: i32"], ["t} =>", "t: i32"]]) {
+    await says(places.replace(mark, `‸${mark}`), want, "‸");
+  }
+  assertEq(wrong, [], "answers");
 });
 
 const SHAPES = `export type Dot = { x: i32 }

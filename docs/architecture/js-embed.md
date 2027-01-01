@@ -114,7 +114,7 @@ names and `memory` are dropped exactly as the section drops them.
 | 2 | `i64` | bigint | not a bigint in range |
 | 3 | `f32` | number | not a number |
 | 4 | `f64` | number | not a number |
-| 5 | `boolean` | `true`/`false` | not a boolean (out: a raw value not 0 or 1) |
+| 5 | `boolean` | `true`/`false` | not a boolean, except that an extern may return 0 or 1 (out: a raw value not 0 or 1) |
 | 6 | `string` | JS string | not a string, or not well-formed (`isWellFormed`); out: not UTF-8 (`TextDecoder` with `fatal`) |
 | 7 | `u8[]` | `Uint8Array`, copied | not a `Uint8Array` |
 | 8 | any other reference | opaque, branded | not a value this instance handed out |
@@ -129,7 +129,8 @@ names and `memory` are dropped exactly as the section drops them.
   type or another choice is refused, as is `undefined`. The flags stand on kinds 1-7 and 10-15 only.
 - A number that may be `null` is an object of the module's, so a null check and the two helpers of its type
   stand between it and its kind. A string or a `u8[]` that may be `null` is the same reference as one that may not.
-- The range of a small integer or a `u32` is checked by the loader alone. A host that calls the raw exports can pass any `i32`.
+- The range of a small integer or a `u32`, and that a value is one of its choice, is checked by the loader alone. `vl run`
+  and a host that calls the raw exports can pass any value of the wasm type.
 - A position with a scalar valtype is kind 1-5 or 10-15 only when its type is exactly that number type or `boolean`.
   Any other type a scalar holds, such as a nominal number or a tagged function value, is kind 9, as is a choice
   that no one type stores, such as `1 | "a"`. A kind-9 byte is followed by its domain key, the position type's canonical id
@@ -170,12 +171,12 @@ Extern rows and exported globals pass their declared type through the same funct
 `compiler/core/hosts.vl:declareHosts` reads an extern's annotations as types and refuses each that
 `crossing.vl:mayCross` says no host can have, which are those outside [M8.2](../spec/modules.md#m8-2).
 
-**Boundary helpers.** The module exports the helpers when either of these holds:
+**Boundary helpers.** The module exports the helpers of a `u8[]` and a `string` when either of these holds:
 
 - a `vl-abi` row has kind 6 or 7;
 - a used `FS_FLOOR` row names `u8[]` in a parameter or its result.
 
-`compiler/emit_abi_kind.vl:hostHelperCode` writes their bodies.
+`compiler/emit_abi_kind.vl:hostHelperCode` writes their bodies. A type that crosses beside `null` brings its own two, whatever else crosses.
 
 The `__vl_*__` export names are reserved (spec M5.3b reserves every `__name__` spelling). The
 checker refuses a public export so spelled, whether it is a declared export or the entry module's
@@ -236,7 +237,8 @@ vl.instance;               // the raw instance
 
 ## Interface
 
-- **Producer:** `compiler/core/crossing.vl:crossingOf`, which `abi.vl:abiOf` reads. `compiler/emit_dts.vl` writes `VlApi`, the loader's view
+- **Producer:** `compiler/core/crossing.vl:crossingOf`, which `abi.vl:abiOf`, `hosts.vl:declareHosts`, `host_entries.vl:nullHelpers`,
+  `unit.vl:helpersOf` and `boundary.vl` read. `compiler/emit_dts.vl` writes `VlApi`, the loader's view
   of the module, written from the same rows as `VlExports`: its `Boundary`. `VlExterns`, what the loader takes
   as `externs`, and the `extern` member of `VlImports` are written from its extern rows.
 - **Readers:**
@@ -249,6 +251,8 @@ vl.instance;               // the raw instance
 ## Gaps
 
 - A record, another list and a union of several types don't cross an extern.
+- An extern's type that uses `typeof` is refused as not built yet: externs are declared before the values of their module.
+  Reading those types where a function's signature is read removes this.
 - A `boolean` extern global is checked when the module loads. A later write by the host to a
   mutable one is not checked, because the JS API cannot tell a mutable `WebAssembly.Global` from an
   immutable one.

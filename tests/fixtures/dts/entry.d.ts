@@ -49,36 +49,35 @@ export interface VlExports {
   /** The string conversions the VL loader crosses a `string` through. */
   __vl_str_of_u8__(list: unknown): unknown;
   __vl_u8_of_str__(s: unknown): unknown;
-  /** Builds and reads a number that may be null, where it isn't. */
+  /** The VL loader makes numbers that may be null with these, and reads values of the program's. */
   __vl_some_u64__(value: bigint): unknown;
-  __vl_value_u64__(some: unknown): bigint;
+  __vl_value_u64__(value: unknown): bigint;
   __vl_some_i32__(value: number): unknown;
-  __vl_value_i32__(some: unknown): number;
-  /** Reads a `Player[]` in place; the VL loader calls these. */
-  __vl_live0_size__(list: unknown): number;
-  __vl_live0_at__(list: unknown, index: number): unknown;
-  /** Reads a `{hit: boolean}` in place; the VL loader calls these. */
-  __vl_live1_0__(record: unknown): number;
+  __vl_value_i32__(value: unknown): number;
+  __vl_live0_size__(value: unknown): number;
+  __vl_live0_at__(value: unknown, index: number): unknown;
+  /** The result is a VL boolean: the raw ABI passes 0 or 1. */
+  __vl_live1_0__(value: unknown): number;
+  __vl_live2_0__(value: unknown): unknown;
+  __vl_live2_1__(value: unknown): unknown;
+  __vl_live2_2__(value: unknown): unknown;
+  __vl_live2_3__(value: unknown): unknown;
+  __vl_live2_4__(value: unknown): unknown;
+  __vl_live2_5__(value: unknown): unknown;
+  __vl_live2_6__(value: unknown): number;
+  __vl_live3_0__(value: unknown): number;
+  __vl_live3_1__(value: unknown): number;
+  __vl_live4_size__(value: unknown): number;
+  __vl_live4_at__(value: unknown, index: number): unknown;
+  /** The object that the VL loader shows a `{hit: boolean}` as. */
   __vl_live1_read__(record: unknown): unknown;
   __vl_live1_write__(record: unknown, shown: unknown): void;
-  /** Reads a `Player` in place; the VL loader calls these. */
-  __vl_live2_0__(record: unknown): unknown;
-  __vl_live2_1__(record: unknown): unknown;
-  __vl_live2_2__(record: unknown): unknown;
-  __vl_live2_3__(record: unknown): unknown;
-  __vl_live2_4__(record: unknown): unknown;
-  __vl_live2_5__(record: unknown): unknown;
-  __vl_live2_6__(record: unknown): number;
+  /** The object that the VL loader shows a `Player` as. */
   __vl_live2_read__(record: unknown): unknown;
   __vl_live2_write__(record: unknown, shown: unknown): void;
-  /** Reads a `Spot` in place; the VL loader calls these. */
-  __vl_live3_0__(record: unknown): number;
-  __vl_live3_1__(record: unknown): number;
+  /** The object that the VL loader shows a `Spot` as. */
   __vl_live3_read__(record: unknown): unknown;
   __vl_live3_write__(record: unknown, shown: unknown): void;
-  /** Reads a `string[]` in place; the VL loader calls these. */
-  __vl_live4_size__(list: unknown): number;
-  __vl_live4_at__(list: unknown, index: number): unknown;
   memory: WebAssembly.Memory;
   /** After a call traps on an index: that index, and the length it was checked against, else -1. */
   __vl_trap_index__: WebAssembly.Global;

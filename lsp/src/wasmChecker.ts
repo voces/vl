@@ -893,7 +893,7 @@ export const createWasmChecker = (
       const key = m <= 0 || m >= exp.modKeyCount() ? entryKey : moduleKey(exp, m);
       return { key, range, exportedName: row[3], declLine: line, declCol: range.start.character };
     },
-    /** The hover type under the cursor (a binding's, a member's, else a type name's), as `vl type` prints it. */
+    /** The hover type under the cursor (a binding's, a member's, else a type name's). */
     hoverTypeAt: async (...at: At): Promise<string | undefined> => (await coreHover(...at)).rows[0]?.[0] || undefined,
     /** The `///` block directly above the declaration the name under the cursor resolves to (D9.11). */
     docAt: async (...at: At): Promise<string | undefined> => (await coreHover(...at)).rows[0]?.[1] || undefined,
