@@ -17,7 +17,7 @@ import {
 } from "./table"
 import { calledFunc, funcOf, oneFunc, slotType } from "./types"
 import { given, isOpen, newRemade, withoutPast } from "./opens"
-import { Binding, Signature } from "./record"
+import { Binding, Signature, isAside } from "./record"
 import { resultAt } from "./stands"
 import { heldBy } from "./known_funcs"
 import { functionOf } from "./tops"
@@ -132,7 +132,7 @@ export function closedOver(w: Walk, got: Remade, had: i32, to: i32): i32 {
     return closed
   }
   if got.times < MOST { return to }
-  const isMet = funcs.some((k) => w.run.calledAt.has(structure(w.ts, k)))
+  const isMet = funcs.some((k) => callsOf(w, k).length > 0)
   if isMet || !w.run.mayWait || had < 0 || w.i.near { return UNKNOWN }
   // Code after this may call them, once it has what the place holds by now.
   w.run.waited = true
@@ -189,10 +189,20 @@ export function noteCalled(w: Walk, known: i32, s: Signature, params: i32[]) {
   w.run.calledAt[f] = all
   const had = all[w.i.key]
   if had == null || had.turn != w.turn {
-    all[w.i.key] = { turn: w.turn, types: [ty] }
+    all[w.i.key] = { turn: w.turn, types: [ty], aside: isAside(w.i) }
   } else if !had.types.includes(ty) {
     had.types.push(ty)
   }
+}
+
+// The types that function `k` is called at, as far as walk `w` may know of it: the program's walks read nothing of others.
+function callsOf(w: Walk, k: i32): i32[] {
+  const own: i32[] = []
+  for c in (w.run.calledAt[structure(w.ts, k)] ?? Map()).values() {
+    if c.aside && !isAside(w.i) { continue }
+    for t in c.types { own.push(t) }
+  }
+  return own
 }
 
 // The one function type of `funcs`, where some have a parameter with no written type: its parameters are those that the
@@ -202,10 +212,7 @@ function oneCalled(w: Walk, funcs: i32[]): i32 {
   // One that captures nothing of its maker's argument may be in other places too, which are called at other types.
   let met: i32[] = []
   for k in funcs {
-    const own: i32[] = []
-    for c in (w.run.calledAt[structure(w.ts, k)] ?? Map()).values() {
-      for t in c.types { own.push(t) }
-    }
+    const own = callsOf(w, k)
     if own.length == 0 { continue }
     met = if met.length == 0 { own } else { met.filter((t) => own.some((x) => same(w.ts, t, x))) }
     if met.length == 0 { return -1 }

@@ -49,9 +49,10 @@ a mark or over its fields or members, and a function value that nothing in the t
 (`readings.vl:walkEarly`). Of several walks of one function value, those that the last round asked for answer, as an
 earlier one may have known less. A cast that no reading reaches is refused.
 
-These walks leave nothing in what the walks of the program read (`record.vl:isAside`): no type in a variable, a list or a
-map that outlives them, nor a word of them in a message. What they declare is their own
-(`common_records.vl:commonName`).
+These walks, and those of all that they call, leave nothing in what the walks of the program read
+(`record.vl:isAside`): no type in a variable, a list or a map that outlives them, nor a word of them in a message. Who
+asks for an instance decides this (`Instances.aside`), not its types, so one is walked again where the program calls it
+too. What they declare is their own (`common_records.vl:commonName`).
 
 A function inside another is walked with it, at each set of facts that reaches it, and each of these walks is a reading
 with answers of its own. Where they differ, the name of a real instance ends with the readings that it stands for
