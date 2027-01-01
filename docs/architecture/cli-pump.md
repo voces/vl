@@ -96,6 +96,8 @@ anything it was made from, also by way of another kept result.
   apply `-t` themselves, until the compiler hands the driver its plan (`cli.vl:cliTestPlanRun`).
 - `tools/vl/compile_cache.vl` has a copy of the cache's rules: which variables count, where the folder is, what is removed
   from it, and the form of its files. The Rust host's copy (`compile_cache.rs`) goes with that host.
+- A tool is known by its path, its bytes and what it says of its version, so a script that starts another program of the
+  same version is taken for the same tool.
 - `tools/vl/engine.vl` finds an engine, reads what a module needs and starts it as `js_engine.rs` does. The Rust copy
   goes with that host.
 - `pump_session` refuses build flags for a seed that exports `setMemoryPages`, which leaves them to the host. It goes
