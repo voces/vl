@@ -516,7 +516,7 @@ ks[0](q) // prints 1
 
 > Why: Nothing can be written through the field, so reading it at a wider type is safe.
 
-> Status: partial: refused though this rule allows it are a number stored beside other types that would have to convert (`i32 | null` read as `f64 | null`), a number read as a union of two number types that both hold it, a function read as a union or as a function with other parameter or result types, and a test between two records that read the field as numbers of two types. A union of two records that each have a `readonly` field of one name, at different types, can read the field at the wrong one or stop the program, for a record that has all the fields of both.
+> Status: partial: refused though this rule allows it are a number stored beside other types that would have to convert (`i32 | null` read as `f64 | null`), a number read as a union of two number types that both hold it, a function read as a union or as a function with other parameter or result types, and a test between two records that read the field as numbers of two types. Also refused is a read of such a field in a union of two records, where the program has a record that fits both; a test of the record first says which type it reads.
 
 ### <a id="t4-10"></a>**T4.10** Records that meet
 

@@ -62,7 +62,15 @@ import {
 } from "./unions"
 import { isRun } from "./consts"
 import { deliver } from "./deliver"
-import { NO, isOtherNumber, knownAs, numeralAlone, ownOf, stands } from "./fits"
+import {
+  NO,
+  isOtherNumber,
+  knownAs,
+  numeralAlone,
+  ownOf,
+  readAt,
+  stands,
+} from "./fits"
 import {
   I32,
   NEVER,
@@ -596,6 +604,13 @@ function readFieldIn(w: Walk, from: Value, name: string, node: i32): Value {
   const v = viewed(w, from, node)
   const one = storedApart(w.ts, v.ty, name)
   if one == NEVER && isBox(w.ts, v.ty) { return readInBox(w, v, name, node) }
+  if one == UNTOLD {
+    return unbuilt(
+      w,
+      node,
+      "a read of `\{name}` as a number of two types, where no test tells which: give the value one of the record types first",
+    )
+  }
   if one != NEVER {
     const why = untold(w.ts, v.ty, one)
     if why != "" { return unbuilt(w, node, why) }
@@ -606,7 +621,7 @@ function readFieldIn(w: Walk, from: Value, name: string, node: i32): Value {
       const f = readField(w, plain(t, narrowedTo(w, o, v.ty, t)), name, node)
       return if f.ty == NEVER { f.op } else { w.run.restored(w, f.op, f.ty, seen) }
     }
-    const is_ = lasting(w, testOf(w, o, v.ty, one))
+    const is_ = lasting(w, testOf(w, o, v.ty, one, true))
     return plain(
       seen,
       choice(w, seen, is_, () => read(both.yes), () => read(both.no)),
@@ -620,28 +635,55 @@ function readFieldIn(w: Walk, from: Value, name: string, node: i32): Value {
   return f
 }
 
-// The first of the records that a `t` may be, which are or may be stored alike, where field `name` has types that a union tells
-// apart by a number that no field holds, as those of functions, or where one of them is `readonly` and they have numbers of
-// two types to read; or NEVER. Only a test of the record then says which it is.
+// A record that a `t` may be and another may not, where they are or may be stored alike and field `name` has types that a
+// union tells apart by a number that no field holds, as those of functions, or one of them is `readonly` and they have
+// numbers of two types to read; `UNTOLD` where no test tells two such numbers, or NEVER. Only a test of the record then
+// says which it is.
 function storedApart(ts: Types, t: i32, name: string): i32 {
   const ms = membersOf(ts, t)
-  if ms.length < 2 { return NEVER }
+  const isOther = (f: i32, g: i32) => f >= 0 && g >= 0 && !same(ts, f, g) && isOtherNumber(ts, f, g, [])
+  if ms.length < 2 {
+    // One record that is known as several is stored in one way.
+    const places = if ms.length == 0 { [] } else { readAt(ts, ms[0]) }
+    const ks = places.map((k) => fieldOf(ts, k, name))
+    return if ks.some((f) => ks.some((g) => isOther(f, g))) { UNTOLD } else { NEVER }
+  }
   const own = ms.map((m) => fieldOf(ts, ownOf(ts, m), name))
   if own.some((f) => f < 0) { return NEVER }
   const all = unionOf(ts, own)
   const isHeld = !isBox(ts, t)
     && isBox(ts, all)
     && own.some((f) => erased(ts, f) != erased(ts, all))
-  const isRead = own.some((f) => own.some((g) => isOtherNumber(ts, f, g, [])))
-    && ms.some((m) => {
-    const n = typeAt(ts, structure(ts, slotType(ts, ownOf(ts, m))))
+  const isMarked = (k: i32) => {
+    const n = typeAt(ts, structure(ts, k))
     const at = n.names.indexOf(name)
     return at >= 0 && n.marks[at]
-  })
-  // A test asks for the type itself, whatever holds the value.
-  const one = slotType(ts, ownOf(ts, ms[0]))
-  return if (isHeld || isRead) && split(ts, t, one).no != NEVER { one } else { NEVER }
+  }
+  // The place of each says how it is read. What two records store that no place marks tells them by itself.
+  const marked = ms.map((m) => isMarked(slotType(ts, ownOf(ts, m))))
+  const reads = ms.map((m) => fieldOf(ts, m, name))
+  const placed = ms.map((m) => readAt(ts, m).some(isMarked))
+  let isRead = false
+  if marked.includes(true) || placed.includes(true) {
+    for m, i in ms {
+      for f, j in reads {
+        const isMixed = marked[i]
+          || marked[j]
+          || placed[i] && same(ts, ownOf(ts, m), ownOf(ts, ms[j]))
+        if isMixed && isOther(reads[i], f) { isRead = true }
+      }
+    }
+  }
+  if !isHeld && !isRead { return NEVER }
+  // A test asks for the type itself, whatever holds the value. One that every other member fits tells nothing.
+  const one = ms
+    .map((m) => slotType(ts, ownOf(ts, m)))
+    .find((m) => split(ts, t, m).no != NEVER)
+  return one ?? (if isRead { UNTOLD } else { NEVER })
 }
+
+// No test tells which of the records of one layout a value is, and a field of them reads in two ways.
+const UNTOLD = -3
 
 // What field `p` of record `o` holds.
 function partAt(w: Walk, p: Part, o: Opnd, node: i32): Value {
