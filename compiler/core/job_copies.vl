@@ -1,0 +1,217 @@
+// Whether a job can be run without a copy, of its input or of what it gives.
+//
+// A copy (std/copy.vl:copy) is as the original but for four things: its objects are others, a record in it has only the fields
+// that its type names, a list read at another type of number is stored at that type, and an object that stands at two types
+// is one copy for each. The first tells a job nothing, since none may compare its input with what it has from elsewhere
+// (`effects.vl:meetOf`). Where the types don't rule out the others, each operation of the job is asked, and one without a rule
+// here tells the two apart.
+
+import {
+  OVar,
+  Opnd,
+  RAtomic,
+  RCall,
+  RCopy,
+  RDeliver,
+  RGetField,
+  RGlobalGet,
+  RHidden,
+  RListCopy,
+  RListCut,
+  RListElem,
+  RListGet,
+  RListJoin,
+  RListLen,
+  RListNew,
+  RListPush,
+  RListPushMany,
+  RListSlice,
+  RMakeList,
+  RMakeRec,
+  RMapEntryRead,
+  RMapHelperOp,
+  RMapNew,
+  RMapOp,
+  RMapSet,
+  RMemAccess,
+  RMemOp,
+  RNumIntr,
+  RPrimOp,
+  RPrint,
+  RRawOp,
+  RRecMember,
+  RRel,
+  RSimd,
+  RStrOp,
+  RValEq,
+  Rhs,
+  SLet,
+  irRhsOf,
+} from "../ir"
+import { Code } from "./code"
+import { Effects, ensure, givesOwn } from "./effects"
+import { knownAs, objectsIn } from "./fits"
+import { isPlain } from "./job_constants"
+import { reachedBy } from "./job_reach"
+import { mayBeOne } from "./overlaps"
+import { Instance } from "./record"
+import { partKey } from "./repeats"
+import { THROUGH } from "./routes"
+import { close, open } from "./saved_code"
+import { rootOf, shapeMembers, shapeOf, structure } from "./shapes"
+import {
+  F32,
+  F64,
+  I16,
+  I32,
+  I64,
+  I8,
+  Types,
+  U16,
+  U32,
+  U64,
+  U8,
+  typeAt,
+} from "./table"
+import { Run } from "./values"
+
+const NUMBERS = [I32, I64, U32, U64, F32, F64, U8, I8, U16, I16]
+
+// The names of the fields of each kind of record that some code makes: no other record has more fields than its place names.
+export type Made = string[][]
+
+export function madeBy(ts: Types, by: Instance[]): Made {
+  const out: Made = []
+  const had: Set<i32> = Set()
+  for i in by {
+    const said = open(ts, i.code)
+    for s in i.code.stmts {
+      if !(s is SLet && s.lRhs is RMakeRec) { continue }
+      const t = structure(ts, rootOf(ts, i.code.vars[s.lDst].ty))
+      if !had.has(t) { out.push(typeAt(ts, t).names) }
+      had.add(t)
+    }
+    close(ts, i.code, said)
+  }
+  return out
+}
+
+// Whether `job` gives the same with an input of type `input` in place as with a copy of it. `made` is what the program makes.
+export function readsAlike(
+  run: Run,
+  input: i32,
+  job: Instance,
+  made: Made,
+): boolean {
+  const ts = run.ts
+  const isCut = canBeOther(ts, input, made)
+  const isParted = hasTwoTypes(ts, input, made)
+  if !isCut && !isParted { return true }
+  return reachedBy(run, job, []).order.every((k) => {
+    const code = run.all.list[k].code
+    const said = open(ts, code)
+    const shows = code.vars.some((v) => isKeyedByObject(ts, v.ty))
+      || code.stmts.some((n) => {
+      const h = irRhsOf(n)
+      if h == null { return false }
+      const a = askedBy(run, code, h)
+      return a.what == "any"
+        || a.what == "identity" && isParted
+        || a.what == "fields"
+        && a.of.some(
+        (o) => o is OVar && canBeOther(ts, code.vars[o.ov].ty, made),
+      )
+    })
+    close(ts, code, said)
+    return !shows
+  })
+}
+
+// Whether what `job` gives for a place of type `to` is as good as a copy: each object in it is new in that call, no record has
+// more fields than its place names, and no object stands at two types.
+export function givesNew(
+  run: Run,
+  fx: Effects,
+  to: i32,
+  job: Instance,
+): boolean {
+  const ts = run.ts
+  if isPlain(ts, to) { return true }
+  ensure(fx, [job.key])
+  if !givesOwn(fx, job.key) { return false }
+  const made = madeBy(
+    ts,
+    reachedBy(run, job, []).order.map((k) => run.all.list[k]),
+  )
+  return !canBeOther(ts, to, made) && !hasTwoTypes(ts, to, made)
+}
+
+// What an operation finds out about the objects `of`: "identity" whether two are one, "fields" which ones a record has,
+// "any" maybe anything, and "none" nothing that a copy has otherwise.
+type Ask = { what: "none" | "identity" | "fields" | "any", of: Opnd[] }
+const NONE: Ask = { what: "none", of: [] }
+const ANY: Ask = { what: "any", of: [] }
+
+// There is no arm for the rest, so that a new kind gets an answer.
+function askedBy(run: Run, code: Code, h: Rhs): Ask {
+  return match h {
+    RValEq => ({ what: "fields", of: [h.veL, h.veR] })
+    RRawOp => match h.rwOp {
+      "ref.eq" => ({ what: "identity", of: h.rwArgs })
+      "struct.get" | "array.get" | "array.len" | "struct.new" | "array.new_default" | "array.new_fixed" => NONE
+      "ref.as_non_null" | "ref.null" | "ref.is_null" | "tee" | "bits64" | "select" => NONE
+      "test" | "ref.test" | "ref.cast" | "call" => ({ what: "fields", of: h.rwArgs })
+    }
+    RCall => {
+      const key = code.calls[h.caCallee].key
+      // One that is no function of the program is written once it is known how each type is stored, and may go by that.
+      if run.all.byKey.has(key) || key.startsWith(THROUGH) {
+        NONE
+      } else {
+        { what: "fields", of: h.caArgs }
+      }
+    }
+    RRecMember | RRel | RMemAccess | RMemOp | RAtomic => ANY
+    RCopy | RDeliver | RGetField | RGlobalGet | RHidden | RListCopy | RListCut | RListElem | RListGet | RListJoin | RListLen | RListNew | RListPush | RListPushMany | RListSlice | RMakeList | RMakeRec | RMapEntryRead | RMapHelperOp | RMapNew | RMapOp | RMapSet | RNumIntr | RPrimOp | RPrint | RSimd | RStrOp => NONE
+  }
+}
+
+// Whether a value of type `t` may be a map or set that finds objects.
+function isKeyedByObject(ts: Types, t: i32): boolean {
+  if t < 0 { return false }
+  return shapeMembers(ts, shapeOf(ts, knownAs(ts, t))).some((m) => {
+    const n = typeAt(ts, structure(ts, rootOf(ts, m)))
+    return (n.form == "map" || n.form == "set") && !isPlain(ts, n.kids[0])
+  })
+}
+
+// Whether an object in a value of type `t` may be stored as its place there doesn't say: a record with more fields than it
+// names, or what is only read, with another type of number in it.
+function canBeOther(ts: Types, t: i32, made: Made): boolean {
+  return objectsIn(ts, t).some((o) => {
+    const n = typeAt(ts, structure(ts, o))
+    return if n.form == "record" { made.some((m) => n.names.length < m.length && hasAll(m, n.names)) } else { n.marks[0] && n.kids.some((k) => NUMBERS.includes(shapeOf(ts, knownAs(ts, k)))) }
+  })
+}
+
+// Whether one object in a value of type `t` may stand there at two types.
+function hasTwoTypes(ts: Types, t: i32, made: Made): boolean {
+  const all = objectsIn(ts, t)
+  const isBoth = (a: i32, b: i32): boolean => {
+    if !mayBeOne(ts, a, b, Map()) { return false }
+    const one = typeAt(ts, structure(ts, a))
+    const other = typeAt(ts, structure(ts, b))
+    return one.form != "record"
+      || other.form != "record"
+      || made.some((m) => hasAll(m, one.names) && hasAll(m, other.names))
+  }
+  return all.some((a) => {
+    return all.some(
+      (b) => a < b && partKey(ts, a) != partKey(ts, b) && isBoth(a, b),
+    )
+  })
+}
+
+function hasAll(has: readonly string[], names: readonly string[]): boolean {
+  return names.every((n) => has.includes(n))
+}
