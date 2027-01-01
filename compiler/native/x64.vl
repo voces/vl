@@ -270,8 +270,8 @@ type Fix = { at: i32, label: i32, from: i32 }
 
 // A stretch of code that stands at one place of the source, and goes to the next: from byte `from`, at `at`.
 export type Row = { from: i32, at: i32 }
-// `labels[l]` is where label `l` stands in `code`, or -1.
-// `place` is where the next code stands (`lines.vl:Lines`), and `rows` has it for every call.
+// `labels[l]` is where label `l` stands in `code`, or -1. `place` is where the next code stands (`lines.vl:Lines`), and
+// `rows` has it for every call. `runs` has for all code where it stands as a debugger shows it (`stand`).
 export type Asm = {
   code: u8[],
   labels: i32[],
@@ -279,10 +279,142 @@ export type Asm = {
   steps: Step[],
   place: i32,
   rows: Row[],
+  runs: Row[],
+  // The functions, in their order.
+  pieces: Piece[],
+  // How to leave the function at each byte: the bytes from the stack pointer to behind the return address, or `BY_FRAME`.
+  rules: Row[],
+  // The one that holds now, the one behind the function's start, the one at each label, and a function where a place has two.
+  rule: i32,
+  body: i32,
+  arrive: i32[],
+  torn: string,
 }
 
+// A function whose code begins at byte `from`, where it makes its frame, and goes on at `body`: its number, or -1 for code
+// of `start.vl` and the like, and its place as a whole (`lines.vl:Lines`).
+export type Piece = {
+  from: i32,
+  body: i32,
+  name: string,
+  fn: i32,
+  place: i32,
+}
+
+// The rule of a function that has its frame: the return address stands behind the caller's rbp, which rbp points to.
+export const BY_FRAME = -1
+// The rule of code that nothing called.
+export const NO_CALLER = -2
+// Of code that nothing written so far comes to.
+const UNKNOWN = -3
+
 export function newAsm(): Asm {
-  return { code: [], labels: [], fixes: [], steps: [], place: 0, rows: [] }
+  return {
+    code: [],
+    labels: [],
+    fixes: [],
+    steps: [],
+    place: 0,
+    rows: [],
+    runs: [],
+    rules: [],
+    pieces: [],
+    rule: NO_CALLER,
+    body: NO_CALLER,
+    arrive: [],
+    torn: "",
+  }
+}
+
+function addRow(rows: Row[], from: i32, at: i32) {
+  if rows.length > 0 && rows[rows.length - 1].from == from { rows.pop() }
+  if rows.length == 0 || rows[rows.length - 1].at != at {
+    rows.push({ from, at })
+  }
+}
+
+// The code from here on stands at `place`, and a debugger shows it there or, from 0 on, at `shown`.
+export function stand(a: Asm, place: i32, shown: i32 = -1) {
+  a.place = place
+  addRow(a.runs, a.code.length, (if shown < 0 { place } else { shown }) ~/ 2)
+}
+
+// The code from here on is left by `rule`.
+function leaveBy(a: Asm, rule: i32) {
+  a.rule = rule
+  if rule != UNKNOWN { addRow(a.rules, a.code.length, rule) }
+}
+// The function now written has a place with two rules.
+function tear(a: Asm) { a.torn = a.pieces[a.pieces.length - 1].name }
+// Code comes to `label` from here, or from before it, by the rule that holds, the same one from everywhere.
+function comeTo(a: Asm, label: i32) {
+  if a.rule == UNKNOWN { return }
+  if a.arrive[label] == UNKNOWN { a.arrive[label] = a.rule }
+  if a.arrive[label] != a.rule { tear(a) }
+}
+
+// What a step means for the way back, which follows the code as it branches.
+function follow(a: Asm, what: Does, target: Place, source: Place, arg: i32) {
+  match what {
+    "stack" => {
+      if a.rule >= 0 { leaveBy(a, a.rule - arg) }
+    }
+    "copy" => {
+      if !isIt(target, RBP) { return }
+      if a.rule == 16 && isIt(source, RSP) {
+        a.body = BY_FRAME
+        leaveBy(a, BY_FRAME)
+      } else if a.rule == BY_FRAME && !(source is i32) && source.base == RSP {
+        // The stack pointer is back where it saved rbp.
+        leaveBy(a, 16)
+      }
+    }
+    "branch" => comeTo(a, arg)
+    "jump" => {
+      comeTo(a, arg)
+      a.rule = UNKNOWN
+    }
+    "bind" => {
+      // Where only code further on comes to it, it has the function's own rule, and that code is held to it.
+      if a.arrive[arg] == UNKNOWN {
+        a.arrive[arg] = if a.rule == UNKNOWN { a.body } else { a.rule }
+      }
+      if a.rule == UNKNOWN { leaveBy(a, a.arrive[arg]) } else { comeTo(a, arg) }
+    }
+    "leave" => {
+      if ![8, NO_CALLER, UNKNOWN].includes(a.rule) { tear(a) }
+      a.rule = UNKNOWN
+    }
+    "stop" => {
+      a.rule = UNKNOWN
+    }
+    "into" | "address" | "change" | "ask" | "call" | "name" | "settle" => {}
+  }
+}
+
+// Function `name` starts at `label`, with its return address at the stack's top, or with none where nothing calls it. `fn`
+// and `place` are those of `Piece`.
+export function enter(
+  a: Asm,
+  label: i32,
+  name: string,
+  isCalled: boolean = true,
+  fn: i32 = -1,
+  place: i32 = 0,
+) {
+  a.body = if isCalled { 8 } else { NO_CALLER }
+  // The code in front may already go on in this function.
+  if ![UNKNOWN, a.body].includes(a.arrive[label]) { tear(a) }
+  const from = a.code.length
+  a.pieces.push({ from, body: from, name, fn, place })
+  a.rule = UNKNOWN
+  a.arrive[label] = a.body
+  bind(a, label)
+}
+// From here on nothing leads back.
+export function endHere(a: Asm) {
+  a.body = NO_CALLER
+  leaveBy(a, NO_CALLER)
 }
 
 export function does(
@@ -294,10 +426,12 @@ export function does(
   kept: i32[] | null = null,
 ) {
   a.steps.push({ doing: what, target, source, arg, kept })
+  follow(a, what, target, source, arg)
 }
 
 export function newLabel(a: Asm): i32 {
   a.labels.push(-1)
+  a.arrive.push(UNKNOWN)
   return a.labels.length - 1
 }
 
@@ -418,6 +552,7 @@ export function insImm(a: Asm, code: i32, wide: boolean, place: Place, v: i32) {
   must(op <= 0x3b && (op & 7) == 3)
   const small = isSmall(v)
   encode(a, if small { 0x83 } else { 0x81 }, wide, op >> 3, place)
+  if small { byte(a, v) } else { dword(a, v) }
   if code == CMP {
     does(a, "ask", NONE, place, 0)
   } else if isIt(place, RSP) {
@@ -425,7 +560,6 @@ export function insImm(a: Asm, code: i32, wide: boolean, place: Place, v: i32) {
   } else {
     does(a, "change", place, NONE, 0)
   }
-  if small { byte(a, v) } else { dword(a, v) }
 }
 
 export function imulImm(a: Asm, wide: boolean, to: i32, place: Place, v: i32) {
