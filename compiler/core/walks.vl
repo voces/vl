@@ -1,14 +1,15 @@
 // A walk over the fields of a record type, `for field f: F in T { … }`, and the record that one builds,
-// `{ for field f: F in T: e }` (T9.12), or over the members of a union, `for member M in T { … }` (T9.12a). An
+// `{ for field f: F in T: e }` (T9.12, T9.12b), or over the members of a union, `for member M in T { … }` (T9.12a). An
 // instance has one type for `T`, so the body is walked once for each part, one copy after another, with the part's
 // own type for `F` or `M`.
 
 import { Ident, Member, SHAPE_MEMBERS, ShapeForm } from "../ast"
 import { indexOf } from "std:array"
-import { underWay } from "./building"
+import { isFinished, underWay } from "./building"
 import { eachArm } from "./idle"
-import { forgetWritten, hasPassed } from "./nulls"
+import { CALLED, bump, forgetWritten, hasPassed } from "./nulls"
 import { literalTree } from "./consts"
+import { ANYTHING } from "./through_writes"
 import { ovOf } from "../ir"
 import { fieldOf } from "./joins"
 import { FITS, holdsFunc, kindOf, knownAs, tests } from "./fits"
@@ -42,13 +43,6 @@ import {
 } from "./values"
 import { nodeAt } from "./tree"
 
-// The type that `n` walks, as its name or a `typeof` gives it: `UNKNOWN` where nothing says it yet, and null for a name
-// that means none.
-function walkedType(w: Walk, n: ShapeForm): i32 | null {
-  const s = nodeAt(n.shA)
-  return if s is Ident { w.i.types[s.identName] } else { typeAt(w, n.shA) }
-}
-
 // Runs `body` for each field, or each member, of the type that `n`, at `node`, walks. Whether it is one that such
 // a walk takes. A turn that every path leaves is the last.
 function eachPart(
@@ -57,13 +51,17 @@ function eachPart(
   node: i32,
   body: (c: Copy) => void,
 ): boolean {
-  const of = walkedType(w, n)
+  const faults = w.faults.length
+  const of = typeAt(w, n.shA)
+  if w.faults.length > faults {
+    w.live = false
+    return false
+  }
   if w.i.alone && of == UNKNOWN {
     anyPart(w, n, node, body)
     return false
   }
-  if of == null { unbuilt(w, node, "a walk over a type that nothing gives") }
-  const t = if of == null { null } else { toldAt(w, of, node, n.shKind == SHAPE_MEMBERS) }
+  const t = toldAt(w, of, node, n.shKind == SHAPE_MEMBERS)
   if t == null { return false }
   const overMembers = n.shKind == SHAPE_MEMBERS
   const members = membersOf(w.ts, t)
@@ -196,7 +194,7 @@ export function partWalk(w: Walk, n: ShapeForm, node: i32): Value {
   w.left = STAYED
   eachPart(w, n, node, (_c) => { w.run.statement(w, n.shB) })
   const mayLeave = w.i.alone
-    && walkedType(w, n) == UNKNOWN
+    && typeAt(w, n.shA) == UNKNOWN
     && w.left < w.loops.length
   if left < w.left { w.left = left }
   // A place that asks for a value has none to refuse where the code may not get there.
@@ -244,8 +242,7 @@ export function walkedField(w: Walk, n: ShapeForm, node: i32): Value {
   const v = w.run.expr(w, n.shA, -1)
   const c = copyFor(w, n.shName)
   if isGone(v.ty) || c == null { return noValue() }
-  // The field has the type that its name gives in `x` here, so a wider `x` gives no wrong value. A write
-  // (`walkedPlace`) needs the very type.
+  // The field has the type that its name gives in `x` here, so a wider `x` gives no wrong value.
   const x = nodeAt(n.shA)
   const b = if x is Ident { bindingOf(w, x.identName) } else { null }
   const isOne = same(w.ts, knownAs(w.ts, v.ty), knownAs(w.ts, c.of))
@@ -266,16 +263,27 @@ export function walkedField(w: Walk, n: ShapeForm, node: i32): Value {
 // has the field will do. A record under construction is of the very type walked.
 export function walkedPlace(w: Walk, n: ShapeForm): Member | null {
   const c = copyFor(w, n.shName)
-  if c == null || c.of == UNKNOWN { return null }
+  const x = nodeAt(n.shA)
+  const at = if x is Ident { bindingOf(w, x.identName) } else { null }
+  if c == null || at != null && isFinished(w, at, n.shA) { return null }
+  if c.of == UNKNOWN {
+    bump(w, ANYTHING, CALLED)
+    return null
+  }
   const b = underWay(w, n.shA)
   if b != null
     && !isGone(b.ty)
     && !same(w.ts, knownAs(w.ts, b.ty), knownAs(w.ts, c.of)) {
-    fault(w, n.shA, { q: "expected", to: c.of, from: b.ty, name: "" })
-    return null
-  }
-  if b == null && holdsFunc(w.ts, c.ty) {
-    fault(w, n.shA, { q: "walked function", on: c.ty, name: c.name })
+    fault(
+      w,
+      n.shA,
+      {
+        q: "expected",
+        to: c.of,
+        from: b.ty,
+        name: "the record under construction",
+      },
+    )
     return null
   }
   return { memObj: n.shA, memProp: c.name, pos: n.pos }

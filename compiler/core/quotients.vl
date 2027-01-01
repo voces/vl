@@ -19,12 +19,11 @@ import {
   P,
   Param,
   Paren,
-  ShapeForm,
   Unary,
   tsTextAt,
 } from "../ast"
 import { Said } from "./asked"
-import { Import, Module } from "./record"
+import { Import, Instance, Module } from "./record"
 import { bare } from "./values"
 import { annTsWrittenOf, bindInto, nodeAt, nodeChildren } from "./tree"
 
@@ -39,8 +38,6 @@ type Look = {
   writes: Map<i32, i32[]>,
   // The names of the fields that something assigns, of whatever record.
   fields: Set<string>,
-  // Whether a walk over fields assigns some, which its text does not name.
-  byWalk: boolean,
   // The declarations that may hold a quotient.
   may: Map<i32, boolean>,
   // Whether a declaration is a constant, once that is asked.
@@ -50,19 +47,27 @@ type Look = {
 }
 
 // `all` without the casts of a float that is no quotient, and the comments behind a number made of constants alone.
-export function byOrigin(all: Said[], modules: Map<string, Module>): Said[] {
+// `walked` has every function of the program.
+export function byOrigin(
+  all: Said[],
+  modules: Map<string, Module>,
+  walked: Instance[],
+): Said[] {
   const isCast = (s: Said) => s.what.q == "fraction-exact-cast"
   const isCut = (s: Said) => s.what.q == "comment-cuts-expression" && s.what.count == 1
   if !all.some((s) => isCast(s) || isCut(s)) { return all }
   const uses: i32[] = []
   for _key, m in modules { bindInto(m.root, uses) }
+  const fields: Set<string> = Set()
+  for i in walked {
+    for s in i.stores { fields.add(s.name) }
+  }
   const l: Look = {
     modules,
     homes: Map(),
     uses,
     writes: Map(),
-    fields: Set(),
-    byWalk: false,
+    fields,
     may: Map(),
     fixed: Map(),
     steady: Map(),
@@ -113,9 +118,6 @@ function note(l: Look, at: i32, decls: i32[]) {
     if k >= 0 { note(l, k, decls) }
   }
   if !(n is BinExpr) || n.binOp != "=" { return }
-  const to = nodeAt(bare(n.binLeft))
-  if to is Member { l.fields.add(to.memProp) }
-  if to is ShapeForm { l.byWalk = true }
   const d = meant(l, bare(n.binLeft))
   if d < 0 { return }
   const had = l.writes[d]
@@ -248,7 +250,7 @@ function holdsSteady(l: Look, of: i32, value: i32): boolean {
 // assigns a field of that name.
 function fieldAt(l: Look, at: i32): i32 {
   const n = nodeAt(at)
-  if !(n is Member) || l.byWalk || l.fields.has(n.memProp) { return -1 }
+  if !(n is Member) || l.fields.has(n.memProp) { return -1 }
   const of = bare(n.memObj)
   const d = meant(l, of)
   const v = if d < 0 { null } else { nodeAt(d) }
