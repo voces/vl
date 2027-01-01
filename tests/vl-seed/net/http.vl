@@ -1,17 +1,27 @@
 // A server of `std:http` with clients that send raw bytes, whole, in pieces, wrong, slowly or not at all.
-import { Request, Response, close, json, readJson, serve, text } from "std:http"
-import { JsonError } from "std:json"
-import { connect, drop, pause, resume, send } from "std:net"
+import {
+  BadBody,
+  IoError,
+  Request,
+  Response,
+  close,
+  json,
+  readJson,
+  serve,
+  text,
+  tryServe,
+} from "std:http"
+import { EADDRINUSE, connect, drop, pause, resume, send } from "std:net"
 import { after, cancel, every } from "std:timer"
 import { monotonicNanos } from "std:time"
 import { decodeUtf8Lossy } from "std:utf8"
 import { join, padEnd, replaceAll, split, startsWith } from "std:str"
 
-function app(q: Request): Response | JsonError {
+function app(q: Request): Response | BadBody {
   match q.path {
     "/json" => {
       const n = q.readJson<i32[]>()
-      if n is JsonError { return n }
+      if n is BadBody { return n }
       return json(n.length)
     }
     "/none" => {
@@ -60,16 +70,14 @@ function app(q: Request): Response | JsonError {
 }
 
 const server = serve(
-  {
-    port: 0,
-    request: app,
-    limits: {
-      headerSeconds: 1,
-      requestSeconds: 2,
-      idleSeconds: 1,
-      connections: 3,
-      bodyBytes: 100,
-    },
+  app,
+  port: 0,
+  limits: {
+    headerSeconds: 1,
+    requestSeconds: 2,
+    idleSeconds: 1,
+    connections: 3,
+    bodyBytes: 100,
   },
 )
 
@@ -85,7 +93,8 @@ function show(name: string, got: u8[]) {
   const lines = decodeUtf8Lossy(got)
     .split("\r\n")
     .filter((l) => {
-      return !l.startsWith("date: ") && !l.startsWith("content-type: ")
+      return !l.startsWith("date: ")
+        && (!l.startsWith("content-type: ") || l.endsWith("/html"))
     })
   print("\{name}: \{join(lines, "|")}")
 }
@@ -287,7 +296,7 @@ steps.push(() => {
 
 // A client that still reads as the server closes gets all, and then the end.
 steps.push(() => {
-  const own = serve({ port: 0, request: app })
+  const own = serve(app, port: 0)
   let n = 0
   let closed: i64 = 0
   const big = connect(
@@ -315,5 +324,15 @@ steps.push(() => {
     }),
   )
   big.send([])
+})
+// A program that wants to go on without the port.
+steps.push(() => {
+  const own = tryServe(app, port: 0)
+  if own is IoError { print(own.msg); return }
+  const other = tryServe(app, port: own.port)
+  print(
+    "a taken port: \{if other is IoError { "\{other.code == EADDRINUSE}" } else { "open" }}",
+  )
+  own.close()
 })
 next()
