@@ -73,6 +73,8 @@ export type Connection = new {
   isOver: boolean,
   // Closes the socket while it waits for the other side to close.
   part: (() => void) | null,
+  // Called when that is done, as `close` comes before it.
+  parted: (() => void) | null,
 }
 
 // What `listen` opened. `port` is its TCP port, which the system chose if 0 was asked for: read it, and don't
@@ -82,6 +84,8 @@ export type Listener = new {
   path: u8[],
   source: Source | null,
   start: (Connection, Listener) => Handlers,
+  // Called when the system has no room for a connection that waits.
+  crowded: (() => void) | null,
 }
 
 // An address as the system takes it: 4 or 16 bytes and a port, or a path and -1.
@@ -131,6 +135,7 @@ export function listen(
     path: if p.port < 0 { p.at } else { noPath },
     source: null,
     start,
+    crowded: null,
   }
   const s = hold(fd, READ, (_, _) => { takeFrom(l) })
   if s is i32 {
@@ -232,6 +237,7 @@ function newConnection(tries: Place[]): Connection {
     hasAll: false,
     isOver: false,
     part: null,
+    parted: null,
   }
 }
 
@@ -266,6 +272,8 @@ function takeFrom(l: Listener) {
 // Takes no connections for a while, as the system has no room. The clients wait in its queue.
 function rest(l: Listener, s: Source) {
   s.ask(0)
+  const f = l.crowded
+  if f != null { f() }
   startTimer(100, false, (_) => {
     if l.source === s && s.ask(READ) < 0 { rest(l, s) }
   })
@@ -388,6 +396,11 @@ function flush(c: Connection) {
     c.first += 1
     c.sent = 0
   }
+  // What is sent goes, also if something always waits.
+  if c.first >= 64 && c.first * 2 >= c.waits.length {
+    c.waits = c.waits.slice(c.first, c.waits.length)
+    c.first = 0
+  }
   if c.unsent == 0 {
     c.waits = []
     c.first = 0
@@ -424,6 +437,8 @@ function leave(c: Connection, fd: i32) {
     late?.cancel()
     s.release()
     __net_close__(fd, noPath)
+    const f = c.parted
+    if f != null { f() }
   }
   const s = hold(fd, READ, (s, _) => {
     const n = __net_read__(fd, buffer)

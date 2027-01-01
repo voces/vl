@@ -23,7 +23,7 @@ import {
 import { isOutdated, isPast } from "./known_funcs"
 import { bodyIn } from "./bodies"
 import { testOf } from "./tests"
-import { reservedSpellingRefusal } from "../check_intrinsics"
+import { SYSTEM_MODULE, reservedSpellingRefusal } from "../check_intrinsics"
 import { agreed } from "./findings"
 import { fieldsWalked } from "./walks"
 import { noteHeld } from "./texts"
@@ -149,6 +149,8 @@ export type Walked = {
   // The names of the fields that walks over records come to (T9.12).
   fields: string[],
   exports: Export[],
+  // What the host calls when a timer is due, or null in a program without one.
+  turn: Instance | null,
   hosts: Host[],
   // The names of those that the program has no function of its own for.
   unserved: string[],
@@ -246,6 +248,8 @@ export function newRun(
     noteRefused,
     refusedBelow,
     lent: [],
+    handed: Map(),
+    handedNames: Map(),
     assigned: Map(),
     counted: Map(),
     counts: 0,
@@ -416,17 +420,25 @@ export function walkProgram(
     walkAsked(run)
     starts[m.key] = start
   }
-  // The call that runs the loop, for a program that reaches it.
-  const loop = if starts.has(LOOP_MODULE) { stdFunction(
-    newWalk(run, startOf(modules[modules.length - 1])),
-    LOOP_MODULE,
-    "run",
-    -1,
-  ) } else { null }
-  if loop != null {
-    walkAsked(run)
-    asked.push(loop)
+  // What makes the calls of a program that reaches the loop: `run` once its top-level code has ended, or under a host that
+  // waits by itself, `turn`, which `begin` has the host call.
+  const ofLoop = (name: string): Instance | null => {
+    if !starts.has(LOOP_MODULE) { return null }
+    const i = stdFunction(
+      newWalk(run, startOf(modules[modules.length - 1])),
+      LOOP_MODULE,
+      name,
+      -1,
+    )
+    if i != null {
+      walkAsked(run)
+      asked.push(i)
+    }
+    return i
   }
+  const isHosted = !run.modules.has(SYSTEM_MODULE)
+  const loop = ofLoop(if isHosted { "begin" } else { "run" })
+  let turn = if isHosted { ofLoop("turn") } else { null }
   let kept: Map<string, u8[]> | null = null
   const marks = modules.map((m) => m.faults.length)
   const alone = mend(
@@ -490,7 +502,7 @@ export function walkProgram(
     const uses = reached(run, shown).some(
       (i) => i.home.key == LOOP_MODULE && i !== begun,
     )
-    if uses { inOrder.push(loop) }
+    if uses { inOrder.push(loop) } else { turn = null }
   }
   // Where the host may call the program back, what runs is known once every module is walked.
   if callsBack(run) {
@@ -519,6 +531,7 @@ export function walkProgram(
     findings: agreed(run, from, modules),
     fields: fieldsWalked(reachedFrom(run, from)),
     exports,
+    turn,
     hosts: run.hosts.values(),
     unserved: if run.hosts.length == 0 || inOrder.length == 0 { [] } else { unserved(newWalk(run, inOrder[inOrder.length - 1]), run.hosts.values()) },
     helpers: [],

@@ -416,6 +416,10 @@ function ask(ts: Types, q: Asking, a0: i32, b0: i32, place: Place): i32 {
     && [a, b].includes(UNKNOWN) {
     return NO
   }
+  // A place that is written too takes its own type, which the two may be at some types.
+  if q.table === ts.standAtSome && mayBecome(ts, a0, b0, Map(), true) {
+    return YES
+  }
   return if standsAlone(a, b) { YES } else { askPart(q, standsKey(a, b, place)) }
 }
 
@@ -990,7 +994,7 @@ function testFresh(ts: Types, q: Asking, a: i32, b: i32): i32 {
       && !n.kids.concat(y.kids).includes(UNKNOWN)) { partsTest(ts, q, n, y) } else { NEVER_FITS }
     "prim" | "strLit" | "intLit" | "boolLit" | "numeral" | "union" | "alias" | "knot" => NEVER_FITS
     "new" => if y.form == "new"
-      && mayBecome(ts, a, b, Map())
+      && mayBecome(ts, a, b, Map(), false)
       && testPart(ts, q, baseOf(ts, a), baseOf(ts, b)) == FITS { FITS } else { NEVER_FITS }
   }
 }
@@ -1000,35 +1004,46 @@ function testFresh(ts: Types, q: Asking, a: i32, b: i32): i32 {
 export function isUndecidedOf(ts: Types, a: i32, b: i32): boolean {
   return isNew(ts, a)
     && isNew(ts, b)
-    && mayBecome(ts, a, b, Map())
+    && mayBecome(ts, a, b, Map(), false)
     && tests(ts, baseOf(ts, a), baseOf(ts, b)) == FITS
 }
 
 // Whether type `a` is `b` once the parts of `a` that nothing gave a type yet have one. `known` holds the answers so far,
-// yes for a pair that is being asked.
+// yes for a pair that is being asked. With `atSome`, `UNKNOWN` in either stands for any type of a
+// value, which neither `void` nor `never` is.
 function mayBecome(
   ts: Types,
   a: i32,
   b: i32,
   known: Map<i64, boolean>,
+  atSome: boolean,
 ): boolean {
   // Not by their shapes: a `T | null` has that of its null.
   const pair = pairKey(a, b)
   const had = known[pair]
   if had != null { return had }
   known[pair] = true
-  const is_ = becomes(ts, a, b, known)
+  const is_ = becomes(ts, a, b, known, atSome)
   known[pair] = is_
   return is_
 }
 
-function becomes(ts: Types, a: i32, b: i32, known: Map<i64, boolean>): boolean {
+function becomes(
+  ts: Types,
+  a: i32,
+  b: i32,
+  known: Map<i64, boolean>,
+  atSome: boolean,
+): boolean {
+  if atSome && (a == UNKNOWN || b == UNKNOWN) {
+    return ![shapeOf(ts, a), shapeOf(ts, b)].some((t) => t == VOID || t == NEVER)
+  }
   if shapeOf(ts, a) == NOTHING || isAlready(ts, a, b) { return true }
   const ms = allMembers(ts, a)
   const xs = allMembers(ts, b)
   if ms.length > 1 || xs.length > 1 {
-    return ms.every((k) => xs.some((x) => mayBecome(ts, k, x, known)))
-      && xs.every((x) => ms.some((k) => mayBecome(ts, k, x, known)))
+    return ms.every((k) => xs.some((x) => mayBecome(ts, k, x, known, atSome)))
+      && xs.every((x) => ms.some((k) => mayBecome(ts, k, x, known, atSome)))
   }
   const n = kindOf(ts, a)
   const y = kindOf(ts, b)
@@ -1041,7 +1056,7 @@ function becomes(ts: Types, a: i32, b: i32, known: Map<i64, boolean>): boolean {
     if mark != y.marks[i] { return false }
   }
   for k, i in n.kids {
-    if !mayBecome(ts, k, y.kids[i], known) { return false }
+    if !mayBecome(ts, k, y.kids[i], known, atSome) { return false }
     if n.form == "new"
       && !isAlready(ts, k, y.kids[i])
       && !isUsed(ts, a, i, y.kids[i]) {

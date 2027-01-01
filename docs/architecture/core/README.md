@@ -64,11 +64,11 @@ in an error it also reads `check_suggest.vl`, whose answers depend on spellings 
 
 ## How it works
 
-**Types.** A type is a handle into one `Types` table, and a node is made once. A handle is no
-identity between two tables; `typeKey` is, because it spells a type's content and its declaring
-module. A written name is an alias node, kept for messages. `shapeOf` gives a type without its
-names, and two types are the same when their shapes are one handle. A nominal type stands for
-itself; `baseOf` is the one way to what it is made of, and storage, reads and tests all ask it.
+**Types.** A type is a handle into one `Types` table, and a node is made once. A handle is no identity between two
+tables; `typeKey` is: the type's own text, its declaring module in it, with the keys of its parts, and its digest where
+it is long. The order of keys means nothing. A written name is an alias node, kept for messages. `shapeOf` gives a type
+without its names, and two types are the same when their shapes are one handle. A nominal type stands for itself;
+`baseOf` is the one way to what it is made of, and storage, reads and tests all ask it.
 
 **Kept answers.** `membersOf`, `stands`, `tests`, `deliver`, `split` and `join` keep their answers in
 the `Types` table, by handle. An answer rests on the bodies of the names in it, which are set before it
@@ -140,17 +140,15 @@ names `a`, where a test finds it. No type can promise what such an `a` is, so tw
 - `checked`: can the place read the value's layout? The code looks when it runs, and traps with a
   message where the fields are stored another way.
 
-What the walk owes: `putInto` for every value that goes into a slot, by a cast too, and `testedAs`
-for the view a test leaves. Every write then asks `brokenBy` at each type its receiver is read at,
-with the type of the value, delivered or not. A test's answer about the value ends at the next write
-that may reach it, so only a slot that is given the whole tested value says it for good. A part's
-type carries no sign of the test, so every part counts as given to such a slot, and a function
-inside counts as called with what its new type takes. `putInto` also keeps the place of a `guarded`
-delivery, unless one member of the slot takes whatever the value's own type may hold. Slots are
-known by type, so a write to another object of that type is refused too. A value of the very type
-that the part holds breaks nothing, whatever the slot says of it. A record is filed under a
-member that takes its own type unguarded where there is one, or a test looks at the value whatever
-member it is filed under.
+What the walk owes: `putInto` for every value that goes into a slot, by a cast too, and `testedAs` for the view a test
+leaves. Every write then asks `brokenBy` at each type its receiver is read at, with the type of the value, delivered or
+not. A test's answer about the value ends at the next write that may reach it, so only a slot that is given the whole
+tested value says it for good. A part's type carries no sign of the test, so every part counts as given to such a slot,
+and a function inside counts as called with what its new type takes. `putInto` also keeps the place of a `guarded`
+delivery, unless one member of the slot takes whatever the value's own type may hold. Slots are known by type, so a
+write to another object of that type is refused too. A value of the very type that the part holds breaks nothing,
+whatever the slot says of it. A record is filed under a member that takes its own type unguarded where there is one, or
+a test looks at the value whatever member it is filed under.
 
 **Function values.** Every function value is one object that holds the number of its declaration, so
 its layout never depends on a function type, and a call branches on the number. A slot that nobody
@@ -175,9 +173,8 @@ too (`unit.vl:memberKey`), and arms belong to one union: a value that goes to a 
 put anew in the box it has there (`unions.vl:waysIn`). A test that the arms can't answer is refused
 (`tests.vl:untold`).
 
-**Read where it is stored.** A reader knows a value by its layout, its literals and its arm, and by
-nothing else. So where a value stays stored as it is (`fits.vl:inPlace`, for each pair of members
-of which one holds a function):
+**Read where it is stored.** A reader knows a value by its layout, its literals and its arm, and by nothing else. So
+where a value stays stored as it is (`fits.vl:inPlace`, for each pair of members of which one holds a function):
 
 - an arm takes only its own type, from a box whose group has the same members, so a number means
   one type on both sides: `(F | G)[]` is a `readonly (F | G | string)[]` as it is, and never a
@@ -215,11 +212,10 @@ is read by the record's layout ([its own page](readonly.md)). A function in a ty
 ([its own page](bounds.md)).
 
 **Joins.** `join` keeps the members of its arms, merges records of one field set
-([T4.10](../../spec/records.md#t4-10)), and leaves number literals open until `settle` gives them a
-type ([T3.6](../../spec/types.md#t3-6)). A join on recursive records meets its own arms again, so
-each set of arms has a name before its type is built, and a queue builds each set once. Of two arms
-that could each be built as the other, the one that can be shared as the other gives way; if neither
-can, they meet part by part.
+([T4.10](../../spec/records.md#t4-10)), and leaves number literals open until `settle` gives them a type
+([T3.6](../../spec/types.md#t3-6)). A join on recursive records meets its own arms again, so each set of arms has a
+name before its type is built, and a queue builds each set once. Of two arms that could each be built as the other, the
+one that can be shared as the other gives way; if neither can, they meet part by part.
 
 **Written types.** A declaration's node exists before its body is read, so a body can name it. A
 step that needs a body not read yet waits, and a check that needs a finished type waits until no
@@ -250,8 +246,11 @@ fits, or hands on a text by itself that the program may have made, as `return s`
 the program's own object (`fixed_texts.vl:addLookups`, `host_entries.vl` for the host's). Any other makes the program
 *loose*: it compares by content. So does a container of texts that goes on as another type's, or that an export takes. A
 record that goes to a type without one of its fields hides it (`Hidden`), and a type with it may find it again, unless
-both name literals in one field and none in common. What goes where any value may hides all. Writes that a slot doesn't
-take are refused (`writes.vl:brokenWrites`). Not read is a map's own code: what it calls takes any text (`asStored`).
+both name literals in one field and none in common. What goes where any value may hides all. A function that compares or
+hashes may take a fixed text as a `string`: `record.vl:newReader` marks it as one that writes nothing into a value,
+which nothing checks. The compares of a ring hand objects on as values of any type and read their texts as `string`.
+Writes that a slot doesn't take are refused (`writes.vl:brokenWrites`). Not read is a map's own code: what it calls
+takes any text (`asStored`).
 
 **Appended text.** `p = p + x`, `p = x + p`, `p += x` and a template that starts or ends with `p` write into a buffer
 with room for more, where `p` is a variable (`strings.vl:growsIn`) or a field, an element or an entry (`growsPart`).
