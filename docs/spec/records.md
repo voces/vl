@@ -374,7 +374,7 @@ print(t.left?.v ?? 0) // prints 2
 
 `flat type P = { … }` declares a record whose layout in bytes you control. Use it for data that must
 match a format outside the program, such as a file, a network message or a buffer shared with the
-host. You can also use it to keep many records in one byte buffer ([std.md §STD3.3](std.md#std3-3)).
+host. You can also use it to keep many records in one byte buffer of `std:buffer`.
 
 ```vl
 flat type TValue = { value: i64, tt: i32, pad: i32 }
@@ -391,7 +391,7 @@ print(Odd.size) // prints 13
   it is a shared record ([T4.2](#t4-2)).
 
 **Reading and writing a buffer** is done one field at a time, or a whole record at a time with
-`storeRow` and `loadRow` ([std.md §STD3.3a](std.md#std3-3a)).
+`storeRow` and `loadRow` from `std:buffer`.
 
 ```vl
 import { Buffer, loadI32, storeI32 } from "std:buffer"
@@ -516,7 +516,7 @@ ks[0](q) // prints 1
 
 > Why: Nothing can be written through the field, so reading it at a wider type is safe.
 
-> Status: partial: refused though this rule allows it are a number stored beside other types that would have to convert (`i32 | null` read as `f64 | null`), a number read as a union of two number types that both hold it, a function read as a union or as a function with other parameter or result types, and a test between two records that read the field as numbers of two types. A union of two records that each have a `readonly` field of one name, at different types, can read the field at the wrong one or stop the program, for a record that has all the fields of both.
+> Status: partial: refused though this rule allows it are a number stored beside other types that would have to convert (`i32 | null` read as `f64 | null`), a number read as a union of two number types that both hold it, a function read as a union or as a function with other parameter or result types, and a test between two records that read the field as numbers of two types. Also refused is a read of such a field in a union of two records, where the program puts a record that fits both in a place for them; a test of the record first says which type it reads.
 
 ### <a id="t4-10"></a>**T4.10** Records that meet
 

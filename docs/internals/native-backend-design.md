@@ -54,7 +54,7 @@ closed Logical IR ──► machine form per function ──► x86-64 / aarch64
 | VL code run by the collector | none | trap door |
 | calls | the caller reserves and frees the space for arguments; every function ends in a plain return | trap door |
 | heap | 16 GB and a start address per thread, made of blocks | medium |
-| collector | an area for new objects; old ones copied when half as many again | medium |
+| collector | an area for new objects; old ones marked when half as many again | medium |
 | raw memory (`std:buffer`) | apart from objects, one budget for both; positions stay `i32` | medium |
 | references over a call | in the frame; numbers may stay in registers | medium |
 | input and output | calls that wait first, an event loop under tasks later | medium |
@@ -71,8 +71,7 @@ type Node = { value: i32, next: Node | null }
 ```
 
 With 8-byte references and header a `Node` takes 24 bytes, with 4 and 4 it takes 16. A reference is a distance from
-the start of the thread's heap in steps of 8 bytes. That reaches 32 GB, of which half stays free for a collection's
-copies.
+the start of the thread's heap in steps of 8 bytes. That reaches 32 GB.
 
 | header + reference | allocated in a self-build | in use |
 |---|---|---|
@@ -115,14 +114,12 @@ What lists, texts and maps keep their elements in:
 - **What the collector knows of a type.** For a record its size and where its references are; for an array how wide an
   element is, where the first one stands, and whether they are references. The length is right behind the header, where
   a moved object says its new place, so it is read before that is written.
-- **Arrays without references** are copied to a chain of blocks of their own, which nothing reads for references. In a
-  self-build they are 83 of 108 million arrays, and half of the bytes in use.
-- **Arrays over 128 KiB** get pages of 32 KiB of their own and don't move. An entry in the table of pages says whether a
-  collection reached one, and its pages are free otherwise. They need no room for copies, but count for when the next
-  collection comes. A self-build makes 1,124 of them, and they are 103 of the 341 MB in use. Whole blocks of 1 MiB for
+- **Arrays without references** are marked by their header alone. In a self-build they are 83 of 108 million arrays, and
+  half of the bytes in use.
+- **Arrays over 128 KiB** get pages of 32 KiB of their own and don't move. The first live bit says whether a
+  marking reached one, and its pages are free otherwise. They count for when the next marking comes. A self-build makes 1,124 of them, and they are 103 of the 341 MB in use. Whole blocks of 1 MiB for
   each took half as much memory again where 550 lists of 256 KB are in use. Every other object is at most an eighth of a block,
-  so the copies of seven full blocks fit in eight, and 7/16 of a heap can be in use whatever their sizes, less a few blocks
-  and the constants.
+  so what a full area leaves fits in eight sevenths as many blocks, which stay free for it.
 - **Growth of a list** is code behind the function, like a new object that finds no room. So a `push` that finds room is
   no call, and the list stays in its register.
 - **Several references at once** (`array.copy` into an array that the program had) are one write, told the array and the
@@ -139,7 +136,7 @@ function append(n: i32) { list.next = { value: n, next: list.next } }
 A collector that looks only at new objects has to hear of this write. One function of the compiler makes all of them
 and is told the object, the place and the value; filling a record that was just made is not such a write. Where the value
 is a new object and `list` is not, it marks that one place. `list` is a constant that doesn't move, yet it points to a
-record that does, so a collection of all objects starts from the stack, all module variables and the constants with a
+record that does, so a marking of old objects starts from the stack, all module variables and the constants with a
 reference that can change, and one of new objects from the stack, the variables and the marks. The others refer to
 constants for good. In the compiler those are about 11,000 objects, most of them texts.
 
@@ -185,8 +182,8 @@ depends on its callees, which a kept result has to record. Up to four results ma
 
 ## Runtime in VL
 
-- **Collector.** An area of 4 MB for new objects. What survives it goes to the old objects, which are all copied to new
-  blocks once there are half as many again as the last time. Large lists and texts don't move (see "Arrays"). How it works
+- **Collector.** An area of 4 MB for new objects. What survives it goes to the old objects, which don't
+  move: they are marked once there are half as many again as the last time, and new old ones fill the holes. How it works
   is in [`native-code`](../architecture/native-code.md), and what each size costs in "Measurements".
 - **Constants** are copied from the file into a part of the heap that doesn't move, because a 4-byte reference can't
   point into the file.
@@ -318,36 +315,45 @@ median of 3 to 9 runs on 4 cores:
 | `vl check tests/cases/maps` | 1.31 s | 0.05 s | 1.87 s | 0.02 s |
 
 **What the driver lacks**, of what the commands do under the Rust host. The driver runs every test file with the same
-results but those that use `std:wasm` or declare a host function. As the `vl` that the tests start it serves three files in four:
+results but those that use `std:wasm`. As the `vl` that the tests start it serves three files in four:
 `scripts/rust-host-files.txt` names the others, each with what it waits for, and `scripts/vl-test.sh` runs all but those
 natively where `$VL_NATIVE` names a driver (`scripts/build-native.vl` builds one). The files by what they wait for:
 
 | command | lacks | files |
 |---|---|---|
 | `vl run`, `vl test` | `std:wasm` | 10 |
-| `vl run`, `vl test` | `--extern`, also for a module on an engine, a test file that declares a host function | 3 |
-| `vl run`, `vl test` | `--shared-memory`, `--initial-memory`, `--max-memory`, `--profile=perf` and `=jitdump`, `--profile` of a module | 5 |
-| `vl run` | arguments of the program that are not UTF-8, `$VL_ENGINE_DIR` | 1 |
+| `vl run` | `--profile=perf`, `=jitdump` and `=lines`, `--profile` of a module | 2 |
 | `vl run` | a module to plant `$VL_FAULT_INJECT`'s fault in, as the program is machine code | 3 |
-| all | `--compiler`, `--version`, `vl seed --precompile` and the two like it | 17 |
-| all | `$VL_CHECK_KEEP_MODULES` | 2 |
-| all | the counters (`$VL_FUEL`, `$VL_GC_STATS`), the Rust host's collectors, stacks, phases and cache of machine code | 21 |
-| `vl run` | nothing: a trap has its reason where `-O` leaves wasm none, and the place of the call at the top level | 4 |
+| `vl --version` | the host's ABI and hash, and the seed, of which it has none | 3 |
+| all | `--compiler`, `vl seed --precompile` and the two like it | 15 |
+| all | `$VL_CHECK_KEEP_MODULES` and other looks at a module | 3 |
+| all | the counters (`$VL_FUEL`, `$VL_GC_STATS`), the Rust host's collectors, stacks, phases, traces and cache of machine code, and wasmtime | 21 |
+| `vl run` | nothing: a trap has its reason where `-O` leaves wasm none, and the place of the call at the top level | 5 |
 
 A trap's report begins with its reason and has no trace of an engine's. `-O` and `-O3` change nothing for a program that
 runs as machine code, which is always optimized. `--no-capture` runs
 the top level of each file right before its tests, not all of them first. A driver that a signal ends, or whose reader
 goes while it shows output as it comes, leaves its directory of temporary files, and a case of a batch that uses nothing
 of the system runs on. A `vl.json` that says anything stops each case of a batch, not the batch.
-A test file can have no function `vltServe` of its own.
+A test file can have no function `vltServe` of its own, and no `nowMillis` or `monotonicNanos` of another type
+than `std:time`'s, which the module that runs the tests imports. An atomic wait that nothing can end, since the program has one thread, is a trap even in shared memory.
+No more than 2 GiB of raw memory is there. Where an argument that is not UTF-8 also has characters that show nothing,
+the refusal escapes the common ones. A `vl run --batch` takes an `--extern` that only some of its files declare also
+where they run on an engine.
+
+**What a host gives** a program that runs as machine code. The values of its `extern let` and `extern const` are in the
+file, as what its variables begin with (`program.vl:nativeFile`, `given`), so a kept program rests on them like on the rest
+of the command line. `tools/vl/externs.vl` reads and refuses them for these programs and for modules on an engine. A
+program that declares an `extern function` which no host has is refused, but for a test file: there a call of it is a trap
+that says so. The memory flags decide what the program's raw memory begins with and how far it grows.
 
 **Order.** Each step is a PR of its own. What a command does or prints changes for users only with the owner's yes.
 
-1. `--extern`, functions that a host doesn't have, and the memory flags. What `std:wasm` does natively is the
-   owner's decision.
+1. What `std:wasm` does natively is the owner's decision.
 2. `--compiler` in the gate: each row names a seed, and the driver is its own compiler. The rows that grade a wasm seed
    keep an engine; the others leave the flag out.
-3. Which `std` a `vl` beside a checkout reads, `--version`, and what users download. The owner decides on the last.
+3. Which `std` a `vl` beside a checkout reads, the commit that `--version` names (`tools/vl/version.vl`, which a release
+   has to write), and what users download. The owner decides on the last.
    The Rust host leaves with the last target of step 12.
 
 ## Builds and platforms
@@ -467,8 +473,7 @@ Small programs with lists and texts, measured the same way with 4 + 4, native an
 added up 1.43 and 1.98 s, a list of `i32` 0.38 and 0.50 s, products of two lists of `f64` 0.37 and 0.71 s, primes in a
 list of 5 million `boolean` 1.00 and 1.15 s, merges with `push` 0.78 and 0.85 s, a text cut into words and joined 0.20
 and 0.35 s, source text cut into tokens 0.14 and 0.18 s. Records, texts and lists of all sizes, replaced while about 400
-MB are in use, take 5.2 s and 1.2 GB, and 7.2 s and 4.1 GB. There 2.3 s are 28 collections, the longest 0.31 s: those of all objects. One of new
-objects takes a few ms. A loop over bytes that keeps the address of
+MB are in use, take 5.2 s and 1.2 GB, and 7.2 s and 4.1 GB. A loop over bytes that keeps the address of
 the first one, instead of the object and a place, takes 17% less time in a copy written by hand; the generator doesn't do
 that.
 
@@ -496,7 +501,7 @@ least, on x86-64: seconds of processor time, the best of three runs, and the mos
 | program | with the area | two halves |
 |---|---|---|
 | `tools/vl/main.vl`, building itself to wasm | 28 s, 0.70 GB | 37 s, 0.89 GB |
-| `binarytrees` | 1.9 s, 128 MB | 5.0 s, 189 MB |
+| `binarytrees` | 2.3 s, 153 MB | 5.0 s, 189 MB |
 | `trees` | 0.50 s, 170 MB | 0.78 s, 164 MB |
 | `live-set-churn` | 0.16 s, 13 MB | 0.35 s, 65 MB |
 | `lru-cache` | 0.6 s, 13 MB | 0.6 s, 65 MB |
