@@ -275,10 +275,15 @@ function startBeside({ prog, args, cwd, env }, stdio, detached) {
   throw r.error ?? new Error("the program did not start");
 }
 
+// Whether the system tells of processes in `/proc`, which Deno reads only for a program that may do anything; else `ps` does.
+const hasProc = process.platform === "linux" && !globalThis.Deno;
+const ps = (...args) => (onWindows ? "" : child.spawnSync("ps", args, { encoding: "utf8" }).stdout ?? "");
+
 // The exit code of a child, `128 + signal` as a shell answers for one that a signal ended.
 const codeOf = (code, signal) => code ?? (signal ? 128 + sigNum(signal) : 128);
 // Whether process `pid` has ended, and its starter hasn't asked the system for it yet.
 function isLeftOver(pid) {
+  if (!hasProc) return ps("-o", "stat=", "-p", String(pid)).trim().startsWith("Z");
   try {
     const stat = fs.readFileSync(`/proc/${pid}/stat`, "latin1");
     return stat[stat.lastIndexOf(")") + 2] === "Z";
@@ -296,7 +301,7 @@ let procCode = 0;
 function withAllBelow(pid) {
   const parents = [];
   try {
-    if (process.platform === "linux") {
+    if (hasProc) {
       for (const name of fs.readdirSync("/proc")) {
         if (!/^\d+$/.test(name)) continue;
         try {
@@ -306,9 +311,8 @@ function withAllBelow(pid) {
           // It has ended meanwhile.
         }
       }
-    } else if (!onWindows) {
-      const r = child.spawnSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8" });
-      for (const l of (r.stdout ?? "").split("\n")) parents.push(l.trim().split(/\s+/).map(Number));
+    } else {
+      for (const l of ps("-A", "-o", "pid=,ppid=").split("\n")) parents.push(l.trim().split(/\s+/).map(Number));
     }
   } catch {
     // Then only the program itself is known.

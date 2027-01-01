@@ -75,7 +75,7 @@ waits for it as for a connection, and `__proc_spawn__` is the same steps with a 
 that: it keeps what came, and when a program ends it calls `turn`, by the loader's `waitFor`, and std asks for each that it waits for (`std/process.vl:whenOver`).
 A native program has the system end its child with it (`PR_SET_PDEATHSIG`); the shim starts a shell for each that waits on a pipe from the engine and ends the child when that closes, so it works however
 the engine ends and while the program is busy (`engine_shim.mjs:tie`). To cancel, both find what the
-child started by the parents in `/proc`, and not by a process group, since a group of its own would take it out of the
+child started by the parents in `/proc`, or by `ps` where that is missing or Deno withholds it, and not by a process group, since a group of its own would take it out of the
 reach of Ctrl-C.
 
 A host signals the process of such a program only until it has asked the system for that process's end, since the id can be another's
