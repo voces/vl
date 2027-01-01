@@ -66,7 +66,8 @@ export function f(load: (string) => Task<i32>) {
 
 **What doesn't:** reading one from a variable, a field, a list or a map, as in `const _ = t`, since it is still there. So
 `t.onEnd(f)` and `all.get(id)?.onEnd(f)` are fine. For `onEnd`, a call that takes a task, or a list or a record with one, counts
-as such a read, since it may give back one that is still held.
+as such a read, since it may give back one that is still held. What any other call gives counts as new, and so does a part of
+it: `const _ = state().cur` is refused.
 
 **Giving a variable another task** is not checked: cancel or detach the old one first.
 

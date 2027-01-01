@@ -306,4 +306,6 @@ The cases of `tests/cases/` name theirs with `@hint`, `@info` and `@warning`.
 - `onEnd` on a task of a call is accepted where the call takes something with a task in it, or gives a record or a list with the
   new one: `api.fresh.onEnd(f)` with a task in a field of `api`. So is one on a variable of a block that has ended, as in
   `(if c { const q = load(); q } else { t })`. `(s.cur = load()).onEnd(f)` is refused, though `s.cur` holds the task.
+  It is refused too on a held task of a call that takes none, as `now()?.onEnd(f)` where `now` gives a variable of the module, and a
+  variable that gets it only for `onEnd` is told as unused. `tasks.pop()?.onEnd(f)` is accepted.
 - A function that gives a task is refused for a bound that wants one without a result by a message that only names the two types.
