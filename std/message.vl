@@ -1,0 +1,341 @@
+// `std:message` — what the two sides of HTTP read in the same way: the end of the headers, names, hosts and bodies in chunks.
+// Only std imports it: `std:http` reads requests with it, and `std:client` answers.
+
+import { zeroBytes } from "std:bytes"
+import { Utf8Error, decodeUtf8At } from "std:utf8"
+import {
+  includes,
+  isAsciiAlnum,
+  isAsciiDigit,
+  split,
+  startsWith,
+  toLowerAscii,
+  trim,
+} from "std:str"
+
+// How far the message that begins at `from` has been read, so that each byte is looked at once.
+export type Reading<H> = {
+  from: i32,
+  // Where the next byte to look at is, and where the line that is looked at begins.
+  at: i32,
+  line: i32,
+  head: H | null,
+}
+
+// A body in chunks, as far as it has come.
+export type Chunks = {
+  body: u8[],
+  // The bytes that are left of a chunk, or which part of a chunk comes next.
+  next: i32,
+  // How many bytes came beside the body in chunks, more than one needs for them, and how many headers behind it.
+  extra: i32,
+  trailers: i32,
+}
+
+// What `readChunks` keeps, with `body` as the list to fill.
+export function chunksInto(body: u8[]): Chunks {
+  return { body, next: SIZE, extra: 0, trailers: 0 }
+}
+
+// Why bytes are no request, and the status to answer with.
+export type RequestError = { status: i32, msg: string }
+
+// The headers that a request or an answer may have, as joining those of one name takes longer the more there are.
+export const MOST_HEADERS = 100
+
+const SIZE = -1
+
+const SIZE_END = -2
+
+const TRAILER = -3
+
+// For an answer that is wrong, `std:client` reads the message alone.
+export function bad(msg: string, status: i32 = 400): RequestError {
+  return { status, msg }
+}
+
+// Goes behind the empty line that ends the headers, and refuses at once what no later byte can mend.
+export function findHead<H>(r: Reading<H>, b: u8[]): boolean | RequestError {
+  let i = r.at
+  while i < b.length {
+    const c = b[i]
+    if c >= ' ' && c != 127 || c == '\t' {
+      i += 1
+      continue
+    }
+    if c == '\n' { return bad("a line feed without a carriage return") }
+    if c != '\r' { return bad("a control character in the headers") }
+    if i + 1 == b.length { break }
+    if b[i + 1] != '\n' { return bad("a carriage return without a line feed") }
+    const isEmpty = i == r.line
+    i += 2
+    r.line = i
+    // One empty line may come before a request.
+    if isEmpty && i > r.from + 2 {
+      r.at = i
+      return true
+    }
+  }
+  r.at = i
+  return false
+}
+
+// 1 for each character of a method or a header's name.
+export const tokens: u8[] = tokenTable()
+
+function tokenTable(): u8[] {
+  const t = zeroBytes(256)
+  for c in "!#$%&'*+-.^_`|~0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ".bytes() {
+    t[c] = 1
+  }
+  return t
+}
+
+// Whether `b` is a method or a header's name.
+export function isToken(b: readonly u8[]): boolean {
+  for c in b {
+    if tokens[c] == 0 { return false }
+  }
+  return b.length > 0
+}
+
+// Where the first `c` from `from` on is, or `end`.
+export function find(b: u8[], c: u8, from: i32, end: i32): i32 {
+  let i = from
+  while i < end && b[i] != c { i += 1 }
+  return i
+}
+
+// Whether a header that is a list has `name`, which is in lower case.
+export function hasOption(list: string | null, name: string): boolean {
+  if list == null { return false }
+  for part in list.split(",") {
+    if part.trim().toLowerAscii() == name { return true }
+  }
+  return false
+}
+
+// Whether `s` is a name, an IPv4 address or an IPv6 one in brackets, with a port or not.
+export function isHost(s: string): boolean {
+  let i = 0
+  if s.startsWith("[") {
+    i = 1
+    while i < s.length
+      && (digitOf(s[i] as% u8) >= 0 || s[i] == ':' || s[i] == '.') {
+      i += 1
+    }
+    if i == s.length || s[i] != ']' || !isSix(s.slice(1, i)) { return false }
+    i += 1
+  } else {
+    while i < s.length
+      && (s[i].isAsciiAlnum()
+        || s[i] == '-'
+        || s[i] == '.'
+        || s[i] == '_'
+        || s[i] == '~') {
+      i += 1
+    }
+    if i == 0 { return false }
+  }
+  if i == s.length { return true }
+  if s[i] != ':' || s.length - i > 6 { return false }
+  let port = 0
+  for k in i + 1 until s.length {
+    if !s[k].isAsciiDigit() { return false }
+    port = port * 10 + (s[k] - '0')
+  }
+  return port < 65536
+}
+
+// Whether `s`, which has only hexadecimal digits, colons and points, is an IPv6 address.
+function isSix(s: string): boolean {
+  const halves = s.split("::")
+  let n = 0
+  for half, i in halves {
+    const groups = if half == "" && halves.length == 2 { [] } else { half.split(":") }
+    for g, k in groups {
+      if g.includes(".") {
+        // An IPv4 address may be the end.
+        if i < halves.length - 1 || k < groups.length - 1 || !isFour(g) {
+          return false
+        }
+        n += 1
+      } else if g.length < 1 || g.length > 4 {
+        return false
+      }
+      n += 1
+    }
+  }
+  return if halves.length == 2 { n < 8 } else { halves.length == 1 && n == 8 }
+}
+
+function isFour(s: string): boolean {
+  const parts = s.split(".")
+  for p in parts {
+    // A leading 0 would be octal to some programs.
+    if p.length < 1 || p.length > 3 || p.length > 1 && p[0] == '0' {
+      return false
+    }
+    let n = 0
+    for c in p.bytes() {
+      if c < '0' || c > '9' { return false }
+      n = n * 10 + (c - '0')
+    }
+    if n > 255 { return false }
+  }
+  return parts.length == 4
+}
+
+// The error for a header's line without a name and a colon.
+export function noName(): RequestError {
+  return bad("a header's name has to be followed by a colon")
+}
+
+// The one error with status 413: `readChunks` and `lengthOf` give it for more than the limit.
+export function tooLarge(most: i32): RequestError {
+  return bad("the body is longer than \{most} bytes", 413)
+}
+
+// The number in a `content-length`.
+export function lengthOf(s: string, most: i32): i32 | RequestError {
+  if s.length == 0 { return bad("a `content-length` that is no number") }
+  let n: i64 = 0
+  for c in s.bytes() {
+    if c < '0' || c > '9' { return bad("a `content-length` that is no number") }
+    if n <= most { n = n * 10 + (c - '0') }
+  }
+  return if n > most { tooLarge(most) } else { n as! i32 }
+}
+
+// A hexadecimal digit's value, or -1.
+export function digitOf(c: u8): i32 {
+  return if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { -1 }
+}
+
+// Reads a body in chunks, each with its size in a line before it. What a chunk's line has behind the size, and the
+// headers behind the last one, are checked and dropped.
+export function readChunks<H>(
+  r: Reading<H>,
+  h: Chunks,
+  b: u8[],
+  bodyBytes: i32,
+  headerBytes: i32,
+): boolean | RequestError {
+  const body = h.body
+  while true {
+    if h.next >= 0 {
+      const n = if h.next < b.length - r.at { h.next } else { b.length - r.at }
+      body.push(...b.slice(r.at, r.at + n))
+      r.at += n
+      h.next -= n
+      if h.next > 0 { return false }
+      h.next = SIZE_END
+    }
+    if h.next == SIZE_END {
+      if b.length - r.at < 2 { return false }
+      if b[r.at] != '\r' || b[r.at + 1] != '\n' {
+        return bad("a chunk that is longer than its size")
+      }
+      r.at += 2
+      h.next = SIZE
+    }
+    const end = lineEnd(b, r.at)
+    if end is RequestError { return end }
+    const isHalf = b.length > r.at && b[b.length - 1] == '\r'
+    const stop = if end >= 0 { end } else if isHalf { b.length - 1 } else { b.length }
+    let i = r.at
+    let n: i64 = 0
+    if h.next == SIZE {
+      while i < stop && digitOf(b[i]) >= 0 {
+        if n <= bodyBytes { n = n * 16 + digitOf(b[i]) }
+        i += 1
+      }
+      const isSize = i == stop || b[i] == ';' || b[i] == ' ' || b[i] == '\t'
+      if !isSize || i == r.at && end >= 0 || i - r.at > 16 {
+        return bad("a chunk without a size")
+      }
+    }
+    // A chunk may take some bytes beside its own, and the more the larger it is.
+    const sized = if n > bodyBytes { 0 } else { n as! i32 }
+    const free = if h.next == SIZE { 16 + 2 * (sized ~/ 64) } else { 0 }
+    const extra = h.extra + (stop + 4 - r.at) - free
+    if extra > headerBytes {
+      return bad(
+        "the chunks have more than \{headerBytes} bytes beside the body",
+        431,
+      )
+    }
+    if end < 0 { return false }
+    h.extra = if extra > 0 { extra } else { 0 }
+    const isEmpty = end == r.at
+    if h.next == SIZE {
+      if !isExtended(b, i, end) { return bad("a chunk with a wrong extension") }
+    } else if !isEmpty {
+      h.trailers += 1
+      if h.trailers > MOST_HEADERS {
+        return bad("more than \{MOST_HEADERS} headers behind the body", 431)
+      }
+      while tokens[b[i]] != 0 { i += 1 }
+      if i == r.at || b[i] != ':' { return noName() }
+      if decodeUtf8At(b, i, end - i) is Utf8Error {
+        return bad("a header behind the body is not UTF-8")
+      }
+    }
+    r.at = end + 2
+    if h.next == SIZE {
+      if n > bodyBytes - body.length { return tooLarge(bodyBytes) }
+      h.next = if n == 0 { TRAILER } else { n as! i32 }
+    } else if isEmpty {
+      return true
+    }
+  }
+}
+
+// Whether what stands behind a chunk's size, from `from` to `end`, is nothing or extensions, each as `;name`,
+// `;name=value` or `;name="any text"`.
+function isExtended(b: u8[], from: i32, end: i32): boolean {
+  let i = from
+  while i < end {
+    i = behindSpace(b, i)
+    if b[i] != ';' { return false }
+    i = behindSpace(b, i + 1)
+    const name = i
+    while tokens[b[i]] != 0 { i += 1 }
+    if i == name { return false }
+    const equals = behindSpace(b, i)
+    if b[equals] != '=' { continue }
+    i = behindSpace(b, equals + 1)
+    if b[i] == '"' {
+      i += 1
+      while i < end && b[i] != '"' { i += if b[i] == '\\' { 2 } else { 1 } }
+      // The carriage return at `end` may be behind a backslash.
+      if i >= end { return false }
+      i += 1
+    } else {
+      const value = i
+      while tokens[b[i]] != 0 { i += 1 }
+      if i == value { return false }
+    }
+  }
+  return true
+}
+
+// The first index from `from` on without a space or tab. The line has to end in a carriage return.
+function behindSpace(b: u8[], from: i32): i32 {
+  let i = from
+  while b[i] == ' ' || b[i] == '\t' { i += 1 }
+  return i
+}
+
+// Where the line that begins at `from` ends, or -1 if it isn't whole.
+function lineEnd(b: u8[], from: i32): i32 | RequestError {
+  for i in from until b.length {
+    const c = b[i]
+    if c >= ' ' && c != 127 || c == '\t' { continue }
+    if c != '\r' { return bad("a control character beside the chunks") }
+    if i + 1 == b.length { return -1 }
+    if b[i + 1] != '\n' { return bad("a carriage return without a line feed") }
+    return i
+  }
+  return -1
+}

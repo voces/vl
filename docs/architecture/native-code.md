@@ -295,7 +295,7 @@ made, or that a call of one of those made, is still open.
 - **System calls.** `linux.vl` is written on the few functions of `machine_sigs.vl:SYSTEM_CALLS`, which no other module
   has and `compiler/native/system.vl` writes. The address of an object's bytes is good until the next new object, so it
   is asked for in the call that uses it. A program is started by code of its own, since the child runs on this
-  program's memory until then: it makes no object, and leaves the reason of a failure in the block it was given.
+  program's memory until then: it makes no object, and leaves the reason of a failure in the block it was given. How it calls OpenSSL has [a page of its own](native-c.md).
 - **Order of output.** Prints wait in one buffer, and what `std:io` holds back in raw memory. Each empties the other
   before it adds to its own, and `servedHere` sends both before every other call of the host but a print of a float,
   which waits as a text (`start.vl:writeSendAll`). Output that can't be written ends the program with 141 or 1, but not
