@@ -5,14 +5,19 @@
 
 import { expect, fail, it, toEqual } from "std:test"
 import { mapIndexed } from "std:array"
-import { split } from "std:str"
+import { includes, split } from "std:str"
+import { parseI32 } from "std:fmt"
+import { decodeUtf8Lossy } from "std:utf8"
 import { getEnv } from "std:env"
 import { IoError, runProgram } from "std:process"
 import {
+  build,
   makeDir,
   mustRun,
   readOrFail,
+  runLogs,
   scratchDir,
+  vl,
   writeOrFail,
 } from "../support/harness"
 import {
@@ -96,6 +101,7 @@ import {
   NOP,
   ORN,
   ORR,
+  PAGE_ADDRESS,
   RBIT,
   RET,
   RORV,
@@ -125,6 +131,7 @@ import {
   UNSIGNED_TO_FLOAT,
   UXTW,
   UXTX,
+  V0,
   WIDEN,
   ZR,
   addBytes,
@@ -190,7 +197,7 @@ function say(s: Said, text: string, word: i32) {
 
 // Register `r` of a general kind, whose number 31 is `last`, and of a float one.
 function x(r: i32, wide: boolean, last: string = "zr"): string {
-  if r == 31 {
+  if r == ZR || r == SP {
     return if wide { if last == "zr" { "xzr" } else { "sp" } } else { "w" + last }
   }
   return (if wide { "x" } else { "w" }) + "\{r}"
@@ -244,8 +251,8 @@ function wholeNumbers(s: Said) {
         "\{o.name} \{x(1, w)}, \{x(30, w)}, \{x(17, w)}",
         three(o.code, w, 1, 30, 17),
       )
-      for h in SHIFTS {
-        const by = if w { 63 - h.code } else { 31 - h.code }
+      for h, i in SHIFTS {
+        const by = if w { 63 - i } else { 31 - i }
         say(
           s,
           "\{o.name} \{x(ZR, w)}, \{x(8, w)}, \{x(ZR, w)}, \{h.name} #\{by}",
@@ -359,6 +366,11 @@ function wholeNumbers(s: Said) {
     }
   }
   say(s, "add sp, x3, x4, uxtx #4", sum(ADD, true, SP, 3, 4, UXTX, 4))
+  say(s, "sub sp, sp, x4, uxtx", sum(SUB, true, SP, SP, 4, UXTX))
+  say(s, "subs xzr, sp, x4, uxtx", sum(SUBS, true, ZR, SP, 4, UXTX))
+  say(s, "and sp, x3, #-16", withImm(AND, true, SP, 3, -16))
+  say(s, "orr wsp, wzr, #-16", withImm(ORR, false, SP, ZR, -16))
+  say(s, "ands xzr, x3, #1", withImm(ANDS, true, ZR, 3, 1))
   say(s, "smaddl x1, w2, w3, x4", multiply(SMADDL, true, 1, 2, 3, 4))
   say(s, "smulh x1, x2, x3", multiply(SMULH, true, 1, 2, 3, ZR))
 }
@@ -389,31 +401,40 @@ function memory(s: Said) {
     of("str", STORE_V128, "q"),
   ]
   for o in all {
+    const kind = if o.reg == "w" || o.reg == "x" { 0 } else { V0 }
     const bytes = 1 << widthOf(o.code)
     for k in [0, 1, 4095] {
       say(
         s,
         "\{o.name} \{o.reg}30, [sp, #\{k * bytes}]",
-        atDisp(o.code, 30, SP, k * bytes),
+        atDisp(o.code, kind + 30, SP, k * bytes),
       )
     }
     const plain = o.name.slice(0, 2) + "u" + o.name.slice(2, o.name.length)
     for k in [-256, -1] {
-      say(s, "\{plain} \{o.reg}0, [x28, #\{k}]", atDisp(o.code, 0, 28, k))
+      say(s, "\{plain} \{o.reg}0, [x28, #\{k}]", atDisp(o.code, kind, 28, k))
     }
     if bytes > 1 {
-      say(s, "\{plain} \{o.reg}0, [x28, #255]", atDisp(o.code, 0, 28, 255))
+      say(s, "\{plain} \{o.reg}0, [x28, #255]", atDisp(o.code, kind, 28, 255))
     }
     const by = widthOf(o.code)
     for scaled in BOTH {
       const end = if scaled { " #\{by}" } else { "" }
       const index = (how: string): string => "\{o.name} \{o.reg}9, [x10, \{how}\{end}]"
-      say(s, index("w11, uxtw"), atIndex(o.code, 9, 10, 11, UXTW, scaled))
-      say(s, index("w11, sxtw"), atIndex(o.code, 9, 10, 11, SXTW, scaled))
+      say(
+        s,
+        index("w11, uxtw"),
+        atIndex(o.code, kind + 9, 10, 11, UXTW, scaled),
+      )
+      say(
+        s,
+        index("w11, sxtw"),
+        atIndex(o.code, kind + 9, 10, 11, SXTW, scaled),
+      )
       say(
         s,
         if scaled { index("x11, lsl") } else { "\{o.name} \{o.reg}9, [x10, x11]" },
-        atIndex(o.code, 9, 10, 11, UXTX, scaled),
+        atIndex(o.code, kind + 9, 10, 11, UXTX, scaled),
       )
     }
   }
@@ -458,6 +479,8 @@ function branches(s: Said) {
   for by in [0, 1, 2, 3, -1, 1048575, -1048576] {
     say(s, "adr x3, .+\{by}", aim(addressOf(ADDRESS, 3), by))
   }
+  // Of a place in this page and of one in the next but one, whatever page that is.
+  say(s, "adrp x30, 0x0", addressOf(PAGE_ADDRESS, 30))
 }
 
 function floats(s: Said) {
@@ -473,7 +496,7 @@ function floats(s: Said) {
       say(
         s,
         "\{o.name} \{d(31, w)}, \{d(1, w)}, \{d(16, w)}",
-        float3(o.code, w, 31, 1, 16),
+        float3(o.code, w, V0 + 31, V0 + 1, V0 + 16),
       )
     }
     for o in [
@@ -486,35 +509,43 @@ function floats(s: Said) {
       named("frintm", FRINTM),
       named("frintz", FRINTZ),
     ] {
-      say(s, "\{o.name} \{d(7, w)}, \{d(31, w)}", float2(o.code, w, 7, 31))
+      say(
+        s,
+        "\{o.name} \{d(7, w)}, \{d(31, w)}",
+        float2(o.code, w, V0 + 7, V0 + 31),
+      )
     }
-    say(s, "fcmp \{d(7, w)}, \{d(31, w)}", floatCompare(w, 7, 31))
-    say(s, "fcmp \{d(7, w)}, #0.0", floatIsZero(w, 7))
+    say(s, "fcmp \{d(7, w)}, \{d(31, w)}", floatCompare(w, V0 + 7, V0 + 31))
+    say(s, "fcmp \{d(7, w)}, #0.0", floatIsZero(w, V0 + 7))
     for g in BOTH {
       for o in [named("fcvtzs", CUT), named("fcvtzu", CUT_UNSIGNED)] {
         say(
           s,
           "\{o.name} \{x(30, g)}, \{d(31, w)}",
-          between(o.code, g, w, 30, 31),
+          between(o.code, g, w, 30, V0 + 31),
         )
       }
       for o in [named("scvtf", TO_FLOAT), named("ucvtf", UNSIGNED_TO_FLOAT)] {
         say(
           s,
           "\{o.name} \{d(31, w)}, \{x(30, g)}",
-          between(o.code, g, w, 31, 30),
+          between(o.code, g, w, V0 + 31, 30),
         )
       }
     }
-    say(s, "fmov \{x(30, w)}, \{d(31, w)}", between(BITS_OF, w, w, 30, 31))
-    say(s, "fmov \{d(31, w)}, \{x(30, w)}", between(FROM_BITS, w, w, 31, 30))
+    say(s, "fmov \{x(30, w)}, \{d(31, w)}", between(BITS_OF, w, w, 30, V0 + 31))
+    say(
+      s,
+      "fmov \{d(31, w)}, \{x(30, w)}",
+      between(FROM_BITS, w, w, V0 + 31, 30),
+    )
   }
-  say(s, "fcvt d1, s2", float2(WIDEN, false, 1, 2))
-  say(s, "fcvt s1, d2", float2(NARROW, true, 1, 2))
-  say(s, "mov v3.16b, v30.16b", vectorCopy(3, 30))
-  say(s, "movi v3.2d, #0", vectorZero(3))
-  say(s, "cnt v3.8b, v30.8b", countOnes(3, 30))
-  say(s, "addv b3, v30.8b", addBytes(3, 30))
+  say(s, "fcvt d1, s2", float2(WIDEN, false, V0 + 1, V0 + 2))
+  say(s, "fcvt s1, d2", float2(NARROW, true, V0 + 1, V0 + 2))
+  say(s, "mov v3.16b, v30.16b", vectorCopy(V0 + 3, V0 + 30))
+  say(s, "movi v3.2d, #0", vectorZero(V0 + 3))
+  say(s, "cnt v3.8b, v30.8b", countOnes(V0 + 3, V0 + 30))
+  say(s, "addv b3, v30.8b", addBytes(V0 + 3, V0 + 30))
 }
 
 function every(): string[] {
@@ -619,10 +650,16 @@ function ran(words: i32[]): i64 {
     const by = (16 * (w >> 21 & 3)) as i64
     const v = (w >> 5 & 0xffff) as i64 << by
     const op = w & 0x7f800000
-    if op == MOVZ { out = v }
-    else if op == MOVN { out = ~v }
-    else if op == MOVK { out = out & ~((0xffff as i64) << by) | v }
-    else { out = decoded(w >> 22 & 1, w >> 16 & 63, w >> 10 & 63) ?? 0 }
+    if op == MOVZ {
+      out = v
+    } else if op == MOVN {
+      out = if w < 0 { ~v } else { ~v & 0xffffffff }
+    } else if op == MOVK {
+      out = out & ~((0xffff as i64) << by) | v
+    } else {
+      const mask = decoded(w >> 22 & 1, w >> 16 & 63, w >> 10 & 63) ?? 0
+      out = if w < 0 { mask } else { mask & 0xffffffff }
+    }
   }
   return out
 }
@@ -663,4 +700,19 @@ it("knows what an instruction can't reach", () => {
   expect(canAim(GO, 2)).toEqual(false)
   expect(canAim(goBit(true, 0, 0), 32768)).toEqual(false)
   expect(canAim(addressOf(ADDRESS, 0), 1048576)).toEqual(false)
+})
+
+it("traps for an operand that an instruction can't have", () => {
+  const dir = scratchDir("native_arm64_wrong")
+  makeDir(dir)
+  const wasm = build("tests/vl/support/arm64_wrong.vl", dir + "/wrong.wasm", [])
+  const count = parseI32(runLogs(wasm)[0]) ?? 0
+  expect(count > 50).toEqual(true)
+  for k in 0 until count {
+    const r = vl(["run", wasm, "--", "\{k}"])
+    const why = decodeUtf8Lossy(r.stderr)
+    if r.code == 0 || !why.includes("`unreachable`") {
+      fail("number \{k} of support/arm64_wrong.vl: exit \{r.code}\n\{why}")
+    }
+  }
 })

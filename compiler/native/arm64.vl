@@ -1,13 +1,16 @@
 // The instructions of 64-bit ARM as numbers of 32 bits. Each is a named constant, and each function here fills in one
 // shape of instruction, from ARMv8.0 alone, which every processor has.
 //
-// A register is 0 to 31 within its kind. Of the general ones, 31 is the stack pointer (`SP`) where an instruction adds a
-// constant, or a register by `sum`, or names an address, and in all others the register that is always 0 (`ZR`). The
-// target comes first. `wide` asks for 64 bits. An operand that an instruction can't have traps.
+// A register is one number: 0 to 30 for the general ones, `SP` for the stack pointer, `V0` and the 31 behind it for the
+// float ones, which hold vectors too, and `ZR` for the one that is always 0. Instructions write `SP` and `ZR` with the same
+// bits, so each says which of the two it means, and the other traps, as does every operand that an instruction can't
+// have. The target comes first. `wide` asks for 64 bits.
+import { includes } from "std:array"
 import { popcnt } from "std:math"
 
 export const SP = 31
-export const ZR = 31
+export const V0 = 32
+export const ZR = 64
 const WIDE = 0x80000000
 
 function must(ok: boolean) {
@@ -25,7 +28,13 @@ function signed(x: i32, bits: i32, at: i32): i32 {
   must(x >= -half && x < half)
   return (x & (2 * half - 1)) << at
 }
-function reg(r: i32, at: i32): i32 { return field(r, 5, at) }
+// The bits of a general register or `ZR`, of a general one or `SP`, and of a float one.
+function reg(r: i32, at: i32): i32 {
+  must(r != SP)
+  return field(if r == ZR { 31 } else { r }, 5, at)
+}
+function base(r: i32, at: i32): i32 { return field(r, 5, at) }
+function float(r: i32, at: i32): i32 { return field(r - V0, 5, at) }
 function size(wide: boolean): i32 { return if wide { WIDE } else { 0 } }
 
 // ── whole numbers ────────────────────────────────────────────────────────────
@@ -45,10 +54,17 @@ export const ORN = 0x2a200000
 
 // How `three` shifts the second operand first.
 export const LSL = 0
-export const LSR = 1
-export const ASR = 2
+export const LSR = 0x00400000
+export const ASR = 0x00800000
 
-function isSum(op: i32): boolean { return (op & 0x1f000000) == 0x0b000000 }
+const SUMS = [ADD, ADDS, SUB, SUBS]
+const MASKED = [AND, ORR, EOR, ANDS]
+const SHIFTS = [LSL, LSR, ASR]
+
+// The target of a sum by a constant or by `sum`: with flags `ZR` may be it, and without them `SP`.
+function sumTarget(op: i32, d: i32): i32 {
+  return if op == ADDS || op == SUBS { reg(d, 0) } else { base(d, 0) }
+}
 
 // `d = n op m`, with `m` shifted by the constant `by`.
 export function three(
@@ -60,10 +76,11 @@ export function three(
   how: i32 = LSL,
   by: i32 = 0,
 ): i32 {
-  must(by < (if wide { 64 } else { 32 }))
+  must(SUMS.includes(op) || MASKED.includes(op) || op == BIC || op == ORN)
+  must(SHIFTS.includes(how) && by < (if wide { 64 } else { 32 }))
   return op
     | size(wide)
-    | field(how, 2, 22)
+    | how
     | reg(m, 16)
     | field(by, 6, 10)
     | reg(n, 5)
@@ -71,11 +88,13 @@ export function three(
 }
 
 // How `sum` reads `m`: its low 32 bits without or with a sign, or all of it.
-export const UXTW = 2
-export const UXTX = 3
-export const SXTW = 6
+export const UXTW = 0x4000
+export const UXTX = 0x6000
+export const SXTW = 0xc000
+const READS = [UXTW, UXTX, SXTW]
 
-// `d = n op m` for `ADD` to `SUBS`, with `m` read by `how` and shifted left by up to 4. Here `d` and `n` may be `SP`.
+// `d = n op m` for `ADD` to `SUBS`, with `m` read by `how` and shifted left by up to 4. Here `n` may be `SP`, and so
+// may `d` where no flags are set.
 export function sum(
   op: i32,
   wide: boolean,
@@ -85,15 +104,15 @@ export function sum(
   how: i32,
   by: i32 = 0,
 ): i32 {
-  must(isSum(op) && by <= 4)
+  must(SUMS.includes(op) && READS.includes(how) && by <= 4)
   return op
     | 0x00200000
     | size(wide)
     | reg(m, 16)
-    | field(how, 3, 13)
+    | how
     | field(by, 3, 10)
-    | reg(n, 5)
-    | reg(d, 0)
+    | base(n, 5)
+    | sumTarget(op, d)
 }
 
 // The constants that `withImm` takes for a sum: 12 bits, or 12 bits with 12 zeros behind them.
@@ -102,9 +121,10 @@ export function fitsSum(v: i64): boolean {
 }
 
 // The 13 bits that say constant `v` to `AND` and the like, or -1 where it is none that they take: a run of ones, turned
-// around in an element of 2 to 64 bits, which is repeated.
+// around in an element of 2 to 64 bits, which is repeated. One of 32 bits may have zeros or its sign in front.
 function maskOf(v: i64, wide: boolean): i32 {
   const low = v & 0xffffffff
+  if !wide && v != low && v != (v as% i32) as i64 { return -1 }
   const x = if wide { v } else { low | low << 32 }
   if x == 0 || x == -1 { return -1 }
   // The smallest element that repeats.
@@ -133,12 +153,11 @@ export function fitsMask(v: i64, wide: boolean): boolean {
   return maskOf(v, wide) >= 0
 }
 
-// `d = n op v`, for a constant that `fitsSum` or, from `AND` on, `fitsMask` allows. `SP` may be `n`, and `d` too where no
-// flags are set.
+// `d = n op v`, for a constant that `fitsSum` or, from `AND` on, `fitsMask` allows. As in
+// `sum`, `SP` may be `n` of a sum. It may be `d` of all but those that set flags, and `ZR` may not.
 export function withImm(op: i32, wide: boolean, d: i32, n: i32, v: i64): i32 {
-  must((op & 0x00200000) == 0)
-  const at = reg(n, 5) | reg(d, 0) | size(wide)
-  if isSum(op) {
+  if SUMS.includes(op) {
+    const at = base(n, 5) | sumTarget(op, d) | size(wide)
     must(fitsSum(v))
     const high = v >= 4096
     const bits = (if high { v >> 12 } else { v }) as% i32
@@ -148,8 +167,9 @@ export function withImm(op: i32, wide: boolean, d: i32, n: i32, v: i64): i32 {
       | bits << 10
   }
   const mask = maskOf(v, wide)
-  must(mask >= 0)
-  return (op ^ 0x18000000) | at | mask << 10
+  must(MASKED.includes(op) && mask >= 0)
+  const to = if op == ANDS { reg(d, 0) } else { base(d, 0) }
+  return (op ^ 0x18000000) | size(wide) | reg(n, 5) | to | mask << 10
 }
 
 // Of `moveWide`: 16 bits with zeros around them, the same with every bit turned, and 16 bits of `d` alone.
@@ -165,11 +185,11 @@ export function moveWide(
   v: i32,
   part: i32,
 ): i32 {
-  must(wide || part < 2)
+  must((op == MOVZ || op == MOVN || op == MOVK) && (wide || part < 2))
   return op | size(wide) | field(part, 2, 21) | field(v, 16, 5) | reg(d, 0)
 }
 
-// The fewest instructions that put `v` in all 64 bits of `d`, one to four.
+// One to four instructions that put `v` in all 64 bits of `d`.
 export function constant(d: i32, v: i64): i32[] {
   const part = (x: i64, k: i32): i32 => (x >>> (16 * k) as i64) as% i32 & 0xffff
   let zeros = 0
@@ -184,6 +204,13 @@ export function constant(d: i32, v: i64): i32[] {
   const out = []
   if (if turns { ones } else { zeros }) < 3 && fitsMask(v, true) {
     return [withImm(ORR, true, d, ZR, v)]
+  }
+  // What writes 32 bits clears the others.
+  if v >= 0 && v <= 0xffffffff && zeros == 2 {
+    if fitsMask(v, false) { return [withImm(ORR, false, d, ZR, v)] }
+    if part(v, 1) == 0xffff {
+      return [moveWide(MOVN, false, d, part(v, 0) ^ 0xffff, 0)]
+    }
   }
   for k in 0 until 4 {
     const x = part(v, k)
@@ -212,6 +239,7 @@ export function bits(
   from: i32,
   last: i32,
 ): i32 {
+  must(op == UBFM || op == SBFM)
   const b = if wide { 6 } else { 5 }
   return op
     | size(wide)
@@ -225,7 +253,7 @@ export function bits(
 // Shifts `n` by the constant `by`: `how` is one of `LSL`, `LSR` and `ASR`.
 export function shifted(how: i32, wide: boolean, d: i32, n: i32, by: i32): i32 {
   const most = if wide { 63 } else { 31 }
-  must(by >= 0 && by <= most)
+  must(SHIFTS.includes(how) && by >= 0 && by <= most)
   if how == LSL { return bits(UBFM, wide, d, n, -by & most, most - by) }
   return bits(if how == LSR { UBFM } else { SBFM }, wide, d, n, by, most)
 }
@@ -249,7 +277,9 @@ export const LSLV = 0x1ac02000
 export const LSRV = 0x1ac02400
 export const ASRV = 0x1ac02800
 export const RORV = 0x1ac02c00
+const TWO = [UDIV, SDIV, LSLV, LSRV, ASRV, RORV]
 export function two(op: i32, wide: boolean, d: i32, n: i32, m: i32): i32 {
+  must(TWO.includes(op))
   return op | size(wide) | reg(m, 16) | reg(n, 5) | reg(d, 0)
 }
 
@@ -257,11 +287,12 @@ export function two(op: i32, wide: boolean, d: i32, n: i32, m: i32): i32 {
 export const RBIT = 0x5ac00000
 export const CLZ = 0x5ac01000
 export function one(op: i32, wide: boolean, d: i32, n: i32): i32 {
+  must(op == RBIT || op == CLZ)
   return op | size(wide) | reg(n, 5) | reg(d, 0)
 }
 
-// Of `multiply`: `d = more + n * m`, `d = more - n * m`, and of 64 bits alone the product of two `i32` with a sign, and the
-// upper half of a product with a sign, where `more` is `ZR`.
+// Of `multiply`: `d = more + n * m`, `d = more - n * m`, and of 64 bits alone the first for
+// `n` and `m` of 32 bits with a sign, and the upper half of a product with a sign, where `more` is `ZR`.
 export const MADD = 0x1b000000
 export const MSUB = 0x1b008000
 export const SMADDL = 0x1b200000
@@ -274,13 +305,17 @@ export function multiply(
   m: i32,
   more: i32,
 ): i32 {
-  must(op == MADD || op == MSUB || wide && (op == SMADDL || more == ZR))
+  must(
+    op == MADD
+      || op == MSUB
+      || wide && (op == SMADDL || op == SMULH && more == ZR),
+  )
   return op | size(wide) | reg(m, 16) | reg(more, 10) | reg(n, 5) | reg(d, 0)
 }
 
 // ── conditions ───────────────────────────────────────────────────────────────
 
-// `cc ^ 1` is the opposite. After a compare of floats, a NaN makes `CC_VS`, `CC_HS`, `CC_HI`, `CC_LT`, `CC_LE` and `CC_NE`
+// `cc ^ 1` is the opposite. After a compare of floats, a NaN makes `CC_PL`, `CC_VS`, `CC_HS`, `CC_HI`, `CC_LT`, `CC_LE` and `CC_NE`
 // true, and the others false.
 export const CC_EQ = 0
 export const CC_NE = 1
@@ -302,6 +337,7 @@ export const CSEL = 0x1a800000
 export const CSINC = 0x1a800400
 export const CSINV = 0x5a800000
 export const CSNEG = 0x5a800400
+const CHOICES = [CSEL, CSINC, CSINV, CSNEG]
 export function choose(
   op: i32,
   wide: boolean,
@@ -310,6 +346,7 @@ export function choose(
   m: i32,
   cc: i32,
 ): i32 {
+  must(CHOICES.includes(op))
   return op
     | size(wide)
     | reg(m, 16)
@@ -346,6 +383,34 @@ export const STORE_F32 = 0x84000000
 export const STORE_F64 = 0xc4000000
 export const STORE_V128 = 0x04800000
 
+const ACCESSES = [
+  LOAD_U8,
+  LOAD_S8,
+  LOAD_SX8,
+  LOAD_U16,
+  LOAD_S16,
+  LOAD_SX16,
+  LOAD_U32,
+  LOAD_SX32,
+  LOAD_64,
+  LOAD_F32,
+  LOAD_F64,
+  LOAD_V128,
+  STORE_8,
+  STORE_16,
+  STORE_32,
+  STORE_64,
+  STORE_F32,
+  STORE_F64,
+  STORE_V128,
+]
+// The bits of `access` for register `t`, of its kind, and the address in `n`.
+function accessBits(access: i32, t: i32, n: i32): i32 {
+  must(ACCESSES.includes(access))
+  const isFloat = (access & 0x04000000) != 0
+  return access | base(n, 5) | (if isFloat { float(t, 0) } else { reg(t, 0) })
+}
+
 // The bytes that `access` touches, as a power of 2.
 export function widthOf(access: i32): i32 {
   return if access == LOAD_V128 || access == STORE_V128 { 4 } else { access >>> 30 }
@@ -362,7 +427,7 @@ export function reaches(access: i32, disp: i32): boolean {
 export function atDisp(access: i32, t: i32, n: i32, disp: i32): i32 {
   must(reaches(access, disp))
   const w = widthOf(access)
-  const rest = access | reg(n, 5) | reg(t, 0)
+  const rest = accessBits(access, t, n)
   if disp >= 0 && (disp & ((1 << w) - 1)) == 0 {
     return rest | 0x39000000 | disp >> w << 10
   }
@@ -379,14 +444,12 @@ export function atIndex(
   how: i32,
   scaled: boolean,
 ): i32 {
-  must(how == UXTW || how == UXTX || how == SXTW)
-  return access
+  must(READS.includes(how))
+  return accessBits(access, t, n)
     | 0x38200800
     | reg(m, 16)
-    | how << 13
+    | how
     | (if scaled { 0x1000 } else { 0 })
-    | reg(n, 5)
-    | reg(t, 0)
 }
 
 // Of `pair`: two registers of 64 bits behind `n`; the same where `n` moves by `disp` first; and where it does so after.
@@ -395,24 +458,31 @@ export const STORE_PAIR = 0xa9000000
 export const STORE_PAIR_FIRST = 0xa9800000
 export const LOAD_PAIR_AFTER = 0xa8c00000
 export function pair(op: i32, t: i32, t2: i32, n: i32, disp: i32): i32 {
-  must(disp % 8 == 0 && (op != LOAD_PAIR && op != LOAD_PAIR_AFTER || t != t2))
-  return op | signed(disp ~/ 8, 7, 15) | reg(t2, 10) | reg(n, 5) | reg(t, 0)
+  const loads = op == LOAD_PAIR || op == LOAD_PAIR_AFTER
+  const moves = op == STORE_PAIR_FIRST || op == LOAD_PAIR_AFTER
+  must(loads || moves || op == STORE_PAIR)
+  // ARM leaves open what these would do.
+  must(!(loads && t == t2) && !(moves && (t == n || t2 == n)))
+  must(disp % 8 == 0)
+  return op | signed(disp ~/ 8, 7, 15) | reg(t2, 10) | base(n, 5) | reg(t, 0)
 }
 
-// Of `ordered`, on `1 << width` bytes at the address in `n`, which has to be a multiple of that. Nothing behind a
+// Of `ordered`, on `1 << width` bytes, up to 8, at the address in `n`, which has to be a multiple of that. Nothing behind a
 // `LOAD_ACQUIRE` is seen before it, and nothing in front of a `STORE_RELEASE` after it, and all threads see both kinds in
 // one order. `LOAD_EXCLUSIVE` is such a load that also watches the place, for `storeExclusive`.
 export const LOAD_ACQUIRE = 0x08dffc00
 export const STORE_RELEASE = 0x089ffc00
 export const LOAD_EXCLUSIVE = 0x085ffc00
 export function ordered(op: i32, width: i32, t: i32, n: i32): i32 {
-  return op | width << 30 | reg(n, 5) | reg(t, 0)
+  must(op == LOAD_ACQUIRE || op == STORE_RELEASE || op == LOAD_EXCLUSIVE)
+  return op | field(width, 2, 30) | base(n, 5) | reg(t, 0)
 }
 // Writes `t` as `STORE_RELEASE` does where nobody wrote to the place since, and `ok` gets 0. Else `ok` gets 1, which also
-// happens for no reason, so it stands in a loop.
+// happens for no reason, so it stands in a loop. An ordinary access behind it may be seen
+// before it.
 export function storeExclusive(width: i32, ok: i32, t: i32, n: i32): i32 {
   must(ok != t && ok != n)
-  return 0x0800fc00 | width << 30 | reg(ok, 16) | reg(n, 5) | reg(t, 0)
+  return 0x0800fc00 | field(width, 2, 30) | reg(ok, 16) | base(n, 5) | reg(t, 0)
 }
 // Every access before it is seen by all threads before each one after it.
 export const FENCE = 0xd5033bbf
@@ -427,7 +497,10 @@ export const STOP = 0xd4200000
 export const GO_TO = 0xd61f0000
 export const CALL_AT = 0xd63f0000
 // Goes to the address in `n`, or calls it.
-export function byReg(op: i32, n: i32): i32 { return op | reg(n, 5) }
+export function byReg(op: i32, n: i32): i32 {
+  must(op == GO_TO || op == CALL_AT)
+  return op | reg(n, 5)
+}
 
 // The branches, whose bytes to the target `aim` fills in: always, a call, where `cc` holds, and where a register is 0, isn't,
 // or has a bit that is 0 or 1. And the address of a place nearby, or of its page of 4 KB.
@@ -447,30 +520,38 @@ export function goBit(isZero: boolean, r: i32, bit: i32): i32 {
 export const ADDRESS = 0x10000000
 export const PAGE_ADDRESS = 0x90000000
 
-// How many bits the distance of branch or address `word` has, and from which bit on.
-type Reach = { bits: i32, at: i32 }
-function reachOf(word: i32): Reach {
-  if (word & 0x7c000000) == GO { return { bits: 26, at: 0 } }
-  if (word & 0x7e000000) == 0x36000000 { return { bits: 14, at: 5 } }
-  return { bits: 19, at: 5 }
+export function addressOf(op: i32, d: i32): i32 {
+  must(op == ADDRESS || op == PAGE_ADDRESS)
+  return op | reg(d, 0)
 }
-function isAddress(word: i32): boolean { return (word & 0x1f000000) == ADDRESS }
+
+// How many bits the distance of `word` has: a branch or an address whose distance is still 0, or 0 for anything else.
+function reachOf(word: i32): i32 {
+  if (word & 0x7fffffff) == GO { return 26 }
+  if (word & 0x7e07ffe0) == 0x36000000 { return 14 }
+  if (word & 0x7effffe0) == 0x34000000 { return 19 }
+  if (word & 0xfffffff0) == 0x54000000 { return 19 }
+  return if isAddress(word) { 21 } else { 0 }
+}
+function isAddress(word: i32): boolean { return (word & 0x7fffffe0) == ADDRESS }
 
 // Whether branch or address `word`, `by` bytes before its target, or that many pages for `PAGE_ADDRESS`, can say so.
 export function canAim(word: i32, by: i32): boolean {
-  if isAddress(word) { return by >= -1048576 && by < 1048576 }
-  const half = 1 << (reachOf(word).bits + 1)
-  return by % 4 == 0 && by >= -half && by < half
+  const n = reachOf(word)
+  if n == 0 { return false }
+  // A branch counts in instructions.
+  const x = if isAddress(word) { by } else { by >> 2 }
+  const half = 1 << (n - 1)
+  return (isAddress(word) || by % 4 == 0) && x >= -half && x < half
 }
 export function aim(word: i32, by: i32): i32 {
   must(canAim(word, by))
   if isAddress(word) {
     return word | (by & 3) << 29 | ((by >> 2) & 0x7ffff) << 5
   }
-  const { bits: n, at } = reachOf(word)
-  return word | signed(by >> 2, n, at)
+  const n = reachOf(word)
+  return word | signed(by >> 2, n, if n == 26 { 0 } else { 5 })
 }
-export function addressOf(op: i32, d: i32): i32 { return op | reg(d, 0) }
 
 // ── floats ───────────────────────────────────────────────────────────────────
 
@@ -498,6 +579,7 @@ export const NARROW = 0x1e624000
 function double(isDouble: boolean): i32 {
   return if isDouble { 0x00400000 } else { 0 }
 }
+const FLOAT3 = [FADD, FSUB, FMUL, FDIV, FMAX, FMIN]
 export function float3(
   op: i32,
   isDouble: boolean,
@@ -505,18 +587,32 @@ export function float3(
   n: i32,
   m: i32,
 ): i32 {
-  return op | double(isDouble) | reg(m, 16) | reg(n, 5) | reg(d, 0)
+  must(FLOAT3.includes(op))
+  return op | double(isDouble) | float(m, 16) | float(n, 5) | float(d, 0)
 }
+const FLOAT2 = [
+  FMOV,
+  FABS,
+  FNEG,
+  FSQRT,
+  FRINTN,
+  FRINTP,
+  FRINTM,
+  FRINTZ,
+  WIDEN,
+  NARROW,
+]
 export function float2(op: i32, isDouble: boolean, d: i32, n: i32): i32 {
-  must(op != WIDEN || !isDouble)
-  return op | double(isDouble) | reg(n, 5) | reg(d, 0)
+  must(FLOAT2.includes(op) && (op != WIDEN || !isDouble))
+  must(op != NARROW || isDouble)
+  return op | double(isDouble) | float(n, 5) | float(d, 0)
 }
 // Sets the flags by floats `n` and `m`, and by `n` and 0.
 export function floatCompare(isDouble: boolean, n: i32, m: i32): i32 {
-  return 0x1e202000 | double(isDouble) | reg(m, 16) | reg(n, 5)
+  return 0x1e202000 | double(isDouble) | float(m, 16) | float(n, 5)
 }
 export function floatIsZero(isDouble: boolean, n: i32): i32 {
-  return 0x1e202008 | double(isDouble) | reg(n, 5)
+  return 0x1e202008 | double(isDouble) | float(n, 5)
 }
 
 // Of `between`, where `wide` sizes the general register: float `n` cut to a whole number, with a sign or without, which is
@@ -535,8 +631,13 @@ export function between(
   d: i32,
   n: i32,
 ): i32 {
+  const toGeneral = op == CUT || op == CUT_UNSIGNED || op == BITS_OF
+  must(
+    toGeneral || op == TO_FLOAT || op == UNSIGNED_TO_FLOAT || op == FROM_BITS,
+  )
   must((op != BITS_OF && op != FROM_BITS) || wide == isDouble)
-  return op | size(wide) | double(isDouble) | reg(n, 5) | reg(d, 0)
+  const regs = if toGeneral { float(n, 5) | reg(d, 0) } else { reg(n, 5) | float(d, 0) }
+  return op | size(wide) | double(isDouble) | regs
 }
 
 // ── vectors ──────────────────────────────────────────────────────────────────
@@ -544,12 +645,12 @@ export function between(
 // Copies all 128 bits of a register; makes them 0; the number of ones in each of the eight lowest bytes; and the sum of
 // those.
 export function vectorCopy(d: i32, n: i32): i32 {
-  return 0x4ea01c00 | reg(n, 16) | reg(n, 5) | reg(d, 0)
+  return 0x4ea01c00 | float(n, 16) | float(n, 5) | float(d, 0)
 }
-export function vectorZero(d: i32): i32 { return 0x6f00e400 | reg(d, 0) }
+export function vectorZero(d: i32): i32 { return 0x6f00e400 | float(d, 0) }
 export function countOnes(d: i32, n: i32): i32 {
-  return 0x0e205800 | reg(n, 5) | reg(d, 0)
+  return 0x0e205800 | float(n, 5) | float(d, 0)
 }
 export function addBytes(d: i32, n: i32): i32 {
-  return 0x0e31b800 | reg(n, 5) | reg(d, 0)
+  return 0x0e31b800 | float(n, 5) | float(d, 0)
 }
