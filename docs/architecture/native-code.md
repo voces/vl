@@ -8,7 +8,7 @@
 `compiler/native/x64.vl` alone writes the bytes, each operand exactly. Whenever a collection of new objects starts, every place in an old object
 or a constant that refers to a new one has its mark. Every address behind a call has the place of the statement that the call was written for, so a pass
 that copies, replaces or drops a statement moves its spans. Every byte of code has one place, and one way back to its caller
-whatever way the code came there.
+whatever way the code came there. Every timer and socket has one owner, given when it is made.
 
 ## Prevents by construction
 
@@ -22,7 +22,8 @@ runs with a part left out: whatever has no code adds its name to `Gen.refused`, 
 empty. A call without the place
 of the statement being written. A byte of code whose function has two ways back to its caller, by where the code came
 from: `x64.vl:follow` works the way out from the same steps that the checker reads, over every branch, and a program with
-a place that has two is not made (`Asm.torn`).
+a place that has two is not made (`Asm.torn`). A native test reported as passed while a timer or socket that its body
+made, or that a call of one of those made, is still open.
 
 ## Interface
 
@@ -202,9 +203,9 @@ a place that has two is not made (`Asm.torn`).
   a call of its `vltServe`, which runs the tests that `vl test` names. Between a test's body and its `afterEach` it runs
   `std:loop` until nothing of the body's is left, and behind the `afterEach` until nothing of the hooks' is. It fails the
   test after 10 seconds. `std:loop` notes the owner of each timer and socket: the code that made it, or the owner of the
-  call it was made in, so an accepted connection belongs to who opened the listener. This keeps out a test that is
-  reported as passed while a call that its body asked for is still to come. What a body does on a connection that
-  a hook or the top level made isn't waited for. There the program's own errors go to another file
+  call it was made in, so an accepted connection belongs to who opened the listener. What a body does on a connection that
+  a hook or the top level made isn't waited for. If a call of what the top level made fails, the test that runs then
+  fails, and behind the last test nothing does. There the program's own errors go to another file
   than stderr (`linux.vl:asTests`), so stderr has only what ended it.
 - **Functions of a host.** A program gets only those of `served.vl:SERVED_EXTERNS`. What else `linux.vl` exports is no
   function that it can declare.

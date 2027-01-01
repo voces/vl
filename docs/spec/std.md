@@ -1286,10 +1286,6 @@ skipped: `every(100, f)` behind code that runs for 250 milliseconds calls `f` at
 
 **An `ms` below 0** counts as 0, and `every(0, f)` calls `f` again and again, with the other calls in between.
 
-**Under `vl test`**, where it runs a test file natively, a test is over when nothing is left that its body started, and
-what is called later can fail it. It fails if something is left after 10 seconds. What a `beforeEach` started has to end
-with the `afterEach`s, and what the file's top level started may stay open. What a body does with a connection that it
-didn't start, such as `send`, is not waited for.
 
 **`f` can't read a variable that has no value yet where `f` is written**
 ([statements.md §S3.2a](statements.md#s3-2a)), also where it would run later:
@@ -1458,7 +1454,7 @@ print("http://localhost:\{server.port}")
 - **An error that stops the program** in `request` stops the whole server.
 
 Clients speak HTTP/1.1, or 1.0 with one request for each connection. For `HEAD`, `request` gets the method `"GET"`, and
-the client gets the headers of the response alone. `serve` answers `Expect: 100-continue` before the body comes.
+the client gets the headers of the response alone. So a handler can't tell the two apart. `serve` answers `Expect: 100-continue` before the body comes.
 
 A handler can't read the variable that `serve` is to fill ([STD3.11](#std3-11)). One that closes its server takes
 another variable:
@@ -1467,13 +1463,15 @@ another variable:
 import { Server, close, serve, text } from "std:http"
 
 let running: Server | null = null
-running = serve({
-  port: 8080,
-  request: (q) => {
-    if q.path == "/stop" { running?.close() }
-    return text("bye")
+running = serve(
+  {
+    port: 8080,
+    request: (q) => {
+      if q.path == "/stop" { running?.close() }
+      return text("bye")
+    },
   },
-})
+)
 ```
 
 > Why: Nearly every test of a server needs only its function, which takes a value and gives one. A server that
@@ -1487,10 +1485,10 @@ and the reason, and ends the connection:
 
 | request | status |
 | --- | --- |
-| a first line that isn't a method, an address and a version with one space between them, or an address that begins neither with `/` nor as `http://` with a host, or has a `#` | 400 |
+| a first line that isn't a method, an address and a version with one space between them, or an address that begins neither with `/` nor as `http://` or `https://` with a host, or has a `#` (`OPTIONS` may also have `*`) | 400 |
 | a line that ends in a line feed or a carriage return alone, not in both; a header that goes on in the next line; a space before its colon; a control character | 400 |
 | `Content-Length` twice, not a whole number, or beside `Transfer-Encoding` | 400 |
-| `Host` twice, no host, other than that of a whole address, or missing in HTTP/1.1 | 400 |
+| a `Host` that comes twice, that is neither empty nor a host, that differs from the one in a whole address, or that is missing in HTTP/1.1 | 400 |
 | a path, query or header that is not UTF-8, or a `%` without two hexadecimal digits | 400 |
 | a `Transfer-Encoding` that doesn't end in `chunked`, or in HTTP/1.0, or chunks that are not right | 400 |
 | a `Transfer-Encoding` with another coding before `chunked`; the method `CONNECT` | 501 |
@@ -1558,7 +1556,12 @@ const made = json([1, 2], status: 201)
 made.headers["location"] = "/lists/7"
 const headers = Map<string, string>()
 headers["content-type"] = "image/gif"
-const image: Response = { status: 200, headers, cookies: [], body: [71, 73, 70] }
+const image: Response = {
+  status: 200,
+  headers,
+  cookies: [],
+  body: [71, 73, 70],
+}
 ```
 
 Write header names in lower case. Each of `cookies` is sent as a `set-cookie` header of its own. `serve` adds the length
@@ -1574,6 +1577,8 @@ and the date. If the program has made a mistake, the client gets status 500, and
 - **`readRequest(bytes)`** reads one from the bytes that a client would send, with the limits of
   [STD3.13a](#std3-13a). It gives `{ request, used }`, where `used` is how many bytes it takes, a `RequestError`,
   `{ status, msg }`, or `null` if more has to come.
+
+Both keep the method `HEAD`, which `serve` gives to `request` as `GET`.
 
 > Why: Asking for a content type would refuse what many tools send. But a page on another site can send text to a
 > server without the browser asking first, which matters where the browser adds cookies.
