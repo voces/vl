@@ -174,9 +174,9 @@ the caller's for a value of its own, and a function value that does what another
   function or lambda that has a parameter without a type.
 - A function inside another has an instance for each set of what tests left of the variables around it, so one that calls
   itself below a test of each of ten has about a thousand, and takes seconds to build.
-- A failed plain `as` of a field of a `new` type with type arguments, or of a variable without a type that holds a
-  call's result, asks the types of the call, as the text says nothing there: one call gives null where another gives the
-  value.
+- A failed plain `as` of a field of a `new` type with type arguments, or of what a function without a
+  written result gives, also by a variable without a type that holds it, asks the types of the call, as the text says
+  nothing there: one call gives null where another gives the value.
 - Of a choice by a type test the text says nothing, so `(if x is string { 1.5 } else { x }) as i32` gives `null` for an
   `x: T | f64`, also where the value stays (E8.6).
 - A lambda without parameter types whose place says no function type or has a type parameter that may take it has them
