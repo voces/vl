@@ -1302,6 +1302,7 @@ export async function load(source, options = {}) {
     failedIndex();
     if (e && typeof e === "object") Object.assign(e, { codeOffsetDelta: delta });
   };
+  /** @type {ToProgram} */
   const toProgram = {
     bytesOf: (l) => cx.fromU8(l),
     listOf: (b) => cx.toU8(b),
