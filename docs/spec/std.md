@@ -467,8 +467,9 @@ copies[0].hp = 1
 print(units[0].hp) // prints 90
 ```
 
-- **`T` says what is copied.** The records can have more fields, which are left out. A load always needs
-  `T`. If you leave it out of a store, it is the type of the argument, with all its fields.
+- **`T` says what is copied.** The records can have more fields, which are left out. `storeRows` and the loads
+  always need `T`. If you leave it out of `storeRow`, it is the type of the argument, with all its fields:
+  `storeRow` takes the row as a `T`, so that `storeRow<u8>(b, 0, 7)` can store a plain number.
 - **Read rows with the type that wrote them.** The bytes do not say what they are.
 - **`rowSize<T>()`** is the size of a row in bytes, and the rows follow each other without a gap. For a `flat` type
   it is `T.size`.
@@ -479,6 +480,7 @@ print(units[0].hp) // prints 90
   that is not a multiple of its size.
 - **A field** is a number type, a `new` type over one, or a record of such fields, which is laid out in place.
   Anything else is refused. `T` can also be a number type itself, so `storeRows<u16>` copies a list of them.
+  The list has to hold that type: an `i32[]` goes into `f64` rows as `xs.map((x): f64 => x)`.
 - **Rows that are not wholly inside the buffer** stop the program, and nothing is written.
 
 ```vl
@@ -487,13 +489,21 @@ import { rowSize } from "std:buffer"
 print(rowSize<{ x: f32, alive: boolean }>()) // refused: a row holds numbers, and records of numbers
 ```
 
+```vl
+import { Buffer, storeRows } from "std:buffer"
+
+const units = [{ x: 1.5, hp: 90 }]
+storeRows(Buffer(64), 0, units) // refused: cannot infer type parameter `T`
+```
+
 Rows are copies. Changing a record does not change its row, nor the other way around.
 
 > Why: A record and its bytes cannot be one thing, because records are shared, hold other records, and can have
 > types that not every byte pattern fits. So copying is a step that you can see.
 
 > Status: partial: a `new` type is refused, both for a field and as `T`, and so is loading a record that has no
-> fields or holds such a record.
+> fields or holds such a record. A list written in the call of `storeRows` is refused where an `f32` field has both
+> `1.5` and `2`: write `2.0`.
 
 ### <a id="std3-4"></a>**STD3.4** Names that may change
 
