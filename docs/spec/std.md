@@ -315,7 +315,7 @@ later is called by std, after the top-level code has ended ([STD3.11](#std3-11))
 | `std:buffer` | byte buffers ([STD3.3](#std3-3)) |
 | `std:bytes` | a `u8[]` of zeros, reading integers from one, hex text, and bytes as text |
 | `std:compress` | compressing bytes and back: gzip, zlib and bare DEFLATE |
-| `std:copy` | copies of a value, as it is or with changes ([STD3.13](#std3-13) to [STD3.13b](#std3-13b)) |
+| `std:copy` | copies of a value, as it is or with changes ([STD3.14](#std3-14) to [STD3.14b](#std3-14b)) |
 | `std:date` | points in time, durations and calendar dates, conversion to and from UTC, and ISO 8601 text |
 | `std:debug` | any value as text, for whoever writes the program ([STD3.6c](#std3-6c)) |
 | `std:env` | the environment that the program started with |
@@ -1415,7 +1415,7 @@ listen({ port: 9000 }, (from) => {
 > Why: `send` that waited would stop every other connection. A limit would have to throw bytes away or end the
 > connection, which only the program can choose.
 
-### <a id="std3-13"></a>**STD3.13** Copying a value, with changes
+### <a id="std3-14"></a>**STD3.14** Copying a value, with changes
 
 `x.clone()` from `std:copy` is a copy of `x` all the way down. `x.clone(changes)` is a copy with some fields changed.
 Neither writes `x`.
@@ -1508,9 +1508,9 @@ print(unit.clone({ target: unit.target }).target === enemy) // prints true
 > whole record with `1` for an `f64` or an `i32 | null`. Write it in the call of `clone` or `with` itself, or give it its type first.
 > A value with a field whose type is a union of a list and a `readonly` list of the same elements cannot be copied.
 
-### <a id="std3-13a"></a>**STD3.13a** What a value holds in two places, copied
+### <a id="std3-14a"></a>**STD3.14a** What a value holds in two places, copied
 
-A record, list, map or set that `x` holds in two places is one value in the copy by `clone` ([STD3.13](#std3-13)) too, and a
+A record, list, map or set that `x` holds in two places is one value in the copy by `clone` ([STD3.14](#std3-14)) too, and a
 value may contain itself. So in a copied world, a unit's target is still one of its units:
 
 ```vl
@@ -1546,9 +1546,9 @@ print(t.clone({ a: { x: 5, y: 2 } }).b.x) // prints 1
 > has as `i32[]` and another as `readonly i32[]`, or a record that one place has with fewer fields. A record that is two members of a union of records, neither of which has
 > all fields of the other, is copied as the first.
 
-### <a id="std3-13b"></a>**STD3.13b** A value with changes, sharing the rest
+### <a id="std3-14b"></a>**STD3.14b** A value with changes, sharing the rest
 
-`x.with(changes)` from `std:copy` gives `x` with the changes, merged as by `clone` ([STD3.13](#std3-13)). Only `x` and the
+`x.with(changes)` from `std:copy` gives `x` with the changes, merged as by `clone` ([STD3.14](#std3-14)). Only `x` and the
 records on the way to a change are new. Everything else is shared with `x`, which is not written:
 
 ```vl

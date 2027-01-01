@@ -108,7 +108,7 @@ change that replaces a field has that field's very type, and one that is merged 
 is merged. Changes written out are made so, and those in a variable are read field by field into a new record (`changesOf`), all but a whole
 record, which goes in itself by the rules of any place (`replacing`), and one of another `new` type, which is refused (T10.2).
 `std:copy` only asks whether the two types are one. Until then a whole value is what a slot of that type holds (`types.vl:heldAt`),
-as it may have more fields than the type names; `addChange` gives it the written type. An error is told at the field (STD3.13). Only these two exports are read so,
+as it may have more fields than the type names; `addChange` gives it the written type. An error is told at the field (STD3.14). Only these two exports are read so,
 because no type says "any of these fields".
 
 **What a copy remembers** (`repeats.vl:repeatedParts`): `__copies__` gives `clone` an empty record with one field for each
