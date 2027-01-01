@@ -302,9 +302,17 @@ export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
   return v
 }
 
-// The changes `node` that a call of `std:copy` has for a value of type `t`.
-export function changesFor(w: Walk, node: i32, t: i32): Value {
-  const v = changesAt(w, node, t, "")
+// The changes `node` that a call of `std:copy` has for a value of type `t`. Where they go `inPlace`, into the record that is
+// there, they replace none of its `readonly` fields.
+export function changesFor(
+  w: Walk,
+  node: i32,
+  t: i32,
+  inPlace: boolean,
+): Value {
+  // There is none to write into: std tells it.
+  if inPlace && recordIn(w, t) == null { return w.run.expr(w, node, -1) }
+  const v = changesAt(w, node, t, "", inPlace)
   if recordIn(w, t) != null || !saysType(w, v.ty) || v.ty == VOID { return v }
   return plain(heldAt(w.ts, t), intoSlot(w, v, t, node))
 }
@@ -312,14 +320,28 @@ export function changesFor(w: Walk, node: i32, t: i32): Value {
 // The same, or a part of them, for field `of`, "" for the whole value. This alone decides whether a change is merged: one
 // that replaces what is there is what a slot of type `t` holds, and a record that is merged lacks a field of it, or has a part that is merged
 // (STD3.14). The record for a whole value is always merged.
-function changesAt(w: Walk, node: i32, t: i32, of: string): Value {
+function changesAt(
+  w: Walk,
+  node: i32,
+  t: i32,
+  of: string,
+  inPlace: boolean,
+): Value {
   const n = nodeAt(bare(node))
   const own = recordIn(w, t)
   if own == null { return w.run.expr(w, node, t) }
   if !(n is ObjLit) {
-    return changesOf(w, w.run.expr(w, node, -1), node, t, of)
+    return changesOf(w, w.run.expr(w, node, -1), node, t, of, inPlace)
   }
-  const p: Changed = { names: [], types: [], nodes: [], vs: [], marks: [] }
+  const p: Changed = {
+    on: t,
+    inPlace,
+    names: [],
+    types: [],
+    nodes: [],
+    vs: [],
+    marks: [],
+  }
   let known = true
   for f in n.objFields {
     const init = nodeAt(f)
@@ -327,26 +349,29 @@ function changesAt(w: Walk, node: i32, t: i32, of: string): Value {
     const name = init.fiName
     const at = own.names.indexOf(name)
     if at < 0 { fault(w, f, { q: "extra", on: t, name }) }
-    const v = if at < 0 { w.run.expr(w, init.fiValue, -1) } else { changesAt(w, init.fiValue, own.kids[at], name) }
+    const v = if at < 0 { w.run.expr(w, init.fiValue, -1) } else { changesAt(w, init.fiValue, own.kids[at], name, inPlace) }
     if v.ty == VOID { fault(w, init.fiValue, { q: "novalue" }) }
     if at < 0 || isGone(v.ty) || v.ty == VOID || p.names.includes(name) {
       known = false
       continue
     }
-    addChange(
+    known = addChange(
       w,
       p,
       name,
       if isMoved(n, own) && !isNamed(v) { inVariable(w, v) } else { v },
-      own.kids[at],
+      own,
       init.fiValue,
     )
+      && known
   }
   return if known { changed(w, p, node, t, of, isMoved(n, own)) } else { noValue() }
 }
 
-// The fields that changes name, with the type that each has in them.
+// The fields that changes of an `on` name, with the type that each has in them.
 type Changed = {
+  on: i32,
+  inPlace: boolean,
   names: string[],
   types: i32[],
   nodes: i32[],
@@ -354,22 +379,28 @@ type Changed = {
   marks: i32[],
 }
 
-// Adds change `v` of field `name`, which holds a `t`.
+// Adds change `v` of field `name` of record `own`, and says whether it may go there.
 function addChange(
   w: Walk,
   p: Changed,
   name: string,
   v: Value,
-  t: i32,
+  own: TypeNode,
   node: i32,
-) {
+): boolean {
+  const at = own.names.indexOf(name)
+  const t = own.kids[at]
+  const isWhole = recordIn(w, t) == null || v.ty == heldAt(w.ts, t) || v.ty == t
+  if isWhole && p.inPlace && own.marks[at] {
+    fault(w, node, { q: "read-only", on: p.on, name })
+    return false
+  }
   p.names.push(name)
-  p.types.push(
-    if recordIn(w, t) == null || v.ty == heldAt(w.ts, t) { t } else { v.ty },
-  )
+  p.types.push(if isWhole { t } else { v.ty })
   p.nodes.push(node)
   p.vs.push(v)
   p.marks.push(w.b.at.length)
+  return true
 }
 
 // The changes `p` as one value: a `t` where they give all of it, or a record with the fields that they name.
@@ -414,6 +445,7 @@ export function changesOf(
   node: i32,
   t: i32,
   of: string,
+  inPlace: boolean,
 ): Value {
   if isGone(v.ty) || v.ty == UNKNOWN || v.ty == VOID { return v }
   const own = recordIn(w, t)
@@ -425,7 +457,15 @@ export function changesOf(
     return replacing(w, v, node, t, of)
   }
   const x = plain(v.ty, lasting(w, v.op))
-  const p: Changed = { names: [], types: [], nodes: [], vs: [], marks: [] }
+  const p: Changed = {
+    on: t,
+    inPlace,
+    names: [],
+    types: [],
+    nodes: [],
+    vs: [],
+    marks: [],
+  }
   for name in n.names {
     const at = own.names.indexOf(name)
     if at < 0 {
@@ -438,9 +478,10 @@ export function changesOf(
       node,
       own.kids[at],
       name,
+      inPlace,
     )
     if isGone(f.ty) { continue }
-    addChange(w, p, name, inVariable(w, f), own.kids[at], node)
+    addChange(w, p, name, inVariable(w, f), own, node)
   }
   return if p.names.length == n.names.length { changed(w, p, node, t, of, true) } else { noValue() }
 }

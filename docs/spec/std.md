@@ -1734,3 +1734,40 @@ print(next.tags === state.tags) // prints true
 - A record that `x` holds in two places changes only in the place that the changes name.
 
 > Why: `with` is for state that is replaced and never written, where `===` then finds what may have changed.
+
+### <a id="std3-14c"></a>**STD3.14c** Changes written into a record
+
+`x.assign(changes)` from `std:copy` writes the changes into `x` itself, and returns nothing. They are read as by `clone`
+([STD3.14](#std3-14)): a record that leaves out a field is merged into the one that is there, so everything that holds that
+record sees the change:
+
+```vl
+import { assign } from "std:copy"
+
+const unit = { hp: 10, pos: { x: 1, y: 2 } }
+const pos = unit.pos
+unit.assign({ hp: 0, pos: { x: 5 } })
+print("\{unit.hp} \{pos.x} \{pos.y}") // prints 0 5 2
+```
+
+- The fields of `x` are always written, also if the changes name all of them. Further in, a record that leaves out no field
+  replaces the one that is there, which isn't written. So `unit.assign({ pos: other.pos })` has both units share one `pos`.
+- All changes are worked out before the first is written: `t.assign({ a: t.b, b: t.a })` swaps two fields.
+- If two changes reach the same field of one record, because `x` holds that record in two places, either may count.
+- `x` needs one record type: a list, a union or a value that may be `null` is refused.
+
+A change can't replace a `readonly` field. It can be merged into a record that such a field holds, if the fields that it
+names there aren't `readonly`, as `t.at.x = 5` can be written:
+
+```vl
+import { assign } from "std:copy"
+
+const t: { readonly id: i32, readonly at: { x: i32, y: i32 } } = { id: 1, at: { x: 1, y: 2 } }
+t.assign({ at: { x: 5 } })
+print(t.at.x) // prints 5
+t.assign({ id: 2 }) // refused: `id` is read-only
+t.assign({ at: { x: 5, y: 6 } }) // refused: `at` is read-only
+```
+
+> Why: `clone` and `with` may set a `readonly` field, because the record that they set it in is new. `assign` writes a
+> record that others may hold, so it may do what an assignment may ([functions.md §T9.12b](functions.md#t9-12b)).
