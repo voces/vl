@@ -6,7 +6,8 @@ import { STD } from "./vl.ts";
 
 type Seed = Record<string, (...a: number[]) => number>;
 
-const push = (f: (c: number) => number, s: string): void => {
+/** `s` to the export `f`, one code point a call. */
+export const push = (f: (c: number) => number, s: string): void => {
   for (const ch of s) f(ch.codePointAt(0)!);
 };
 

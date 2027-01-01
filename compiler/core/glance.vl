@@ -33,9 +33,13 @@ import {
 } from "../ir"
 import { AsExpr } from "../ast"
 import { TRAP_FLUSH } from "../trap_flush"
-import { fsIntrinsicSlot, fsSlotTouchesMemory } from "../check_intrinsics"
+import {
+  JOB_MAKERS,
+  fsIntrinsicSlot,
+  fsSlotTouchesMemory,
+} from "../check_intrinsics"
 import { typeOf } from "./boxes"
-import { BOX_LOOK, Code, KEY_HASH, TRAP_END } from "./code"
+import { BOX_LOOK, BOX_TELLS, Code, KEY_HASH, TRAP_END } from "./code"
 import { Cell, numbersSet } from "./fixed_lists"
 import { Fixed, fixedSet } from "./fixed_records"
 import { digestOfText } from "./digest"
@@ -43,7 +47,7 @@ import { kindOf, knownAs, ownOf } from "./fits"
 import { hostName } from "./hosts"
 import { Flows, newFlows, noteFlows } from "./literal_flow"
 import { readArgs, readWord } from "./map_views"
-import { Ask, askKey } from "./looks"
+import { askKey } from "./looks"
 import { PartOp } from "./parts"
 import { Instance } from "./record"
 import { close, open } from "./saved_code"
@@ -55,7 +59,7 @@ import {
   structure,
   typeKey,
 } from "./shapes"
-import { fieldsOf } from "./storage"
+import { Ask, fieldsOf } from "./storage"
 import { BOOL, I32, STR, Types, intText, typeAt } from "./table"
 import { nodeAt } from "./tree"
 import { TextUses, textUses } from "./text_copies"
@@ -104,7 +108,9 @@ export type Glance = {
   // The tests of values in boxes by key: the value's type and what is asked. A type's number is no key, since
   // it differs between builds and so would the order.
   tests: Map<string, Ask>,
-  // The syntax node of the first of each.
+  // Those of `BOX_TELLS`.
+  tells: Map<string, Ask>,
+  // The syntax node of the first of `tests`.
   testedAt: Map<string, i32>,
   touched: Map<string, Touch>,
   // The variables of modules by key, each with its type and the functions that name it.
@@ -149,6 +155,7 @@ export function glanceAt(
     reads: [],
     read: Set(),
     tests: Map(),
+    tells: Map(),
     testedAt: Map(),
     touched: Map(),
     cells: Map(),
@@ -223,7 +230,8 @@ export function glance(
     if n is SSetField { touch(g, c, n.sfV, n.sfIx, "write") }
     if n is SListSet { touch(g, c, n.lsV, 0, "setAt") }
     if n is SRawOp { g.prints = true }
-    if n is SGlobalSet {
+    // One that a helper makes again is the same one.
+    if n is SGlobalSet && !i.key.startsWith(JOB_MAKERS) {
       const key = c.globals[n.gsSym].key
       const vals = if g.set.has(key) { [] } else { numbersSet(c, n) }
       if top.length == 0 {
@@ -246,10 +254,14 @@ export function glance(
     }
     if n is SLet && r is RRawOp && r.rwOp == "call" && r.rwHeap == BOX_LOOK {
       const t = typeOf(c, r.rwArgs[0])
-      const a: Ask = { t, x: r.rwImm }
+      const a: Ask = { t, x: r.rwImm, by: "is" }
       const key = askKey(ts, a)
       if !g.tests.has(key) { g.testedAt[key] = c.ats[at] }
       g.tests[key] = a
+    }
+    if n is SLet && r is RRawOp && r.rwOp == "call" && r.rwHeap == BOX_TELLS {
+      const a: Ask = { t: typeOf(c, r.rwArgs[0]), x: r.rwImm, by: "reads" }
+      g.tells[askKey(ts, a)] = a
     }
     if n is SEffect && r is RPrint { g.prints = true }
     if usesMemory(c, r) { g.memory = true }
