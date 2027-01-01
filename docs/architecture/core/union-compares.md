@@ -65,7 +65,7 @@ a compare reads those as one type.
 - A `==` of two unions that answers one thing in its place and another as a call: `between` alone decides about two
   members.
 - In a compare, a record with a shared layout taken as a member whose fields it doesn't have: one function, `isOfWay`, asks
-  for a member.
+  for a member. The exception is a record that can't be told to fit any member (see the gaps).
 - A compare of two records of a union that depends on which side is which: both are asked as each member.
 - A function that one compare names and that another one, whose sides are read another way, calls.
 
@@ -84,6 +84,8 @@ many members at many places.
   takes the two records that hold 3 for one, and `==` doesn't.
 - Literals in the elements of a list, a map or a set, or behind a field that leads to its own type, don't tell two members
   apart, nor do two function types.
+- The hash leaves out a field that holds another union with a shared layout. So a large set or map of records that differ
+  only in such fields, as the nodes of a syntax tree may, is slow: they all have one hash.
 - Where a record can't be told to fit any member, as the types behind a link may hold more than each of them, nothing
   asks whether it can be read as the one that its layout gives.
 - `anyWay`, which has code only for the ways that may be equal, asks by the layout alone. It is used where no two
