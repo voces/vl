@@ -1,11 +1,11 @@
-// A program's closed IR as an ELF file for Linux. What a program needs and has no code here is refused by name.
+// A program's closed IR as a file for its system. What a program needs and has no code here is refused by name.
 import { Closed } from "../core/closed"
 import { HELP_F64_REM } from "../gen_state"
 import { sortStable } from "../listutil"
 import { writeFn } from "./code"
 import { findChains } from "./chains"
 import { debugSections } from "./dwarf"
-import { PAGE, READ, RUN, Segment, elfFile } from "./elf"
+import { CODE_PAGE } from "./elf"
 import {
   FULL,
   PLAIN,
@@ -27,13 +27,11 @@ import {
   writeStart,
   writeTraps,
 } from "./start"
+import { writeOutside, writeStartProgram } from "./system"
 import { Raw, rawClosed } from "./raw"
 import { X64 } from "./x64_machine"
-import { Machine, bind, link, newAsm, newLabel, trapLabel } from "./asm"
+import { Machine, bind, link, newAsm, newLabel, stand, trapLabel } from "./asm"
 import { Lines, newLines } from "../source_places"
-
-// Where the code stands in memory, behind the page of the file's headers, whose place debuggers compare.
-export const CODE_PAGE: i64 = PAGE as i64
 
 // The file, or with no byte in it what the program needs and has no code here.
 // `folder`, where the source is, asks for a file that debuggers can read (`dwarf.vl`), and `colors` for coloured values,
@@ -138,6 +136,7 @@ function tryFile(
     checks,
     wrong: [],
     colors,
+    outside: null,
   }
   if shape.most > mostBlocks(shape.sizes) {
     g.a.refused.add("a heap of so many blocks")
@@ -183,9 +182,15 @@ function tryFile(
       writeFn(g, at, f)
     }
   }
+  writeOutside(g)
+  if a.fixes.some((f) => f.label == g.runtime.startProgram) {
+    stand(a, 1)
+    writeStartProgram(g)
+  }
   // The code has named all its texts, so the constants are all there.
   writeStart(g, start, first)
   writeTraps(g)
+  machine.finish(a)
   const codeEnd = a.code.length
   if g.a.refused.length > 0 {
     const refused = g.a.refused.values()
@@ -202,23 +207,13 @@ function tryFile(
     bind(a, g.texts[text] ?? __trap__())
     for x in text.bytes() { a.code.push(x) }
   }
+  machine.close(a)
   if !link(a) { return null }
   if a.torn != "" { g.wrong.push(a.torn + ": a place with two ways back") }
   const map = () => mapOf(g, a.labels[start], codeEnd)
-  const code: Segment = {
-    at: CODE_PAGE,
-    mode: READ | RUN,
-    bytes: a.code,
-    size: a.code.length as i64,
-  }
+  const tools = if folder == null { null } else { debugSections(map(), CODE_PAGE, a.code.length, folder, machine) }
   return {
-    file: elfFile(
-      machine.elf,
-      machine.page,
-      CODE_PAGE + a.labels[start] as i64,
-      [code],
-      if folder == null { null } else { debugSections(map(), CODE_PAGE, a.code.length, folder, machine) },
-    ),
+    file: machine.file(a.code, a.labels[start], tools),
     refused: [],
     wrong: g.wrong,
     map,

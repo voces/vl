@@ -919,13 +919,13 @@ test("loader: a socket that the host ends with the code 0 has failed, and says w
   assertEq(lines, ["1006 refused"], "what `close` gets");
 });
 
-// A server with an answer of each kind. `cut` counts the requests whose client left before the end.
+// A server with an answer of each kind. `cut` has the path of each request that ended before its whole answer.
 async function answeringServer() {
-  const seen = { asked: 0, cut: 0 };
+  const seen = { asked: 0, cut: [] as string[] };
   const server = createServer((q, r) => {
     seen.asked++;
     r.on("close", () => {
-      if (!r.writableFinished) seen.cut++;
+      if (!r.writableFinished) seen.cut.push(q.url ?? "");
     });
     if (q.url === "/echo") {
       r.setHeader("x-sent", Buffer.from(String(q.headers["x-sent"] ?? "-"), "latin1").toString("latin1"));
@@ -1016,15 +1016,18 @@ for (const flags of [[], ...(WASM_OPT ? [["-O3"]] : [])]) {
       assertEq((await answer("http://127.0.0.1:9/")).startsWith("29 "), true, "no server");
       assertEq((await answer("/echo", "A B")).startsWith("28 "), true, "a method that is none");
       assertEq((await answer("/echo", "GET", "x")).startsWith("28 "), true, "a body that GET can't have");
-      for (const other of ["file:///etc/passwd", "fi\tle:///etc/passwd", "da\tta:,hi", " data:,hi", "DATA:,hi"]) {
+      for (const other of ["file:///etc/passwd", " data:,hi", "DATA:,hi"]) {
         assertEq(await answer(other), "28 the address is not one of `http:` or `https:` false", other);
       }
-      assertEq(await answer("/a\nb"), "28 an address with a control character false", "a line feed");
+      for (const other of ["/a\nb", "fi\tle:///etc/passwd", "da\tta:,hi"]) {
+        assertEq(await answer(other), "28 an address with a control character false", other);
+      }
 
-      const before = server.seen.cut;
+      const cut = (path: string) => server.seen.cut.filter((p) => p === path).length;
       assertEq(await answer("/drip", "GET", "", 10000, 1), "73 no whole answer within the limit `requestSeconds: 1` false", "one that never ends");
-      await until(() => server.seen.cut === before + 1);
-      for (const [n, path] of ["/never", "/drip"].entries()) {
+      await until(() => cut("/drip") === 1);
+      for (const path of ["/never", "/drip"]) {
+        const before = cut(path);
         const asked = server.seen.asked;
         const b = await begun(path);
         await until(() => server.seen.asked > asked);
@@ -1032,7 +1035,7 @@ for (const flags of [[], ...(WASM_OPT ? [["-O3"]] : [])]) {
         b.x.cancel();
         assertEq(b.lines, ["end"], "`onEnd` runs inside `cancel`");
         await b.vl.ended;
-        await until(() => server.seen.cut === before + 2 + n);
+        await until(() => cut(path) === before + 1);
         assertEq(b.lines, ["end"], "no answer comes after `cancel`");
       }
 
@@ -1068,7 +1071,7 @@ export function fail() {
     vl.exports.fail();
     const e = await vl.ended.then(() => null, (e: unknown) => e);
     assertEq(e instanceof WebAssembly.RuntimeError, true, "`ended` rejects with the error");
-    for (let k = 0; server.seen.cut === 0; k++) {
+    for (let k = 0; server.seen.cut.length === 0; k++) {
       if (k > 200) throw new Error("the other request goes on");
       await pause(5);
     }
@@ -1087,7 +1090,7 @@ t.onEnd(() => { print("end") })
 `);
     const vl = await load(bytes, { print: () => { throw new Error("no output") }, trap: () => {} });
     assertEq(String(await vl.ended.then(() => null, (e: unknown) => e)), "Error: no output", "the error");
-    for (let k = 0; server.seen.cut === 0; k++) {
+    for (let k = 0; server.seen.cut.length === 0; k++) {
       if (k > 200) throw new Error("the request goes on");
       await pause(5);
     }

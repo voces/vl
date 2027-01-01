@@ -21,6 +21,7 @@ import {
   asWritten,
   holdsFunc,
   isApart,
+  isKnown,
   isNumeralPast,
   numeralAlone,
   numeralFits,
@@ -887,11 +888,62 @@ function withRest(ts: Types, t: i32, to: i32): i32 {
   return if rest { recordOf(ts, fields) } else { to }
 }
 
-// Container type `t` without its own `readonly`, where one made at that goes to a `want` too: a place that only
-// reads it says nothing of who else writes it.
-function writableFor(ts: Types, t: i32, want: i32): i32 {
-  const own = writableOf(ts, t)
-  return if own == t || deliver(ts, own, want, true).how == "refused" { t } else { own }
+// `t`, which a `have` is made at for a place of type `want`, with the lists, maps and sets in it that are writable in `have`
+// still so, where that goes to a `want` too: a place that only reads one says nothing of who else writes it. One that isn't
+// made again has to go there as it is.
+function writableFor(ts: Types, t: i32, have: i32, want: i32): i32 {
+  const own = writableIn(ts, writableOf(ts, t), have, [])
+  if own != t && deliver(ts, own, want, true).how != "refused" { return own }
+  const outer = writableOf(ts, t)
+  return if outer == t || deliver(ts, outer, want, true).how == "refused" { t } else { outer }
+}
+
+// `t` with the containers in its fields writable that are in those of `have`, which has been made so far. Not past a container
+// in a field, whose own type says what goes in. One that the place reads as a wider type stays `readonly`, so that a list of the
+// narrower type can be assigned to it. `seen` are the types around it.
+function writableIn(ts: Types, t: i32, have: i32, seen: i32[]): i32 {
+  const n = asWritten(ts, t)
+  const h = asWritten(ts, have)
+  if n.form != "record"
+    || h.form != "record"
+    || n.name != ""
+    || seen.includes(t) {
+    return t
+  }
+  const around = seen.concat([t])
+  const kids = n.kids.mapIndexed((k, i) => {
+    const j = h.names.indexOf(n.names[i])
+    if j < 0 { return k }
+    const own = membersOf(ts, h.kids[j])
+    const was = membersOf(ts, k)
+    const all = was.map((m) => {
+      const x = asWritten(ts, m)
+      const isOwn = isContainer(x)
+        && x.marks[0]
+        && own.some((o) => {
+        const y = asWritten(ts, o)
+        return isContainer(y)
+          && !y.marks[0]
+          && isOneForm(x, y)
+          && (holdsKnown(ts, y, x)
+          || deliver(ts, o, writableOf(ts, m), false).how != "refused")
+      })
+      return if isOwn { writableOf(ts, m) } else if own.length == 1 { writableIn(ts, m, own[0], around) } else { m }
+    })
+    if was.mapIndexed((m, j) => m == all[j]).every((x) => x) { return k }
+    return if all.length == 1 { all[0] } else { unionOf(ts, all) }
+  })
+  return if n.kids.mapIndexed((k, i) => k == kids[i]).every((x) => x) { t } else { node(ts, n.form, n.name, n.names, n.marks, kids) }
+}
+
+// Whether container type `t` holds functions that are known by name or as literals, so that its type names each one put in it,
+// and `to` holds functions of a written type and nothing more.
+function holdsKnown(ts: Types, t: TypeNode, to: TypeNode): boolean {
+  const own = membersOf(ts, inner(t))
+  return own.some((k) => isKnown(ts, ownOf(ts, k)))
+    && membersOf(ts, inner(to)).every(
+    (k) => own.includes(k) || asWritten(ts, k).form == "func",
+  )
 }
 
 // Container type `t` without its own `readonly`, or another `t` itself.
@@ -973,7 +1025,7 @@ function madeFor(ts: Types, m: Made, have: i32, want: i32): i32 {
   // One that several members of `want` take is built as what they say of it together.
   const at = if d.how == "build" && sortOf(ts, d.at) == "seen" { settled(ts, ownOf(ts, d.at)) } else { slotType(ts, d.at) }
   if meetsNew(ts, ty, at, m.parts) { return -1 }
-  const to = writableFor(ts, withRest(ts, ty, at), want)
+  const to = writableFor(ts, withRest(ts, ty, at), have, want)
   if same(ts, to, have)
     || to != at && deliver(ts, to, want, true).how == "refused"
     || m.held.some((h) => !staysAt(ts, h, to)) {

@@ -35,11 +35,10 @@ places, tests and keys. A key is hashed, compared and looked up as what its type
 
 ## How it works
 
-**Into a slot.** `compiler/core/lists.vl:intoSlot` takes each value that a literal, an assignment or a `push` puts in
-a list or a record. It delivers the value, which is where a mistake is reported, at the value's own node, and logs the
-put (`compiler/core/storage.vl:putInto`). What a list stores (`slotOf`) and what reading it gives (`readOf`) are two
-questions: a `K[]` stores a `K` and gives "a `K`, or any narrower value
-put there".
+**Into a slot.** `compiler/core/lists.vl:intoSlot` takes each value that a literal, an assignment or a `push` puts in a list or
+a record. It delivers the value, which is where a mistake is reported, at the value's own node, and logs the put
+(`compiler/core/storage.vl:putInto`). What a list stores (`slotOf`) and what reading it gives (`readOf`) are two questions: a
+`K[]` stores a `K` and gives "a `K`, or any narrower value put there".
 
 **What a place knows, and what a value is.** After `const k: K = w`, `k.x` reads the record `w` itself, whose type may
 have more fields than `K`. The view keeps both types: the one its place knows says which fields the text may name, and
@@ -86,24 +85,22 @@ e` computes the place once.
 other list (`fits.vl:isPackedApart`). A list literal at a union of such lists is the one that holds each number written
 in it, and is refused where none or several do (`build_lists.vl:smallIn`).
 
-**Literals at a wider type.** A new value takes the type of the first place that refuses it, everywhere that
-holds it, or the program is refused: it is never made at a type that one of its holders does not have. A value
-that only the expression at hand holds carries `Made` (`compiler/core/made.vl`): the literals, `Map()`s and
-calls that made it, and its type with every number written out still open. Where a place refuses the value as it is, `madeAt` answers the type it can be made at,
-and the next walk makes it so. A call whose result is new asks for another instance, which makes it at
-the type asked for.
+**Literals at a wider type.** A new value takes the type of the first place that refuses it, everywhere that holds it, or the
+program is refused: it is never made at a type that one of its holders does not have. A value that only the expression at hand
+holds carries `Made` (`compiler/core/made.vl`): the literals, `Map()`s and calls that made it, and its type with every number
+written out still open. Where a place refuses the value as it is, `madeAt` answers the type it can be made at, and the next
+walk makes it so. A call whose result is new asks for another instance, which makes it at the type asked for.
 
 What a value is made of goes where the value goes. An element, or a map's value, names the container it came out of
-(`Made.lists`), so a place that gives the element a type gives it to the container (`compiler/core/values.vl:findMade`).
-A choice is made of both its arms, and a null arm adds nothing. A call that gives an argument back is made of that
-argument, and so is one whose result and one parameter are written as the same type (`compiler/core/calls.vl:onlyFrom`),
-`T[]` and `readonly T[]` counting as one: what the place asks of the result it asks of the argument. The result of a
-list that began empty is not made of it: a place that the call goes to gives the parameter its type, and a value beside
-the call gives none, but where both are in lists of their own. One with a name, or in a container, takes no more fields
-(`handedBack`, `madeElement`, [T4.4](../../spec/records.md#t4-4)). A container that began empty takes its type from the
-place instead ([T6.1a](../../spec/records.md#t6-1a)), and the literals put in it are written at that type. A map of
-functions is never made again (`keepsFunctions`): its type names each function put in it, and those keep their own
-types.
+(`Made.lists`), so a place that gives the element a type gives it to the container (`compiler/core/values.vl:findMade`). A
+choice is made of both its arms, and a null arm adds nothing. A call that gives an argument back is made of that argument, and
+so is one whose result and one parameter are written as the same type (`compiler/core/calls.vl:onlyFrom`), `T[]` and `readonly
+T[]` counting as one: what the place asks of the result it asks of the argument. The result of a list that began empty is not
+made of it: a place that the call goes to gives the parameter its type, and a value beside the call gives none, but where both
+are in lists of their own. One with a name, or in a container, takes no more fields (`handedBack`, `madeElement`,
+[T4.4](../../spec/records.md#t4-4)). A container that began empty takes its type from the place instead
+([T6.1a](../../spec/records.md#t6-1a)), and the literals put in it are written at that type. A map of functions is never made
+again (`keepsFunctions`): its type names each function put in it, and those keep their own types.
 
 `Made.ty` joins the literals of a list to one type, so `["a", "b"]` is a `string[]`. `Made.exact` keeps up to 32
 numbers and texts of one place apart, for a place that takes only some, and `exactly` adds what was put in since (`Walk.within`). A part
@@ -114,11 +111,13 @@ A `const` of one text is that text (`Binding.text`), as one of a number is that 
 are two fields because a tree is arithmetic, which adapts to a number type, and a text has only its literal
 type and `string`. A name for a text goes to no nominal type (`Value.called`, [T10.2](../../spec/functions.md#t10-2)).
 
-A variable that functions share is made at a wider type by a use of its own name
-(`compiler/core/record.vl:Instance.raised`), and one that a function only reads by a use inside it
-(`compiler/core/functions.vl:bringAround`). A new list or record that holds a shared variable's value lists it
-(`Made.held`), and is never made at a type which that value does not have. A `const` with no type that begins as another
-name's value is made again by way of that name (`compiler/core/stmts.vl:cellBody`), so both hold it at one type.
+A variable that functions share is made at a wider type by a use of its own name (`compiler/core/record.vl:Instance.raised`),
+and one that a function only reads by a use inside it (`compiler/core/functions.vl:bringAround`). A new list or record that
+holds a shared variable's value lists it (`Made.held`), and is never made at a type which that value does not have. A `const`
+with no type that begins as another name's value is made again by way of that name (`compiler/core/stmts.vl:cellBody`), so both
+hold it at one type. A place that only reads a list, map or set in a record leaves it writable (`made.vl:writableFor`) where
+its elements keep their type, or are functions whose type is written there. So `const c: { fs: readonly i32[] } = r` takes nothing
+from `r`, and `c.fs = x` is refused for a `readonly` `x`.
 
 **Containers that start empty** have [a page of their own](empty-lists.md), and so have [tests of them](tested-empty.md).
 
@@ -281,12 +280,16 @@ into. A layout whose part the field's storage can't hold or convert is another m
 ## How it is checked
 
 `tests/vl/core/linked/containers.vl`, `tests/vl/core/linked/maps.vl` and `tests/vl/core/linked/equals.vl` compile small
-programs, load what comes out and compare their output or their refusal, and `tests/vl/core/storage.test.vl` asks
-`brokenBy` directly. Random values of one type are
-compared, and used as keys, where the answer is known from how they were made.
+programs, load what comes out and compare their output or their refusal, and `tests/vl/core/storage.test.vl` asks `brokenBy`
+directly. Random values of one type are compared, and used as keys, where the answer is known from how they were made.
 
 ## Gaps
 
+- What functions share takes `readonly` from a place that only reads it inside a list, map or set, or as a wider type: with
+  `const c: readonly (readonly i32[])[] = r`, `r[0][0] = 2` is refused, and with `const c: { fs: readonly (string | null)[] }
+  = r` for `{ fs: ["a"] }` or `{ fs: [] }`, `r.fs.push("b")` is, and `r.fs = ys` for a `string[]` is taken. A list of
+  functions that the place reads as functions of a written type is the other way round; where the place adds null to them, it
+  is as for the others.
 - A method of one of several lists that are stored apart is "no method": `xs.push(2)` for `xs: i32[] | (i32 | string)[]`,
   though `xs[0] = 2` is taken.
 - A new list, map or set, or a record with one or with a field that may be null, written out where one of several types
