@@ -100,6 +100,7 @@ import { isMethod } from "./functions"
 import { loopValue } from "./loop_values"
 import { typeDigests } from "./identity"
 import { Export, exportsOf } from "./exports"
+import { HostHelper } from "./host_entries"
 import { declareHosts } from "./hosts"
 import { refuseRings } from "./result_rings"
 import { selfAt, signatureAt } from "./generics"
@@ -148,6 +149,8 @@ export type Walked = {
   hosts: Host[],
   // The names of those that the program has no function of its own for.
   unserved: string[],
+  // What the file gives its host beside its exports (`host_entries.vl`).
+  helpers: HostHelper[],
   asked: Instance[],
   alone: Instance[],
   // What the next build may take, where it can't be told from these any more (`mend.vl`).
@@ -486,6 +489,7 @@ export function walkProgram(
     exports,
     hosts: run.hosts.values(),
     unserved: if run.hosts.length == 0 || inOrder.length == 0 { [] } else { unserved(newWalk(run, inOrder[inOrder.length - 1]), run.hosts.values()) },
+    helpers: [],
     asked,
     alone,
     called,
@@ -889,6 +893,8 @@ function declared(run: Run, s: Source): Module {
     if d != null { m.names.decls[x.local] = d }
   }
   checkImports(run, m, s)
+  for at in statementsOf(m) { declareType(m, at) }
+  noteDigests(m)
   declareHosts(run.ts, m, run.hosts, s.hosts, s.hostVars)
   checkReserved(m, s)
   m.face = faceOf(run, m)
@@ -923,7 +929,6 @@ function declared(run: Run, s: Source): Module {
       m.exports[name] = if open.length == 1 { open[0] } else { { local: name, key: m.key, name } }
     }
   }
-  noteDigests(m)
   for name, d in m.names.decls {
     if m.imports.has(name) { continue }
     // A bound with a method in it is no type.
@@ -1458,26 +1463,29 @@ function noteDigests(m: Module) {
   }
 }
 
-function declareTop(run: Run, m: Module, node: i32) {
+function declareType(m: Module, node: i32) {
   const n = nodeAt(node)
+  if !(n is TypeDecl || n is UnionDecl) { return }
   let name = declaredName(n)
   if name == "" || isDiscard(n) { return }
-  const isType = n is TypeDecl || n is UnionDecl
-  const params = if isType { declGpParamsOf(node) } else { [] }
+  const params = declGpParamsOf(node)
   if params.length > 0 { name = name.slice(0, name.indexOf("<")) }
-  if isType {
-    if m.imports.has(name) {
-      m.faults.push(faultAt(node, { q: "imported too", name }))
-      return
-    }
-    m.names.decls[name] = {
-      key: m.key + "#" + name,
-      declAt: node,
-      params,
-      names: m.names,
-    }
+  if m.imports.has(name) {
+    m.faults.push(faultAt(node, { q: "imported too", name }))
     return
   }
+  m.names.decls[name] = {
+    key: m.key + "#" + name,
+    declAt: node,
+    params,
+    names: m.names,
+  }
+}
+
+function declareTop(run: Run, m: Module, node: i32) {
+  const n = nodeAt(node)
+  const name = declaredName(n)
+  if name == "" || isDiscard(n) || n is TypeDecl || n is UnionDecl { return }
   if n is FuncDecl && commonName(name) != name {
     declareOneOf(run, m, node, name)
     return
