@@ -372,7 +372,7 @@ print(p.a / 2.0) // prints 1.5
 print(p.b) // prints s
 ```
 
-If nothing says what one of them is, the call is refused:
+If one of them is in no parameter's type, and nothing else says what it is either, the call is refused:
 
 ```vl
 function make<A, B>(_a: A): B[] { return [] }
