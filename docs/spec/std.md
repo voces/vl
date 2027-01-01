@@ -1270,7 +1270,8 @@ print("\{b.hp} \{b.pos.x} \{b.pos.y} \{b.target == null}") // prints 0 5 2 true
 - A record that leaves out a field of the one that is there is merged into it: what it leaves out keeps its value,
   also a field that can be `null`. The same goes for one whose inner record leaves out a field.
 - Any other value replaces the old one and goes in as it is. So `world.clone({ player: world.units[1] })` has that very
-  unit as its player.
+  unit as its player. A whole record whose own type isn't that of the field, as `{ x: 1, y: 2 }` in a variable for two `f64`
+  fields, goes in as a new record with the same values, if each of them fits.
 - A list, a map, a set, a union and a record that may be `null` are never merged, so the changes give them whole. If `x` itself is
   no record, the changes are its new value.
 

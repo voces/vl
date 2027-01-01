@@ -105,7 +105,8 @@ the spec leaves free to change (STD3.10a).
 **The changes that a call of `std:copy` writes** (`records.vl:changesFor`): the second argument of `clone` or `with` is
 read at the type of the first. It alone decides which changes are merged, and the type of the record that it hands over says so: a
 change that replaces a field has that field's very type, and one that is merged lacks a field of it, or has a part that
-is merged. Changes written out are made so, and those in a variable are read field by field into a new record (`changesOf`).
+is merged. Changes written out are made so, and those in a variable are read field by field into a new record (`changesOf`), all but a whole
+record that is of the field's type, which goes in itself.
 `std:copy` only asks whether the two types are one. An error is told at the field (STD3.11). Only these two exports are read so,
 because no type says "any of these fields".
 
@@ -164,6 +165,8 @@ refusal, as do the cases `tests/cases/generics/shape-*.vl` and `member-walk-*.vl
 - `clone` copies a record that is two members of a union of records, neither with all fields of the other, as the first.
 - `clone(changes: c, self: x)` reads `c` before the type of `x` is known, so it may refuse a change that needs the type of its
   field, as `{ u: 3 }` for a `u8`. A user's own function around `clone` has its changes read at the call of `clone`.
+- A change that an `if` or a `match` gives has the type that it has alone, so one for a `u8` or a choice of literals may be refused
+  there: `{ k: if c { { s: "a" } } else { { s: "b" } } }`.
 - Changes in a variable with a function that the field's own names don't know may be refused as not built yet.
 - `Map<infer Map, V>` is refused: `binds` reads the whole pattern again, where the new name hides `Map`.
 - A declared type named `Map` or `Set` isn't seen in a pattern with `infer`, which goes by the name's text.

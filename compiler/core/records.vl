@@ -403,7 +403,8 @@ function changed(
   )
 }
 
-// `changesAt` for changes that are a value, `v` of `node`.
+// `changesAt` for changes that are a value, `v` of `node`. A record that gives all of a `t` goes in itself where it is one, and
+// else, as `{ x: 1 }` for an `f64`, as a new `t` with what it holds.
 export function changesOf(
   w: Walk,
   v: Value,
@@ -411,17 +412,24 @@ export function changesOf(
   t: i32,
   of: string,
 ): Value {
-  if !saysType(w, v.ty) || v.ty == VOID { return v }
+  if isGone(v.ty) || v.ty == UNKNOWN || v.ty == VOID { return v }
   const own = recordIn(w, t)
   const n = recordIn(w, v.ty)
-  if own == null || n == null || of != "" && givesAll(w, v.ty, t) {
+  const isAll = of != "" && givesAll(w, v.ty, t)
+  if own == null
+    || n == null
+    || isAll && deliver(w.ts, v.ty, t, false).how != "refused" {
     return replacing(w, v, node, t, of)
   }
   const x = plain(v.ty, lasting(w, v.op))
   const p: Changed = { names: [], types: [], nodes: [], vs: [], marks: [] }
+  let known = true
   for name in n.names {
     const at = own.names.indexOf(name)
     if at < 0 {
+      // Only a whole record may have more fields.
+      if isAll { continue }
+      known = false
       fault(w, node, { q: "member", on: t, name })
       continue
     }
@@ -432,15 +440,18 @@ export function changesOf(
       own.kids[at],
       name,
     )
-    if isGone(f.ty) { continue }
+    if isGone(f.ty) {
+      known = false
+      continue
+    }
     addChange(w, p, name, inVariable(w, f), own.kids[at], node)
   }
-  return if p.names.length == n.names.length { changed(w, p, node, t, of, true) } else { noValue() }
+  return if known { changed(w, p, node, t, of, true) } else { noValue() }
 }
 
 // `v` as the whole `t` that field `of` holds from then on.
 function replacing(w: Walk, v: Value, node: i32, t: i32, of: string): Value {
-  if deliver(w.ts, v.ty, t, false).how != "refused" {
+  if isOpen(w.opens, v.ty) || deliver(w.ts, v.ty, t, false).how != "refused" {
     return plain(t, intoSlot(w, v, t, node))
   }
   // A field whose own functions are known by their names takes one more, from the next round on.
