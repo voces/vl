@@ -9,6 +9,7 @@ import { some } from "std:array"
 import {
   BinExpr,
   Call,
+  FieldDef,
   ForIn,
   FuncDecl,
   Ident,
@@ -17,13 +18,14 @@ import {
   Member,
   Param,
   Program,
+  TypeDecl,
   TypeRef,
   getDeclExported,
 } from "../ast"
-import { RCall, irRhsOf } from "../ir"
-import { Code } from "./code"
-import { ensure, isOwnOfStd, keptAlone, newEffects } from "./effects"
+import { ensure, isOwnOfStd, keptAlone, leaksAll, newEffects } from "./effects"
+import { reachedBy } from "./job_reach"
 import { Instance, Module, isStd, startOf } from "./record"
+import { THROUGH } from "./routes"
 import { close, open } from "./saved_code"
 import { baseOf, literalBase, shapeMembers, shapeOf, structure } from "./shapes"
 import { NULL, Types, UNKNOWN, intText, typeAt } from "./table"
@@ -124,24 +126,31 @@ function aloneIn(c: Constants, m: Module): string[] {
   if had != null { return had }
   const k = c.run.all.byKey[startOf(m).key]
   const start = if k == null { m.start } else { c.run.all.list[k] }
-  const out = if start == null { [] } else { madeIn(c.run, start.code) }
+  const out = if start == null { [] } else { madeIn(c.run, start) }
   c.alone[m.key] = out
   return out
 }
 
-function madeIn(run: Run, code: Code): string[] {
+function madeIn(run: Run, start: Instance): string[] {
   const fx = newEffects(run.ts, run.all)
-  const said = open(run.ts, code)
-  const keys = code.calls.filter((f) => !f.host).map((f) => f.key)
-  // What std keeps for itself is not made here either.
-  for i in run.all.list {
-    for g in i.code.globals {
-      if isOwnOfStd(g.key) { fx.asked.add(g.key) }
+  const code = start.code
+  const r = reachedBy(run, start, [])
+  fx.through = r.runs
+  if r.finds {
+    // A function that another module left in a variable may run too, and keep what it gets.
+    for at in r.order {
+      const i = if at < 0 { start } else { run.all.list[at] }
+      for f in i.code.calls {
+        if f.key.startsWith(THROUGH) { leaksAll(fx, f.key, f.params.length) }
+      }
     }
   }
-  for g in code.globals {
-    if isOwnOfStd(g.key) { fx.asked.add(g.key) }
+  // What std keeps for itself is not made here either.
+  for key in r.globals {
+    if isOwnOfStd(key) { fx.asked.add(key) }
   }
+  const said = open(run.ts, code)
+  const keys = code.calls.filter((f) => !f.host).map((f) => f.key)
   ensure(fx, keys)
   const out = keptAlone(fx, code)
   close(run.ts, code, said)
@@ -209,7 +218,7 @@ function onlyRead(x: Named, node: i32): boolean {
       && READS.includes(f.memProp)
       && !isNamed(x.m, f.memProp)
       && allPlain(x.ts, elements(x.ts, of))
-      && runsOnly(x, node, true, (i) => isStd(i.home))
+      && !isNamedBehind(x, f.memProp)
     const name = if f is Member { f.memProp } else if f is Ident { f.identName } else { "" }
     const first = if f is Member && of != null { [f.memObj] } else { [] }
     if first.length == 0 && !onlyRead(x, n.callFn) { return false }
@@ -223,7 +232,14 @@ function onlyRead(x: Named, node: i32): boolean {
         || !allPlain(x.ts, types)
           && !(k < first.length && reads)
           && !(n.callArgNames.every((s) => s == "")
-          && takesToRead(x, node, name, k + before, types)) {
+          && takesToRead(
+          x,
+          node,
+          if f is Member { f.memObj } else { -1 },
+          name,
+          k + before,
+          types,
+        )) {
         return false
       }
     }
@@ -232,11 +248,12 @@ function onlyRead(x: Named, node: i32): boolean {
   return nodeChildren(node).every((k) => onlyRead(x, k))
 }
 
-// Whether the function that the module calls by `name` only reads its parameter `k`, for a part of one of `types`: its
+// Whether the function that the module calls by `name` only reads its parameter `k`, for a part of one of `types`. `on` is what stands before the dot of a method call, or -1: its
 // body does, or the type written there lets it do no more.
 function takesToRead(
   x: Named,
   node: i32,
+  on: i32,
   name: string,
   k: i32,
   types: i32[],
@@ -252,7 +269,9 @@ function takesToRead(
   const p = if d is FuncDecl && k < d.fnParams.length { nodeAt(d.fnParams[k]) } else { null }
   if !(d is FuncDecl) || !(p is Param) || p.parRest == 1 { return false }
   // A field, the module of a named type or the compiler can have a method of that name too.
-  if !runsOnly(x, node, false, (i) => i.decl == top) { return false }
+  if on >= 0 && (from != null || !isOwnMethod(x, node, on, name, d)) {
+    return false
+  }
   const ty = if p.parType < 0 { null } else { nodeAt(p.parType) }
   if ty is TypeRef
     && ty.tyName.startsWith("readonly ")
@@ -265,38 +284,94 @@ function takesToRead(
   return partRead(x, p.parName, types, d.fnBody)
 }
 
-// Whether all that the walked code of the module runs for the call at `node` are functions that pass `test`, or also work of
-// the compiler's own where `builtIn`.
-function runsOnly(
+// Whether the call at `node` of method `name` on `on` can only mean the module's own function `d` of that name: `on` names a
+// parameter that is written to be what the `self` of `d` is, a number or text or a record of the module with no such
+// field. It is read off the text, since who imports the module may bring calls of its own.
+function isOwnMethod(
   x: Named,
   node: i32,
-  builtIn: boolean,
-  test: (i: Instance) => boolean,
+  on: i32,
+  name: string,
+  d: FuncDecl,
 ): boolean {
-  const all = x.run.all
-  const start = x.m.start
-  const n = nodeAt(node)
-  // A function that a field holds is called where the field is read.
-  const field = if n is Call { bare(n.callFn) } else { -1 }
-  const walked = if start == null || all.byKey.has(start.key) { all.list } else { all.list.concat([start]) }
-  return walked.every((i) => {
-    if i.home.key != x.m.key { return true }
-    const said = open(x.ts, i.code)
-    let any = false
-    let calls = false
-    let ok = true
-    for at, k in i.code.ats {
-      if at != node && at != field { continue }
-      any = true
-      const h = irRhsOf(i.code.stmts[k])
-      if !(h is RCall) { continue }
-      calls = true
-      const to = all.byKey[i.code.calls[h.caCallee].key]
-      if to == null || !test(all.list[to]) { ok = false }
-    }
-    close(x.ts, i.code, said)
-    return ok && (calls || builtIn || !any)
+  const from = nodeAt(bare(on))
+  const self = nodeAt(d.fnParams[0])
+  if !(from is Ident) || !(self is Param) || self.parName != "self" {
+    return false
+  }
+  const own = writtenType(self)
+  const by = holderOf(x.m.root, node, from.identName)
+  if own == ""
+    || by == null
+    || by.fnTyParams.length > 0
+    || d.fnTyParams.length > 0
+    || timesNamed(by.fnBody, from.identName) > 0
+    || !by.fnParams.some((k) => {
+      const p = nodeAt(k)
+      return p is Param && p.parName == from.identName && writtenType(p) == own
+    }) {
+    return false
+  }
+  if ["i32", "i64", "f64", "f32", "string", "boolean"].includes(own) {
+    return true
+  }
+  return nodeChildren(x.m.root).some((k) => {
+    const t = nodeAt(k)
+    return t is TypeDecl
+      && t.tdName == own
+      && t.tdFields.every((f) => {
+      const part = nodeAt(f)
+      return part is FieldDef && part.fdName != name
+    })
   })
+}
+
+function writtenType(p: Param): string {
+  const t = if p.parType < 0 { null } else { nodeAt(p.parType) }
+  return if t is TypeRef { t.tyName } else { "" }
+}
+
+// The innermost function at or below `at` with a parameter `name` and `node` in it, or null.
+function holderOf(at: i32, node: i32, name: string): FuncDecl | null {
+  const n = nodeAt(at)
+  for k in nodeChildren(at) {
+    if k < 0 || !holdsNode(k, node) { continue }
+    const own = holderOf(k, node, name)
+    if own != null { return own }
+  }
+  return if n is FuncDecl && namesOf(n).includes(name) { n } else { null }
+}
+
+function holdsNode(at: i32, node: i32): boolean {
+  return at == node
+    || nodeChildren(at).some((k) => k >= 0 && holdsNode(k, node))
+}
+
+// How often code at or below `at` declares a `name`.
+function timesNamed(at: i32, name: string): i32 {
+  let n = namesOf(nodeAt(at)).filter((s) => s == name).length
+  for k in nodeChildren(at) {
+    if k >= 0 { n += timesNamed(k, name) }
+  }
+  return n
+}
+
+// Whether a module that `m` gets names from, by any number of steps, has a function or variable `name`, but for
+// std's. A method call may mean that of the module that names the type.
+function isNamedBehind(x: Named, name: string): boolean {
+  const met: Set<string> = Set()
+  const todo = [x.m]
+  while todo.length > 0 {
+    const m = todo.pop()
+    for i in m.imports.values() {
+      const to = x.run.modules[i.key]
+      if to == null || isStd(to) || met.has(i.key) { continue }
+      if to.tops.has(name) { return true }
+      met.add(i.key)
+      todo.push(to)
+    }
+  }
+  return false
 }
 
 // Whether code at or below `node`, but not at the top of the module, declares a `name` of its own.

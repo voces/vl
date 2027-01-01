@@ -9,12 +9,39 @@
 import {
   IrNode,
   RAtomic,
+  RCall,
+  RCopy,
+  RDeliver,
+  RGetField,
   RGlobalGet,
+  RListCopy,
+  RListCut,
+  RListElem,
+  RListGet,
+  RListJoin,
+  RListLen,
+  RListNew,
+  RListPush,
+  RListPushMany,
+  RListSlice,
+  RMakeList,
+  RMakeRec,
+  RMapEntryRead,
+  RMapHelperOp,
+  RMapNew,
+  RMapOp,
+  RMapSet,
   RMemAccess,
   RMemOp,
+  RNumIntr,
+  RPrimOp,
   RPrint,
   RRawOp,
   RRecMember,
+  RRel,
+  RSimd,
+  RStrOp,
+  RValEq,
   Rhs,
   SAssign,
   SBlock,
@@ -23,7 +50,6 @@ import {
   SDrop,
   SGlobalSet,
   SIf,
-  SIntSwitch,
   SListSet,
   SLoop,
   SRawOp,
@@ -36,7 +62,7 @@ import { TRAP_FLUSH } from "../trap_flush"
 import { hasNoName } from "./closures"
 import {
   ALIKE,
-  Code,
+  Global,
   TRAP_END,
   isFunctionObject,
   isTypedStep,
@@ -44,14 +70,15 @@ import {
 } from "./code"
 import { shownName } from "./early"
 import { changeOf, ensure, leaveOut, newEffects } from "./effects"
-import { asWritten, functionsNamed, holdsFunc, ownOf } from "./fits"
+import { asWritten, holdsFunc, ownOf } from "./fits"
 import { hostKey } from "./hosts"
 import { Constants, isSilent, newConstants, whyNotRead } from "./job_constants"
+import { Reached, reachedBy } from "./job_reach"
 import { FACTS } from "./machine_sigs"
 import { Instance, isStd } from "./record"
 import { THROUGH } from "./routes"
 import { close, open } from "./saved_code"
-import { structure, typeKey } from "./shapes"
+import { structure } from "./shapes"
 import { VOID, typeAt } from "./table"
 import { nodeChildren } from "./tree"
 import { Run } from "./values"
@@ -82,19 +109,23 @@ export function findingsOf(
   const form = formOf(j, i, outputs)
   if form != "" { note(found, "form", form, []) }
   const given = givenTo(j, i, outputs)
-  const r = reachedBy(j, i, given)
-  for x in r.order {
+  const r = reachedBy(j.run, i, given)
+  const all = j.run.all.list
+  for at in r.order {
     // Then a call of it need not be one of the output.
-    if given.some((g) => makesInside(j.run.all.list[x.at].decl, g.decl)) {
+    if given.some((g) => makesInside(all[at].decl, g.decl)) {
       note(found, "form", "makes the function that it hands out results by", [])
     }
   }
-  for x in r.order {
-    for d in x.deeds { note(found, d.kind, d.why, wayTo(j, r, x.at)) }
+  for at in r.order {
+    const said = open(j.run.ts, all[at].code)
+    for d in deedsOf(j, all[at]) { note(found, d.kind, d.why, wayTo(j, r, at)) }
+    close(j.run.ts, all[at].code, said)
   }
   const fx = newEffects(j.run.ts, j.run.all)
+  fx.byField = true
   // Only what the job makes runs.
-  for key, _all in fx.through { fx.through[key] = r.runs[key] ?? [] }
+  fx.through = r.runs
   for g in given { leaveOut(fx, g.key) }
   ensure(fx, [i.key])
   const input = changeOf(fx, i.key)
@@ -102,7 +133,7 @@ export function findingsOf(
     note(
       found,
       "shares",
-      if input.isParam { "changes the input" } else { "changes what other code may hold" },
+      if input.isParam && i.around.length == 0 { "changes the input" } else { "changes what other code may hold" },
       named(j, input.way.map((key) => j.run.all.byKey[key] ?? -1)),
     )
   }
@@ -182,94 +213,7 @@ function makesInside(around: i32, node: i32): boolean {
     && nodeChildren(around).some((k) => k == node || makesInside(k, node))
 }
 
-// ── what runs ───────────────────────────────────────────────────────────────
-
-type Deed = { kind: Kind, why: string }
-// Function `at` of the program's, and what its own code does.
-type Seen = { at: i32, deeds: Deed[] }
-// The functions that a job runs, the nearest first. `by` has the one that leads to each, and -1 for the job. `made` names
-// the functions that they make values of, and `runs` has, by the key of a call through a function type, those of them that
-// it may run.
-type Reached = {
-  order: Seen[],
-  by: Map<i32, i32>,
-  made: Set<string>,
-  through: Map<string, i32>,
-  runs: Map<string, i32[]>,
-}
-
-// `given` are left out, with all that they run.
-function reachedBy(j: Jobs, job: Instance, given: Instance[]): Reached {
-  const all = j.run.all
-  const first = all.byKey[job.key] ?? -1
-  const r: Reached = {
-    order: [],
-    by: Map(),
-    made: Set(),
-    through: Map(),
-    runs: Map(),
-  }
-  r.by[first] = -1
-  const todo = [first]
-  let next = 0
-  while next < todo.length {
-    const at = todo[next]
-    next += 1
-    const i = all.list.get(at)
-    if i == null { continue }
-    const said = open(j.run.ts, i.code)
-    r.order.push({ at, deeds: deedsOf(j, i) })
-    madeBy(j, i.code, r.made)
-    for c in i.code.calls {
-      if c.host || given.some((g) => g.key == c.key) { continue }
-      const to = all.byKey[c.key]
-      if to == null {
-        if !r.through.has(c.key) { r.through[c.key] = at }
-      } else if !r.by.has(to) {
-        r.by[to] = at
-        todo.push(to)
-      }
-    }
-    close(j.run.ts, i.code, said)
-    if next == todo.length { addRuns(j, r, todo) }
-  }
-  return r
-}
-
-// Notes the functions that the code makes values of: one that captures has its number in each value, under the key of its
-// type, and any other has one object, under its name.
-function madeBy(j: Jobs, code: Code, made: Set<string>) {
-  for name in code.numbers { made.add(name) }
-  for g in code.globals {
-    if isFunctionObject(j.run.ts, g) { made.add(g.key) }
-  }
-}
-
-// Adds to `todo` the functions of `r.made` that the calls through types may run and that aren't there yet. One that only
-// passes on a function of another type makes none, and is there whenever a call may come to it.
-function addRuns(j: Jobs, r: Reached, todo: i32[]) {
-  const ts = j.run.ts
-  const fx = newEffects(ts, j.run.all)
-  for key, by in r.through {
-    const own: i32[] = []
-    for k in fx.through[key] ?? [] {
-      const s = j.run.all.list[k].stands
-      if s == null { continue }
-      const names = functionsNamed(ts, s.known)
-      const isMade = names.some(
-        (t) => r.made.has(typeAt(ts, t).name) || r.made.has(typeKey(ts, t)),
-      )
-      // The code that hands a function to a place of the type has this one among its calls.
-      if names.length > 0 && !isMade && !r.by.has(k) { continue }
-      own.push(k)
-      if !r.by.has(k) {
-        r.by[k] = by
-        todo.push(k)
-      }
-    }
-    r.runs[key] = own
-  }
-}
+// ── the way there ───────────────────────────────────────────────────────────
 
 // The names of the functions from the job to function `at`, without the job.
 function wayTo(j: Jobs, r: Reached, at: i32): string[] {
@@ -282,17 +226,18 @@ function wayTo(j: Jobs, r: Reached, at: i32): string[] {
   return named(j, way.reversed())
 }
 
-// Their names as a message has them: no more than the first of std's, and without those that only pass a call on.
+// Their names as a message has them, without those that only pass a call on. Where the last are std's, only the first of
+// them is named: how std does its work is not the program's.
 function named(j: Jobs, way: i32[]): string[] {
-  const out: string[] = []
-  for k in way {
-    const i = j.run.all.list[k]
-    if i.stands != null { continue }
-    out.push(shownName(i))
-    if isStd(i.home) { break }
+  const all = way.map((k) => j.run.all.list[k]).filter((i) => i.stands == null)
+  while all.length > 1
+    && all.slice(all.length - 2, all.length).every((i) => isStd(i.home)) {
+    all.pop()
   }
-  return out
+  return all.map(shownName)
 }
+
+type Deed = { kind: Kind, why: string }
 
 // ── what code does ──────────────────────────────────────────────────────────
 
@@ -334,54 +279,61 @@ function deedsOf(j: Jobs, i: Instance): Deed[] {
 // Whether statement `n` only moves values, goes elsewhere in the code or stops the program. What it changes of an
 // object is asked of `effects.vl`.
 function isKnown(n: IrNode): boolean {
-  return n is SAssign | SBlock | SBoundsCheck | SBr | SDrop | SIf | SIntSwitch | SListSet | SLoop | SReturn | SSetField | STrap
+  return n is SAssign | SBlock | SBoundsCheck | SBr | SDrop | SIf | SListSet | SLoop | SReturn | SSetField | STrap
     // The text of a failed cast, before a stop.
     || n is SRawOp && n.srOp == "call" && n.srHeap == -1
 }
 
 const NOTHING: Deed = { kind: "form", why: "" }
 
-// What the right-hand side `h` in the code of `i` does.
+const NO_RULE: Deed = {
+  kind: "form",
+  why: "does something that has no rule for jobs",
+}
+const RAW: Deed = { kind: "shares", why: "uses raw memory" }
+
+// What the right-hand side `h` in the code of `i` does. There is no arm for the rest, so that a new kind gets an answer.
 function doneBy(j: Jobs, i: Instance, h: Rhs): Deed {
-  if h is RPrint {
-    return if h.pnFlush == TRAP_END { NOTHING } else { { kind: "outside", why: "prints" } }
+  return match h {
+    // `deedsOf` asks about what a call runs.
+    RCall => NOTHING
+    RPrint => if h.pnFlush == TRAP_END { NOTHING } else { { kind: "outside", why: "prints" } }
+    RMemAccess | RMemOp | RAtomic => RAW
+    RGlobalGet => readBy(j, i.code.globals[h.ggSym])
+    // A helper of the runtime is known by its number alone.
+    RRawOp => if h.rwOp == "call"
+      && !isWalkStep(h.rwOp, h.rwHeap)
+      && !isTypedStep(h.rwOp, h.rwHeap) { NO_RULE } else { NOTHING }
+    RRecMember => NO_RULE
+    // These read their operands, make an object or change one that `effects.vl` follows.
+    RCopy | RDeliver | RGetField | RListCopy | RListCut | RListElem | RListGet | RListJoin | RListLen | RListNew | RListPush | RListPushMany | RListSlice | RMakeList | RMakeRec | RMapEntryRead | RMapHelperOp | RMapNew | RMapOp | RMapSet | RNumIntr | RPrimOp | RRel | RSimd | RStrOp | RValEq => NOTHING
   }
-  if h is RMemAccess || h is RMemOp || h is RAtomic {
-    return { kind: "shares", why: "uses raw memory" }
+}
+
+// What a read of variable `g` does.
+function readBy(j: Jobs, g: Global): Deed {
+  const about: string[] = [
+    FACTS.base,
+    FACTS.limit,
+    FACTS.shared,
+    FACTS.window,
+    FACTS.windowBytes,
+  ]
+  if about.includes(g.key) { return RAW }
+  if g.key.startsWith(hostKey("")) {
+    return {
+      kind: "outside",
+      why: "reads the host's `" + bareName(g.key) + "`",
+    }
   }
-  if h is RGlobalGet {
-    const g = i.code.globals[h.ggSym]
-    const about: string[] = [
-      FACTS.base,
-      FACTS.limit,
-      FACTS.shared,
-      FACTS.window,
-      FACTS.windowBytes,
-    ]
-    if about.includes(g.key) {
-      return { kind: "shares", why: "uses raw memory" }
-    }
-    if g.key.startsWith(hostKey("")) {
-      return {
-        kind: "outside",
-        why: "reads the host's `" + bareName(g.key) + "`",
-      }
-    }
-    // How a list is stored is settled before the program runs.
-    if isFunctionObject(j.run.ts, g)
-      || isSilent(g.key)
-      || g.key.startsWith(ALIKE) {
-      return NOTHING
-    }
-    const why = whyNotRead(j.constants, g.key, g.ty)
-    return if why == "" { NOTHING } else { { kind: "shares", why: "reads `" + bareName(g.key) + "`, " + why } }
+  // How a list is stored is settled before the program runs.
+  if isFunctionObject(j.run.ts, g)
+    || isSilent(g.key)
+    || g.key.startsWith(ALIKE) {
+    return NOTHING
   }
-  // A helper of the runtime is known by its number alone.
-  const isHelper = h is RRawOp
-    && h.rwOp == "call"
-    && !isWalkStep(h.rwOp, h.rwHeap)
-    && !isTypedStep(h.rwOp, h.rwHeap)
-  return if isHelper || h is RRecMember { { kind: "form", why: "does something that has no rule for jobs" } } else { NOTHING }
+  const why = whyNotRead(j.constants, g.key, g.ty)
+  return if why == "" { NOTHING } else { { kind: "shares", why: "reads `" + bareName(g.key) + "`, " + why } }
 }
 
 // The name in the key of a variable or a host's function.

@@ -99,6 +99,10 @@ const PARAM = 1
 const MADE = 2
 // What a function made, as those that call it see it.
 const NEW = 3
+// A field of what a parameter holds: `n` is its place in `Effects.fields`. Two such fields may be one object, which
+// only a caller knows: what a function does to each is told by these places, so the caller finds what was put into one
+// where the other is changed.
+const FIELD = 4
 const NEW_HERE: Place = place(NEW, 0)
 
 type Places = Map<i32, boolean>
@@ -161,6 +165,9 @@ export type Effects = {
   asked: Set<string>,
   // The numbers of those that stand at each written function type, by the key of a call through it.
   through: Map<string, i32[]>,
+  // Whether the fields of a parameter are told apart, and those met so far.
+  byField: boolean,
+  fields: { param: i32, name: string }[],
 }
 
 export function newEffects(ts: Types, all: Instances): Effects {
@@ -172,7 +179,15 @@ export function newEffects(ts: Types, all: Instances): Effects {
     const had = through[key]
     if had == null { through[key] = [k] } else { had.push(k) }
   }
-  return { ts, all, of: Map(), asked: Set(), through }
+  return {
+    ts,
+    all,
+    of: Map(),
+    asked: Set(),
+    through,
+    byField: false,
+    fields: [],
+  }
 }
 
 // The numbers of the functions that a call of `key` may run: the one of the name, or each that stands at the
@@ -355,11 +370,26 @@ function leave(r: Reading, v: i32, ps: Places) {
   }
 }
 
+function fieldOf(fx: Effects, param: i32, name: string): Place {
+  let n = 0
+  while n < fx.fields.length {
+    const f = fx.fields[n]
+    if f.param == param && f.name == name { return place(FIELD, n) }
+    n += 1
+  }
+  fx.fields.push({ param, name })
+  return place(FIELD, n)
+}
+
 // What part `name` of the objects `ps` is.
 function part(r: Reading, ps: Places, name: string): Places {
   const out: Places = Map()
   for p, _t in ps {
-    if kindOf(p) != MADE { add(out, p | INSIDE) }
+    if r.fx.byField && name != "" && kindOf(p) == PARAM && (p & INSIDE) == 0 {
+      add(out, fieldOf(r.fx, p ~/ 16, name))
+    } else if kindOf(p) != MADE {
+      add(out, p | INSIDE)
+    }
     const own = r.parts[p & -2]
     if own == null { continue }
     for n, qs in own {
@@ -406,7 +436,7 @@ function put(r: Reading, to: Places, name: string, what: Places) {
       addAll(r.out.lost, what)
       continue
     }
-    if kindOf(p) == PARAM { keep(r.out.puts, p, what) }
+    if kindOf(p) == PARAM || kindOf(p) == FIELD { keep(r.out.puts, p, what) }
     let own = r.parts[p & -2]
     if own == null {
       own = Map()
@@ -571,6 +601,11 @@ function valueOf(r: Reading, h: Rhs, id: i32): Places {
     r.out.acts = true
     return Map()
   }
+  if r.fx.byField {
+    // The same object.
+    if h is RDeliver && h.dvOp == "retag" { return at(r, h.dvV) }
+    if h is RRawOp && h.rwOp == "ref.cast" { return at(r, h.rwArgs[0]) }
+  }
   // Whatever these read or write is in their operands.
   const familiar = h is RPrimOp
     || h is RNumIntr
@@ -623,6 +658,13 @@ function run(r: Reading, key: string, args: Places[], id: i32): Places {
       const n = p ~/ 16
       if p == NEW_HERE {
         add(out, place(MADE, id))
+      } else if kindOf(p) == FIELD {
+        const f = r.fx.fields[n]
+        const held = if f.param < args.length { part(r, args[f.param], f.name) } else { Map() }
+        addAll(
+          out,
+          if (p & INSIDE) == 0 { held } else { reach(r, part(r, held, "")) },
+        )
       } else if kindOf(p) != PARAM {
         add(out, p)
       } else if n < args.length {
@@ -638,7 +680,7 @@ function run(r: Reading, key: string, args: Places[], id: i32): Places {
   for p, _t in e.changes {
     const one: Places = Map()
     one[p] = true
-    change(r, if kindOf(p) == PARAM { from(one) } else { one }, key, p)
+    change(r, if isGiven(p) { from(one) } else { one }, key, p)
   }
   for p, ps in e.puts {
     const one: Places = Map()
@@ -672,7 +714,8 @@ function finish(r: Reading) {
     if (p & INSIDE) != 0 && in_.has(p & -2) { in_.delete(p) }
   }
   out.within = seen(in_)
-  out.lost = seen(out.lost)
+  // Who finds such an object finds what is in it.
+  out.lost = seen(reach(r, out.lost))
 }
 
 // ── functions ───────────────────────────────────────────────────────────────
@@ -746,6 +789,16 @@ export function ensure(fx: Effects, keys: string[]) {
   }
 }
 
+// Has a call of `key` with `count` arguments count as one that leaves each where others find it.
+export function leaksAll(fx: Effects, key: string, count: i32) {
+  const e = nothingDone()
+  for k in 0 until count {
+    add(e.lost, place(PARAM, k))
+    add(e.lost, place(PARAM, k) | INSIDE)
+  }
+  fx.of[key] = e
+}
+
 // Has the function of `key` count as one that does nothing.
 export function leaveOut(fx: Effects, key: string) {
   fx.of[key] = nothingDone()
@@ -755,15 +808,20 @@ export function leaveOut(fx: Effects, key: string) {
 // keys of the functions that lead to the change, without its own.
 export type Change = { isParam: boolean, way: string[] }
 
+// Whether `p` came in by a parameter.
+function isGiven(p: Place): boolean {
+  return kindOf(p) == PARAM || kindOf(p) == FIELD
+}
+
 export function changeOf(fx: Effects, key: string): Change | null {
   const e = fx.of[key]
   if e == null { return null }
   let at: Place = -1
   for p, _t in e.changes {
-    if at < 0 || kindOf(p) == PARAM && kindOf(at) != PARAM { at = p }
+    if at < 0 || isGiven(p) && !isGiven(at) { at = p }
   }
   if at < 0 { return null }
-  const isParam = kindOf(at) == PARAM
+  const isParam = isGiven(at)
   const way: string[] = []
   let by = e.by[at]
   while by != null && by.key != "" && !way.includes(by.key) {

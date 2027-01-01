@@ -1,0 +1,105 @@
+// What a job, or the top level of a module, runs, where a call through a function type runs only what that code itself
+// made a value of (`routes.vl`).
+
+import { Code, isFunctionObject } from "./code"
+import { newEffects } from "./effects"
+import { functionsNamed, holdsFunc } from "./fits"
+import { Instance } from "./record"
+import { close, open } from "./saved_code"
+import { typeKey } from "./shapes"
+import { Types, typeAt } from "./table"
+import { Run } from "./values"
+
+// Numbers of the instances that run, the nearest first, -1 for a start that isn't among the run's. `by` has the one that
+// leads to each, and -1 for the first. `made` names the functions that they make values of, `through` has the first that makes each
+// call through a function type, by its key, and `runs` those of the made functions that it may run.
+export type Reached = {
+  order: i32[],
+  by: Map<i32, i32>,
+  made: Set<string>,
+  through: Map<string, i32>,
+  runs: Map<string, i32[]>,
+  // The variables of modules that they name, and whether one of them holds functions, which any module may have put there.
+  globals: Set<string>,
+  finds: boolean,
+}
+
+// What `from` runs. Instances `given` are left out, with all that they run.
+export function reachedBy(
+  run: Run,
+  from: Instance,
+  given: Instance[],
+): Reached {
+  const all = run.all
+  const first = all.byKey[from.key] ?? -1
+  const r: Reached = {
+    order: [],
+    by: Map(),
+    made: Set(),
+    through: Map(),
+    runs: Map(),
+    globals: Set(),
+    finds: false,
+  }
+  r.by[first] = -1
+  const todo = [first]
+  let next = 0
+  while next < todo.length {
+    const at = todo[next]
+    next += 1
+    const i = if at < 0 { from } else { all.list[at] }
+    const said = open(run.ts, i.code)
+    r.order.push(at)
+    noteIn(run.ts, i.code, r)
+    for c in i.code.calls {
+      if c.host || given.some((g) => g.key == c.key) { continue }
+      const to = all.byKey[c.key]
+      if to == null {
+        if !r.through.has(c.key) { r.through[c.key] = at }
+      } else if !r.by.has(to) {
+        r.by[to] = at
+        todo.push(to)
+      }
+    }
+    close(run.ts, i.code, said)
+    if next == todo.length { addRuns(run, r, todo) }
+  }
+  return r
+}
+
+// Notes the variables that the code names and the functions that it makes values of: one that captures has its number in each value, under the key of its
+// type, and any other has one object, under its name.
+function noteIn(ts: Types, code: Code, r: Reached) {
+  for name in code.numbers { r.made.add(name) }
+  for g in code.globals {
+    r.globals.add(g.key)
+    if isFunctionObject(ts, g) { r.made.add(g.key) }
+    else if holdsFunc(ts, g.ty) { r.finds = true }
+  }
+}
+
+// Adds to `todo` the functions of `r.made` that the calls through types may run and that aren't there yet. One that only
+// passes on a function of another type makes none, and is there whenever a call may come to it.
+function addRuns(run: Run, r: Reached, todo: i32[]) {
+  const ts = run.ts
+  const fx = newEffects(ts, run.all)
+  for key, by in r.through {
+    const own: i32[] = []
+    for k in fx.through[key] ?? [] {
+      const s = run.all.list[k].stands
+      if s == null { continue }
+      const names = functionsNamed(ts, s.known)
+      const isMade = names.some(
+        (t) => r.made.has(typeAt(ts, t).name) || r.made.has(typeKey(ts, t)),
+      )
+      // The code that hands a function to a place of the type has this one among its calls.
+      if names.length > 0 && !isMade && !r.by.has(k) { continue }
+      own.push(k)
+      if !r.by.has(k) {
+        r.by[k] = by
+        todo.push(k)
+      }
+    }
+    r.runs[key] = own
+  }
+}
