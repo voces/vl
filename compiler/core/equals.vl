@@ -1081,7 +1081,7 @@ function sameParts(
     // The fields that may hold their own type come last, so that one that differs is found before the way through a link.
     const last: i32[] = []
     for name in n.names {
-      const isLink = [x, y].some(
+      const isNested = [x, y].some(
         (v) => holdsItself(
           w.ts,
           heldAt(w.ts, fieldOf(w.ts, v.ty, name)),
@@ -1120,7 +1120,7 @@ function sameParts(
         )
       }
       const body = closeBody(w.b, outer)
-      const to = if isLink { last } else { w.b.at }
+      const to = if isNested { last } else { w.b.at }
       for id in body { to.push(id) }
     }
     for id in last { w.b.at.push(id) }
@@ -1463,8 +1463,8 @@ function hashed(w: Walk, ls: Layouts, v: Value, code: Opnd): Opnd {
 
 // `hashed` for `v`, a record of a union of `sharesLayout`, whose records are stored as `all`. Two that are one key may be
 // taken as two members, so it goes by what is stored: each number as an `f64`, and no part that some of `all` store in
-// another way, as a record with a narrower number in it. A part that leads to its own type is left out, since this is
-// written in place.
+// another way, as a record with a narrower number in it. A part with another such union in it is left out, since this is
+// written in place, once for each way to it.
 function hashAsStored(
   w: Walk,
   ls: Layouts,
@@ -1478,14 +1478,8 @@ function hashAsStored(
     for name, k in inOrder(kindOf(w.ts, one.ty).names) {
       const ts = all.map((t) => fieldOf(w.ts, t, name)).filter((t) => t >= 0)
       const isNumber = ts.every((t) => isNum(shapeOf(w.ts, t)))
-      const isLink = holdsItself(
-        w.ts,
-        ts[0],
-        (x) => kindsAt(w.ts, ls, x),
-        [],
-        Set(),
-      )
-      if isLink || !isNumber && ts.some((t) => !same(w.ts, t, ts[0])) {
+      const isNested = holdsShared(w.ts, ls, ts[0], Set())
+      if isNested || !isNumber && ts.some((t) => !same(w.ts, t, ts[0])) {
         continue
       }
       const part = readField(w, one, name, -1)
@@ -1495,6 +1489,19 @@ function hashAsStored(
     }
   })
   return ovOf(h)
+}
+
+// Whether a `t` may hold a union of `sharesLayout`. `done` has the types that need no other look.
+function holdsShared(ts: Types, ls: Layouts, t: i32, done: Set<i32>): boolean {
+  const s = shapeOf(ts, t)
+  if done.has(s) { return false }
+  done.add(s)
+  return sharesLayout(ts, ls, t)
+    || membersOf(ts, t)
+    .concat(kindsAt(ts, ls, t))
+    .some(
+      (k) => kindOf(ts, k).kids.some((x) => holdsShared(ts, ls, heldAt(ts, x), done)),
+    )
 }
 
 // The only layout that a `t` has, or `t`.

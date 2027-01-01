@@ -38,7 +38,7 @@ so its layout doesn't say which it is. Three steps do (`unions.vl:isOfWay`), wri
   about by the types alone (`opens`): each value that the record's own type may hold there can be read as the member's,
   whatever its literals are.
 
-Where that gives no member at all, the record is the first for which `BOX_IS` says yes.
+Where that gives no member at all, the record is the first for which `BOX_IS` says yes (`tellWays`).
 
 `unions.vl:sharedIn` says by the types which members may share a layout, and `by_layout.vl:sharesLayout` by the storage
 which do. A compare asks each member on both sides until one says yes (`someWay`), so its answer doesn't depend on
@@ -48,7 +48,9 @@ a member, such as a read of a field, goes by the layout alone (`BOX_IS`) and tak
 
 Keys and the values of maps are compared by the types of their storage, which have no literals and no names: there the
 literals are parts like others, and only the right member has those of both. The hash of such a record goes by what it
-stores (`equals.vl:hashAsStored`), with each number as an `f64`.
+stores (`equals.vl:hashAsStored`), with each number as an `f64`. It leaves out a field with another union in it whose
+members share a layout, since its code is written in place, once for each way there. So trees that differ only below
+their first record have one hash.
 
 The order of the members is a part of the function's name, as are the own type of each side and, where it differs, the
 type that its place knows it as (`glance.vl:equalKey`).
@@ -82,6 +84,8 @@ many members at many places.
   takes the two records that hold 3 for one, and `==` doesn't.
 - Literals in the elements of a list, a map or a set, or behind a field that leads to its own type, don't tell two members
   apart, nor do two function types.
+- Where a record can't be told to fit any member, as the types behind a link may hold more than each of them, nothing
+  asks whether it can be read as the one that its layout gives.
 - `anyWay`, which has code only for the ways that may be equal, asks by the layout alone. It is used where no two
   members share one (`equals.vl:bothAre`).
 - The code of a large union with two lists that are stored alike, such as `K[]` and `string[]` or `T[]` and `readonly T[]`,

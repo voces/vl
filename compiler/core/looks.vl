@@ -46,7 +46,17 @@ import {
   typeKey,
   unionOf,
 } from "./shapes"
-import { Boxed, Layouts, repAt, repType, storageOf } from "./storage"
+import {
+  Ask,
+  Boxed,
+  Layouts,
+  Look,
+  PartAsk,
+  Way,
+  repAt,
+  repType,
+  storageOf,
+} from "./storage"
 import {
   NEVER,
   NOTHING,
@@ -65,44 +75,22 @@ import { RBox, RLayouts, RNullable } from "../rep_node"
 import { holdsItself } from "./overlaps"
 import { isNum } from "./values"
 
-// A test of a value of type `t`: `is` for type `x`, or whether what it stores `reads` as an `x`, whichever type it came in
-// as. `opens` is that past the literals: a yes says that each value of the type can be read so, whatever literal it has.
-export type Ask = { t: i32, x: i32, by: "is" | "reads" | "opens" }
-
-// How a value is told: `one` against literals, `others` the rest it may be, null for any; `but` as none of some literals;
-// `maybe` looks for null first; `arms` by a box's member of type `at`, stored at `rep`, and `then`; `layouts` by layout `rep`;
-// `parts` where every field at `at` passes in one of some sets; `entries` where each key (0) and value (1) does; `each` for
-// a list by one of `asks`; `numbers` for a function that is one of `of`.
-export type Look = { how: "yes" }
-  | { how: "no" }
-  // The literals and the small integer types that it may be one of.
-  | { how: "one", literals: i32[], others: i32[] | null }
-  | { how: "but", literals: i32[] }
-  | { how: "arms", arms: Way[] }
-  | { how: "layouts", ways: Way[] }
-  | { how: "parts", sets: PartAsk[][] }
-  | { how: "maybe", takesNull: boolean, rep: i32, then: Look }
-  | { how: "each", asks: Ask[] }
-  | { how: "entries", sets: PartAsk[][] }
-  | { how: "numbers", of: i32[] }
-  | { how: "unbuilt", what: string }
-
-export type Way = { at: i32, rep: i32, then: Look }
-
-export type PartAsk = { at: i32, ask: Ask }
-
 export function askKey(ts: Types, a: Ask): string {
   return typeKey(ts, a.t) + " " + a.by + " " + typeKey(ts, a.x)
 }
 
-// How a value of type `a.t` is told to be an `a.x`.
-export function lookOf(
-  ts: Types,
-  ls: Layouts,
-  a: Ask,
-  around: string[] | null = null,
-): Look {
-  const met = around ?? []
+// How a value of type `a.t` is told to be an `a.x`. The answers to `reads` are kept, since many fields ask the same.
+export function lookOf(ts: Types, ls: Layouts, a: Ask): Look {
+  if a.by != "reads" { return lookFresh(ts, ls, a, []) }
+  const key = askKey(ts, a)
+  const had = ls.reads[key]
+  if had != null { return had }
+  const out = lookFresh(ts, ls, a, [])
+  ls.reads[key] = out
+  return out
+}
+
+function lookFresh(ts: Types, ls: Layouts, a: Ask, met: string[]): Look {
   const r = storageOf(ts, ls, a.t)
   const n = repAt(ls, r)
   const ms = membersOf(ts, a.t)
@@ -133,8 +121,7 @@ export function lookOf(
   return if all { { how: "yes" } } else { { how: "arms", arms } }
 }
 
-// `lookOf` for whether a value stored at `r`, which is no box, may be read as an `a.x`. `met` are the types that it is asked
-// for on the way to one that holds itself.
+// `lookOf` for whether a value stored at `r`, which is no box, may be read as an `a.x`. `met` is that of `opens`.
 function readLook(ts: Types, ls: Layouts, r: i32, a: Ask, met: string[]): Look {
   const n = repAt(ls, r)
   if !(n is RLayouts) { return readAsOne(ts, ls, repType(ls, r), a, met) }
@@ -204,13 +191,33 @@ function readAsOne(
   return if sets.length == 0 { { how: "no" } } else { { how: "parts", sets } }
 }
 
-// Whether each value of type `t` can be read as an `x`, whatever its literals are. `met` are the questions that this one is
-// a part of: one of them asked again adds nothing.
+// Whether each value of type `t` can be read as an `x`, whatever its literals are. `met` are the questions asked so far of
+// which no answer is a no: one of them asked again is taken for a yes. So a no is kept at once, and the first question is
+// asked again until no answer changes.
 function opens(ts: Types, ls: Layouts, t: i32, x: i32, met: string[]): boolean {
-  const ask: Ask = { t, x, by: "opens" }
-  const key = askKey(ts, ask)
-  return met.includes(key)
-    || lookOf(ts, ls, ask, met.concat([key])).how == "yes"
+  const a: Ask = { t, x, by: "opens" }
+  const key = askKey(ts, a)
+  const had = ls.opens[key]
+  if had != null { return had }
+  if met.includes(key) { return true }
+  if met.length > 0 {
+    met.push(key)
+    const isYes = lookFresh(ts, ls, a, met).how == "yes"
+    if !isYes { ls.opens[key] = false }
+    return isYes
+  }
+  while true {
+    const before = ls.opens.length
+    const asked = [key]
+    if lookFresh(ts, ls, a, asked).how != "yes" {
+      ls.opens[key] = false
+      return false
+    }
+    if ls.opens.length == before {
+      for k in asked { ls.opens[k] = true }
+      return true
+    }
+  }
 }
 
 // What `readAsOne` asks of the fields of a record stored as `n` for it to be read as a `y`, or null where no such record is.
@@ -236,12 +243,12 @@ function fieldsRead(
       return null
     }
     // The way through a link may have no end, so it is asked about by the types alone.
-    if holdsItself(ts, t, (k) => [k], [], Set()) {
+    if a.by == "opens" || holdsItself(ts, t, (k) => [k], [], Set()) {
       if !opens(ts, ls, t, y.kids[i], met) { return null }
       continue
     }
     const ask: Ask = { t, x: y.kids[i], by: a.by }
-    const then = lookOf(ts, ls, ask, met)
+    const then = lookOf(ts, ls, ask)
     if then.how == "no" { return null }
     if then.how != "yes" { out.push({ at, ask }) }
   }
