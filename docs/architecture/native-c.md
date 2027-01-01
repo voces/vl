@@ -55,9 +55,9 @@ one where the loader has no C library, and where the loader is asked only to rep
 - Only the thread that the loader ran on may call C.
 - A library that the loader brings along, as by `LD_PRELOAD`, may set a handler for a signal, which then runs on the
   program's stack, or start a thread.
-- Where the system lets the program make no copy of itself, as with a limit on processes, the loader isn't tried first, and ends the
-  program where it gives up. What goes well in the copy and wrong afterwards isn't caught. A library of `LD_PRELOAD` starts in
-  the copy too, so twice.
+- Where the system lets the program make no copy of itself, as with a limit on processes, the loader isn't tried first, and
+  ends the program where it gives up. Where it has no `pidfd_open`, as before Linux 5.3, the copy has no limit of time. What
+  goes well in the copy and wrong afterwards isn't caught. A library of `LD_PRELOAD` starts in the copy too, so twice.
 - An OpenSSL built for a C library other than that of the system's shell isn't found.
 - While OpenSSL runs, a debugger and a profile see its functions without names and no callers, and an error in its code
   ends the program by a signal without a report.

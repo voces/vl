@@ -32,7 +32,7 @@ cd "$1"
 } > log 2>&1
 read -r one two rest < ports
 # As from a program that ignores the end of others, of which the system keeps no exit codes then.
-SSL_CERT_FILE=ca.pem timeout 60 sh -c 'trap "" CHLD; exec ./fetch "$@"' - $one $two $rest | tee native
+SSL_CERT_FILE=ca.pem timeout 60 bash -c 'trap "" CHLD; exec ./fetch "$@"' - $one $two $rest | tee native
 cd "$here"
 "$2" run --engine=node tests/vl-seed/net/fetch.vl --compiler "$3" -- $one $two > "$1/node" 2>&1
 echo "what differs under Node:"
