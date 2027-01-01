@@ -63,7 +63,9 @@ In a ring that is still walked nothing is certain. `calls.vl:nearest` takes its 
 
 A number may still be to blame for what is wrong somewhere that the call doesn't lead to, such as in a function that the
 one called returns. Once the module has settled, its search for those finds such a number too, and the call keeps it an
-`i32` (`Run.shortArgs`, [Numbers](numbers.md)).
+`i32` (`Run.shortArgs`, [Numbers](numbers.md)). Where the caller uses an `i64` that the call gives, a mistake counts for
+this only in the function called or one inside it: what a call gives and the program stores or passes on is an `i64` for
+good (T9.5a).
 
 Each number asked for by itself is one more function to walk, whose calls ask the same, so their count multiplies with the
 numbers of each call. Where the rings being walked have more than `solve.vl:MOST_TRIES` at once, the program is refused

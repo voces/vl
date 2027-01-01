@@ -112,14 +112,14 @@ number at both sizes.
 
 **An `i64` that is stored in a `let`** makes that one larger too (`exprs.vl:store`, a `false` in `Instance.narrow`). It
 may have come from another number that goes back to an `i32` in the same round or a later one. So a `let` goes back
-where a use needs it to although an `i64` was stored in it, at most `MOST_BACKS` times (`Run.retried`). If the store
-then says it once more, the number stays an `i64` (`values.vl:isFirm`), and the use is refused. What a number went back
-to outlives the round, also for a function that the next one doesn't make (`Instances.widths`), so each changes its size
-a fixed number of times, and this ends. A walk that only tries a function (`Instance.near`) begins again too, and never
-has the module go round. A number that went back (`Run.back`) begins the
-next round as an `i32` (`module.vl:staysBack`), and once a round counts, however many uses take it back there: so a
-chain of numbers stored in each other goes back together and not one a round. Should a module forget its shared places more than `MOST_CLEARS` times, it is refused as one
-that does not settle.
+where a use needs it to although an `i64` was stored in it, at most `MOST_BACKS` times (`Run.retried`, counted alike for
+a function at either size of its parameters, since a call compares them). If the store then says it once more, the
+number stays an `i64` (`values.vl:isFirm`), and the use is refused. What a number went back to outlives the round, also
+for a function that the next one doesn't make (`Instances.widths`), so each changes its size a fixed number of times,
+and this ends. A walk that only tries a function (`Instance.near`) begins again too, and never has the module go round.
+A number that went back (`Run.back`) begins the next round as an `i32` (`module.vl:staysBack`), and once a round counts,
+however many uses take it back there: so a chain of numbers stored in each other goes back together and not one a round.
+Should a module forget its shared places more than `MOST_CLEARS` times, it is refused as one that does not settle.
 
 **Places that take numbers of two sizes.** A place that began empty or as `null` and got an `i32` and an `i64` is an
 `i64`, whichever came first. Functions inside each say it for the place alone, so `opens.vl:fill` keeps the wider one,
