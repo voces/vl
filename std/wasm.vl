@@ -57,6 +57,48 @@ function argBlock(args: readonly i32[]): u8[] {
   return out
 }
 
+// ── loading and calling ────────────────────────────────────────────────────
+//
+// The module that is loaded is called the guest.
+//
+// ```vl
+// import { WasmError, callWasm, compileWasm, instantiateWasm } from "std:wasm"
+//
+// // (module (func (export "answer") (result i32) i32.const 42))
+// const bytes: u8[] = [
+//   0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 127, 3, 2, 1, 0, 7, 10, 1, 6,
+//   97, 110, 115, 119, 101, 114, 0, 0, 10, 6, 1, 4, 0, 65, 42, 11,
+// ]
+// const m = compileWasm(bytes)
+// if m is WasmError {
+//   print(m.msg)
+// } else {
+//   const i = m.instantiateWasm("none")
+//   if i is WasmError {
+//     print(i.msg)
+//   } else {
+//     const r = i.callWasm("answer", [])
+//     if r is WasmError { print(r.msg) } else { print(r) } // prints 42
+//     const s = i.callWasm("question", [])
+//     if s is WasmError { print(s.kind) } // prints export
+//   }
+// }
+// const bad = compileWasm([0, 97, 115, 109])
+// if bad is WasmError { print(bad.kind) } // prints compile
+// ```
+//
+// A trap in the guest doesn't stop this program, and the instance can still be used. Using an instance after it was dropped,
+// or a module or an instance that never existed, is a bug in this program and stops it. Don't make a `WasmModule` or a
+// `WasmInstance` with `as`: that is to be refused.
+//
+// ```vl
+// import { WasmInstance, callWasm } from "std:wasm"
+//
+// function answer(i: WasmInstance): i32 {
+//   return i.callWasm("answer", []) // refused: return: expected i32, got i32 | WasmError
+// }
+// ```
+
 // `self` validated and compiled, or `compile` with the validator's reason. Compiling the same
 // bytes twice makes two modules that behave the same.
 export function compileWasm(self: u8[]): WasmModule | WasmError {
@@ -65,6 +107,37 @@ export function compileWasm(self: u8[]): WasmModule | WasmError {
   if e is WasmError { return e }
   return h as WasmModule
 }
+
+// ── what the guest can import ──────────────────────────────────────────────
+//
+// The `kind` given to `instantiateWasm` says what the guest's imports are connected to. An import of anything else is a
+// `link` error that names it.
+//
+// `"none"` provides nothing.
+//
+// `"program"` is for a program that VL built. It provides `print` and the streams of `std:io`. Its standard input is empty,
+// and its standard error goes to this program's. Its standard output is kept for `wasmStdout`, where each `print` is one
+// line, as `vl run` prints it. If it traps with a reason, that is the `msg` of the error, and is not written to standard
+// error.
+//
+// ```vl
+// import { IoError, readFile } from "std:fs"
+// import { WasmError, compileWasm, instantiateWasm, wasmStdout } from "std:wasm"
+//
+// // How many bytes the program in the file `path`, from `vl build`, writes to its standard output.
+// function written(path: string): i32 | IoError | WasmError {
+//   const bytes = readFile(path)
+//   if bytes is IoError { return bytes }
+//   const m = compileWasm(bytes)
+//   if m is WasmError { return m }
+//   const i = m.instantiateWasm("program")
+//   if i is WasmError { return i }
+//   return i.wasmStdout().length
+// }
+// ```
+//
+// `"recorder"` provides every import that is a function `(i32) -> ()`, and records the values that it is called with. All
+// imports share one set of values, and how often and in what order they came is not kept.
 
 // A new instance of `self`, with its imports bound as `imports` says and its start function run.
 // `link` names an import the kind does not bind. `trap` is a trap in the start function: no

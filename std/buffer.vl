@@ -97,6 +97,59 @@ function markRefuse(mark: i32): never {
 // out of line: inlined, its print loop would sit in the caller's loop nest.
 function stop(msg: string): never { __trap__(msg) }
 
+// ── bytes by position ──────────────────────────────────────────────────────
+//
+// A `Buf` is a fixed number of bytes, read and written by position as numbers of a size that you choose:
+//
+// ```vl
+// import { Buffer, loadI32, storeI32 } from "std:buffer"
+//
+// const b = Buffer(8)
+// storeI32(b, 4, 42)
+// print(loadI32(b, 4)) // prints 42
+// print(b.length) // prints 8
+// ```
+//
+// The host can read and write the same bytes. What they mean is up to the program, and a `flat type` can describe them.
+//
+// `window`, `storeBytes`, `loadBytes`, the views and the rows check the position, and stop the program if it is out of
+// range. `loadI32`, `storeI32`, `fill`, `copyFrom` and the others don't. With these, a position outside the buffer is a
+// bug that may go unnoticed:
+// - A read gives whatever bytes are there.
+// - A write changes them. They can belong to another buffer, also to one that a std module uses, such as the output that
+//   `std:io` still holds.
+// - Outside the whole memory, both stop the program. Where the memory ends is not fixed.
+//
+// Variables, lists, strings and records are not in this memory, so none of this changes them.
+
+// ── buffers for a short time ───────────────────────────────────────────────
+//
+// `bufferRelease(mark)` makes every buffer invalid that was made after `bufferMark()` gave `mark`. Using one after that is
+// a bug like a position outside a buffer, and the functions that check a position don't notice it either: they only look at
+// the buffer's own length. A buffer that is made later can get the same bytes, and starts with what was in them. It
+// holds zeros only if nothing has written to its bytes before:
+//
+// ```vl
+// import {
+//   Buffer,
+//   bufferMark,
+//   bufferRelease,
+//   loadI32,
+//   storeI32,
+// } from "std:buffer"
+//
+// const mark = bufferMark()
+// const old = Buffer(8)
+// storeI32(old, 0, 7)
+// bufferRelease(mark)
+// const b = Buffer(8)
+// print(loadI32(b, 0)) // prints 7
+// storeI32(old, 0, 9)
+// print(loadI32(b, 0)) // prints 9
+// ```
+//
+// Too little memory for a buffer is a bug as well, and stops the program, since one that releases its buffers doesn't meet it.
+
 // Reserve `n` zero-filled bytes and describe them; a byte reclaimed by `bufferRelease` holds what
 // was written there. Traps naming the length, and the limit that refused it, on a negative length
 // or past the heap limit or the memory's max. Growing the memory detaches (unshared) or outgrows
@@ -369,11 +422,56 @@ export function window(self: Buf, off: i32, len: i32): Buf {
   return { base: self.base + off, length: len }
 }
 
-// ── records as rows ──────────────────────────────────────────────────────────
-
-// A row is a copy: changing its bytes never changes a record. Store and load with the same `T`.
-// `storeRow` takes a `T` itself, unlike `storeRows`, so that `storeRow<u8>(b, 0, 7)` takes a number.
-// Instances over a shared memory must agree when rows may be read, with `std:atomic` for one.
+// ── records as rows ────────────────────────────────────────────────────────
+//
+// `storeRows<T>` copies the fields of each record in a list into a buffer, as one row of bytes each, where the host or
+// another thread that shares the memory can read them. `loadRows<T>` makes new records from such rows:
+//
+// ```vl
+// import { Buffer, loadI32, loadRows, rowSize, storeRows } from "std:buffer"
+//
+// type Unit = { name: string, x: f32, y: f32, hp: i32 }
+// type Shown = { x: f32, y: f32, hp: i32 }
+// const units: Unit[] = [
+//   { name: "a", x: 1.5, y: 2.0, hp: 90 },
+//   { name: "b", x: 3.5, y: 4.0, hp: 80 },
+// ]
+//
+// const b = Buffer(units.length * rowSize<Shown>())
+// storeRows<Shown>(b, 0, units)
+// print(loadI32(b, 12)) // prints 80
+//
+// const copies = loadRows<Shown>(b, 0, 2)
+// copies[0].hp = 1
+// print(units[0].hp) // prints 90
+// ```
+//
+// - `T` says what is copied, and the other fields of a record are left out. `storeRows` and the loads always need it. Without
+//   one, `storeRow` takes the type of its argument, with all its fields, and `storeRow<u8>(b, 0, 7)` stores a plain number.
+// - Read rows with the type that wrote them. The bytes don't say what they are.
+// - The fields follow each other in the byte order of their names, `hp`, `x`, `y` above, or as declared for a `flat type`,
+//   whose `T.size` is the size of a row and `T.f` where field `f` starts. Nothing stands between two fields or two rows, so a
+//   field can start at a position that is not a multiple of its size. A host's typed array needs one that is.
+// - A field is a number, or a record of such fields, which is laid out in place. `T` can also be a number type, as in
+//   `storeRows<u16>`. The list has to hold that type: an `i32[]` goes into `f64` rows as `xs.map((x): f64 => x)`.
+// - Not yet: a field or a `T` of a `new` type over a number, loading a record that has no fields or holds such a record, and
+//   a list written in the call of `storeRows` in which an `f32` field has both `1.5` and `2`. Write `2.0` there.
+//
+// ```vl
+// import { rowSize } from "std:buffer"
+//
+// print(rowSize<{ x: f32, alive: boolean }>()) // refused: a row holds numbers, and records of numbers
+// ```
+//
+// ```vl
+// import { Buffer, storeRows } from "std:buffer"
+//
+// const units = [{ x: 1.5, hp: 90 }]
+// storeRows(Buffer(64), 0, units) // refused: cannot infer type parameter `T`
+// ```
+//
+// A row is a copy: changing a record doesn't change its row, nor the other way around. Instances over a shared memory must
+// agree when rows may be read, with `std:atomic` for one.
 
 // The bytes in a row of `T`: its fields, one after another with nothing between them, a `flat` type's
 // in the order it declares and any other record's in the order of their names. A field is a number,

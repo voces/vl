@@ -353,7 +353,7 @@ Everything else is refused, also a value that may be `null`.
 function f(v: i32 | i32[]): string { return "\{v}" } // refused: an interpolation hole is `string`, … or a type whose own module declares `toString(self: T): string`
 ```
 
-For the text of any value while you debug, use `inspect` ([std.md §STD3.6c](std.md#std3-6c)).
+For the text of any value while you debug, use `inspect` from `std:debug`.
 
 > Why: What a string means should not depend on the file's imports. In the whole program there is one
 > `toString` that counts for a type. One declared elsewhere works as a method in its file, but never changes

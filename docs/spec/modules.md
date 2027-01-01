@@ -1029,9 +1029,8 @@ extern function save(name: string, data: readonly u8[]): boolean
 extern function show(names: string[]): void // refused: extern `show` takes `string[]`, which cannot cross a host boundary
 ```
 
-No other type is accepted. To share bytes without a copy, put them in a buffer and pass its `base` and `length`
-([std.md §STD3.3](std.md#std3-3)). To pass a record or another list, pass its JSON text ([std.md
-§STD3.10](std.md#std3-10), [§STD3.10a](std.md#std3-10a)). For a `new` type of one of the types above, pass
+No other type is accepted. To share bytes without a copy, put them in a buffer of `std:buffer` and pass its `base` and
+`length`. To pass a record or another list, pass its JSON text, with `toJson` and `fromJson` of `std:json`. For a `new` type of one of the types above, pass
 that type.
 
 **What JavaScript sees.** An `i64` or a `u64` is a `BigInt`, any other number a `number`, a `u8[]` a `Uint8Array`, and a

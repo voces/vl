@@ -98,7 +98,7 @@ gives a node in a copy a number of its own, and every such table is read and wri
 `Instance.copies` numbers the copies the same way in every round. `r.[f] = v` and
 `r.[f]` name the field of the copy (`walkedPlace`), so a record under construction ([its page](building.md))
 gets one field from each copy. `std:json`'s `toJson` is such a walk, so it writes a record's fields in that order, which
-the spec leaves free to change (STD3.10a).
+`std:json` leaves free to change.
 
 **What may be read as the record walked** (`walkedField`): in `x.[f]`, each member of the type of `x` is that record by
 `fits.vl:tests`, or `x` is a variable that passed a test for it (`hasPassed`, [nulls](nulls.md)). The field is read at the type
