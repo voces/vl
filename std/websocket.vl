@@ -35,8 +35,8 @@ export type SocketHandlers = {
 }
 
 // What a client may take, at most: bytes of one message (1048576), bytes that wait for it when another is sent (16777216),
-// and the seconds from one ping to the next (30), in which something has to come from it, or to leave if much waits. What is
-// left out has the value in brackets. `upgrade` stops the program if one is below 1.
+// and the seconds from one ping to the next (30), in which something has to come from it, or if much waits, 1000 bytes a second
+// have to leave. What is left out has the value in brackets. `upgrade` stops the program if one is below 1.
 export type SocketLimits = {
   messageBytes: i32 | null,
   unsentBytes: i32 | null,
@@ -56,6 +56,8 @@ const BROKEN = 1006
 
 // How long the other side has for its goodbye, in seconds.
 const PARTING = 2
+// How many bytes a second a client has to take of what waits for it.
+const SLOWEST = 1000
 
 // The server's side of one socket.
 type Peer = {
@@ -74,9 +76,10 @@ type Peer = {
   // The seconds until the next ping, and how many have passed since the goodbye left, or -1.
   next: i32,
   parting: i32,
-  // What the connection has taken in all, how much of it had left at the last ping, and whether some of it waited then.
+  // What the connection has taken in all, how much of it has to have left by the next ping, and whether that is more than had
+  // at the last one.
   given: i64,
-  gone: i64,
+  due: i64,
   isLate: boolean,
   // Whether something came since the last ping, and whether the time for it is over but for one more second.
   isHeard: boolean,
@@ -355,7 +358,7 @@ function begin(
     next: turn + 1,
     parting: -1,
     given: 0,
-    gone: 0,
+    due: 0,
     isLate: false,
     isHeard: true,
     isDoubted: false,
@@ -404,8 +407,8 @@ function pass(s: Peer) {
   s.next -= 1
   if s.next > 0 { return }
   const gone = s.given - s.link.unsent()
-  // A client for which something waits shows that it is there by taking some of it, whatever it sends.
-  if if s.isLate { gone == s.gone } else { !s.isHeard && !s.isClosing } {
+  // A client for which something waits has to take it, whatever it sends.
+  if if s.isLate { gone < s.due } else { !s.isHeard && !s.isClosing } {
     if s.isDoubted {
       lose(
         s,
@@ -422,8 +425,10 @@ function pass(s: Peer) {
   s.isHeard = false
   s.isDoubted = false
   if !s.isClosing { give(s, PING, []) }
-  s.isLate = s.link.unsent() > 0
-  s.gone = s.given - s.link.unsent()
+  const waits = s.link.unsent()
+  const least = SLOWEST as i64 * s.bounds.pingSeconds
+  s.isLate = waits > 0
+  s.due = s.given - waits + if waits < least { waits } else { least }
 }
 
 // Reads what came: each frame's head, and its content without the mask.
