@@ -49,7 +49,6 @@ import {
   Paren,
   Program,
   RetStmt,
-  SHAPE_FIELD,
   ShapeForm,
   Spread,
   StrLit,
@@ -118,6 +117,9 @@ export type LintSites = {
   strIdx: Map<i32, i32>,
   // The reads under a discarded operator statement: 1 when the read is an unbranded scalar.
   scalar: Map<i32, i32>,
+  // The names of the fields that the program's walks over records come to (functions.md T9.12), or null
+  // where a mistake keeps the check from knowing them all.
+  walked: string[] | null,
 }
 
 // What one `lint` knows and has found.
@@ -3009,9 +3011,6 @@ function nameVisit(run: LintRun, ix: i32) {
   } else if n is OptMember {
     lnMark(run, lnId(run, n.omProp), LN_GETTER)
     nuNoteMember(run, ix, n.omObj, n.omProp)
-  } else if n is ShapeForm && n.shKind == SHAPE_FIELD {
-    // A field walk's `x.[f]` (functions.md T9.12) reads every field of the records it walks.
-    run.nuEqSeen = true
   } else if n is BinExpr {
     // An assignment `x = e` (the parser desugars `x += e` / `x++` to this shape)
     // whose LHS is a bare name marks that BINDING written — prefer-const
@@ -3964,7 +3963,8 @@ function unusedContainers(run: LintRun) {
 // unused-field: a field of a module-private record type, or of an object literal bound to
 // a local that is only ever the object of a `.f` access, that nothing reads. A module
 // with an export or a non-literal equality spares its declared types, and a type a union
-// or an `is` discriminates on is read by its shape.
+// or an `is` discriminates on is read by its shape. A field that a walk comes to, as in
+// `toJson(x)`, changes what the program does, so none is told where the walks aren't known.
 function unusedFields(run: LintRun, stmts: i32[]) {
   let exports = false
   let i = 0
@@ -3975,7 +3975,8 @@ function unusedFields(run: LintRun, stmts: i32[]) {
     i = i + 1
   }
   i = 0
-  while i < stmts.length && !exports && !run.nuEqSeen {
+  const walked = run.sites?.walked
+  while walked != null && i < stmts.length && !exports && !run.nuEqSeen {
     const ix = stmts[i]
     if ix >= 0 && ix < P.nodes.length {
       const s = nodeAt(ix)
@@ -3987,7 +3988,7 @@ function unusedFields(run: LintRun, stmts: i32[]) {
           && !lnHas(run, s.tdName, LN_SHAPE)
           && s.tdFlat == 0
         ) {
-          nuReportFields(run, s.tdName, s.tdFields)
+          nuReportFields(run, s.tdName, s.tdFields, walked)
         }
       }
     }
@@ -4001,7 +4002,7 @@ function unusedFields(run: LintRun, stmts: i32[]) {
         const init = unwrapParen(n.letInit)
         if n.letType < 0 && init >= 0 && init < P.nodes.length {
           const o = nodeAt(init)
-          if o is ObjLit { nuReportFields(run, n.letName, o.objFields) }
+          if o is ObjLit { nuReportFields(run, n.letName, o.objFields, []) }
         }
       }
     }
@@ -4021,13 +4022,20 @@ function nuFieldNameTok(fix: i32, name: string) {
   return tk
 }
 
-// Reports each of `fields`, a type's declared fields or a literal's, that nothing reads.
-function nuReportFields(run: LintRun, owner: string, fields: i32[]) {
+// Reports each of `fields`, a type's declared fields or a literal's, that nothing reads and no walk
+// comes to.
+function nuReportFields(
+  run: LintRun,
+  owner: string,
+  fields: i32[],
+  walked: string[],
+) {
   for fix in fields {
     if fix < 0 || fix >= P.nodes.length { continue }
     const f = nodeAt(fix)
     const name = if f is FieldDef { f.fdName } else if f is FieldInit { f.fiName } else { "" }
     if name == "" || run.nuRead.has(name) || startsUnderscore(name) { continue }
+    if walked.includes(name) { continue }
     lintEmitAtTok(
       run,
       "unused-field",
