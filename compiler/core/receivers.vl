@@ -2,10 +2,13 @@
 // called on, what a loop goes over, and the record that a field is written in.
 
 import { Path } from "./around"
-import { grownIn } from "./record"
+import { some } from "std:array"
+import { join } from "std:str"
+import { ForIn, FuncDecl, Ident } from "../ast"
+import { assertedIn, objectOf, stepOf } from "./free_names"
+import { NEW, grownIn } from "./record"
 import { nodeAt } from "./tree"
-import { ForIn } from "../ast"
-import { Binding, Receiver, Walk, bare, factAt } from "./values"
+import { Binding, Receiver, Walk, bare, bindingOf, factAt } from "./values"
 
 // Ways that nothing may change: none, that of a value itself, and that of all that a container holds.
 export const NOWHERE: Path[] = []
@@ -35,19 +38,50 @@ export function receiverAt(
 }
 
 // Has `r` be a value that the code uses at `ways`, where it is good for a look alone. The function is walked again with
-// that known from its start, and nothing else that this walk finds from here on stays.
+// that known from its start, and nothing else that this walk finds from here on stays. Where it isn't, those are uses of
+// the variable that it is taken out of.
 export function usesOut(w: Walk, r: Receiver, ways: Path[]) {
-  if !r.isLent { return }
+  if !r.isLent {
+    const from = if w.notes { rootOf(w, r.node) } else { null }
+    if from != null {
+      const _ = usesTurn(w, from.b, ways.map((way) => from.way.concat(way)))
+    }
+    return
+  }
   const at = factAt(w, r.node)
   const had = w.i.takenOut[at] ?? []
-  const news = ways.filter(
-    (way) => !way.includes("(on)") && !had.some((h) => h.join(" ") == way.join(" ")),
-  )
+  const news = newsOf(ways, had)
   if news.length == 0 || isWhole(had) { return }
   w.i.takenOut[at] = had.concat(news)
   w.again = true
   w.opens.paused = true
   if w.before == null { w.before = grownIn(w.i) }
+}
+
+// Those of `ways` that say something which `had` doesn't.
+function newsOf(ways: Path[], had: Path[]): Path[] {
+  return ways.filter(
+    (way) => !way.includes("(on)") && !had.some((h) => h.join(" ") == way.join(" ")),
+  )
+}
+
+// The variable that `node` is taken out of, and the way to it there: to what a method is called on, where one gives it.
+function rootOf(
+  w: Walk,
+  node: i32,
+): { b: Binding, way: Path, isCut: boolean } | null {
+  if node < 0 { return null }
+  const n = nodeAt(bare(node))
+  if n is Ident {
+    const b = bindingOf(w, n.identName)
+    return if b == null { null } else { { b, way: [], isCut: false } }
+  }
+  const inner = assertedIn(node)
+  if inner >= 0 { return rootOf(w, inner) }
+  const from = rootOf(w, objectOf(bare(node)))
+  if from == null || from.isCut { return from }
+  const step = stepOf(node)
+  return if step == "" { { b: from.b, way: from.way, isCut: true } } else { { b: from.b, way: from.way.concat([step]), isCut: false } }
 }
 
 // Whether `ways` has that of the value itself.
@@ -58,13 +92,62 @@ export function isWhole(ways: Path[]): boolean {
   return false
 }
 
-// Has what a loop goes over be used where `b`, which it gives in each turn, is used at `ways`. Whether `b` is good for a look
-// alone.
+// Has what a loop goes over be used where `b`, which it gives in each turn, is used at `ways`, and notes that of a parameter
+// of a lambda and of what a function gets from around it. Whether `b` is good for a look alone.
 export function usesTurn(w: Walk, b: Binding, ways: Path[]): boolean {
   const r = w.lends[b.node]
   const n = if b.node < 0 { null } else { nodeAt(b.node) }
-  if r == null || !(n is ForIn) { return false }
-  const step = if b.name == n.fiVar { "1" } else { "2" }
-  usesOut(w, r, ways.map((way) => [step].concat(way)))
-  return r.isLent
+  if r != null && n is ForIn {
+    const step = if b.name == n.fiVar { "1" } else { "2" }
+    usesOut(w, r, ways.map((way) => [step].concat(way)))
+    return r.isLent
+  }
+  const at = if w.notes { placeOf(w, b) } else { -1 }
+  if at >= 0 {
+    const had = w.i.usedOf[at] ?? []
+    if !isWhole(had) { w.i.usedOf[at] = had.concat(newsOf(ways, had)) }
+  }
+  return false
+}
+
+// Which parameter of the function being walked `b` is, of those whose uses are noted, or -1.
+function placeOf(w: Walk, b: Binding): i32 {
+  if b.brought >= 0 { return b.brought }
+  const d = if w.i.decl < 0 { null } else { nodeAt(w.i.decl) }
+  return if d is FuncDecl && d.fnName == "" { d.fnParams.indexOf(b.node) } else { -1 }
+}
+
+// Has function `decl` get what `r` holds as its parameter `k`, which its walk says the uses of.
+export function handsPart(w: Walk, decl: i32, k: i32, r: Receiver) {
+  if r.isLent || w.notes { w.handing.push({ decl, k, r, b: null }) }
+}
+
+// Has function `decl` get variable `b` from around it, as the parameter `back` from its last.
+export function handsAround(w: Walk, decl: i32, back: i32, b: Binding) {
+  if w.lends.has(b.node) || w.notes && placeOf(w, b) >= 0 {
+    w.handing.push({ decl, k: -back, r: null, b })
+  }
+}
+
+// At the end of a walk: has what functions got in it be used as they use it, by all that calls of them found.
+export function usesHanded(w: Walk) {
+  for h in w.handing {
+    const ways = usedBy(w, h.decl, h.k)
+    if h.r != null { usesOut(w, h.r, ways.map((way) => ["[]"].concat(way))) }
+    if h.b != null { const _ = usesTurn(w, h.b, ways) }
+  }
+}
+
+// What function `decl` uses of its parameter `k`, counted from the end where that is below 0. One that no call walked may use
+// all of it.
+function usedBy(w: Walk, decl: i32, k: i32): Path[] {
+  const out: Path[] = []
+  let isWalked = false
+  for i in w.run.all.list {
+    if i.decl != decl || i.at == NEW { continue }
+    const at = if k < 0 { i.params.length + k } else { k }
+    isWalked = true
+    out.push(...newsOf(i.usedOf[at] ?? NOWHERE, out))
+  }
+  return if isWalked { out } else { ITSELF }
 }
