@@ -34,9 +34,9 @@ so its layout doesn't say which it is. Three steps do (`unions.vl:isOfWay`), wri
 - `BOX_TELLS`, behind `BOX_SHARED`: what the record stores can be read as this member (`looks.vl:readLook`). Each field of
   the member is stored, with null, a number, a literal or a record that the field's type has, or a list, map, set or
   function that its storage may hold. It doesn't ask for which member the box names, since the record may have come in as
-  another. What is in a list, map or set, or behind a field that leads to its own type, isn't looked at. It is asked
-  about by the types alone (`opens`): each value that the record's own type may hold there can be read as the member's,
-  whatever its literals are.
+  another. What is in a list, map or set, or behind a field that leads to its own type or to a record that hides one
+  which does, isn't looked at. It is asked about by the types alone (`opens`): each value that the record's own type may
+  hold there can be read as the member's, whatever its literals are.
 
 Where that gives no member at all, the record is the first for which `BOX_IS` says yes (`tellWays`).
 
@@ -80,6 +80,8 @@ many members at many places.
 - A record may be read as two members, as `{ k: "a", j: true, n: 3 }` can as a `{ k: "a", readonly n: i64 }` and a
   `{ j: true, readonly n: f64 }`. Two such records are equal if they are as either member, so one may be equal to two
   others that are not equal, and how many of the three a set keeps depends on which comes first.
+- A set or a map may take two records for one key whose hidden fields hold one number at two types, as it compares them by
+  another member's fields (D21181).
 - A set or a map doesn't know the names of `new` types. With `type M = new { readonly k: f64 }` beside `{ k: i32 }` it
   takes the two records that hold 3 for one, and `==` doesn't.
 - Literals in the elements of a list, a map or a set, or behind a field that leads to its own type, also by one that
