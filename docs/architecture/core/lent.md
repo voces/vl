@@ -25,7 +25,9 @@ test may hold for it or not, leaves it the tested type or the mark without that 
 the mark again where the two paths meet (`joins.vl:meetInText`), and may be null for a `??`. A mark of a type parameter
 has the parts and methods that the bound names (`grants.vl:grantedBy`). Any other expression of which the walk makes
 nothing has what the function that it calls is written to give, and else a mark of its own (`readings.vl:inText`), so
-what an untyped value's method or an untyped callback gives is no union.
+what an untyped callback gives is no union.
+For `x.m()` on an untyped `x` that function is the module's own `m` with a `self`. Without one, what it gives is no union
+either, as for `xs.pop()`. Each name, parameter and type parameter has a mark of its own, so a choice of two is a union.
 
 The walk reaches what a call may run: each arm of a `match` on a marked type (`idle.vl:isIdle`), the body of a loop over
 a mark, and a function value that nothing in the text calls, as something unknown may (`readings.vl:callMade`). An
