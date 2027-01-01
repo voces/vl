@@ -219,6 +219,9 @@ in records, are compared with outputs worked out from the rule.
   `if b is { v: string[] } { }` and `if b is { k: i32 } { }`. The step that removes it: `lookOf` reads the field as the
   record's own type says and then as the test does.
 - `b!.v.length` and `b?.v?.length` use `b`. The step that removes it: `free_names.vl:lookedAtBy` goes through both.
+- `free_names.vl:takenUnder` says by the text what a function, a loop or an arm will use, beside what the walk finds used
+  (`Walk.waysOut`), since a function's type is asked before its body is walked. Where the two disagree, an arm uses too much
+  or too little. The step that removes it: the walk of a body records the ways, and the call asks that record.
 - For a std function that only reads, `xs.includes(3)` is a look and `includes(xs, 3)` a use.
 - A pattern counts as a use of the whole record, also where it takes other fields: `const { n } = r`.
 - A use of records in a list tells no type of what is open in them where the list is in a record beside null: past `if b
