@@ -38,6 +38,7 @@ import {
   cliTestPoolStage,
   cliTestRan,
 } from "../../compiler/cli"
+import { GC_THROUGHPUT, setRunsNative } from "../../compiler/cli_args"
 import { NoProgram } from "../../compiler/cli_build"
 import { keepClosed, recordTake, recordsKeep } from "../../compiler/core_build"
 import { FLOATS_MODULE, TESTS_MODULE } from "../../compiler/core/served"
@@ -117,6 +118,8 @@ import { machineCode, servedNatively } from "./linux_target"
 import { carriedNative } from "./native_carried"
 import { newProfile, profileText, timesLine, topLines, watch } from "./profile"
 
+setRunsNative()
+
 // When this program began.
 const started = monotonicNanos()
 
@@ -145,9 +148,11 @@ function behind(name: string): string {
   return if ownName.startsWith(name) { ownName.slice(name.length, ownName.length) } else { "" }
 }
 
-// The command line, and its `--root=`, which those that compile get too.
+// The command line, its `--root=` and `--gc=`, which those that compile get too, and whether the last of these asks for
+// throughput.
 let line: string[] = []
-let roots: string[] = []
+let passed: string[] = []
+let forThroughput = false
 // Whether the program of a `vl run` prints its values in colour, as `--color=` or else the terminal says.
 let inColor = false
 
@@ -162,7 +167,11 @@ function source(name: string): string | null {
 function begin(given: string[]) {
   const cmd = if given.length == 0 { "" } else { given[0] }
   line = given
-  roots = given.filter((a) => a.startsWith("--root="))
+  const dash = given.indexOf("--")
+  const own = if dash < 0 { given } else { given.slice(0, dash) }
+  const gc = own.filter((a) => a.startsWith("--gc="))
+  passed = [...own.filter((a) => a.startsWith("--root=")), ...gc]
+  forThroughput = gc.length > 0 && gc[gc.length - 1] == "--gc=" + GC_THROUGHPUT
   if checksSome != "" { endWithStarter() }
   isMade = false
   testDefines = []
@@ -219,7 +228,7 @@ function program(
   defines: readonly Define[],
   isTest: boolean,
 ): Native | NoProgram {
-  return machineCode(X64, inColor, null, (externs) => {
+  return machineCode(X64, inColor, null, forThroughput, (externs) => {
     const variables = valuesOf(externs, defines, isTest, compilesTo == "")
     if variables is Wrong {
       return {
@@ -786,7 +795,7 @@ function runAll(flags: string[]) {
         next += 1
         compiling += 1
         const from = monotonicNanos()
-        const argv = ["test", ...own, ...roots, file.path]
+        const argv = ["test", ...own, ...passed, file.path]
         compileOrTake(file.exe, argv, true, (said, code) => {
           compiling -= 1
           traceEnd("compile", at, from)
@@ -1187,7 +1196,7 @@ function awaitCase(
 
 function compileCase(c: Case, flags: string[], isTimed: boolean) {
   c.exe = scratchFile()
-  const argv = ["run", ...flags, ...roots, c.path]
+  const argv = ["run", ...flags, ...passed, c.path]
   const process = compileOrTake(c.exe, argv, !isTimed, (said, code) => {
     c.why = whyNoCase(c, trimEnd(said), code)
   })

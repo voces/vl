@@ -70,6 +70,20 @@ one that uses `std:wasm` or declares an `extern` of its own is refused with a me
 about a module (`--wat`, `--source-map`, `--dts`, the memory layout and others). Native programs are always optimized, so
 `-O` and `-O3` change nothing and need no binaryen.
 
+The garbage collector of a native program keeps its pauses short: it does its work in many small steps while the program
+runs. With 100 MB alive, pauses are mostly under 1 ms. `--gc=throughput` is for a program that builds and drops
+large trees, or many objects that live a little while, and where nobody notices a pause:
+
+```text
+vl build game.vl --target=linux-x64                      # short pauses, the default
+vl build parser.vl --target=linux-x64 --gc=throughput    # long pauses
+```
+
+With `throughput`, such programs run up to a third faster, and most programs take less memory. But a pause grows with what
+is alive, to some 0.1 s for 100 MB, and a program that keeps much alive can take longer in all too. Most programs run
+equally fast either way, so measure yours with both. `--gc=low-latency` writes the default out. A WebAssembly module uses the collector of its
+engine, so there `--gc` is refused.
+
 ## Optimizing: binaryen and `-O3`
 
 `-O` / `-O3` (optimize) and `--wat` (text dump) call binaryen (`wasm-opt` / `wasm-dis`) on the
