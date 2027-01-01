@@ -372,14 +372,12 @@ print(p.a / 2.0) // prints 1.5
 print(p.b) // prints s
 ```
 
-If one of them is in no parameter's type, and nothing else says what it is either, the call is refused:
+If one that is left out is in neither a parameter's type nor the result's, nothing can say what it is,
+and the call is refused:
 
 ```vl
-function make<A, B>(_a: A): B[] { return [] }
-const xs = make<i32>(1)
-xs.push("s") // this use says that `B` is a `string`
-print(xs[0]) // prints s
-print(make<i32>(1).length) // refused: `make` takes 2 type arguments, but the call gives 1, and nothing says what `B` is
+function size<A, B>(_a: A): i32 { return 1 }
+print(size<i32>(3)) // refused: `size` takes 2 type arguments, but the call gives 1, and nothing says what `B` is
 ```
 
 Without a call, `f<A>` is the function `f` at those types, and all of them have to be written. You can
@@ -394,6 +392,7 @@ print(fs[0](1.5)) // prints 1.5
 ```
 
 Type arguments are refused when:
+- there are more of them than the function declares;
 - the function is not generic, or is a built-in method;
 - the value may hold several functions at that call, after narrowing, and their lists of type
   parameters differ, in the parameters or their order ([narrowing.md §N4.1](narrowing.md#n4-1)). The
@@ -432,11 +431,11 @@ two(o.n<b, d>(d)) // refused: wrong number of arguments: expected 2, got 1
 
 > Why: A written `<T>` and an unannotated parameter mean the same thing, so they accept the same
 > calls. Type arguments belong to the function's type, not to how the function is spelled, so every
-> place that holds a generic function can take them. A function can put a type that only the caller
-> knows first, and the caller then writes no more than that one.
+> place that holds a generic function can take them. A list that leaves out a type which nothing can say
+> is most likely too short by mistake.
 
-> Status: partial: a call whose result the function around it returns is accepted where nothing says
-> what a type parameter left out is.
+> Status: partial: where the function's result type is not written, a call is accepted that leaves out a
+> type argument which nothing can say.
 
 ### <a id="t9-2"></a>**T9.2** Bounds: what a type parameter must have
 
@@ -1000,7 +999,8 @@ each argument for it is one of these:
 The first of these that says something then decides:
 1. The type expected where the call's result goes.
 2. How the result is used later. Two uses that need different types are refused.
-3. If neither does, it is `never`.
+3. If neither does, it is `never`. A call that writes its first type arguments is refused instead
+   where nothing can say the type ([T9.1](#t9-1)).
 
 Each call is decided separately.
 
@@ -2622,7 +2622,7 @@ const gs: typeof fs = fs
 print(gs[0](3)) // prints 3
 ```
 
-Add type arguments to choose one type, as in a call ([T9.1](#t9-1)). They are refused after anything
+Add all its type arguments to choose one type ([T9.1](#t9-1)). They are refused after anything
 that is not a generic function.
 
 ```vl
