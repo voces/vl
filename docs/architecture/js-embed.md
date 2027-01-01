@@ -6,7 +6,8 @@
 
 **Invariant.** Everything a JavaScript host needs to know of a value that crosses, and of the records and lists it reads
 in place, is in the module's `vl-abi` section, written from the checked type and the rep that the signatures are
-written from, and `runtime/loader.js` alone acts on it, except in the seed loaders.
+written from, and `runtime/loader.js` is the only JavaScript outside the seed loaders that turns a user module into an
+instance.
 
 ## Prevents by construction
 
