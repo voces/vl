@@ -86,8 +86,8 @@ it("parses a digit", () => {
 })
 ```
 
-A test whose code traps, such as a read past the end of a list, fails with the trap's message, and
-the tests after it still run.
+A test whose code traps, such as a read past the end of a list, fails with the trap's message and
+its source lines, and the tests after it still run.
 
 ## Setting up
 

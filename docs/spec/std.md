@@ -395,7 +395,7 @@ The host can read and write the same bytes. What they mean is up to your program
 them with a `flat` record ([records.md §T4.8](records.md#t4-8)).
 
 - **`loadI32`, `storeI32` and the others like them do not check the position.**
-- **`window`, `storeBytes` and `loadBytes`** check it, and stop the program if it is out of range.
+- **`window`, `storeBytes`, `loadBytes` and the functions for rows ([STD3.3a](#std3-3a))** check it, and stop the program if it is out of range.
 - **`Buffer(n)`** stops the program if `n` is negative or the memory cannot hold `n` more bytes:
 
 ```vl
@@ -442,6 +442,59 @@ print(loadI32(b, 0)) // prints 9
 > Why: Running out of memory here is a bug. A buffer is for temporary use, and a correct program releases it
 > with `bufferMark` and `bufferRelease`. If `Buffer` could fail with a value, every caller would have to
 > deal with something that a correct program never sees.
+
+### <a id="std3-3a"></a>**STD3.3a** Records in a byte buffer
+
+`storeRows<T>` copies the fields of each record in a list into a buffer, as one row of bytes each. The host,
+or another thread that shares the memory, can then read them there.
+`loadRows<T>` makes new records from such rows:
+
+```vl
+import { Buffer, loadI32, loadRows, rowSize, storeRows } from "std:buffer"
+
+type Unit = { name: string, x: f32, y: f32, hp: i32 }
+type Shown = { x: f32, y: f32, hp: i32 }
+const units: Unit[] = [
+  { name: "a", x: 1.5, y: 2.0, hp: 90 },
+  { name: "b", x: 3.5, y: 4.0, hp: 80 },
+]
+
+const b = Buffer(units.length * rowSize<Shown>())
+storeRows<Shown>(b, 0, units)
+print(loadI32(b, 12)) // prints 80
+
+const copies = loadRows<Shown>(b, 0, 2)
+copies[0].hp = 1
+print(units[0].hp) // prints 90
+```
+
+- **`T` says what is copied.** The records can have more fields, which are left out. A load always needs
+  `T`. If you leave it out of a store, it is the type of the argument, with all its fields.
+- **Read rows with the type that wrote them.** The bytes do not say what they are.
+- **`rowSize<T>()`** is the size of a row in bytes, and the rows follow each other without a gap. For a `flat` type
+  it is `T.size`.
+- **`storeRow` and `loadRow`** copy one record at a byte position.
+- **The order of the fields** is the byte order of their names, as in a walk ([functions.md §T9.12](functions.md#t9-12)):
+  `hp`, `x`, `y` above. For a `flat` type it is the declared order, so `T.f` is where field `f` starts
+  ([records.md §T4.8](records.md#t4-8)). There is nothing between two fields, so a field can start at a position
+  that is not a multiple of its size.
+- **A field** is a number type, a `new` type over one, or a record of such fields, which is laid out in place.
+  Anything else is refused. `T` can also be a number type itself, so `storeRows<u16>` copies a list of them.
+- **Rows that are not wholly inside the buffer** stop the program, and nothing is written.
+
+```vl
+import { rowSize } from "std:buffer"
+
+print(rowSize<{ x: f32, alive: boolean }>()) // refused: a row holds numbers, and records of numbers
+```
+
+Rows are copies. Changing a record does not change its row, nor the other way around.
+
+> Why: A record and its bytes cannot be one thing, because records are shared, hold other records, and can have
+> types that not every byte pattern fits. So copying is a step that you can see.
+
+> Status: partial: a `new` type is refused, both for a field and as `T`, and so is loading a record that has no
+> fields or holds such a record.
 
 ### <a id="std3-4"></a>**STD3.4** Names that may change
 

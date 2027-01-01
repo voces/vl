@@ -11,7 +11,6 @@ flags for one command. See [`internals/dev-reference.md`](internals/dev-referenc
 | `vl run <file.vl>` | Compile and run; program output goes to stdout. Also `vl run -e "<src>"`, `… \| vl run` (stdin), or `vl run <prebuilt.wasm>`. Arguments after `--` go to the program. `--extern NAME=VALUE` gives an `extern let`/`extern const` global its value. |
 | `vl build <file.vl>` | Compile to WebAssembly (`-o <out.wasm>`; `-O` optimize, `-O3` the release profile, `--engine=wasmtime` with either for a module that runs on wasmtime, `--wat` also dump text, `--no-validate` skip the instantiability check; `--import-memory` / `--heap-base=` / `--heap-limit=` lay a unit out to share a host-owned memory; `--shared-memory=<pages>` makes that memory shared across Web Workers; `--initial-memory=<size>` / `--max-memory=<size>` size it). |
 | `vl check <path>` | Type-check and lint a file, or every `*.vl` under a directory (recursive; `vl check` is `vl check .`; `--exclude <glob>` prunes paths). Pretty output (carets, TTY color) or `--concise`. `--severity <hint\|info\|warning\|error>` sets the exit-code and display floor; `--codegen` also runs the emitter; `--fix` writes the safe lint fixes in place: `prefer-const` (`let` to `const`) and `redundant-type` (removes an annotation the initializer already infers, so `let x: i32 = 5` becomes `let x = 5`), and the braces that an `if`, an `else` or a loop misses. |
-| `vl type <file> [name]...` | Print the type the editor's hover shows for each named declaration (`fn.local` reaches a nested one; types included, and `Point.x` names a record field), for the name at `--at LINE:COL` (1-based, byte column as `vl check` reports), or, with neither, for every declaration in the file. Check only, no emit; the file's listing is cached, so any later query on an unchanged file and its imports answers at once. The type text is informational, like hover's, and its rendering may change. `--json` writes one record per line: `name`, `path`, `kind`, `type`, `line`, `col`, `endLine`, `endCol`. |
 | `vl fmt <path>` | Format (AST-driven, via `format.vl`): stdout, `-w` write in place, `--check` as a CI gate; directories recurse. |
 | `vl test [path]` | Discover `*.test.vl` files and run them in parallel; `-t <filter>` picks tests by name, and `-O` tests what `vl build -O` writes. |
 | `vl addr2line <app.wasm> <offset>` | Map a trap's wasm byte offset back to the source line; `-` reads offsets from stdin. |
@@ -30,8 +29,19 @@ report by default, one line each under `--concise`.
 `--no-validate`, `--shared-memory=<pages>`, `--initial-memory=<size>` and `--max-memory=<size>`. The
 program is then compiled as `vl build` compiles it with the same flags, so `vl test -O` tests the
 optimized code. `-O` and `-O3` need binaryen (below). Each file is optimized on its own, which takes several times as long as a
-run without `-O`. Under `-O` and `-O3` a trap names its function only with `--names`, and no source
-line.
+run without `-O`.
+
+## Source lines of a trap
+
+`vl run` and `vl test` name the file, line and column where a program stopped, and those of its
+callers. Under `-O` and `-O3` a call that was inlined shows only its innermost line, checks that were
+merged show one of their lines, and no function is named.
+
+A module that `vl build` wrote carries no lines, so that it stays small; `--names` without `-O` adds them to
+it. `vl build --source-map` writes them to a `.map` file, which `vl run app.wasm` and `vl addr2line` read from
+where the module names it, or else from `app.wasm.map`. The map has a mark of the code it belongs to, so
+that of another build gives no lines instead of wrong ones. For a module that is already in use, build again
+with the same flags and `--source-map`, which moves no code, and give the trap's offset to `vl addr2line`.
 
 ## Native programs for Linux
 
@@ -140,8 +150,8 @@ in use beside the one the binary was built with.
 A `root:` import names a module by its path from the importing file's root: the nearest
 directory, from the file's own up, that holds a `vl.json` or a `.git`
 ([modules.md M3.7](spec/modules.md#m3-7)). An empty `vl.json` marks a project that has no
-repository. Every command that compiles a program (`vl run`, `vl build`, `vl check`, `vl test`,
-`vl type`) takes `--root=<dir>`, the root of any module that has none of its own, which is how a
+repository. Every command that compiles a program (`vl run`, `vl build`, `vl check`, `vl test`)
+takes `--root=<dir>`, the root of any module that has none of its own, which is how a
 scratch script outside the tree reaches the tree:
 
 ```sh

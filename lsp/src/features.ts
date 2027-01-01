@@ -295,7 +295,7 @@ export const hoverAt = async (
     const { code, note } = exactConstHover(word, exact);
     return hoverMarkdown(code, doc, note);
   }
-  // The seed's whole type ladder, printed as given: `vl type` prints the same answer.
+  // The seed's whole type ladder, printed as given.
   const t = await ask(ctx, checker.hoverTypeAt(...at), undefined);
   if (!t) return await hoverImportAt(word, text, pos, ctx);
   return hoverMarkdown(`${word}: ${t}`, doc);
