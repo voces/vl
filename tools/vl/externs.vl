@@ -1,0 +1,194 @@
+// The `--extern NAME=VALUE` of a command line: the values that a program's host variables begin with, and why a program
+// can't have what it declares `extern`. Every host says it in these words.
+
+import { join, startsWith, toLowerAscii } from "std:str"
+import { f32Bytes, f64Bytes } from "../../compiler/emit_bignum"
+import { Extern } from "../../compiler/core/closed"
+import { SERVED_EXTERNS } from "../../compiler/core/served"
+
+// One of them: its value is text until the variable's type is known.
+export type Define = { name: string, value: string }
+
+export function defineOf(spec: string): Define {
+  const at = spec.indexOf("=")
+  return { name: spec.slice(0, at), value: spec.slice(at + 1, spec.length) }
+}
+
+export type Wrong = { why: string }
+
+// The values of the variables among `externs`, as bits and in order, or why there are none. Of its functions only those
+// that every host has are given; `hasOthers` lets a program declare more. `isAlone` says that no other program gets the
+// same command line, which then may name no other variable.
+export function valuesOf(
+  externs: readonly Extern[],
+  defines: readonly Define[],
+  hasOthers: boolean,
+  isAlone: boolean,
+): i64[] | Wrong {
+  for x in externs {
+    if !x.isFunction { continue }
+    if SERVED_EXTERNS.includes(x.name) {
+      // It was declared with other types than its own.
+      return {
+        why: "extern function `\{x.name}` is declared `\{x.type}`, but this host provides `() -> (i64)`",
+      }
+    }
+    if !hasOthers { return { why: notProvided(x.name) } }
+  }
+  const names: string[] = []
+  const values: i64[] = []
+  for x in externs {
+    if x.isFunction { continue }
+    names.push(x.name)
+    const d = defines.find((d) => d.name == x.name)
+    if d == null {
+      return {
+        why: "extern `\{x.name}` is not supplied — pass --extern \{x.name}=<value>, or build it with `vl build` and link it against the unit or host that exports `\{x.name}`",
+      }
+    }
+    const value = valueOf(d, x.type)
+    if value is Wrong { return value }
+    values.push(value)
+  }
+  const other = if isAlone { defines.find((d) => !names.includes(d.name)) } else { null }
+  if other == null { return values }
+  const has = if names.length == 0 { "it declares no extern global" } else { "it declares: " + join(names, ", ") }
+  return {
+    why: "`--extern \{other.name}=…` names no extern global this program declares (\{has})",
+  }
+}
+
+function notProvided(name: string): string {
+  return "extern function `\{name}` is declared but this host does not provide it (`vl` implements: \{join(SERVED_EXTERNS, ", ")})"
+}
+
+// What a test says that calls a function its host doesn't have, and how that begins.
+export const ABSENT = "extern function `"
+export function notInTests(name: string): string {
+  return "\{ABSENT}\{name}` was called, but `vl test` does not provide it (`vl` implements: \{join(SERVED_EXTERNS, ", ")}); test the code that calls it under the host that implements it"
+}
+
+// Says which of `defines` are no variable of any of several programs, whose variables are `used`, or null where all are.
+export function unusedOf(
+  defines: readonly Define[],
+  used: Set<string>,
+): string | null {
+  const left = defines.map((d) => d.name).filter((n) => !used.has(n))
+  if left.length == 0 { return null }
+  return "`--extern` names no extern global any module here declares: \{join(left, ", ")}"
+}
+
+// The bits that `d` gives a variable that holds a `held`. A whole number may also be written as the bits without a sign.
+function valueOf(d: Define, held: string): i64 | Wrong {
+  const raw = d.value
+  const head = "`--extern \{d.name}=\{raw}`: "
+  const bad = (what: string): Wrong => ({ why: "\{head}`\{d.name}` is \{what}, and `\{raw}` is not one" })
+  if !["boolean", "i32", "i64", "f32", "f64"].includes(held) {
+    return {
+      why: "extern global `\{d.name}` has a type `--extern` cannot spell (it takes i32, i64, f32 and f64 globals)",
+    }
+  }
+  const range: Wrong = {
+    why: "\{head}`\{raw}` is out of range for `\{d.name}`'s type",
+  }
+  match held {
+    "boolean" => {
+      if raw == "true" || raw == "1" { return 1 }
+      if raw == "false" || raw == "0" { return 0 }
+      return bad("a boolean global, which takes true, false, 1 or 0")
+    }
+    "i32" => {
+      const n = wholeIn(raw)
+      if n == null { return bad("an i32 global, which takes an integer") }
+      // Its size as a number below 2^63, or one too large.
+      const size = if n.isPast || n.size < 0 { 1 << 62 } else { n.size }
+      if size > (if n.isNegative { 1 << 31 } else { (1 << 32) - 1 }) {
+        return range
+      }
+      return ((if n.isNegative { -size } else { size }) as% i32) as i64
+    }
+    "i64" => {
+      const n = wholeIn(raw)
+      if n == null { return bad("an i64 global, which takes an integer") }
+      const isLeast = n.size == 0x8000000000000000
+      if n.isPast || n.isNegative && n.size < 0 && !isLeast { return range }
+      return if n.isNegative { 0 - n.size } else { n.size }
+    }
+    _ => {
+      const isWide = held == "f64"
+      const text = decimalIn(raw)
+      if text == null { return bad("an \{held} global, which takes a number") }
+      if text == "inf" || text == "nan" {
+        const top = if isWide { if text == "inf" { 0x7ff0000000000000 } else { 0x7ff8000000000000 } } else { if text == "inf" { 0x7f800000 } else { 0x7fc00000 } }
+        return if raw[0] == '-' { top | if isWide { 0x8000000000000000 } else { 0x80000000 } } else { top }
+      }
+      const bytes = if isWide { f64Bytes(text) } else { f32Bytes(text) }
+      let bits: i64 = 0
+      for b, i in bytes { bits = bits | ((b as i64) << (8 * i as i64)) }
+      const top: i64 = if isWide { 0x7ff0000000000000 } else { 0x7f800000 }
+      return if (bits & top) == top { range } else { bits }
+    }
+  }
+}
+
+// A whole number, decimal or behind `0x`: its size without a sign, which `isPast` where 64 bits don't hold it.
+type Whole = { isNegative: boolean, size: i64, isPast: boolean }
+function wholeIn(raw: string): Whole | null {
+  const isNegative = raw.startsWith("-")
+  let at = if isNegative { 1 } else { 0 }
+  const rest = raw.slice(at, raw.length)
+  const isHex = rest.startsWith("0x") || rest.startsWith("0X")
+  const radix: i64 = if isHex { 16 } else { 10 }
+  if isHex { at += 2 }
+  if at == raw.length { return null }
+  const half = 0xffffffff
+  let size: i64 = 0
+  let isPast = false
+  for c in raw.slice(at, raw.length) {
+    const d = digitOf(c)
+    if d < 0 || d >= radix { return null }
+    // By halves, since the whole may use all 64 bits.
+    const low = (size & half) * radix + d
+    const high = (size >>> 32) * radix + (low >>> 32)
+    if high > half { isPast = true }
+    size = ((high & half) << 32) | (low & half)
+  }
+  return { isNegative, size, isPast }
+}
+function digitOf(c: i32): i32 {
+  if c >= '0' && c <= '9' { return c - '0' }
+  const small = c | 32
+  return if small >= 'a' && small <= 'f' { small - 'a' + 10 } else { -1 }
+}
+
+// A number with a point or a power of ten, either left out or not, as the compiler reads one, `inf` or `nan`, or null
+// where `raw` is none.
+function decimalIn(raw: string): string | null {
+  const isNegative = raw.startsWith("-")
+  const text = (if isNegative || raw.startsWith("+") { raw.slice(1, raw.length) } else { raw }).toLowerAscii()
+  if text == "inf" || text == "infinity" { return "inf" }
+  if text == "nan" { return "nan" }
+  const e = text.indexOf("e")
+  const number = if e < 0 { text } else { text.slice(0, e) }
+  const point = number.indexOf(".")
+  const whole = if point < 0 { number } else { number.slice(0, point) }
+  const part = if point < 0 { "" } else { number.slice(point + 1, number.length) }
+  if whole == "" && part == "" || !isDigits(whole) || !isDigits(part) {
+    return null
+  }
+  let power = ""
+  if e >= 0 {
+    power = text.slice(e + 1, text.length)
+    const isSigned = power.startsWith("-") || power.startsWith("+")
+    const digits = if isSigned { power.slice(1, power.length) } else { power }
+    if digits == "" || !isDigits(digits) { return null }
+    power = "e" + power
+  }
+  return "\{if isNegative { "-" } else { "" }}0\{whole}.\{part}0\{power}"
+}
+function isDigits(s: string): boolean {
+  for c in s {
+    if c < '0' || c > '9' { return false }
+  }
+  return true
+}

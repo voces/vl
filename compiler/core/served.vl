@@ -3,11 +3,12 @@
 import { SYSTEM_MODULE, systemName } from "../check_intrinsics"
 import { Opnd, ovOf } from "../ir"
 import { call, let_, stmt } from "./code"
+import { crossingOf, numberOfKind } from "./crossing"
 import { hostCall } from "./hosts"
 import { Host, Instance, Signature, instanceOf, noteAsk } from "./record"
 import { settle } from "./solve"
 import { same } from "./shapes"
-import { NEVER, VOID } from "./table"
+import { NEVER, Types, VOID, machineOf } from "./table"
 import { answerOf } from "./tops"
 import { heldAt } from "./types"
 import { Value, Walk, endsPath, event, plain } from "./values"
@@ -64,8 +65,20 @@ export function stdFunction(
   return i
 }
 
-// Whether the program has a function of its own for the host's `name`, at just these types; one that ends the program may
-// say so.
+// The type at which the machine has the numbers of `t`, or NEVER where they are none.
+function machined(ts: Types, t: i32): i32 {
+  const c = crossingOf(ts, t)
+  return if c.orNull { NEVER } else { machineOf(numberOfKind(c.kind)) }
+}
+
+// Whether an `a` and a `b` are the same to a host, which sees no sign in a number's type.
+function isAlike(ts: Types, a: i32, b: i32): boolean {
+  const m = machined(ts, a)
+  return same(ts, a, b) || m != NEVER && m == machined(ts, b)
+}
+
+// Whether the program has a function of its own for the host's `name`, at types that a host sees as these; one that ends
+// the program may say so.
 function isServed(w: Walk, name: string, params: i32[], result: i32): boolean {
   if w.m.key == SYSTEM_MODULE { return false }
   const own = systemName(name)
@@ -74,9 +87,9 @@ function isServed(w: Walk, name: string, params: i32[], result: i32): boolean {
   return s != null
     && s.params.length == params.length
     && takenBy(w, s)
-    .mapIndexed((t, i) => same(w.ts, t, params[i]))
+    .mapIndexed((t, i) => isAlike(w.ts, t, params[i]))
     .every((x) => x)
-    && (same(w.ts, s.result, result) || s.result == NEVER && result == VOID)
+    && (isAlike(w.ts, s.result, result) || s.result == NEVER && result == VOID)
 }
 
 // The functions that a module may declare `extern` and get served. The modules export more, for `vl` itself.
@@ -89,15 +102,13 @@ function mayServe(name: string): boolean {
   return SERVED_EXTERNS.includes(name) || name == "vltServe"
 }
 
-// The names of `hosts` that the program has no function for.
-export function unserved(w: Walk, hosts: Host[]): string[] {
-  return hosts
-    .filter(
-      (h) => h.kind != "function"
-        || !mayServe(h.name)
-        || !isServed(w, h.name, h.params, h.result),
-    )
-    .map((h) => h.name)
+// Those of `hosts` that the program has no function for.
+export function unserved(w: Walk, hosts: Host[]): Host[] {
+  return hosts.filter(
+    (h) => h.kind != "function"
+      || !mayServe(h.name)
+      || !isServed(w, h.name, h.params, h.result),
+  )
 }
 
 // The call of the program's own function in place of the host's `name`, or null where it has none. A host has all that
@@ -127,7 +138,7 @@ export function servedHere(
     result: own,
   }
   const r = call(w.b, to, args)
-  if own != VOID && own != NEVER { return plain(own, let_(w.b, own, r)) }
+  if own != VOID && own != NEVER { return plain(result, let_(w.b, own, r)) }
   stmt(w.b, { efRhs: r })
   if own == NEVER {
     endsPath(w)

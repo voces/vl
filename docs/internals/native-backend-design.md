@@ -315,36 +315,45 @@ median of 3 to 9 runs on 4 cores:
 | `vl check tests/cases/maps` | 1.31 s | 0.05 s | 1.87 s | 0.02 s |
 
 **What the driver lacks**, of what the commands do under the Rust host. The driver runs every test file with the same
-results but those that use `std:wasm` or declare a host function. As the `vl` that the tests start it serves three files in four:
+results but those that use `std:wasm`. As the `vl` that the tests start it serves three files in four:
 `scripts/rust-host-files.txt` names the others, each with what it waits for, and `scripts/vl-test.sh` runs all but those
 natively where `$VL_NATIVE` names a driver (`scripts/build-native.vl` builds one). The files by what they wait for:
 
 | command | lacks | files |
 |---|---|---|
 | `vl run`, `vl test` | `std:wasm` | 10 |
-| `vl run`, `vl test` | `--extern`, also for a module on an engine, a test file that declares a host function | 3 |
-| `vl run`, `vl test` | `--shared-memory`, `--initial-memory`, `--max-memory`, `--profile=perf` and `=jitdump`, `--profile` of a module | 5 |
-| `vl run` | arguments of the program that are not UTF-8, `$VL_ENGINE_DIR` | 1 |
+| `vl run` | `--profile=perf`, `=jitdump` and `=lines`, `--profile` of a module | 2 |
 | `vl run` | a module to plant `$VL_FAULT_INJECT`'s fault in, as the program is machine code | 3 |
-| all | `--compiler`, `--version`, `vl seed --precompile` and the two like it | 17 |
-| all | `$VL_CHECK_KEEP_MODULES` | 2 |
-| all | the counters (`$VL_FUEL`, `$VL_GC_STATS`), the Rust host's collectors, stacks, phases and cache of machine code | 21 |
-| `vl run` | nothing: a trap has its reason where `-O` leaves wasm none, and the place of the call at the top level | 4 |
+| `vl --version` | the host's ABI and hash, and the seed, of which it has none | 3 |
+| all | `--compiler`, `vl seed --precompile` and the two like it | 15 |
+| all | `$VL_CHECK_KEEP_MODULES` and other looks at a module | 3 |
+| all | the counters (`$VL_FUEL`, `$VL_GC_STATS`), the Rust host's collectors, stacks, phases, traces and cache of machine code, and wasmtime | 21 |
+| `vl run` | nothing: a trap has its reason where `-O` leaves wasm none, and the place of the call at the top level | 5 |
 
 A trap's report begins with its reason and has no trace of an engine's. `-O` and `-O3` change nothing for a program that
 runs as machine code, which is always optimized. `--no-capture` runs
 the top level of each file right before its tests, not all of them first. A driver that a signal ends, or whose reader
 goes while it shows output as it comes, leaves its directory of temporary files, and a case of a batch that uses nothing
 of the system runs on. A `vl.json` that says anything stops each case of a batch, not the batch.
-A test file can have no function `vltServe` of its own.
+A test file can have no function `vltServe` of its own, and no `nowMillis` or `monotonicNanos` of another type
+than `std:time`'s, which the module that runs the tests imports. An atomic wait that nothing can end, since the program has one thread, is a trap even in shared memory.
+No more than 2 GiB of raw memory is there. Where an argument that is not UTF-8 also has characters that show nothing,
+the refusal escapes the common ones. A `vl run --batch` takes an `--extern` that only some of its files declare also
+where they run on an engine.
+
+**What a host gives** a program that runs as machine code. The values of its `extern let` and `extern const` are in the
+file, as what its variables begin with (`program.vl:nativeFile`, `given`), so a kept program rests on them like on the rest
+of the command line. `tools/vl/externs.vl` reads and refuses them for these programs and for modules on an engine. A
+program that declares an `extern function` which no host has is refused, but for a test file: there a call of it is a trap
+that says so. The memory flags decide what the program's raw memory begins with and how far it grows.
 
 **Order.** Each step is a PR of its own. What a command does or prints changes for users only with the owner's yes.
 
-1. `--extern`, functions that a host doesn't have, and the memory flags. What `std:wasm` does natively is the
-   owner's decision.
+1. What `std:wasm` does natively is the owner's decision.
 2. `--compiler` in the gate: each row names a seed, and the driver is its own compiler. The rows that grade a wasm seed
    keep an engine; the others leave the flag out.
-3. Which `std` a `vl` beside a checkout reads, `--version`, and what users download. The owner decides on the last.
+3. Which `std` a `vl` beside a checkout reads, the commit that `--version` names (`tools/vl/version.vl`, which a release
+   has to write), and what users download. The owner decides on the last.
    The Rust host leaves with the last target of step 12.
 
 ## Builds and platforms
