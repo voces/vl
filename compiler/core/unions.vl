@@ -1131,15 +1131,29 @@ export function anyWay(w: Walk, v: Value, build: (x: Value) => Opnd): Opnd {
 }
 
 // Whether `build` gives yes for what `v`, in a box, is as one of the members that it may be, each asked until one does.
-export function someWay(w: Walk, v: Value, build: (x: Value) => Opnd): Opnd {
+// `nameOf` gives the nominal type of a member, or itself. Where no field tells, a record is not taken for one of a nominal
+// type: only its name says that.
+export function someWay(
+  w: Walk,
+  v: Value,
+  nameOf: (t: i32) => i32,
+  build: (x: Value) => Opnd,
+): Opnd {
   const o = lasting(w, v.op)
   const out = local(w.b, BOOL)
   assign(w.b, out, imm(BOOL, 0))
+  const isNamed = (x: Way) => membersOf(w.ts, x.ty).some(
+    (m) => isNew(w.ts, slotType(w.ts, ownOf(w.ts, nameOf(m)))),
+  )
   const ways = waysIn(w.ts, v.ty)
   for x in ways {
-    const ask = () => when(w.b, isOfWay(w, o, v.ty, x, true), () => {
-      assign(w.b, out, build(plain(x.ty, take(w, o, v.ty, x))))
-    })
+    const ask = () => when(
+      w.b,
+      isOfWay(w, o, v.ty, x, if isNamed(x) { "none" } else { "each" }),
+      () => {
+        assign(w.b, out, build(plain(x.ty, take(w, o, v.ty, x))))
+      },
+    )
     if x == ways[0] {
       ask()
     } else {
@@ -1213,16 +1227,25 @@ function onlyBase(ts: Types, t: i32): i32 {
   return out
 }
 
-// Whether `o`, in the box of a union `from`, is `x`, one of its members. Mostly its layout says it. A record may have one that two members
-// hold, as one with an `i32` does where both have a `readonly` field of a wider number, and then its fields say it. Where
-// no field tells, it is one member alone, or each that holds the layout, `isEach`.
-function isOfWay(w: Walk, o: Opnd, from: i32, x: Way, isEach: boolean): Opnd {
+// Whether `o`, in the box of a union `from`, is `x`, one of its members. Mostly its layout says it. A record may have one
+// that two members hold, as one with an `i32` does where both have a `readonly` field of a wider number, and then its
+// fields say it. Where no field tells, `untold` says what it is: one member by its layout, each that holds the layout, or
+// none of them.
+function isOfWay(
+  w: Walk,
+  o: Opnd,
+  from: i32,
+  x: Way,
+  untold: "one" | "each" | "none",
+): Opnd {
   const told = sharedIn(w.ts, from)[x.from]
-  if told == null || told == NEVER && !isEach {
+  if told == null || told == NEVER && untold == "one" {
     return step(w, BOOL, BOX_IS, o, x.from)
   }
+  const alone = step(w, BOOL, BOX_ALONE, o, x.from)
+  if told == NEVER && untold == "none" { return alone }
   const out = local(w.b, BOOL)
-  assign(w.b, out, step(w, BOOL, BOX_ALONE, o, x.from))
+  assign(w.b, out, alone)
   when(w.b, step(w, BOOL, BOX_SHARED, o, x.from), () => {
     assign(
       w.b,
@@ -1297,7 +1320,7 @@ function oneOfWays(
 ): Opnd {
   const x = ways[0]
   if ways.length == 1 && other == null { return build(x) }
-  const is_ = if isBox(w.ts, from) { isOfWay(w, o, from, x, false) } else { isNull(w, o, from) }
+  const is_ = if isBox(w.ts, from) { isOfWay(w, o, from, x, "one") } else { isNull(w, o, from) }
   const out = if ty == VOID { -1 } else { joinVar(w.b, ty) }
   const give = (v: Opnd) => {
     if out >= 0 { assign(w.b, out, v) }

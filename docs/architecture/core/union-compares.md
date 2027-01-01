@@ -38,7 +38,8 @@ so its layout doesn't say which it is. Three steps do (`unions.vl:isOfWay`), wri
 `unions.vl:sharedIn` says by the types which members may share a layout, and `by_layout.vl:sharesLayout` by the storage
 which do. Everything that a union does by member asks `isOfWay`. A read takes a record as the first member that it may
 be. A compare asks each of them on both sides until one says yes (`someWay`), so its answer doesn't depend on which side
-is which. Keys and the values of maps are compared by the types of their storage, which have no literals: there the
+is which. Where no field tells, a record with a shared layout is not taken for one of a `new` type, as only its name
+says that. Keys and the values of maps are compared by the types of their storage, which have no literals: there the
 literals are parts like others, and only the right member has those of both. The hash of such a record goes by what it
 stores (`equals.vl:hashAsStored`), with each number as an `f64`.
 
