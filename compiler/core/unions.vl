@@ -1126,8 +1126,7 @@ export function anyWay(w: Walk, v: Value, build: (x: Value) => Opnd): Opnd {
 }
 
 // Whether `build` gives yes for what `v`, in a box, is as one of the members that it may be, each asked until one does.
-// `nameOf` gives the nominal type of a member, or itself. Only its name says that a record is of a nominal type, so it is
-// taken for one where no other member fits it.
+// `nameOf` gives a type with the names that the program knows it by.
 export function someWay(
   w: Walk,
   v: Value,
@@ -1135,52 +1134,65 @@ export function someWay(
   build: (x: Value) => Opnd,
 ): Opnd {
   const o = lasting(w, v.op)
-  const out = local(w.b, BOOL)
-  const none = local(w.b, BOOL)
-  assign(w.b, out, imm(BOOL, 0))
-  assign(w.b, none, imm(BOOL, 1))
   const ways = waysIn(w.ts, v.ty)
-  const shared = ways.filter((x) => sharedIn(w.ts, v.ty).includes(x.from))
-  const own = shared.map((_x) => local(w.b, BOOL))
-  for x, i in shared {
-    assign(w.b, own[i], isOfWay(w, o, x))
-    when(w.b, ovOf(own[i]), () => { assign(w.b, none, imm(BOOL, 0)) })
-  }
-  // The types alone may not say that a record with a link can be read as any member, and then its layout does.
-  when(w.b, ovOf(none), () => {
-    for x, i in shared { assign(w.b, own[i], step(w, BOOL, BOX_IS, o, x.from)) }
-  })
-  const unless_ = (had: i32, does: () => void) => {
-    when(w.b, binary(w.b, BOOL, "eq", ovOf(had), imm(BOOL, 0)), does)
-  }
-  const ask = (x: Way) => {
-    const at = shared.indexOf(x)
-    const is_ = if at >= 0 { ovOf(own[at]) } else { step(w, BOOL, BOX_IS, o, x.from) }
-    when(w.b, is_, () => {
+  const are = tellWays(w, o, v.ty, ways, ways.map((x) => nameOf(x.ty)))
+  const out = local(w.b, BOOL)
+  assign(w.b, out, imm(BOOL, 0))
+  for x, i in ways {
+    const no = binary(w.b, BOOL, "eq", ovOf(out), imm(BOOL, 0))
+    when(w.b, binary(w.b, BOOL, "and", are[i], no), () => {
       assign(w.b, out, build(plain(x.ty, take(w, o, v.ty, x))))
     })
   }
-  const isNamed = (x: Way) => shared.includes(x)
-    && membersOf(w.ts, x.ty).some(
-    (m) => isNew(w.ts, slotType(w.ts, ownOf(w.ts, nameOf(m)))),
-  )
-  const named = ways.filter(isNamed)
-  const others = ways.filter((x) => !named.includes(x))
-  for x, i in others {
-    if i == 0 { ask(x) } else { unless_(out, () => { ask(x) }) }
-  }
-  if named.length == 0 { return ovOf(out) }
+  return ovOf(out)
+}
+
+// Of each of `ways`, the members of union `t`, whether `o` in its box may be that one. `names` are their types by their
+// names. Only its name says that a record is of a nominal type, so it is taken for one where no other member fits it.
+function tellWays(w: Walk, o: Opnd, t: i32, ways: Way[], names: i32[]): Opnd[] {
+  const shared = sharedIn(w.ts, t)
   const fits = local(w.b, BOOL)
   assign(w.b, fits, imm(BOOL, 0))
-  for x in others {
-    const at = shared.indexOf(x)
-    if at < 0 { continue }
-    when(w.b, ovOf(own[at]), () => { assign(w.b, fits, imm(BOOL, 1)) })
+  const own: i32[] = []
+  for x in ways {
+    const is_ = local(w.b, BOOL)
+    own.push(is_)
+    if !shared.includes(x.from) {
+      assign(w.b, is_, step(w, BOOL, BOX_IS, o, x.from))
+      continue
+    }
+    assign(w.b, is_, isOfWay(w, o, x))
+    assign(w.b, fits, binary(w.b, BOOL, "or", ovOf(fits), ovOf(is_)))
   }
-  unless_(fits, () => {
-    for x in named { unless_(out, () => { ask(x) }) }
+  // The types alone may not say that a record with a link can be read as any member, and then its layout does.
+  when(w.b, binary(w.b, BOOL, "eq", ovOf(fits), imm(BOOL, 0)), () => {
+    for x, i in ways {
+      if shared.includes(x.from) {
+        assign(w.b, own[i], step(w, BOOL, BOX_IS, o, x.from))
+      }
+    }
   })
-  return ovOf(out)
+  const other = local(w.b, BOOL)
+  assign(w.b, other, imm(BOOL, 0))
+  const named: boolean[] = []
+  for x, i in ways {
+    const isNamed = shared.includes(x.from)
+      && membersOf(w.ts, names[i]).some(
+      (m) => isNew(w.ts, slotType(w.ts, ownOf(w.ts, m))),
+    )
+    named.push(isNamed)
+    if !isNamed {
+      assign(w.b, other, binary(w.b, BOOL, "or", ovOf(other), ovOf(own[i])))
+    }
+  }
+  const none = binary(w.b, BOOL, "eq", ovOf(other), imm(BOOL, 0))
+  const out: Opnd[] = []
+  for x, i in own {
+    out.push(
+      if named[i] { binary(w.b, BOOL, "and", ovOf(x), none) } else { ovOf(x) },
+    )
+  }
+  return out
 }
 
 // Whether a record in the box of a union `t` may have a layout that two members hold. Once the storage is known,
