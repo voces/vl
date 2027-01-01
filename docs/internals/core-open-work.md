@@ -257,8 +257,8 @@ With another message:
   (`known/D18926`).
 - `==` of a choice, a new list or a new record with a part that a test took at its base, where the records or arms that the part
   may come from have it at two types, beside one that may be of its `new` type: `[x.v] == [k]` and `x == { v: x.v }` past
-  `x is { v: i32 }` for `x: { v: Id } | { b: i32 }`, `k: Id`, and `(if c { x.v } else { n }) == k` for `n: i32`. Compare `x.v`
-  alone. So with `x?.v`, and with such a part beside one of another `new` type where both may be of a third type: `[x.v] == [o]`
+  `x is { v: i32 }` for `x: { v: Id } | { b: i32 }`, `k: Id`, and `(if c { x.v } else { n }) == k` for `n: i32` or a
+  text for `n`. Compare `x.v` alone. So with `x?.v`, and with such a part beside one of another `new` type where both may be of a third type: `[x.v] == [o]`
   for `x.v` of `Id | string` and `o: Ot | string`.
 - A variable or list that gets functions made from what it held (`h = logged(h)`) is refused where they have no written type
   and the program calls them at several types or never ([self-made.md](../architecture/core/self-made.md)).
