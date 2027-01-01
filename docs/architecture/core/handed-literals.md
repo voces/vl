@@ -53,9 +53,9 @@ In a ring that is still walked nothing is certain. `calls.vl:nearest` takes its 
 (`Solve.firm`). What is wrong and no number's fault is refused as it is outside a ring.
 
 Each number asked for by itself is one more function to walk, whose calls ask the same, so their count multiplies with the
-numbers of each call. Where the rings being walked have more than `solve.vl:MOST_TRIES` at once, the program is refused with a message that asks for the
-types of the parameters (`Solve.crowded`), and nothing more is asked in that program. So no number stays an `i32` because
-the search ended early.
+numbers of each call. Where the rings being walked have more than `solve.vl:MOST_TRIES` at once, the program is refused
+with a message that asks for the types of the parameters (`Solve.crowded`), and nothing more is asked in that program. So
+no number stays an `i32` because the search ended early.
 
 The ring may let go of a function that it asked for on the way. If that function is asked for later, it begins without
 the numbers that it kept `i32`s, since it noted those before the ring had settled (`Instance.shorts`, cleared by
