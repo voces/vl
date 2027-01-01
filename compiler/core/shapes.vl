@@ -16,6 +16,7 @@ import {
   NOTHING,
   NULL,
   STR,
+  Sort,
   TypeNode,
   Types,
   U16,
@@ -167,13 +168,34 @@ function plainShape(ts: Types, t: i32): i32 {
   const n = typeAt(ts, t)
   if n.form == "alias" { return ts.shapes[ts.bodies[t]] }
   if n.form == "knot" { return t }
-  const kids = n.kids.map((c) => ts.shapes[c])
+  const kids = n.kids.map((c) => partShape(ts, n.form, c))
   if n.form == "union" { return unionShape(ts, kids) }
   if n.form == "held" || n.form == "seen" || n.form == "proved" {
     return tied(ts, node(ts, n.form, "", [], [], kids))
   }
   return tied(ts, node(ts, n.form, n.name, n.names, n.marks, kids))
 }
+
+// The shape of part `c` of a type of form `form`, both of which have one. A type argument of a nominal type keeps each
+// member that no value can be yet (`untyped`) beside the others, so that an `N<T | null>` is no `N<null>`.
+function partShape(ts: Types, form: Sort, c: i32): i32 {
+  const s = ts.shapes[c]
+  if !ts.hasNothing { return s }
+  if form != "new" {
+    return if typeAt(ts, s).name == OPEN_UNION { unionShape(ts, typeAt(ts, s).kids) } else { s }
+  }
+  const open = untyped(ts, c)
+  if open.length == 0 { return s }
+  const kids: i32[] = []
+  for k in open.map((m) => shapeOf(ts, m)).concat(shapeMembers(ts, s)) {
+    if !kids.includes(k) { kids.push(k) }
+  }
+  kids.orderBy((a, b) => compareShapes(ts, a, b) < 0)
+  return tied(ts, node(ts, "union", OPEN_UNION, [], [], kids))
+}
+
+// The name of a union in `partShape` that has members of no type yet.
+const OPEN_UNION = "open"
 
 // The type a node of shapes is: the knot it is the body of, or itself.
 function tied(ts: Types, s: i32): i32 {
@@ -585,7 +607,9 @@ function stateOf(ts: Types, g: Graph, t: i32): i32 {
   }
   s.label = labelOf(n)
   const kids = if n.form == "union" { openMembers(ts, t) } else { n.kids }
-  s.kids = kids.map((c) => stateOf(ts, g, c))
+  s.kids = kids.map(
+    (c) => stateOf(ts, g, if ts.shapes[c] >= 0 { partShape(ts, n.form, c) } else { c }),
+  )
   return at
 }
 

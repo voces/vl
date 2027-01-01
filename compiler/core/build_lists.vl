@@ -2,12 +2,12 @@
 // the arguments that a rest parameter takes. Everything is evaluated first and put together after, so
 // a list that a later part grows is copied grown.
 
-import { loosen } from "./records"
+import { loosen, readField } from "./records"
 import { deliver } from "./deliver"
-import { elementOf, withLeft } from "./joins"
+import { elementOf, fieldOf, split, withLeft } from "./joins"
 import { ArrayLit, Ident, NullLit, NumLit, Param, Spread } from "../ast"
 import { Opnd, ovOf, sIf } from "../ir"
-import { every, some } from "std:array"
+import { every, mapIndexed, some } from "std:array"
 import {
   assign,
   binary,
@@ -22,7 +22,7 @@ import {
   storedAsNew,
   when,
 } from "./code"
-import { holdsFunc, kindOf, knownAs, ownOf, widens } from "./fits"
+import { holdsFunc, kindOf, knownAs, madeKind, ownOf, widens } from "./fits"
 import {
   asRead,
   builtAt,
@@ -52,8 +52,16 @@ import {
   besideNumbers,
   goesApart,
 } from "./joints"
-import { apartFrom, given, isOpen, openAt, openFunctions } from "./opens"
 import {
+  apartFrom,
+  given,
+  isOpen,
+  isShown,
+  openAt,
+  openFunctions,
+} from "./opens"
+import {
+  isBox,
   isNew,
   isNullAlone,
   isSmall,
@@ -73,13 +81,16 @@ import {
   NEVER,
   NOTHING,
   NULL,
+  Types,
   UNKNOWN,
   VOID,
+  isContainer,
   isNumber,
   typeAt,
 } from "./table"
-import { listOf } from "./types"
-import { asTaken, literalOf } from "./unions"
+import { testOf, untold } from "./tests"
+import { listOf, recordOf, slotType } from "./types"
+import { asTaken, eachWay, literalOf, narrowedTo } from "./unions"
 import {
   Room,
   Value,
@@ -87,16 +98,19 @@ import {
   bare,
   besideFact,
   bindingOf,
+  choice,
   eitherNow,
   exactly,
   factAt,
   fault,
+  goesOn,
   goneBy,
   holdsTwins,
   inVariable,
   isGone,
   isNum,
   isWritten,
+  lasting,
   meets,
   noValue,
   placeName,
@@ -291,13 +305,13 @@ export function lookedAt(w: Walk, v: Value, node: i32): Value {
   if !isOpen(w.opens, v.ty) || !isTested && node < 0 { return v }
   const now = given(w.opens, v.ty)
   // One that holds an open list has something in it.
-  const isBare = kindOf(w.ts, now).kids.some((k) => w.opens.all.has(k))
+  const isBare = isUnsaid(w, now)
   // What is read may get another function, which joins those that the open part has.
   if (isOpen(w.opens, now) || holdsFunc(w.ts, now)) && !isBare { return v }
   if isBare {
     const to = if isTested { t.kids[1] } else { apartFrom(w.opens, now, "look " + placeName(w, node)) }
     if isTested && isOpen(w.opens, to) { return v }
-    const form = kindOf(w.ts, to).form
+    const { form } = madeKind(w.ts, to)
     return if form == "list" { plain(to, made(w, to, [])) } else if form == "map" || form == "set" { plain(to, let_(w.b, to, { mnEmpty: true })) } else { v }
   }
   const out = plain(now, v.op)
@@ -306,6 +320,102 @@ export function lookedAt(w: Walk, v: Value, node: i32): Value {
   out.end = v.end
   out.tick = v.tick
   return out
+}
+
+// Whether `t` is a type of containers, and nothing said what one holds, so that it is empty.
+function isUnsaid(w: Walk, t: i32): boolean {
+  const n = madeKind(w.ts, t)
+  return isContainer(n) && n.kids.some((k) => w.opens.all.has(k))
+}
+
+// Record type `t` without its fields that hold functions, which no look at a value tells. A nominal type stays whole.
+function withoutFunctions(ts: Types, t: i32): i32 {
+  const n = kindOf(ts, t)
+  if n.form != "record" || !holdsFunc(ts, t) { return t }
+  const fields = n.names.mapIndexed(
+    (name, i) => ({ name, ty: n.kids[i], readonly_: n.marks[i] }),
+  )
+  return recordOf(ts, fields.filter((f) => !holdsFunc(ts, f.ty)))
+}
+
+// Field `name` of `v`, one of several records, where the read, at `node`, is no use of `v` (T6.1a); else null, as where no
+// member of its type is one that a test showed to be what nothing said before. A container that nothing said is read by
+// code that only looks at it, and is another one of the tested type, as `lookedAt` gives.
+export function lookedField(
+  w: Walk,
+  v: Value,
+  name: string,
+  node: i32,
+): Value | null {
+  const ts = w.ts
+  const ms = membersOf(ts, v.ty)
+  const m = ms.find((k) => isShown(w.opens, k))
+  if m == null { return null }
+  const isOne = ms.length == 1
+  const one = withoutFunctions(ts, slotType(ts, ownOf(ts, m)))
+  const s = split(ts, v.ty, one)
+  const own = fieldOf(ts, m, name)
+  const rest = if isOne { NEVER } else if s.no == NEVER { -1 } else { fieldOf(ts, s.no, name) }
+  if own < 0 || rest < 0 || !isOne && untold(ts, v.ty, one) != "" {
+    return null
+  }
+  const n = typeAt(ts, own)
+  // A nominal type is held in the field, and the other records have it at the one tested for.
+  const isAlike = !isOne
+    && typeAt(ts, rest).form == "held"
+    && same(ts, slotType(ts, knownAs(ts, own)), slotType(ts, rest))
+  if isOpen(w.opens, own) && w.looked != bare(node) {
+    // Several of one nominal type are read as one of it once this use gives the undecided ones theirs.
+    const as_ = slotType(ts, knownAs(ts, m))
+    if isOne
+      || !isNew(ts, as_)
+      || !ms.every((k) => same(ts, slotType(ts, knownAs(ts, k)), as_)) {
+      return null
+    }
+    goesOn(w, v, node)
+    return readField(
+      w,
+      plain(
+        as_,
+        if isBox(ts, v.ty) { eachWay(w, v, as_, (x) => w.run.restored(w, x.op, x.ty, as_)) } else { v.op },
+      ),
+      name,
+      node,
+    )
+  }
+  const isTaken = (n.form == "proved" || n.form == "seen")
+    && isUnsaid(w, given(w.opens, own))
+    && !isOpen(w.opens, n.kids[1])
+  // Read as its own type says, the record is used for no more than this field.
+  const passed = unionOf(
+    ts,
+    membersOf(ts, if isOne { v.ty } else { s.yes }).map(
+      (k) => if isShown(w.opens, k) { ownOf(ts, k) } else { k },
+    ),
+  )
+  const unseen = fieldOf(ts, passed, name)
+  if unseen < 0
+    || (isOne || passed != s.yes)
+      && !isOpen(w.opens, own)
+      && !same(ts, unseen, own) {
+    return null
+  }
+  const o = lasting(w, v.op)
+  const first_ = if isTaken { n.kids[1] } else { own }
+  const ty = if isOne { first_ } else if isAlike && isTaken { rest } else { unionOf(ts, [first_, rest]) }
+  const read = (t: i32) => {
+    const at = plain(t, narrowedTo(w, o, v.ty, t))
+    const x = lookedField(w, at, name, node) ?? readField(w, at, name, node)
+    // What it holds is as the test showed it.
+    if t == passed && isOpen(w.opens, own) { x.ty = own }
+    return if x.ty == NEVER { x.op } else { w.run.restored(w, x.op, x.ty, ty) }
+  }
+  // All that passes holds nothing there, in whichever record it is.
+  const taken = () => w.run.restored(w, lookedAt(w, plain(own, o), node).op, n.kids[1], ty)
+  if isOne { return plain(ty, if isTaken { taken() } else { read(passed) }) }
+  const is_ = lasting(w, testOf(w, o, v.ty, one))
+  const first = if isTaken { taken } else { () => read(passed) }
+  return plain(ty, choice(w, ty, is_, first, () => read(s.no)))
 }
 
 // The new list of `vs` that literal `node`, or the call with rest list `restAt`, makes, whose elements are stored at `slot`.

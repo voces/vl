@@ -29,6 +29,7 @@ import {
   holdsAny,
   holdsFunc,
   isKnown,
+  isRecord,
   kindOf,
   knownAs,
   ownOf,
@@ -105,6 +106,7 @@ import {
   NOTHING,
   NULL,
   TypeNode,
+  Types,
   UNKNOWN,
   VOID,
   intText,
@@ -1228,6 +1230,51 @@ function isBounded(
     }
   }
   return right
+}
+
+// What the bound of each type parameter of `a` says of its type argument, one of `args`, where that is open: the types of
+// the containers that every type which meets the bound has alike, `UNKNOWN` for the rest, or -1 (T6.1a).
+export function toldByBounds(w: Walk, a: Answer, h: Holes, args: i32[]): i32[] {
+  const own = asideFor(w, a)
+  for name, k in h.names { own.i.types[name] = args[k] }
+  return args.mapIndexed((t, k) => {
+    const at = fnTpBoundOf(a.node, k)
+    if at < 0 || !isOpen(w.opens, t) { return -1 }
+    const listed = listedIn(own, a.node, k)
+    const bound = if listed.length > 0 { unionOf(w.ts, listed) } else { partAt(own, a.node, annTsOf(at)) }
+    if own.faults.length > 0 || isOpen(w.opens, bound) { return -1 }
+    const said = oneTypeOf(w.ts, bound)
+    // Each element, or value, that `t` is the type of may have more than the bound asks for.
+    return if said != bound && allMembers(w.ts, t).some((m) => w.opens.all.has(m)) { -1 } else { said }
+  })
+}
+
+// Bound `t` with `UNKNOWN` for each part that several types meet: a record may have more fields, in a list too, and a
+// `readonly` list may hold a narrower type.
+function oneTypeOf(ts: Types, t: i32): i32 {
+  if isOneType(ts, t) { return t }
+  const n = kindOf(ts, t)
+  if n.form != "record" { return UNKNOWN }
+  return recordOf(
+    ts,
+    n.names.mapIndexed(
+      (name, i) => ({
+        name,
+        ty: if isContainer(kindOf(ts, n.kids[i])) || isRecord(ts, n.kids[i]) { oneTypeOf(ts, n.kids[i]) } else { UNKNOWN },
+        readonly_: n.marks[i],
+      }),
+    ),
+  )
+}
+
+// Whether a list of `t` can be stored as a list of no other type.
+function isOneType(ts: Types, t: i32): boolean {
+  return t != NEVER
+    && t != UNKNOWN
+    && membersOf(ts, t).every((m) => {
+    const n = kindOf(ts, m)
+    return if isContainer(n) { !n.marks[0] && n.kids.every((k) => isOneType(ts, k)) } else { n.form == "new" || n.kids.length == 0 && n.form != "record" }
+  })
 }
 
 // The first member that `t` does not have of what bound `b` spells at `at`, or null. `named` is whether a type

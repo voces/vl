@@ -31,6 +31,7 @@ import {
   openSets,
   resultAt,
   saidByText,
+  textAtBounds,
   toldBy,
   walksArms,
   withoutLeft,
@@ -135,6 +136,7 @@ import {
   selfWith,
   signatureAt,
   throughAt,
+  toldByBounds,
   unboundIn,
   unbounded,
   writtenArgs,
@@ -482,6 +484,9 @@ function takesTypes(w: Walk, n: Call, f: Value, node: i32): boolean {
   return true
 }
 
+// The built-in methods that don't write to the list, map or set that they are called on.
+const LOOKS = ["map", "filter", "get", "has", "slice", "keys", "values"]
+
 // `x.f(a)`: a function in scope whose `self` takes `x`, else a method that `x`'s type has (E11.6).
 function methodOf(
   w: Walk,
@@ -494,6 +499,9 @@ function methodOf(
   const own = bindingOf(w, name)
   const inner = if own == null || own.func == null || own.ahead { null } else { calledLocal(w, own, node) }
   const all = if inner != null { [inner] } else if own == null || own.ahead { meaningsOf(w, name) } else { [] }
+  if LOOKS.includes(name) && own == null && !all.some(isUsable) {
+    w.looks = bare(of)
+  }
   const x = w.run.expr(w, of, selfFor(w, all, of))
   if x.open >= 0 { fault(w, of, { q: "unknown" }) }
   const g = if isGone(x.ty) { goneBy([x.ty]) } else { grantOf(w, x.ty, name, n.callFn) }
@@ -1801,17 +1809,26 @@ function run(
   }
   // The instance has a part that nothing gave a type yet by no name. What the arguments say of it, and it of them, this
   // walk tells the one that it named. An argument goes to its place whatever the body does with it, so what the text
-  // of the parameter says of an open part, but for the function's own type parameters, is its type.
+  // of the parameter says of an open part, but for the function's own type parameters without a bound that says it, is its
+  // type.
+  const own = now.args.slice(outer, now.args.length)
+  const says = if h == null || args.length > 0 || !vs.some((v) => isOpen(w.opens, v.ty)) { [] } else { toldByBounds(w, a, h, own) }
   for p, k in s.params {
+    const text = if p < 0 || h == null || says.every((t) => t < 0) { -1 } else { textAtBounds(w.opens, sig.params[k], h.types, says) }
+    const isTold = text >= 0 && text != sig.params[k]
+    if isTold && isOpen(w.opens, vs[k].ty) {
+      meets(
+        w,
+        vs[k].ty,
+        saidByText(w.opens, text, h?.types ?? [], own),
+        "place",
+        nodes[k],
+      )
+    }
     if p < 0 || bare[k] { continue }
     const isAny = holed[k] && isOpen(w.opens, p)
-    if isOpen(w.opens, vs[k].ty) {
-      const to = if holed[k] && !isAny { saidByText(
-        w.opens,
-        sig.params[k],
-        h?.types ?? [],
-        now.args.slice(outer, now.args.length),
-      ) } else { p }
+    if isOpen(w.opens, vs[k].ty) && !isTold {
+      const to = if holed[k] && !isAny { saidByText(w.opens, sig.params[k], h?.types ?? [], own) } else { p }
       meets(w, vs[k].ty, to, "place", nodes[k])
     }
     if isAny { w.run.tellsFunctions(w, vs[k].ty, p, nodes[k]) }

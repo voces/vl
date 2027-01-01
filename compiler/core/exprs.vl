@@ -445,7 +445,7 @@ import {
   knownSince,
   leaves,
 } from "./paths"
-import { bothLists, listLiteral, lookedAt } from "./build_lists"
+import { bothLists, listLiteral, lookedAt, lookedField } from "./build_lists"
 import { funcOf, heldAt, listOf, openedType, slotType, varies } from "./types"
 import { atTypeArgs, calledTok, functionValue, isUsable } from "./closures"
 import { isConcrete, isGeneric } from "./known_funcs"
@@ -483,15 +483,23 @@ import { callHasTyArgs, nodeAt, nodeChildren, nodeTokOf } from "./tree"
 export function expr(w: Walk, node: i32, want: i32): Value {
   // What only a part is read of may be of several types that no test tells apart: the part is asked.
   const isPassed = node == w.passed
-  const isLooked = isPassed || bare(node) == w.passed || bare(node) == w.looks
+  const isSeen = bare(node) == w.looks
+  const isLooked = isPassed || bare(node) == w.passed || isSeen
   const object = objectOf(node)
-  if object >= 0 { w.passed = object }
+  if object >= 0 {
+    w.passed = object
+    // A method may write to what it is called on.
+    if !(nodeAt(node) is Call) { w.looks = object }
+  }
+  const { looked } = w
+  w.looked = if isSeen { bare(node) } else { -1 }
   const outer = w.cut
   const cut = cutAt(w, node)
   if cut != null { w.cut = cut }
   const { early } = w
   const own = valued(w, node, want)
   const v = if own.ty == NEVER && w.run.stirs != null { unsaid(w, node, own, early) } else { own }
+  w.looked = looked
   const c = w.cut
   if c != null { seesCut(w, node, c, v) }
   w.cut = outer
@@ -1406,7 +1414,7 @@ function partOf(w: Walk, x: Value, name: string, of: i32, node: i32): Value {
   } else if isKeyed(w, v.ty) || isMaps(w, v.ty) {
     return mapField(w, v, name, node)
   } else {
-    return readField(w, v, name, node)
+    return lookedField(w, v, name, node) ?? readField(w, v, name, node)
   }
   return noValue()
 }
@@ -3263,6 +3271,7 @@ function isNothing(w: Walk, n: BinExpr, at: i32, node: i32): Value {
   const op = n.binOp
   w.asks = bare(at)
   w.passed = lookedAtBy(node)
+  w.looks = w.passed
   const own = expr(w, at, -1)
   const v = if mayBeAny(w, own) { own } else { withInner(w, own, at) }
   // `===` asks nothing else of null than `==`, but only of what has an identity.

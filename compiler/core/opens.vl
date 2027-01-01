@@ -724,6 +724,25 @@ function saidByTextIn(
   return said
 }
 
+// Parameter type `text` with what the bounds `says` of the type parameters `holes` in their place, where they say
+// something.
+export function textAtBounds(
+  x: Opens,
+  text: i32,
+  holes: i32[],
+  says: i32[],
+): i32 {
+  return withLeaves(
+    x,
+    text,
+    (p) => x.ts.params.has(p) || typeAt(x.ts, p).kids.length == 0,
+    (p) => {
+      const i = holes.indexOf(p)
+      return if i < 0 || says[i] < 0 { p } else { says[i] }
+    },
+  )
+}
+
 // Whether `m`, one of the types `ms` that a parameter may have, is what a type parameter says and another of them may be
 // the same value: nothing then says which one an argument is.
 function isEither(x: Opens, m: i32, ms: i32[]): boolean {
@@ -1075,34 +1094,44 @@ export function hearsOuts(x: Opens, to: i32, opens: Map<string, OpenType>) {
 // The arm of a test, `at`, that shows value `ty` to be a `needs`.
 export type Shows = { at: i32, ty: i32 }
 
-// What type `known` of a value of type `own` says of the open part `o` in it: the type of the list, map or set that `o`
-// is a part of, -1 where it says nothing, or -2 where `o` is in no container that both have, or `known` only names
-// `o` itself. A place that says a type comes before the others.
+// What type `known` of a value of type `own` says of the open part `o` in it: the type of the list, map, set or record that
+// `o` is a part of, or `known` where `o` is the value, -1 where it says nothing, or -2 where it has no such part, or only
+// names `o` itself. A nominal type beside one of another declaration counts as what it is made of, as in `tellIn`. A place
+// that says a type comes before the others.
 function saidOf(x: Opens, own: i32, known: i32, o: OpenType): i32 {
-  return saidIn(x, own, known, o, Set())
+  return saidIn(x, own, known, known, o, Set())
 }
 
-// The same past the pairs `seen`: two types that hold themselves come round to one.
+// The same for a part of a value of type `around`, past the pairs `seen`: two types that hold themselves come round to one.
 function saidIn(
   x: Opens,
   own: i32,
   known: i32,
+  around: i32,
   o: OpenType,
   seen: Set<i64>,
 ): i32 {
   const here = pairKey(own, known)
   if seen.has(here) || !isOpen(x, own) { return -2 }
   seen.add(here)
+  const ms = allMembers(x.ts, own)
+  const part = ms.find((m) => isPartOf(x, m, o))
+  if part != null {
+    if allMembers(x.ts, known).some((k) => isPartOf(x, k, o)) { return -2 }
+    const rest = if ms.length == 1 { known } else { leftFor(x, known, ms.filter((m) => m != part)) }
+    return if NONE.includes(rest) { -1 } else { around }
+  }
   let best = -2
-  for m in membersOf(x.ts, own) {
-    const n = kindOf(x.ts, m)
+  for m in ms {
     for k in membersOf(x.ts, known) {
-      const y = kindOf(x.ts, k)
+      const isApart = !isOneForm(kindOf(x.ts, m), kindOf(x.ts, k))
+      const n = if isApart { madeKind(x.ts, m) } else { kindOf(x.ts, m) }
+      const y = if isApart { madeKind(x.ts, k) } else { kindOf(x.ts, k) }
       if !isOneForm(y, n) { continue }
       for kid, i in n.kids {
         const at = if n.form == "record" { y.names.indexOf(n.names[i]) } else { i }
         if at < 0 || at >= y.kids.length { continue }
-        const said = if !x.all.has(kid) { saidIn(x, kid, y.kids[at], o, seen) } else if !isPartOf(x, kid, o) || isPartOf(x, y.kids[at], o) { -2 } else if NONE.includes(y.kids[at]) { -1 } else { k }
+        const said = saidIn(x, kid, y.kids[at], k, o, seen)
         if said >= 0 { return said }
         if said > best { best = said }
       }
@@ -1154,11 +1183,16 @@ function stillOpen(x: Opens, own: i32, known: i32, done: Map<i64, i32>): i32 {
   if had != null { return had }
   done[here] = own
   const out: i32[] = []
+  const part = allMembers(x.ts, own).find((m) => x.all.has(m))
   for k in membersOf(x.ts, known) {
     const y = kindOf(x.ts, k)
     const from = membersOf(x.ts, own).filter(
       (m) => isOneForm(kindOf(x.ts, m), y) && mayFit(x.ts, m, k),
     )
+    if from.length == 0 && part != null {
+      out.push(part)
+      continue
+    }
     if from.length == 0 || !from.every((m) => isOpen(x, m)) {
       out.push(k)
       continue
@@ -1201,8 +1235,8 @@ function saysOnlyOpen(x: Opens, own: i32, known: i32): boolean {
     .every((t) => t)
 }
 
-// Notes a use at `node` of a value of type `t` that meets a `with_`: of each open part in it that this says something
-// of, the arm among `shown` that the use stands in, where its test does so too.
+// Notes a use at `node` of a value of type `t` that meets a `with_`, `UNKNOWN` where it says no more: of each open part in it
+// that this says something of, the arm among `shown` that the use stands in, where its test does so too.
 export function usedIn(
   x: Opens,
   t: i32,
@@ -1216,7 +1250,7 @@ export function usedIn(
     const had = x.all[name]
     if had == null { continue }
     const o = rootOf(x, had)
-    if saidOf(x, mine, with_, o) == -1 { continue }
+    if with_ != UNKNOWN && saidOf(x, mine, with_, o) < 0 { continue }
     let at = -1
     let needs = -1
     for f in shown {

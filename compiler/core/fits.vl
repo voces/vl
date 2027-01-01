@@ -893,7 +893,7 @@ export function mayFit(ts: Types, m: i32, x: i32): boolean {
 export function tests(ts: Types, m: i32, x: i32): i32 {
   const a = shapeOf(ts, m)
   const b = shapeOf(ts, x)
-  if a == b || isUndecidedOf(ts, m, x) { return FITS }
+  if a == b { return FITS }
   if tellsApart(ts, a, b, false) { return NEVER_FITS }
   return solve(
     ts,
@@ -988,19 +988,15 @@ function testFresh(ts: Types, q: Asking, a: i32, b: i32): i32 {
       && isPrim(ts, y.kids[0])
       && !n.kids.concat(y.kids).includes(UNKNOWN)) { partsTest(ts, q, n, y) } else { NEVER_FITS }
     "prim" | "strLit" | "intLit" | "boolLit" | "numeral" | "union" | "alias" | "knot" => NEVER_FITS
-    "new" => if y.form == "new"
-      && mayBecome(ts, a, b, Map())
-      && testPart(ts, q, baseOf(ts, a), baseOf(ts, b)) == FITS { FITS } else { NEVER_FITS }
+    "new" => if y.form == "new" && mayBecome(ts, a, b, Map()) { testPart(ts, q, nameless(ts, a), nameless(ts, b)) } else { NEVER_FITS }
   }
 }
 
 // Whether `a` and `b` are one declared `new` type, at type arguments that differ only in parts of `a` that nothing gave a
-// type yet, and all that `a` is made of fits: a use may still make the value a `b` (T6.1a).
+// type yet, and some value of what `a` is made of fits: a use may still make that value a `b` (T6.1a).
 export function isUndecidedOf(ts: Types, a: i32, b: i32): boolean {
-  return isNew(ts, a)
-    && isNew(ts, b)
-    && mayBecome(ts, a, b, Map())
-    && tests(ts, baseOf(ts, a), baseOf(ts, b)) == FITS
+  const own = slotType(ts, a)
+  return isNew(ts, own) && isNew(ts, b) && mayFit(ts, own, b)
 }
 
 // Whether type `a` is `b` once the parts of `a` that nothing gave a type yet have one. `known` holds the answers so far,
@@ -1054,16 +1050,17 @@ function isAlready(ts: Types, a: i32, b: i32): boolean {
   return shapeOf(ts, a) == shapeOf(ts, b) && untyped(ts, a).length == 0
 }
 
-// Whether what `new` type `a` is made of is another type with `arg` as its type argument `i`. No use tells one that is in
-// the name alone, so a value stays apart from one with another there.
+// Whether what `new` type `a` is stored as depends on its type argument `i`, `arg` in the type that it is tested for. No
+// use tells one that is in names alone, so a value stays apart from one with another there. One that is used is told for
+// the names inside `a` too.
 function isUsed(ts: Types, a: i32, i: i32, arg: i32): boolean {
   const n = kindOf(ts, a)
   if !n.name.includes("#") { return true }
-  const other = ts.namedWith(
-    n.name,
-    n.kids.mapIndexed((k, j) => if i == j { arg } else { k }),
+  const at = (t: i32) => nameless(
+    ts,
+    ts.namedWith(n.name, n.kids.mapIndexed((k, j) => if i == j { t } else { k })),
   )
-  return !same(ts, baseOf(ts, other), baseOf(ts, knownAs(ts, a)))
+  return at(arg) != at(listOf(ts, arg, false))
 }
 
 // `testPart` for a value of type `n.kids[0]` that is known as `n.kids[1]`, one of several types. A
