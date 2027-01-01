@@ -99,6 +99,7 @@ export function walkAlone(w: Walk, b: Binding, node: i32) {
 
 // Calls each function value that the functions `own` of module `m` make and nothing calls (`Instance.values`) as itself,
 // and adds its instance to `out`: what is wrong in it is wrong. `still` asks until no variable changes its type.
+// A mistake counts wherever one walk makes it, so those past the limit of `mayWalk` are left out.
 export function walkStored(
   run: Run,
   m: Module,
@@ -109,6 +110,7 @@ export function walkStored(
 ) {
   const from = reachedFrom(run, own).filter((i) => i.home === m)
   const done: Set<i32> = Set()
+  const walks: Map<i32, i32> = Map()
   let at = 0
   while at < from.length {
     for t in from[at].values {
@@ -123,10 +125,11 @@ export function walkStored(
         || isCalled(a.node)
         // Its place refused it, and so is wrong about its types.
         || from[at].faults.some((f) => f.at.node == a.node)
-        || !isSaidWhole(w, a.node, a.around, []) {
+        || !isSaidWhole(w, a.node, a.around, [])
+        || !mayWalk(walks, a.node) {
         continue
       }
-      const x = still(() => valueAt(newWalk(run, startOf(m)), a, t, s.params))
+      const x = still(() => valueAt(newWalk(run, startOf(m)), a, t))
       if x == null { continue }
       const all = reachedFrom(run, [x])
       // What it lacks yet, or what a call of it from here finds elsewhere, is no mistake while nothing calls it.
@@ -171,17 +174,27 @@ function isSaidWhole(
   })
 }
 
-// The instance that a call of function `a` as a value of type `t` runs with arguments of the types `params`, or null.
-export function valueAt(
-  w: Walk,
-  a: Answer,
-  t: i32,
-  params: i32[],
-): Instance | null {
-  if a.sig == null { return null }
+// How many walks of one stored function are made: a function that it makes may make it again at a larger type without end,
+// and where each of a chain of functions makes several of the next, the walks double at every step.
+const MOST_WALKS = 64
+
+// Whether stored function `decl` may be walked once more, which `walks` counts.
+export function mayWalk(walks: Map<i32, i32>, decl: i32): boolean {
+  const many = (walks[decl] ?? 0) + 1
+  walks[decl] = many
+  return many <= MOST_WALKS
+}
+
+// The instance that a call of function `a` as a value of type `t` runs with arguments of the types that its text says, with
+// nothing known of those it leaves open and of its type parameters. It is null where there is none.
+export function valueAt(w: Walk, a: Answer, t: i32): Instance | null {
+  const d = funcAt(a.node)
+  const args = if d == null { [] } else { d.fnTyParams.map((_p) => UNKNOWN) }
+  const sig = if a.sig == null || args.length == 0 { a.sig } else { signatureAt(w, a, args, a.node) }
+  if sig == null { return null }
   const outer = openBody(w.b)
-  const vs = params.map(
-    (p) => if p == UNKNOWN { goneBy([UNKNOWN]) } else { plain(p, ovOf(local(w.b, p))) },
+  const vs = sig.params.map(
+    (p) => if p < 0 || p == UNKNOWN { goneBy([UNKNOWN]) } else { plain(p, ovOf(local(w.b, p))) },
   )
   const nodes = vs.map((_v) => a.node)
   w.run.call(w, plain(t, ovOf(local(w.b, t))), nodes, vs, a.node)

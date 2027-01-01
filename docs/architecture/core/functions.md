@@ -118,7 +118,8 @@ instance that declares it (`Local.within`) and then its own, so its own calls an
 the same one. What a call leaves open (`first([], 1)`) is named by its place, as in a call of a function of the module, so
 a function that calls itself with an empty list has one instance, not one for each level. Its body ties such a type
 parameter to what its parameters have in that place (`generics.vl:bindTypes`). One that nothing calls is walked where it is declared, for what is wrong in it (`uncalled.vl:walkAlone`). Its type parameters, and the types that its parameters leave out, are unknown there. One that is only stored, and has a written type for each parameter, is called as itself
-once its module is walked (`uncalled.vl:walkStored`), unless it uses a variable without a written type that it assigns or that has parts.
+once its module is walked (`uncalled.vl:walkStored`), unless it uses a variable without a written type that it assigns or that has parts. Nothing is known of its type parameters
+there. One that makes itself at a larger type each time is walked 64 times (`uncalled.vl:mayWalk`).
 
 A function that a call gives belongs to the instance that made it, so a module where a function inside another
 gets out, or shares a variable that changes, is walked anew in each build (`saved.vl:isTellable`).
