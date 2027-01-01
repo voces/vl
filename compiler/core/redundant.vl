@@ -19,6 +19,7 @@ import {
 } from "../ast"
 import { aloneType } from "./consts"
 import { plainly } from "./costs"
+import { hasHex } from "./written_numbers"
 import { isKnown, ownOf } from "./fits"
 import { answerOf, functionOf } from "./tops"
 import { given } from "./opens"
@@ -47,9 +48,17 @@ import { annTsWrittenOf, nodeAt, nodeChildren } from "./tree"
 // kept its type, until each of them keeps it and nothing goes wrong.
 const TURNS = 4
 
-// Notes that `n` at `node` is written at type `written`, where its annotation may be told redundant.
-export function findsWritten(w: Walk, n: LetDecl, node: i32, written: i32) {
+// Notes that `n` at `node`, which begins with `v`, is written at type `written`, where its annotation may be told redundant.
+export function findsWritten(
+  w: Walk,
+  n: LetDecl,
+  node: i32,
+  written: i32,
+  v: Value,
+) {
   if written < 0 || isGone(written) || declExported(node) { return }
+  // Without it, the place of a call may read such a number otherwise (T9.6b).
+  if hasHex(v) { return }
   // A literal keeps its own type in a `const`.
   if n.letKw == "const" && nodeAt(bare(n.letInit)) is StrLit { return }
   const ops: i32[] = []
@@ -73,8 +82,8 @@ export function findsGiver(w: Walk, b: Binding, v: Value) {
   }
 }
 
-// Notes that the annotation of each `const` that the number at `node` reads says more than its value does: `node` goes to
-// a parameter that would take the number as an `i64`. `seen` holds the constants on the way.
+// Notes that the annotation of each variable that the number at `node` reads says more than its value does: `node` goes to
+// a parameter that would take the number as an `i64`. `seen` holds those on the way.
 export function notesTyped(w: Walk, node: i32, seen: Set<i32>) {
   if node < 0 { return }
   const n = nodeAt(bare(node))
@@ -87,9 +96,12 @@ export function notesTyped(w: Walk, node: i32, seen: Set<i32>) {
   const at = bindingOf(w, n.identName)?.node
     ?? answerOf(w, w.m, n.identName).node
   const d = if at < 0 { null } else { nodeAt(at) }
-  if !(d is LetDecl) || d.letKw != "const" || seen.has(at) { return }
+  if !(d is LetDecl) || seen.has(at) { return }
   seen.add(at)
-  if d.letType < 0 { return notesTyped(w, d.letInit, seen) }
+  if d.letType < 0 {
+    if d.letKw == "const" { notesTyped(w, d.letInit, seen) }
+    return
+  }
   finds(w, at, false, plainly("redundant-type", I32, at, d.letName))
 }
 
@@ -234,7 +246,7 @@ function keptIn(run: Run, i: Instance): Map<i32, boolean> {
       }
     }
     if same.length == drops.length {
-      return if of.faults.length <= i.faults.length { same } else { Map() }
+      return if of.faults.length <= i.faults.length && of.places.read == null { same } else { Map() }
     }
     drops = same
   }

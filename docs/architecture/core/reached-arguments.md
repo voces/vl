@@ -68,6 +68,10 @@ arguments stay.
 `map` has no signature. It is noted in the same set where an element is refused, and its lambda then gives the
 type of the place's elements (`list_calls.vl:listCall`).
 
+An annotation may be all that says that a number is typed. `redundant.vl` keeps the hint, which `vl check --fix` follows, off
+a variable that begins with a hexadecimal number (`findsWritten`), off one that a call reads beside such a number
+(`notesBeside`), and off all in a function whose walk without them has a call in `Places.read` (`keptIn`).
+
 ## How it is checked
 
 `tests/vl/core/linked/reached.vl` runs such calls at each kind of place, and types that are known late.
@@ -99,6 +103,8 @@ type of the place's elements (`list_calls.vl:listCall`).
   beside an `i64` where no type is asked for, which the spec says.
 - A call that gives one type parameter in two places, to a function that has two for them: `sec(dup(0xFFFFFFFF))` is -1 at an
   `i64`, for `dup<T>(x: T): { a: T, b: T }` and `sec<A, B>(p: { a: A, b: B }): B`, since the place says nothing of `A`.
+- What a cast to or from a nominal type gives says nothing of a hexadecimal number in it: `un(mk(0xFFFFFFFF))` is -1 at an
+  `i64`, for an `mk<T>(v: T): W<T>` that gives `{ v } as W<T>`, where `type W<T> = new { v: T }`.
 - A node taken out of a type that holds itself, by a function whose type parameter stands for the whole node, has one source for
   all numbers in it: a typed one there keeps a hexadecimal one at -1.
 - A `let` that began as a literal doesn't grow for what a call gives: after `let y = 1`, `y = keep(0xFFFFFFFF)` makes it -1
