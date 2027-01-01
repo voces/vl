@@ -16,6 +16,7 @@ branches leave, and whether a use of it stands in its own function or in one ins
 | the name that this record has | `values.vl:needsName` | `values.vl:handsNumbers`, `functions.vl:bringAround` |
 | whether a use keeps a parameter an `i32` | `compiler/core/calls.vl:isBlamed`, over `Code.calls` and `Code.checks` | `calls.vl:nearest` |
 | what a variable or a parameter is used as | `Instance.raised`, `Instance.narrow`, `Instance.uses` | `values.vl:holderOf`, `calls.vl:useOf` |
+| whether a variable stays an `i32` for what a place that began empty took | `compiler/core/module.vl:asksOwn`, in `Run.short` | `values.vl:widen` |
 
 ## How it works
 
@@ -103,15 +104,20 @@ round again (`Run.stale`). A place that functions share, or a variable of the mo
 So a use that would take back an `i64` after a number grew (`Run.grown`) asks for a round that begins such places empty
 (`Run.clears`, `module.vl:clearShared`) and decides after it, at most `MOST_DOUBTS` times for each number. Only a place
 where an `i32` would fit takes an `i64` back (`values.vl:arrive`): any other refuses the number at both sizes. A number
-grows once, and goes back once where a use refuses it (`Instance.narrow`), so this ends.
+grows once, and goes back once where a use refuses it (`Instance.narrow`), so this ends. All functions take back what
+they have to in one round. A walk that only tries a function (`Instance.near`) begins again too, and never has the module
+go round.
 
 **What an `i64` makes wrong keeps an `i32`.** A place that began empty takes the `i64` of a number and may go on to where only
 an `i32` or a float fits, where nothing tells of the number any more. So where something is wrong in a module that has
-settled, and a place began empty there, `module.vl:asksOwn` has all such numbers of the functions concerned stay `i32`s
-(`Run.short`) in a round that begins from nothing. If less is wrong then, each gets its `i64` back, a half of them at a
-time, unless more is wrong with it. If not, all get it back. Only a program with something wrong pays for these rounds.
-It is the rule of a call's argument (`solve.vl:asksFirm`) for a variable. One that a list or record was written with is
-refused, as [T9.5a](../../spec/functions.md#t9-5a) says for an argument.
+settled, and a place began empty there, `module.vl:asksOwn` finds the numbers to blame. What a place still has of a
+number's old size is no reason, so a round first begins the shared places empty. Then all such numbers of the functions
+concerned stay `i32`s (`Run.short`) in a round that begins from nothing. If no less is wrong, all get their `i64` back. If
+less is, two rounds for each bit of a number's place among them have those with the bit as `i64`s, and then the others:
+the rounds in which a fault shows spell the one number that is to blame. Those that a fault needs together are found by
+halves. Only a program that is wrong with each of its numbers an `i64` pays for these rounds. It is the rule of a call's
+argument (`solve.vl:asksFirm`) for a variable. One that a list or record was written with is refused, as
+[T9.5a](../../spec/functions.md#t9-5a) says for an argument.
 
 **Without a sign.** A `u32` or a `u64` ([T1.8](../../spec/types.md#t1-8)) is a type of its own in the checker and the
 machine's `i32` or `i64` in the program: `table.vl:machineOf` gives that one, and `unit.vl:mintedPrim` leaves the mark
