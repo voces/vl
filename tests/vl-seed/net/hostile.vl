@@ -1,0 +1,234 @@
+// A server of `std:http` whose clients read slowly, send slowly, stay without asking, or don't close.
+import { Request, Server, close, serve, text } from "std:http"
+import {
+  IoError,
+  close,
+  connect,
+  drop,
+  listen,
+  pause,
+  resume,
+  send,
+} from "std:net"
+import { exit } from "std:process"
+import { after, cancel, every } from "std:timer"
+import { monotonicNanos } from "std:time"
+import { padEnd } from "std:str"
+import { zeroBytes } from "std:bytes"
+
+const app = (q: Request) => text(
+  "".padEnd(
+    if q.path == "/big" { 80000000 } else if q.path == "/mid" { 60000 } else { 1 },
+    ".",
+  ),
+)
+const steps: (() => void)[] = []
+let done = 0
+function next() {
+  done += 1
+  if done <= steps.length { const f = steps[done - 1]; f() }
+}
+function millis(): i64 { return monotonicNanos() ~/ 1000000 }
+
+// A client that asks for much and reads 64 KB every 50 milliseconds, or nothing. `look` is called every 100 milliseconds
+// with the server and the time since the start, until it says that it is done or 9 seconds are over.
+function client(name: string, reads: boolean, look: (Server, i64) => boolean) {
+  steps.push(() => {
+    const s = serve(
+      {
+        port: 0,
+        request: app,
+        limits: { headerSeconds: 1, requestSeconds: 2 },
+      },
+    )
+    const c = connect(
+      { port: s.port },
+      (c) => ({
+        open: () => {
+          c.send("GET /big HTTP/1.1\r\nhost: a\r\n\r\n".bytes())
+        },
+        data: (_) => {
+          c.pause()
+          if reads { after(50, (_) => { c.resume() }) }
+        },
+      }),
+    )
+    const began = millis()
+    every(100, (t) => {
+      const took = millis() - began
+      const isDone = took > 300 && look(s, took)
+      if isDone || took > 9000 {
+        t.cancel()
+        c.drop()
+        s.close()
+        print("\{name}: \{isDone}")
+        next()
+      }
+    })
+  })
+}
+// Half a request is too late after a second, also while a response waits that the client doesn't read.
+steps.push(() => {
+  const s = serve(
+    {
+      port: 0,
+      request: app,
+      limits: { headerSeconds: 1, requestSeconds: 7 },
+    },
+  )
+  const c = connect({ port: s.port }, (c) => ({ data: (_) => { c.pause() } }))
+  let hasHalf = false
+  let waited = 0
+  every(5, (t) => {
+    waited += 1
+    if s.clients.length == 0 { return }
+    const own = s.clients[0]
+    if !hasHalf && own.connection.unsent < 100000 {
+      c.send("GET /mid HTTP/1.1\r\nhost: a\r\n\r\n".bytes())
+    } else if !hasHalf {
+      hasHalf = true
+      c.send("GET / HTTP/1.1\r\nho".bytes())
+      waited = 0
+    } else if waited > 50 && own.bytes.length == 0 || waited > 800 {
+      t.cancel()
+      c.drop()
+      s.close()
+      print("half a request behind a response is too late: \{waited < 800}")
+      next()
+    }
+  })
+})
+client("a slow reader ends after the server", true, (s, _) => {
+  s.close()
+  return s.clients.length == 0
+})
+// The system tells only in large steps what a client has taken, so this does it in small ones.
+client("a very slow reader is dropped", false, (s, _) => {
+  if s.clients.length == 0 { return true }
+  s.clients[0].connection.unsent -= 10
+  return false
+})
+client("a slow reader gets all", true, (s, took) => {
+  return took > 4000 && s.clients.length == 1
+})
+
+// The empty line before a request doesn't give more time for it.
+steps.push(() => {
+  const s = serve(
+    {
+      port: 0,
+      request: app,
+      limits: { headerSeconds: 2, idleSeconds: 2 },
+    },
+  )
+  const began = millis()
+  connect(
+    { port: s.port },
+    (c) => ({
+      open: () => {
+        for b, k in ["\r", "\n", "G"] {
+          after(k * 1800, (_) => { c.send(b.bytes()) })
+        }
+      },
+      data: (_) => {},
+      close: (_) => {
+        print("a request in three pieces: \{millis() - began < 5500}")
+        s.close()
+        next()
+      },
+    }),
+  )
+})
+
+// A connection for which something always waits keeps nothing of what was sent.
+steps.push(() => {
+  let most = 0
+  const l = listen({ port: 0 }, (c, l) => {
+    const fill = () => {
+      while !c.isEnding && c.unsent < 3000000 { c.send(zeroBytes(65536)) }
+      if c.waits.length > most { most = c.waits.length }
+    }
+    fill()
+    every(1, (t) => {
+      fill()
+      if c.isOver { t.cancel(); l.close() }
+    })
+    return { data: (_) => {} }
+  })
+  if l is IoError { print(l.msg); return }
+  let n: i64 = 0
+  connect(
+    { port: l.port },
+    (c) => ({
+      data: (b) => {
+        n += b.length
+        if n > 100000000 {
+          c.drop()
+          print("lists that wait: \{most < 200}")
+          next()
+        }
+      },
+    }),
+  )
+})
+
+// When all places are taken, one who waits for nothing gives way, and one who is answered is let go.
+steps.push(() => {
+  const s = serve({ port: 0, request: app, limits: { connections: 3 } })
+  let n = 0
+  const gone: i32[] = []
+  for k in 0 until 3 {
+    connect(
+      { port: s.port },
+      (c) => ({
+        open: () => {
+          c.send(
+            (if k == 0 { "GET / HTTP/1.1\r\nho" } else { "GET / HTTP/1.1\r\nhost: a\r\n\r\n" }).bytes(),
+          )
+        },
+        data: (_) => {},
+        close: (_) => { gone.push(k) },
+      }),
+    )
+  }
+  const began = millis()
+  after(300, (_) => {
+    connect(
+      { port: s.port },
+      (c) => ({
+        open: () => { c.send("GET / HTTP/1.1\r\nhost: a\r\n\r\n".bytes()) },
+        data: (_) => {
+          if n > 0 { return }
+          n = 1
+          print(
+            "another client when full: \{millis() - began < 5000} \{gone.length > 0} \{gone.includes(0)}",
+          )
+          s.close()
+          next()
+        },
+      }),
+    )
+  })
+  after(9000, (_) => {
+    if n == 0 {
+      n = 1; print("another client when full: none"); s.close(); next()
+    }
+  })
+})
+
+// Sockets that wait for the other side to close are connections too.
+steps.push(() => {
+  let open = 0
+  const s = serve({ port: 0, request: app, limits: { connections: 4 } })
+  for _ in 0 until 40 {
+    connect(
+      { port: s.port },
+      (c) => ({
+        open: () => { c.send("X\r\n\r\n".bytes()) },
+        data: (_) => { open += 1; c.pause() },
+      }),
+    )
+  }
+  after(500, (_) => { print("refused and open: \{open}"); exit(0) })
+})
+next()
