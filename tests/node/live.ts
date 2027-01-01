@@ -6,7 +6,8 @@
 //   3. What JavaScript may not do: write, or hand over an object of its own.
 //   4. Copies: a spread, `JSON.stringify`, `structuredClone`.
 //   5. The slot for the object stays out of what the program itself does with a record.
-//   6. A program whose exports give no record or list has none of it.
+//   6. The `null` of a union that the program has in a box is `null`, and goes back in.
+//   7. A program whose exports give no record or list has none of it.
 //
 // @test-timing native
 
@@ -191,6 +192,39 @@ for (const flags of LEVELS) {
     assertEq([Object.keys(odd), odd.__proto__, odd.constructor, odd.length, odd.toString], [["__proto__", "constructor", "length", "toString"], 1, 2, 3, "s"], "names that objects have");
     assertEq([x.box().v.v, x.far().m, x.tree().kids[0].v, x.tree().kids[0].kids.length, x.fresh() === x.fresh(), Object.keys(x.nothing())], [7n, 1.5, 2, 0, false, []], "other types");
     assertEq(typeof x.either(true), "object", "a union stays opaque");
+  });
+}
+
+const NULLS = `
+type U = { hp: i32 }
+type V = { w: string }
+type Mix = 1 | "a" | null
+type Two = U | V | null
+type Named = new (i32 | string | null)
+type Holder = { named: Named, either: Named | boolean, m: Mix, t: Two, many: i32 | string | null, list: Mix[], fn: ((x: i32) => i32) | string | null, lists: U[] | U | null }
+const u: U = { hp: 4 }
+const h: Holder = { named: null as Named, either: null as Named, m: null, t: null, many: null, list: [1, null, "a"], fn: null, lists: null }
+export function mix(k: i32): Mix { return if k == 0 { null } else if k == 1 { 1 } else { "a" } }
+export function two(k: i32): Two { return if k == 0 { null } else if k == 1 { u } else { { w: "w" } } }
+export function solid(): U | V { return u }
+export function holder(): Holder { return h }
+export function sayMix(x: Mix): string { return if x == null { "null" } else { "\\{x}" } }
+export function sayTwo(x: Two): string { return match x { null => "null", U => "U\\{x.hp}", V => "V" } }
+export function saySolid(x: U | V): string { return if x is U { "U" } else { "V" } }
+export function sayNamed(x: Named): string { return if x == null { "null" } else { "some" } }
+export function sayAny(x: boolean | string | null): string { return if x == null { "null" } else { "\\{x}" } }
+`;
+
+for (const flags of LEVELS) {
+  test(`live: null in a union ${flags.join(" ")}`, { skip: SKIP }, async () => {
+    const x = (await load(build(NULLS, flags))).exports;
+    const h = x.holder();
+    assertEq([x.mix(0), x.two(0), h.m, h.t, h.many, h.fn, h.lists, h.list[1], h.named, h.either], Array(10).fill(null), "a result, a field and an element");
+    assertEq([x.mix(1), x.mix(2), x.two(1), h.list[0]].map((v) => typeof v), Array(4).fill("object"), "another value stays opaque");
+    assertEq([x.sayMix(null), x.sayTwo(null), x.sayAny(null), x.sayNamed(null)], ["null", "null", "null", "null"], "null as an argument");
+    assertEq([x.sayMix(x.mix(1)), x.sayMix(h.list[2]), x.sayTwo(x.two(1)), x.sayTwo(x.solid()), x.saySolid(x.two(2))], ["1", "a", "U4", "U4", "V"], "other values as arguments");
+    refused("null where the type has none", () => x.saySolid(null), "TypeError");
+    refused("undefined", () => x.sayMix(undefined), "not one this instance handed out");
   });
 }
 

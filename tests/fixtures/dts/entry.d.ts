@@ -51,7 +51,7 @@ export interface VlExports {
   /** The string conversions the VL loader crosses a `string` through. */
   __vl_str_of_u8__(list: unknown): unknown;
   __vl_u8_of_str__(s: unknown): unknown;
-  /** The VL loader makes numbers that may be null with these, and reads values of the program's. */
+  /** The VL loader makes nulls and numbers that may be null with these, and reads values of the program's. */
   __vl_some_u64__(value: bigint): unknown;
   __vl_value_u64__(value: unknown): bigint;
   __vl_some_i32__(value: number): unknown;
