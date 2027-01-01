@@ -16,7 +16,7 @@ Workers and the integrator optimize for shipping the current chapter. Without an
 ## State: the monthly `supervisor-log` issue
 
 One open issue labeled `supervisor-log`, titled `Supervisor log: YYYY-MM`, holds the month:
-- **Body** (rewritten each run): a process paragraph, the handoff (last audited commit, verdict, time), owner rulings, the latest baseline numbers, and the open watch items.
+- **Body** (rewritten each run): a process paragraph, the handoff (last audited commit, verdict, time), the latest baseline numbers with the silent wrong answers of the last four audits, and the open watch items. Owner rulings are in the body of the `integrator-log` issue only.
 - **Comments**: one scorecard per run.
 
 Find it with `gh api "repos/voces/vl/issues?labels=supervisor-log&state=open"`. Read the body and the most recent comment only. If none is open, create this month's issue, seeded from the last closed one's body.
@@ -26,46 +26,49 @@ Scheduled runs can come from more than one account. If the last scorecard is und
 ## Twice-daily audit (run in order)
 
 1. **Setup**: the setup block in `docs/internals/worker.md` (already done on Claude Code by the environment's setup script).
-2. **The window**: merges on `master` since the handoff's last audited commit. With fewer than 10, say so and do a light check (steps 3 and 4A to 4C only).
+2. **The window**: PRs merged to `master` since the handoff's last audited commit. Count PRs, not merge commits: a batch is several. With fewer than 10, say so and do a light check (steps 3 and 4A to 4C only).
 3. **Physical health and window delta**:
    ```sh
    vl run scripts/check-health-caps.vl -- --json
    vl run scripts/check-health-caps.vl
    git log --oneline --shortstat <last>..origin/master
    git diff --shortstat <last>..origin/master -- compiler/ tests/ scripts/ docs/ .github/
-   TOOL_INDEX_BASE=<last> vl run scripts/tool-index.vl -- --check
+   REPO=voces/vl scripts/fuel-series.sh <last> origin/master   # compile cost: fuel of the compiler's own build
    ```
-   A `tool-index` failure (a tool with no purpose, Kind or caller, or a new tool not naming its siblings) is a test and docs slop finding (4E).
+   Split the new `compiler/` lines into features and repairs, by what each PR says it does. The split is information and blocks nothing.
+
+   Count the silent wrong answers too: the rows of that table under "First to repair" in `docs/internals/core-open-work.md`.
 4. **The six failure modes**:
    - **A. Additive co-producers and half-migrations**: did `compiler/` grow without deleting the code that the new code supersedes? Were module-level `let` globals or fallback arms added? Judge by net `compiler/` lines. A move between files is neither a deletion nor growth; a move labeled as a deletion is a finding.
    - **B. Owner-locked surface edits**: did any merge change a path in `.github/CODEOWNERS` or raise a value in `scripts/health-caps.json` without the owner's approval on the PR?
-   - **C. Skipped or overruled reviews**: did a compiler PR adding a producer, mechanism, or arm skip `architecture-reviewer` or merge on `PER-ROW`? Did a `std/*.vl` export change skip `std-api-reviewer`, or a `docs/spec/` change skip `spec-reviewer`?
+   - **C. Skipped or overruled reviews**: does each PR hold the last grade of every reviewer it needs, or the integrator's comment on a small repair, by the rules in `AGENTS.md` ("Mandatory second-pass reviews")? A missing record is a finding, whatever the verdict: name the PR in the body, so that the next audit looks for it. A merge on a failing grade is a stop.
    - **D. Goodharting and silent-to-loud dodges**: were defects closed by emitting *"not yet supported by codegen"*, by `_ => {}` arms that silence exhaustiveness lints, or by de-idiomizing VL to game guest fuel?
    - **E. Test and docs slop**: vacuous `@run` tests (no `@log` or `@trap`), copy-paste `@warning Unused` stubs, new `.d/` shards, dated `docs/internals/` dumps, architecture pages over their cap, or docs that narrate history instead of describing the present.
    - **F. Speed and oracle soundness**: time `vl check` on a `std:io`-importing sample, and run `node scripts/oracle/oracle.ts cases`, to confirm compile speed and oracle agreement have not regressed.
 5. **Verdict**:
-   - **`HEALTHY`**: caps clean, net deletion or tightly bounded approved progress, no unapproved locked-surface edits, reviews honored, speed stable.
-   - **`WATCH`**: minor drift, such as temporary growth inside a multi-PR migration whose deletion PR is next, or a cap more than 500 files or 2,000 lines above its actual value and ready to lower.
+   - **`HEALTHY`**: no stop, and no trend that somebody has to turn. Small findings are allowed; list them.
+   - **`WATCH`**: a trend that somebody has to turn. Name it, and what would turn it.
    - **`STOP-THE-LINE`**: an immediate merge freeze on any of:
      1. A `check-health-caps.vl` failure, a raised cap, or a `ratchet-ledger.d/` entry, without owner approval.
      2. An unapproved edit to an owner-locked path.
-     3. A merged compiler PR with a `PER-ROW` verdict, or missing a required `architecture-reviewer` or `spec-reviewer` verdict.
+     3. A PR merged on a failing grade (`PER-ROW`, `UNSOUND`, `INCONSISTENT`), or a review record that the last audit named as missing and that is still missing.
      4. A new live `UNSOUND` oracle disagreement, or a silent-to-loud refusal passed off as a fix.
-     5. Net `compiler/` growth over 1,000 lines across a window of 10 or more merges with no superseded code deleted, or a slowdown over 2x on `vl check` or fast CI.
+     5. Compile cost up by more than 5% across the window, silent wrong answers higher than at the audit before in three audits in a row, or a slowdown over 2x on `vl check` or fast CI. Growth in lines is reported and is no stop.
 6. **Write the log**:
    1. Post one comment: the scorecard below, the commit range, and regressions. Under `WATCH` or `STOP-THE-LINE`, add up to 10 lines of commit citations.
-   2. Rewrite the body (`PATCH`): the handoff, the baseline numbers, and the watch items (close resolved ones, add new ones). Keep the process paragraph and owner rulings.
+   2. Rewrite the body (`PATCH`): the handoff, the baseline numbers, and the watch items (close resolved ones, add new ones). Keep the process paragraph.
    3. Report the verdict and anything for the owner in your own session.
 
 ### Owner Scorecard (at most 15 lines)
 
 ```markdown
-## VL Supervisor Scorecard (<YYYY-MM-DD HH:MM PT>, <N> merges audited: <old_sha>..<new_sha>)
+## VL Supervisor Scorecard (<YYYY-MM-DD HH:MM PT>, <N> PRs audited: <old_sha>..<new_sha>)
 - **Verdict**: <HEALTHY | WATCH | STOP-THE-LINE>
 - **Repo size**: <tracked_files> files (<delta> this window)
-- **Compiler size**: <compiler_loc> lines across <compiler_files> files (<delta> this window)
-- **Speed and CI**: fast check <X.X>s | CI workflows <W> (<delta>) | oracle agreement: <clean / N issues>
-- **Governance and reviews**: locked surfaces <clean / BREACH> | reviewer verdicts <all valid / MISSING or PER-ROW>
+- **Compiler size**: <compiler_loc> lines across <compiler_files> files (<delta> this window: features <delta>, repairs <delta>)
+- **Speed and CI**: fast check <X.X>s | compile cost <delta %> | CI workflows <W> (<delta>)
+- **Right answers**: silent wrong answers <N> (last three audits: <N>, <N>, <N>) | oracle agreement: <clean / N issues>
+- **Governance and reviews**: locked surfaces <clean / BREACH> | reviewer grades <all passing / MISSING or FAILING, with the PRs>
 - **Bloat and slop**: <1 to 2 plain sentences: did agents simplify and delete, or bolt on workarounds and test fluff?>
 - **Caps to lower now**: <none, or the exact `scripts/health-caps.json` keys>
 - **Integrator action**: <continue | lower caps | FREEZE AND REVERT <sha>>
@@ -84,7 +87,7 @@ The monthly review steps back to ask whether the process as a whole keeps the re
 6. Roll the log over:
    1. Post a retro comment: month-over-month verdict (improving, flat, or declining), the 3 to 5 most important trends with numbers, recommended changes to caps or process docs, and decisions needed from the owner.
    2. Close the issue.
-   3. Open `Supervisor log: YYYY-MM` for the new month with the `supervisor-log` label, carrying over the process paragraph, handoff, owner rulings, latest baseline, and open watch items, with a link to the retro.
+   3. Open `Supervisor log: YYYY-MM` for the new month with the `supervisor-log` label, carrying over the process paragraph, handoff, latest baseline, and open watch items, with a link to the retro.
 7. Report the verdict, the new issue's link, and the owner decisions in your own session.
 
 If a twice-daily run finds the open log issue is from an earlier month, the monthly review was missed: run it first, then the audit.
