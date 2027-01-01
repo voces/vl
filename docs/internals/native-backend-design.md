@@ -275,6 +275,16 @@ waits for the engine to end, to show a trap with its source lines.
 file, and a new copy goes on behind it. Under `--batch` that file's record says so; without it the driver then checks
 the file itself, and ends as it does for that file alone.
 
+**The verdict on a module**, for `vl build`, the steps of its `-O`, `vl check --codegen` and `--fix`, comes from a
+validator in VL (`tools/vl/wasm_valid.vl`) and needs no engine. It has its signatures from the WebAssembly
+specification, apart from the tables that the compiler writes code by, and refuses what it has no rule for: a module is
+never called valid because nobody looked. An instruction that the compiler begins to write needs its rule there. Inside
+a function its offsets are wasmtime's and its words nearly so; the offset leads to the function at fault.
+`scripts/wasm-valid.vl` compares it with Node, on modules as they are and with planted mistakes: after a change to it,
+run that on all modules of `tests/cases`, which `$VL_CHECK_KEEP_MODULES` keeps. It takes 0.1 ms of a one-line build and
+0.7% of the compiler's own. A program that runs as machine code has no module to judge, so `vl run` and
+`vl test` refuse `$VL_FAULT_INJECT`.
+
 **Times**, native against the Rust host with its compile cache off (`VL_NO_CACHE=1`) and with the program cached, the
 median of 5 to 9 runs on 4 cores:
 
@@ -294,11 +304,10 @@ but the one of `std:wasm`, with the same results.
 | command | lacks | tests |
 |---|---|---|
 | `build`, `check`, `run` | the caches | 45 |
-| `vl check --codegen`, `--fix` | a verdict on a module: the first stops, the second changes nothing | 25 |
 | `vl run` | arguments of the program that are not UTF-8, `$VL_ENGINE_DIR` | 1 |
 | `vl run`, `vl test` | `--extern`, also for a module on an engine, a test file that declares a host function, `std:wasm` | 3 |
 | `vl run`, `vl test` | `--shared-memory`, `--initial-memory`, `--max-memory`, `--profile=perf` and `=jitdump`, `--profile` of a module | 5 |
-| all | `--compiler`, `--version`, `vl seed --precompile` and the two like it, the counters (`$VL_FUEL`, `$VL_GC_STATS`) and planted faults (`$VL_FAULT_INJECT`) | 25 |
+| all | `--compiler`, `--version`, `vl seed --precompile` and the two like it, the counters (`$VL_FUEL`, `$VL_GC_STATS`) and `$VL_CHECK_KEEP_MODULES` | 25 |
 
 A trap's report begins with its reason and has no trace of an engine's. `-O` and `-O3` change nothing for a program that
 runs as machine code, which is always optimized. `--no-capture` runs
@@ -309,15 +318,13 @@ A test file can have no function `vltServe` of its own.
 
 **Order.** Each step is a PR of its own. What a command does or prints changes for users only with the owner's yes.
 
-1. The verdict. `--fix` can rest on the native build and its checker. `--codegen` asks about the wasm module, so it needs
-   a validator in VL or an engine.
-2. `--extern`, functions that a host doesn't have, and the memory flags. What `std:wasm` does natively is the
+1. `--extern`, functions that a host doesn't have, and the memory flags. What `std:wasm` does natively is the
    owner's decision.
-3. `--compiler` in the gate: each row names a seed, and the driver is its own compiler. The rows that grade a wasm seed
+2. `--compiler` in the gate: each row names a seed, and the driver is its own compiler. The rows that grade a wasm seed
    keep an engine; the others leave the flag out.
-4. The compile cache. By the times above it saves 10 ms on one line, 100 ms on 1,400, and nearly all of a repeated
+3. The compile cache. By the times above it saves 10 ms on one line, 100 ms on 1,400, and nearly all of a repeated
    `vl test`.
-5. Which `std` a `vl` beside a checkout reads, `--version`, and what users download. The owner decides on the last.
+4. Which `std` a `vl` beside a checkout reads, `--version`, and what users download. The owner decides on the last.
    The Rust host leaves with the last target of step 12.
 
 ## Builds and platforms
