@@ -139,7 +139,8 @@ compiler.** `std-comment-audience` in `compiler/lint.vl` enforces the mechanical
    compiler-internal rationale in the relevant `docs/architecture/` page or git commit history,
    never in `std/*.vl`.
 5. **A contract is an API fact and STAYS** — as one or two consumer-facing lines on the
-   declaration it belongs to, never as a paragraph.
+   declaration it belongs to. What concerns several exports, or needs an example, goes in a
+   section between the exports, headed `// ── title ──` and written for the same caller.
 
 **What the reviewer checks.** Does every export have a doc comment? Does each one name its
 edge case? Does any comment cite a row, a PR, a date, or how the compiler works? Is the
