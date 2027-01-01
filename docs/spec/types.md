@@ -865,7 +865,8 @@ go("e") // refused: argument 1: expected Dir ("n" | "s"), got "e"
 **`true` and `false`** can tell the records of a union apart, as other literals can
 ([narrowing.md §N2.4](narrowing.md#n2-4)). They can also be patterns in a `match`, and two arms,
 `true` and `false`, cover every `boolean` ([statements.md §S7.2](statements.md#s7-2)). Where no
-literal type is asked for, `true` and `false` are still `boolean`.
+literal type is asked for, `true` and `false` are `boolean`. In a field of a new record they can tell
+records apart all the same ([records.md §T4.10](records.md#t4-10)).
 
 ```vl
 type Sign = -1 | 0 | 1

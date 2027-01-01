@@ -530,7 +530,8 @@ and no type is asked for, the first of these that applies decides the type:
    record, and each field gets the type that its values have together ([T3.6](types.md#t3-6)).
    `{ f: 1 }` beside `{ f: "s" }` is `{f: i32 | string}`.
    A field tells them apart if it has a literal type in each, or a union of them, and the two share no
-   value. An example is `"a"` in one and `"b"` in the other.
+   value. An example is `"a"` in one and `"b"` in the other. What a literal written there counts as
+   is below.
 3. **Otherwise** the type is the union of the two. An existing record keeps its type. You can read a
    field that both have, and get the union of its two types. Numbers are not converted. A field that
    only one has needs a test first. A test of a field that tells them apart, such as `r.k == "a"`, says
@@ -548,6 +549,30 @@ Two details of the first case:
   refused.
 - A literal with a field that the other type does not have does not fit it ([T4.4](#t4-4)). So `{ a:
   1 }` beside `{ a: 1, b: 2 }` is a union.
+
+**A literal in a new record** counts as its exact value here, if it is a string, a whole number,
+`true` or `false`. So you can test a field of records that you wrote without a type:
+
+```vl
+function half(n: i32) {
+  return if n % 2 == 0 { { ok: true, v: n ~/ 2 } } else { { ok: false, e: "odd" } }
+}
+const r = half(8)
+if r.ok { print(r.v) } else { print(r.e) } // prints 4
+```
+
+**If the program writes another value to that field**, in any of the records that a test has to tell
+apart, the field is a plain `string`, number or `boolean` in all of them. The write is allowed, and a
+test of the field no longer says which record it is:
+
+```vl
+const r = if 1 < 2 { { ok: true, v: 7 } } else { { ok: false, e: "no" } }
+r.ok = false
+if r.ok { print(r.v) } // refused: no field 'v' on
+```
+
+Where the type is written, as in `type R = { ok: true, v: i32 } | { ok: false, e: string }`, the type
+decides, and the write is refused.
 
 **Returns of a function** follow the same rule, at the types of each call. It makes no difference
 whether the function is a lambda or has a name ([functions.md §T9.5](functions.md#t9-5)).
@@ -568,9 +593,10 @@ print(y / 2) // prints 0.5
 ```
 
 > Why: A new record can be built with any type that fits. An existing one is shared, so it keeps its own, as
-> a list does ([T6.2](#t6-2)).
+> a list does ([T6.2](#t6-2)). A tag that nothing changes says as much as a declared one, and a program
+> that changes it should not need a type to be allowed to.
 
-> Status: partial: a string field tells two new records apart only if an annotation gives its literal type in both, and a field of a whole-number literal type never does, so `{ k: "a", v: 1 }` beside `{ k: "b", v: "s" }` is one record. `{ a: 1 }` beside `{ a: 1, b: 2 }` is an `{a: i32}`, not a union.
+> Status: partial: a literal counts as its exact value only in a module that tests the field and would be refused otherwise. Elsewhere `{ k: "a", v: 1 }` beside `{ k: "b", v: "s" }` is one record. A record from a function of another module that declares no result type isn't told apart, nor are records with an `i32` in the field of one and an `i64` in the other. Where another value is written through a type that the program spells, such as `{ ok: boolean }`, the write is refused instead of the read. `{ a: 1 }` beside `{ a: 1, b: 2 }` is an `{a: i32}`, not a union.
 
 ## <a id="t5"></a>T5. Nullability
 

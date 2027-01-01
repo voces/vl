@@ -4,8 +4,9 @@ import { isInnerName } from "./bytes_io"
 import { savedWalks, tookWrongly } from "./reuse"
 import { lostAt } from "./lost"
 import { Closed } from "./closed"
+import { objectOf } from "./free_names"
 import { nameOf } from "./solve"
-import { Run } from "./values"
+import { Run, placeText } from "./values"
 import { Walked, declOfKey, newRun, walkProgram } from "./module"
 import {
   Instance,
@@ -273,7 +274,10 @@ function said(run: Run, sources: Source[], faults: Fault[]): Wrong[] {
       node: f.at.node,
       tok: f.at.tok,
       text,
-      fix: withPlace(fix, declaredFields(run, f.asked, text)),
+      fix: withPlace(
+        fix,
+        declaredFields(run, f.asked, text).concat(barredNote(run, f)),
+      ),
     }
   })
   ts.wordedAt = -1
@@ -293,18 +297,75 @@ function declaredFields(run: Run, asked: Asked, text: string): string[][] {
   const d = declOfKey(run, key)
   const t = if d == null { -1 } else { declNameTokOf(d.declAt) }
   if t < 0 { return [] }
+  const at = placeOf(run, t)
+  return [
+    ["note", declName(key) + " is defined at " + at.text],
+    ["defPath", at.path],
+    ["defLine", at.line],
+    ["defCol", at.col],
+  ]
+}
+
+// Where token `t` is, and as a message says it.
+function placeOf(
+  run: Run,
+  t: i32,
+): { path: string, line: string, col: string, text: string } {
   const file = srcmapModOfTok(t)
   // The file that is checked needs no name.
   const path = if file <= 0 { "" } else { srcmapPathOf(run.keys, file) }
   const line = intText(tokLine(t))
   const col = intText(tokCol(t) + 1)
-  const at = if path == "" { "line " + line + ", column " + col } else { path + ":" + line + ":" + col }
+  const text = if path == "" { "line " + line + ", column " + col } else { path + ":" + line + ":" + col }
+  return { path, line, col, text }
+}
+
+// What says which write keeps a field that a test before `f`, or in it, reads from telling the types of its record apart
+// (T4.10), where `f` reads that record too.
+function barredNote(run: Run, f: Fault): string[][] {
+  if run.tags.barred.length == 0 { return [] }
+  // The place of the mistake itself, where a call caused it.
+  const ix = if f.by == null { f.at.node } else { f.by.node }
+  const from = moduleStart(run, ix)
+  const records: string[] = []
+  readsIn(ix, records)
+  let last = -1
+  for at in run.tags.barred.keys() {
+    if at >= from
+      && at <= ix
+      && at > last
+      && records.includes(placeText(objectOf(at))) {
+      last = at
+    }
+  }
+  const by = run.tags.barred[last]
+  if by == null { return [] }
+  const at = placeOf(run, nodeTokOf(by.by))
   return [
-    ["note", declName(key) + " is defined at " + at],
-    ["defPath", path],
-    ["defLine", line],
-    ["defCol", col],
+    [
+      "note",
+      "`"
+        + by.name
+        + "` doesn't tell the records apart, since it may get another value at "
+        + at.text,
+    ],
   ]
+}
+
+// Adds the places whose fields `node` reads to `out`, as they are written.
+function readsIn(node: i32, out: string[]) {
+  const of = objectOf(node)
+  const text = if of < 0 { "" } else { placeText(of) }
+  if text != "" { out.push(text) }
+  for k in nodeChildren(node) { readsIn(k, out) }
+}
+
+// The first node of the module that has node `at`.
+function moduleStart(run: Run, at: i32): i32 {
+  const m = run.modules
+    .values()
+    .find((m) => at >= m.span.node && at < m.span.nodeEnd)
+  return if m == null { 0 } else { m.span.node }
 }
 
 // The key of the declaration that type `t` is named by, also under a `| null` or in a list, or "".
