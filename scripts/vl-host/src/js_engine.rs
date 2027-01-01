@@ -441,6 +441,6 @@ fn render_trap(engine: &str, bytes: &[u8], text: &str) -> String {
         .filter(|off| *off >= 0)
         .map(|off| off as u32)
         .collect();
-    trap_render("trapReportBuild", Some(bytes), ["", "", engine, message], &frames)
+    trap_render("trapReportBuild", Some(bytes), &["", "", engine, message], &frames)
         .unwrap_or_else(|| format!("Error: {engine}: {message}\n"))
 }

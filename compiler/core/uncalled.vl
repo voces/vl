@@ -24,7 +24,16 @@ import { answerOf, cellBinding, functionOf } from "./tops"
 import { isFresh, settle } from "./solve"
 import { UNKNOWN } from "./table"
 import { nodeAt } from "./tree"
-import { Binding, Run, Walk, funcAt, newWalk, plain, unbuilt } from "./values"
+import {
+  Binding,
+  Run,
+  Walk,
+  funcAt,
+  goneBy,
+  newWalk,
+  plain,
+  unbuilt,
+} from "./values"
 
 // Walks the function that `b` means, which nothing in its block calls, at `node`, its declaration: what is wrong in it
 // is wrong, and no code calls it. Nothing says a type that its parameters leave out, or its type parameters.
@@ -106,14 +115,18 @@ export function walkStored(
       const w = newWalk(run, startOf(m))
       const a = if done.has(t) { null } else { functionOf(w, t) }
       done.add(t)
+      const s = if a == null { null } else { a.sig }
       if a == null
+        || s == null
+        // What is wrong at types that nobody knows may be right at those of a call.
+        || s.params.some((p) => p < 0)
         || isCalled(a.node)
         // Its place refused it, and so is wrong about its types.
         || from[at].faults.some((f) => f.at.node == a.node)
         || !isSaidWhole(w, a.node, a.around, []) {
         continue
       }
-      const x = still(() => valueAt(newWalk(run, startOf(m)), a, t))
+      const x = still(() => valueAt(newWalk(run, startOf(m)), a, t, s.params))
       if x == null { continue }
       const all = reachedFrom(run, [x])
       // What it lacks yet, or what a call of it from here finds elsewhere, is no mistake while nothing calls it.
@@ -121,6 +134,7 @@ export function walkStored(
         || all.some((i) => i !== x && i.faults.length > 0) {
         continue
       }
+      run.asSelf.add(x.key)
       out.push(x)
       for i in all {
         if i.home === m && !from.some((f) => f === i) { from.push(i) }
@@ -157,11 +171,18 @@ function isSaidWhole(
   })
 }
 
-// The instance that a call of function `a` as a value of type `t` runs, or null.
-function valueAt(w: Walk, a: Answer, t: i32): Instance | null {
+// The instance that a call of function `a` as a value of type `t` runs with arguments of the types `params`, or null.
+export function valueAt(
+  w: Walk,
+  a: Answer,
+  t: i32,
+  params: i32[],
+): Instance | null {
   if a.sig == null { return null }
   const outer = openBody(w.b)
-  const vs = a.sig.params.map((p) => plain(p, ovOf(local(w.b, p))))
+  const vs = params.map(
+    (p) => if p == UNKNOWN { goneBy([UNKNOWN]) } else { plain(p, ovOf(local(w.b, p))) },
+  )
   const nodes = vs.map((_v) => a.node)
   w.run.call(w, plain(t, ovOf(local(w.b, t))), nodes, vs, a.node)
   closeBody(w.b, outer)
