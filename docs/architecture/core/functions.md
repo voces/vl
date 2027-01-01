@@ -121,7 +121,7 @@ parameter to what its parameters have in that place (`generics.vl:bindTypes`). O
 once its module is walked (`uncalled.vl:walkStored`), unless it uses a variable without a written type that it assigns or that has parts. Nothing is known of
 its type parameters there. A walk may lead to another stored function, or to the same one at a larger type, as in `(n) => mk({ a: x })` out of `mk(x)`.
 So one that is met again on a way isn't walked where the types on the way grew three times (`growth.vl:hasGrown`), and
-the ways from one instance of the program walk each function 64 times at most (`uncalled.vl:mayFollow`). A mistake only at later types isn't told.
+the ways from one instance of the program walk each function 64 times at most (`uncalled.vl:mayFollow`).
 
 A function that a call gives belongs to the instance that made it, so a module where a function inside another
 gets out, or shares a variable that changes, is walked anew in each build (`saved.vl:isTellable`).
@@ -292,12 +292,18 @@ that hands one over names both, and changes with neither the numbers nor the oth
 - A value given to one call of a function in an export's list, read by another as its own type (but see Gaps).
 - A `call_ref` that an engine can't inline: a call through a type is a branch to calls by name.
 - A function that takes one member of a union in place and another through a variable: `deliver.vl:agreeing` chooses for both.
+- A check that never ends because a stored function that nothing calls makes another at a larger type (but see Gaps).
 
 ## How it is checked
 
 `linked/function_instances.vl` and `linked/functions.vl` compare what programs print, or their refusal.
 
 ## Gaps
+
+In stored functions that nothing calls: a mistake only at types past the limits of `uncalled.vl:mayFollow` isn't told. Each
+instance of the program that makes such functions has limits of its own, so a program with many builders is checked slowly. An
+exported value with such a function in a record or list is checked without end
+([open work](../../internals/core-open-work.md)).
 
 Each of these is refused by name.
 

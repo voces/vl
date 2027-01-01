@@ -258,6 +258,8 @@ The cases of `tests/cases/` name theirs with `@hint`, `@info` and `@warning`.
 - Nothing is found in the stored functions of a statement of the top level where one takes more than 64 walks.
 - In a stored function with type parameters that nothing calls, a mistake that rests on one of them (`return x - "a"` for an
   `x: U`) is told once something calls it, as in any function that nothing calls.
+- A value that is null on one path and unknown on another is unknown, so a use that null forbids, as `...v`, is told only once
+  a call says the type.
 - In a stored function that nothing calls, nothing is found that rests on a value with parts where any function is written
   inside the stored one, or on a list or map that isn't written out whole there, such as `[n]` or one that a call gives.
 - Which stored functions nothing calls, and what they may change, is asked in two places: `uncalled.vl:walkStored` tells the
