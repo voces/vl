@@ -16,8 +16,8 @@ It is a part of [`core`](README.md): one question is answered in one place, `job
 
 `jobs.vl:findingsOf` takes an instance, which is a function at the types of one call, once the program is walked. A
 generic function can so be a job for one caller and none for another. It gives what it finds first of each of four kinds,
-since a caller may one day allow one kind and not another. What a function changes, and what tells a copy, it asks only where it has found nothing
-else: `effects.vl` takes far too long for code such as that of `std:net`, which is refused anyway:
+since a caller may one day allow one kind and not another. What a function changes, and what tells a copy, is asked only
+where nothing else is found: `effects.vl` takes far too long for code such as that of `std:net`, which is refused anyway.
 
 | Kind | What it is |
 |---|---|
