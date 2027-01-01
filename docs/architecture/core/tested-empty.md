@@ -86,7 +86,9 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
    object of a field that is itself only looked at is a look too, at any depth: `b.p.v.length` uses neither `b` nor
    `b.p`. The receiver of a method is walked as a look (`receiverAt`). Each way in which `methodOf` finds what the call
    means then says whether that is one. A record is used by every method. What a built-in method hands out of a receiver
-   that is good for a look alone is good for no more (`values.vl:yieldOf`), so `b.p.filter(f)[0].push(1)` uses `b.p`.
+   that is good for a look alone is good for no more (`values.vl:yieldOf`), so `b.p.filter(f)[0].push(1)` uses `b.p`, and
+   `b.p.slice(0).push(1)` doesn't. What a function does with its parameter or with what it captured goes by the same table
+   (`receivers.vl:rootOf`, which finds in `Walk.yields` what each call gave).
    `x.f()` for a field `f` that holds a function is no method: it reads the field, as `(x.f)()` does
    (`tested_fields.vl:fieldRead`). A use of a field is one of what that field holds, and so is a write to it: neither says
    anything of the fields beside it (`tested_fields.vl:fieldRead`, `besideOpen`). A method of std is a use, unless
@@ -100,6 +102,8 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
    A container of others that are open may hand one out. Where the code only looks at those too, it gets a container of
    others (`twinOf`). What the code does with it decides (`usesOpen`):
    `b.v[0].length` and `for r in b.v { print(r.length) }` only look, and `b.v[0].push(1)` and `const c = b.v[0]` use it.
+   Where such a part is a container of no type yet or one of the tested type, a method takes it as one of the tested type
+   (`build_lists.vl:oneContainer`).
    An element of a container that nothing is ever put in has no value, whatever the test says of it: no read gets past
    the bounds check (`lists.vl:elementAt`).
    The subject of a test is the container itself: one that holds nothing is of every type that the next test may ask for,
@@ -203,7 +207,10 @@ in records, are compared with outputs worked out from the rule.
 - A write to a list in one of several records isn't built where another of them holds a typed list in that field and a
   third has none: `b.v.push("q")` in an arm for `{ v: string[] }`, for a `b` that is `{ v: [], n: 1 }`,
   `{ v: ["p"], s: "s" }` or `{ z: "z" }`. Neither is a read of an undecided map or set in a record in a list, in one of
-  several records. The step that removes both: `unions.vl:eachWay` takes each such part by its own type for every method.
+  several records, nor are `slice`, `get`, `indexOf` and `concat` on a list in a field of several records:
+  `b.r.v.slice(0)` past `b is { r: { v: i32[] } }` for a `b` that is `{ r: { v: [], s: 1 } }` or `{ r: { z: 1 } }`. Some
+  programs of the first kind stop the compiler: "a retag is not between a value and the same one held on its heap type".
+  The step that removes all: `unions.vl:eachWay` takes each such part by its own type for every method.
 - Of two nominal values in one function, each written in an arm and then outside it, the first may take the type of its
   arm. The step that removes it: `opens.vl:usedOutside` of one part keeps what it found of the others.
 - Of two records that differ in one field, an open container in one and null or a text in the other, a test decides
