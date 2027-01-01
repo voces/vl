@@ -220,13 +220,16 @@ it(
   },
 )
 
-// The names the FS_FLOOR table holds: each row starts a line with `<indent>"__name__",`.
-function floorRows(block: string): string[] {
+// The names the FS_FLOOR table holds: each row starts a line with `<indent>"__name__",`. Those marked `native` are
+// served by no engine, and come only with `all`.
+function floorRows(block: string, all: boolean = false): string[] {
   const out: string[] = []
   for l in split(block, "\n") {
     const t = trim(l)
     const close = t.indexOf("\",")
-    if startsWith(t, "\"__") && close > 4 {
+    if startsWith(t, "\"__")
+      && close > 4
+      && (all || !endsWith(t, "\"native\",")) {
       const name = t.slice(1, close)
       if endsWith(name, "__") { out.push(name) }
     }
@@ -319,14 +322,18 @@ it(
 )
 
 // The loader names a refused row's module from its prefix (STD2.7): every prefix FS_FLOOR uses
-// has an entry in `FLOOR_MODULE`.
+// has an entry in `FLOOR_MODULE`, whose names are the ones it looks for, and `FLOOR_NATIVE` has those of the rows
+// marked `native`, whose refusal names another way to run the program. `vl` cuts the name of their module from the row's.
 it(
   "runtime/loader.js: FLOOR_MODULE names a module for every FS_FLOOR prefix",
   () => {
     const table = readOrFail(root() + "/compiler/check_intrinsics.vl")
     const loader = readOrFail(root() + "/runtime/loader.js")
     const map = between(loader, "const FLOOR_MODULE = {", "};")
-    for n in floorRows(between(table, "const FS_FLOOR", "\n]")) {
+    const native = between(loader, "const FLOOR_NATIVE = [", "];")
+    const rows = between(table, "const FS_FLOOR", "\n]")
+    const hosts = floorRows(rows)
+    for n in floorRows(rows, true) {
       const body = n.slice(2, n.length)
       const prefix = body.slice(0, body.indexOf("_"))
       if map.indexOf(" " + prefix + ": \"std:") < 0 {
@@ -334,12 +341,22 @@ it(
           "FLOOR_MODULE in runtime/loader.js has no entry for `__\{prefix}_` (\{n})",
         )
       }
+      if !hosts.includes(n) && !map.includes(" \{prefix}: \"std:\{prefix}\"") {
+        fail(
+          "`vl` takes the module of `\{n}` for std:\{prefix}, and the loader for another",
+        )
+      }
+      if native.includes("\"\{prefix}\"") == hosts.includes(n) {
+        fail(
+          "FLOOR_NATIVE in runtime/loader.js is wrong about `__\{prefix}_` (\{n})",
+        )
+      }
     }
   },
 )
 
 // STD2.7: the shim defines `std:wasm`'s rows and withholds them, so the loader refuses the program
-// at load, naming the module, before it prints anything.
+// at load, naming the module, before it prints anything. `std:timer` is a native program's alone.
 it(
   "vl run --engine: a std:wasm program is refused at load, naming std:wasm, on each engine",
   () => {
@@ -348,6 +365,10 @@ it(
       dir + "/p.vl",
       "import { WasmError, compileWasm } from \"std:wasm\"\nprint(1)\n"
         + "if compileWasm([]) is WasmError { print(2) }\n",
+    )
+    writeOrFail(
+      dir + "/later.vl",
+      "import { after } from \"std:timer\"\nafter(1, (_) => { print(1) })\n",
     )
     eachEngine("std:wasm", (engine: string, bin: string) => {
       const r = run(
@@ -366,6 +387,21 @@ it(
         engine + " stderr",
         r.err,
         "the module imports `std:wasm`, which this host does not provide; run it with `vl run`",
+      )
+      const later = run(
+        [
+          "run",
+          "--engine=" + engine,
+          dir + "/later.vl",
+          "--compiler",
+          env("VL_COMPILER_WASM"),
+        ],
+        [set(engineVar(engine), bin)],
+      )
+      expectHas(
+        engine + " stderr",
+        later.err,
+        "the module imports `std:timer`, which this host does not provide; build it with `vl build --target=linux-x64`",
       )
     })
   },
