@@ -206,7 +206,8 @@ rejects with it when the program's top level made the call.
 
 Version 0.1 of the loader knows only `i32`, `i64`, `f32`, `f64` and `boolean` in an extern, and no
 choice, `| null` or returned record or list in an export. It refuses to load a module with more and names the
-`vl-abi generation`: update the package to 0.2.0 or later.
+`vl-abi generation`: update the package to 0.2.0 or later. Version 0.2.0 gives the `null` of a union of several types,
+such as `i32 | string | null`, as an opaque object; later ones give `null`.
 
 `nowMillis`, `monotonicNanos` and `entropyU64` have defaults, so a program using `std:time` or
 `std:random` runs without passing them.
@@ -393,7 +394,7 @@ for (const { pos, hp } of units) draw(pos.x, pos.y, hp);
   for a record that holds a list or an opaque value; `structuredClone([...units])` works where the records hold none.
 * **Arguments:** a parameter takes an object that the same instance returned. A plain object or a copy throws.
 * **Opaque:** maps, sets, `flat type` records and unions of several types, such as `Unit | string` or `i32 | string`.
-  A host can keep one, compare it with `===` and pass it back. A function, a number of a `new` type and a choice such as
+  A host can keep one, compare it with `===` and pass it back. A `null` among them is `null`. A function, a number of a `new` type and a choice such as
   `1 | "a"` are opaque too, and each read may give another object, so `===` does not work on them. Export a function that gives the plain number or compares two.
 * **Only results of functions** are read in place. An `export const` that holds a record isn't on `vl.exports`.
 

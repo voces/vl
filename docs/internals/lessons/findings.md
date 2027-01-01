@@ -10,6 +10,7 @@ Read before changing what `vl check` says, where it says it, or what `--fix` wri
 - `findings.vl:operatorOf` gives the token that a finding is marked from. A helper called for each finding returns for `site …` entries before it reads a node's token, or an edit reads the bodies of all files.
 - Findings that begin at one token are told once (`check_findings.vl:warnAt`), so moving a mark can make two appear.
 - An unused default is not walked and has no type.
+- In a walk at unknown types, an expression that gives nothing counts as `null` in an `if`, so a false "always `null`" follows. Only an unknown operand makes it unknown (`Walk.gone`). Doing it for every such expression makes a ring of calls go round without end.
 - A name fault that is not told stays in the list (`isAgain`), or the walk reports the same place in other words.
 - The `//` warning (`cuts.vl`, `quotients.vl:byOrigin`) goes by the code as written. A new way to a field or constant there goes through `holdsSteady`, or records that read themselves hang the check. Judge constants by `answerOf`, `bindingOf` and `tree.vl:namesOf`, never by tokens. Leaving the warning out because a name is in capitals, or a test nearby names it, hides real mistakes.
 - `redundant-type` stays for an empty `[]`, `Map()` and `Set()`: they take their type from their uses.

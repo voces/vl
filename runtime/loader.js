@@ -458,7 +458,7 @@ const named = (k, only) => {
 /**
  * A JS value crossing into the module at kind `k`, checked against the kind's domain.
  * @param {number} k @param {unknown} v @param {string} where
- * @param {{ toStr(s: string): unknown, toU8(b: Uint8Array): unknown, some(k: number, v: unknown): unknown, held(v: unknown): { type: number, raw: unknown } | null, brand: WeakMap<object, Set<number>>, goes?: Set<number>[] | null, scalars: WeakMap<object, { key: number, v: unknown }> }} cx
+ * @param {{ toStr(s: string): unknown, toU8(b: Uint8Array): unknown, some(k: number, v: unknown): unknown, held(v: unknown): { type: number, raw: unknown } | null, nulls: (() => unknown)[], brand: WeakMap<object, Set<number>>, goes?: Set<number>[] | null, scalars: WeakMap<object, { key: number, v: unknown }> }} cx
  * @param {number} [key] a kind-9 position's domain key, or a kind-8 one's type number (0: none)
  * @param {unknown[] | null} [only] the values of a position that takes only some
  * @param {boolean} [orNull] whether it takes null too, for an error
@@ -506,15 +506,17 @@ function inbound(k, v, where, cx, key = 0, only = null, orNull = false) {
       if (!(v instanceof Uint8Array)) throw bad();
       return cx.toU8(v);
     case REF: {
+      // A null that the module has in a box is one that it makes.
+      if (v === null) return cx.nulls[key]?.() ?? null;
       const live = cx.held(v);
       if (live) {
         if (!cx.goes?.[live.type].has(key)) throw new VlLoadError(`${where}: the value was handed out at a position of another type`);
         return live.raw;
       }
-      if (v !== null && !(typeof v === "object" && cx.brand.has(v))) {
+      if (!(typeof v === "object" && cx.brand.has(v))) {
         throw new VlLoadError(`${where}: the value is not one this instance handed out`);
       }
-      if (v !== null && cx.goes && ![...(cx.brand.get(v) ?? [])].some((from) => cx.goes?.[from].has(key))) {
+      if (cx.goes && ![...(cx.brand.get(v) ?? [])].some((from) => cx.goes?.[from].has(key))) {
         throw new VlLoadError(`${where}: the value was handed out at a position of another type`);
       }
       return v;
@@ -541,9 +543,22 @@ function inbound(k, v, where, cx, key = 0, only = null, orNull = false) {
 }
 
 /**
+ * An opaque reference that is handed out at type number `key`.
+ * @template T @param {T} v @param {{ brand: WeakMap<object, Set<number>> }} cx @param {number} key
+ */
+function branded(v, cx, key) {
+  if (v !== null && typeof v === "object") {
+    const had = cx.brand.get(v);
+    if (had) had.add(key);
+    else cx.brand.set(v, new Set([key]));
+  }
+  return v;
+}
+
+/**
  * A module value crossing out at kind `k`.
  * @param {number} k @param {any} v @param {string} where
- * @param {{ fromStr(s: unknown, where: string): string, fromU8(l: unknown): Uint8Array, value(k: number, v: unknown): unknown, shows: ((raw: any) => object)[], brand: WeakMap<object, Set<number>>, goes?: Set<number>[] | null, scalars: WeakMap<object, { key: number, v: unknown }> }} cx
+ * @param {{ fromStr(s: unknown, where: string): string, fromU8(l: unknown): Uint8Array, value(k: number, v: unknown): unknown, shows: ((raw: any) => object | null)[], brand: WeakMap<object, Set<number>>, goes?: Set<number>[] | null, scalars: WeakMap<object, { key: number, v: unknown }> }} cx
  * @param {number} [key] a kind-9 position's domain key, or a kind-8 one's type number (0: none)
  * @returns {any}
  */
@@ -570,13 +585,7 @@ function outbound(k, v, where, cx, key = 0) {
     case U64:
       return BigInt.asUintN(64, v);
     case REF:
-      if (v !== null && cx.shows[key]) return cx.shows[key](v);
-      if (v !== null && typeof v === "object") {
-        const had = cx.brand.get(v);
-        if (had) had.add(key);
-        else cx.brand.set(v, new Set([key]));
-      }
-      return v;
+      return v !== null && cx.shows[key] ? cx.shows[key](v) : branded(v, cx, key);
     case SCALAR: {
       // A type the module represents as a wasm scalar but that is not that scalar (`boolean |
       // null`, a literal union, a function value): a token only this instance takes back.
@@ -633,7 +642,7 @@ function liveObjects(abi, helpers, out) {
   const TYPE = Symbol("vl type");
   /** What each live type calls its objects' record or list, by type number. @type {symbol[]} */
   const raws = [];
-  /** @type {((raw: any) => object)[]} */
+  /** How a value of each type crosses out, where it isn't just opaque. @type {((raw: any) => object | null)[]} */
   const shows = [];
   abi?.lives.forEach((live, n) => {
     const RAW = Symbol("vl value");
@@ -1005,6 +1014,8 @@ export async function load(source, options = {}) {
     brand,
     shows: lives.shows,
     held: lives.held,
+    /** What makes the null of each type that has it in a box, by type number. @type {(() => unknown)[]} */
+    nulls: [],
     goes: abi?.goes,
     scalars: new WeakMap(),
     /** @param {Uint8Array} b */
@@ -1134,6 +1145,12 @@ export async function load(source, options = {}) {
   const instance = await WebAssembly.instantiate(module, imports);
   rawExports = /** @type {Record<string, any>} */ (instance.exports);
   const raw = rawExports;
+  for (let key = 1; key < (abi?.goes?.length ?? 0); key++) {
+    const isNull = raw[`__vl_null${key}_is__`];
+    if (!isNull) continue;
+    cx.nulls[key] = raw[`__vl_null${key}_new__`];
+    cx.shows[key] = (v) => (isNull(v) ? null : branded(v, cx, key));
+  }
   memory = raw.memory instanceof WebAssembly.Memory
     ? memoryView(raw.memory)
     : options.memory ? memoryView(options.memory) : null;
