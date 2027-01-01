@@ -106,7 +106,10 @@ const KEPT_AT = 320
 // How many collections there have been, and the most pages of old objects that one left (`tools/vl/profile.vl`).
 export const DONE_AT = 328
 export const MOST_AT = 336
-export const AFTER_WORDS = 344
+// With `moves`: one less than the step where the new objects begin, and the half of the area that they are moved to, or 0.
+const BEGIN_AT = 344
+const HALF_AT = 352
+export const AFTER_WORDS = 360
 
 // Such a room by the address of its two words: its next step and its end.
 const NEXT = 0
@@ -270,9 +273,11 @@ function ret(w: Write, v: Val) { stmt(w, { rtHas: true, rtV: val(v) }) }
 
 // ── its functions ────────────────────────────────────────────────────────────
 
-// What the program is built with: the sizes in its objects, and `moves`, by which every object moves whenever a new one is
-// made, as a test of the lists of references. `most` is how many blocks it asks the system for, and `skips` how many of
+// What the program is built with: the sizes in its objects, and `moves`, by which every new object moves whenever another
+// is made, as a test of the lists of references. They go from one half of the area to the other, and every `TURNS` times
+// they become old and a marking follows. `most` is how many blocks it asks the system for, and `skips` how many of
 // them it never uses, as a test of the last ones. New objects fill `young` blocks before a collection.
+const TURNS = 16
 export type Shape = {
   sizes: Sizes,
   moves: boolean,
@@ -608,6 +613,12 @@ export function collector(
   write(COPY, "copy", 2, true, (w, x) => {
     const t = x[0]
     const ref = x[1]
+    const half = youngEnd(s) ~/ 2
+    const side = let_(w, load(w, t, HALF_AT))
+    if s.moves {
+      const there = asks(w, "ltu", op(w, "sub", ref, side), half)
+      if_(w, asks(w, "ne", side, 0), () => if_(w, there, () => ret(w, ref)))
+    }
     const old = let_(w, address(w, t, ref))
     const head = let_(w, load(w, old, 0, LOAD_U32))
     const moved = hasBit(w, head, HEAD_MOVED)
@@ -621,13 +632,24 @@ export function collector(
       asks(w, "gt", steps, MOST_IN_HOLE),
       () => set(w, c, plus(w, t, WIDE_AT)),
     )
-    const to = let_(w, load(w, c, NEXT))
-    if_(w, asks(w, "gt", plus(w, to, steps), load(w, c, END)), () => {
-      call(w, NEW_BLOCK, [t, c, steps], false)
+    const to = let_(w, 0)
+    const become = () => {
       set(w, to, load(w, c, NEXT))
-    })
-    store(w, c, NEXT, plus(w, to, steps))
-    store(w, t, GREW_AT, plus(w, load(w, t, GREW_AT), steps))
+      if_(w, asks(w, "gt", plus(w, to, steps), load(w, c, END)), () => {
+        call(w, NEW_BLOCK, [t, c, steps], false)
+        set(w, to, load(w, c, NEXT))
+      })
+      store(w, c, NEXT, plus(w, to, steps))
+      store(w, t, GREW_AT, plus(w, load(w, t, GREW_AT), steps))
+    }
+    if s.moves {
+      if_(w, asks(w, "eq", side, 0), become, () => {
+        set(w, to, load(w, t, NEXT_AT))
+        store(w, t, NEXT_AT, plus(w, to, steps))
+      })
+    } else {
+      become()
+    }
     const new_ = let_(w, address(w, t, to))
     const k = let_(w, 0)
     const size = let_(w, times(w, steps, STEP))
@@ -698,6 +720,14 @@ export function collector(
     const back = x[2]
     const before = let_(w, load(w, t, GREW_AT))
     const todo = let_(w, load(w, t, TODO_AT))
+    const side = let_(w, 0)
+    const from = let_(w, 1)
+    const until = let_(w, load(w, t, NEXT_AT))
+    if s.moves {
+      set(w, side, load(w, t, HALF_AT))
+      set(w, from, plus(w, load(w, t, BEGIN_AT), 1))
+      store(w, t, NEXT_AT, side)
+    }
     const follow = () => while_(w, () => asks(w, "ne", load(w, t, TODO_END_AT), todo), () => {
       const end = let_(w, op(w, "sub", load(w, t, TODO_END_AT), 8))
       store(w, t, TODO_END_AT, end)
@@ -727,28 +757,35 @@ export function collector(
     // The marks say which parts of old objects and constants may refer to new ones.
     const noted = let_(w, load(w, t, NOTED_AT))
     const notedEnd = let_(w, load(w, t, NOTED_END_AT))
-    store(w, t, NOTED_END_AT, noted)
+    // What stays new is still referred to from there.
+    const ends = (f: () => void) => if s.moves { if_(w, asks(w, "eq", side, 0), f) } else { f() }
+    ends(() => store(w, t, NOTED_END_AT, noted))
     while_(w, () => asks(w, "lt", noted, notedEnd), () => {
       const n = let_(w, load(w, noted))
       const mark = let_(w, plus(w, load(w, t, MARKS_AT), times(w, n, 8)))
       const bits = let_(w, load(w, mark))
-      store(w, mark, 0, 0)
+      ends(() => store(w, mark, 0, 0))
       set(w, noted, plus(w, noted, 8))
-      const from = let_(
+      const first = let_(
         w,
         plus(w, load(w, t, HEAP_AT), times(w, n, 64 * s.sizes.ref)),
       )
       while_(w, () => asks(w, "ne", bits, 0), () => {
         const nth = bitsOf(w, TRAILING, bits)
-        const slot = let_(w, plus(w, from, times(w, nth, s.sizes.ref)))
+        const slot = let_(w, plus(w, first, times(w, nth, s.sizes.ref)))
         moveOne(w, t, slot, loadRef, storeRef)
         follow()
         set(w, bits, op(w, "and", bits, op(w, "sub", bits, 1)))
       })
     })
-    if s.moves { call(w, WIPE, [t, 1, load(w, t, NEXT_AT)], false) }
+    if s.moves {
+      call(w, WIPE, [t, from, until], false)
+      const begin = let_(w, side)
+      if_(w, asks(w, "eq", begin, 0), () => set(w, begin, 1))
+      store(w, t, BEGIN_AT, op(w, "sub", begin, 1))
+    }
     // The area for new objects is empty again.
-    store(w, t, NEXT_AT, 1)
+    ends(() => store(w, t, NEXT_AT, 1))
     store(w, t, KEPT_AT, op(w, "sub", load(w, t, GREW_AT), before))
     store(w, t, DONE_AT, plus(w, load(w, t, DONE_AT), 1))
     const pages = let_(w, load(w, t, COUNT_AT))
@@ -953,8 +990,21 @@ export function collector(
     const least = s.young * BLOCK
     const marked = let_(w, 0)
     if s.moves {
+      const half = youngEnd(s) ~/ 2
+      const begin = let_(w, plus(w, load(w, t, BEGIN_AT), 1))
+      const side = let_(w, half + 1)
+      if_(w, asks(w, "gt", begin, half), () => set(w, side, 1))
+      const full = op(w, "sub", load(w, t, NEXT_AT), begin)
+      if_(
+        w,
+        asks(w, "gt", full, half - 2 * LARGEST ~/ STEP),
+        () => set(w, side, 0),
+      )
+      const turn = op(w, "and", load(w, t, DONE_AT), TURNS - 1)
+      if_(w, asks(w, "eq", turn, 0), () => set(w, side, 0))
+      store(w, t, HALF_AT, side)
       collect()
-      mark()
+      if_(w, asks(w, "eq", side, 0), mark)
     } else {
       if_(
         w,
@@ -979,19 +1029,11 @@ export function collector(
           () => set(w, room, youngEnd(s)),
         )
         if_(w, asks(w, "lt", room, least), () => set(w, room, least))
+        if_(w, asks(w, "eq", fits(room), 0), () => set(w, room, least))
         while_(w, () => asks(w, "eq", fits(room), 0), () => {
-          if_(
-            w,
-            asks(w, "eq", marked, 0),
-            () => {
-              mark()
-              set(w, marked, 1)
-            },
-            () => {
-              if_(w, asks(w, "eq", room, least), () => { call(w, FULL, [], false) })
-              set(w, room, least)
-            },
-          )
+          if_(w, asks(w, "ne", marked, 0), () => { call(w, FULL, [], false) })
+          mark()
+          set(w, marked, 1)
         })
         store(w, t, ROOM_END_AT, room)
       })
@@ -1017,8 +1059,11 @@ export function collector(
       }
       take()
       if_(w, asks(w, "eq", b, 0), () => {
-        collect()
-        mark()
+        if_(w, asks(w, "eq", marked, 0), () => {
+          if s.moves { store(w, t, HALF_AT, 0) }
+          collect()
+          mark()
+        })
         if !s.moves { store(w, t, ROOM_END_AT, least) }
         take()
         if_(w, asks(w, "eq", b, 0), () => { call(w, FULL, [], false) })

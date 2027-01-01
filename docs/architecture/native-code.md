@@ -122,8 +122,8 @@ made, or that a call of one of those made, is still open.
   function saves the registers in slots of its own, so the usual way costs a compare and a branch.
 - **Collector.** `compiler/native/collect.vl` is Logical IR over addresses, which the generator writes like any other
   function. The heap is up to 32 GB. It begins with an area of 32 MiB for new objects, of which 4 MiB are used, or four
-  times what the stack takes, since each collection reads the whole stack, or eight times what the last one copied,
-  but never more than half of what old objects may still take. Then come the constants, and
+  times what the stack takes, since each collection reads the whole stack, or eight times what the last one copied.
+  Then come the constants, and
   then the old objects in blocks of 32 pages of 32 KiB. A collection of new objects copies all of them that are reachable
   to the old ones, so the area is empty after each. It starts from the frames, the variables and the marks, and follows
   the first reference of a record first and then those of what it refers to, so what a program reads in that order lies in
@@ -137,10 +137,10 @@ made, or that a call of one of those made, is still open.
   can be, has pages for itself, counts as old at once, and wastes less than one page; its first live bit speaks for it. Live
   bits are only read while nothing but the collector runs, so an object can't become reachable behind its back.
 - **The heap's end.** A collection can't stop halfway, so before the program goes on, as many blocks must be free as all that
-  the area holds may need (`FITS`, asked in `ROOM`). Where they aren't, old objects are marked, then the area shrinks to its
-  smallest, and only then is the heap full. A large array that would take those blocks has the same done first. So almost
-  all of the heap can be alive. Since old objects stay, one that lives in each block can leave no place for a large array or
-  a full area, which ends the program. Where the system has fewer addresses the heap is smaller, and 160 blocks at least.
+  the area holds may need (`FITS`, asked in `ROOM`). Where they aren't, the area shrinks to its smallest, then old objects are
+  marked, and only then is the heap full. A large array that would take those blocks has the same done first. So almost
+  all of the heap can be alive if it is full of small objects. Since old objects stay, one that lives in each block leaves no
+  place for a large array, which ends a program of which little is alive. Where the system has fewer addresses the heap is smaller, and 160 blocks at least.
 - **Roots.** The collector finds a frame's list by its return address, the frames by rbp, and the variables by what the code reads or writes
   there as references.
 - **Marks.** A collection of new objects doesn't read the old ones, so it has to know which refer to new ones. `putRef`
@@ -241,8 +241,10 @@ made, or that a call of one of those made, is still open.
 - **Where it is.** `compiler/entry_tooling.vl`, `scripts/native.vl` and `tools/vl/native.vl` reach `compiler/native/`, and `compiler/entry.vl`
   doesn't, so the seed, the editor and the playground have none of it (`tests/vl-scripts/ci_needs.test.vl`). The released `vl`
   has it through `tools/vl/linux_target.vl`.
-- **Proof.** With `Shape.moves` a collection of new objects and one of all run whenever an object is made, the old ones are overwritten with what no
-  object begins with, which a collection stops at, and so are the registers that a call may change.
+- **Proof.** With `Shape.moves` every new object moves whenever another is made. Every sixteenth time they become old
+  and a marking follows. The places that objects left and those of dead ones are overwritten with what no object begins
+  with, which a collection stops at, and so are the registers that a call may change. A forgotten reference to an old
+  object shows only where nothing else refers to it.
   `layout.vl:layoutMistake` finds each part's place a second time, byte by byte. `tests/vl/native/x64.test.vl` reads
   every instruction back with GNU objdump, over all registers and forms of address. `tests/vl/native/program.test.vl`
   and `numbers.test.vl` run programs of IR built by hand, `objects.test.vl` and `arrays.test.vl` do the same with objects
