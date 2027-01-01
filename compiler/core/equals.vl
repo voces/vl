@@ -101,6 +101,7 @@ import {
   literalBase,
   membersOf,
   rootOf,
+  same,
   shapeMembers,
   shapeOf,
   structure,
@@ -131,7 +132,15 @@ import {
   showAlike,
   somethingOf,
 } from "./overlaps"
-import { eachWay, inSlotOf, isNull, present, step } from "./unions"
+import {
+  eachWay,
+  inSlotOf,
+  isNull,
+  mayShare,
+  present,
+  step,
+  toldApart,
+} from "./unions"
 import { compared } from "./strings"
 import {
   BOOL,
@@ -268,7 +277,7 @@ export function withEquals(
         how: null,
         by,
         asks: null,
-        make: (_r): Instance | null => wholeHash(run, key, t, by),
+        make: (_r): Instance | null => wholeHash(run, ls, key, t, by),
       },
     )
   }
@@ -850,7 +859,7 @@ export function bothAre(
         )
       },
       apart,
-      all != null && ![a, b].some((v) => sharesLayout(w.ts, all.ls, v.ty)),
+      if all != null && ![a, b].some((v) => sharesLayout(w.ts, all.ls, v.ty)) { "alone" } else if [a, b].some((v) => mayShare(w.ts, v.ty)) { "each" } else { "first" },
     ).op
   }
   const one = alikeBase(w.ts, a.ty)
@@ -1072,7 +1081,7 @@ function sameParts(
     // The fields that may hold their own type come last, so that one that differs is found before the way through a link.
     const last: i32[] = []
     for name in n.names {
-      const isLink = [x, y].some(
+      const isNested = [x, y].some(
         (v) => holdsItself(
           w.ts,
           heldAt(w.ts, fieldOf(w.ts, v.ty, name)),
@@ -1111,7 +1120,7 @@ function sameParts(
         )
       }
       const body = closeBody(w.b, outer)
-      const to = if isLink { last } else { w.b.at }
+      const to = if isNested { last } else { w.b.at }
       for id in body { to.push(id) }
     }
     for id in last { w.b.at.push(id) }
@@ -1352,10 +1361,16 @@ const NULL_HASH = 0x2545f491
 const WHOLE = 17
 
 // Function `key`, which gives the hash of a `t`: one for all values that are one key with it.
-function wholeHash(run: Run, key: string, t: i32, by: Instance): Instance {
+function wholeHash(
+  run: Run,
+  ls: Layouts,
+  key: string,
+  t: i32,
+  by: Instance,
+): Instance {
   const i = newReader(key, by, [t], I32)
   const w = settledWalk(run, i)
-  give(w, hashed(w, plain(t, ovOf(param(w.b, t))), imm(I32, WHOLE)))
+  give(w, hashed(w, ls, plain(t, ovOf(param(w.b, t))), imm(I32, WHOLE)))
   return written(w, i)
 }
 
@@ -1385,12 +1400,15 @@ function hashOf(
   const depth = if given == null || isOpened { given } else { enterHash(w, given) }
   const counts = group != null
   if isParted(run.ts, t) {
-    give(w, hashed(w, v, code))
+    give(w, hashed(w, ls, v, code))
   } else if isShown && kindOf(run.ts, t).form == "list" {
-    give(w, partsHash(w, v, code, null, counts))
+    give(w, partsHash(w, ls, v, code, null, counts))
   } else {
     asEach(w, v, xs, (one) => {
-      give(w, partsHash(w, one, code, if isShown { v } else { null }, counts))
+      give(
+        w,
+        partsHash(w, ls, one, code, if isShown { v } else { null }, counts),
+      )
     })
     if xs.length > 1 || isShown { give(w, imm(I32, 0)) }
   }
@@ -1399,34 +1417,88 @@ function hashOf(
 }
 
 // What `v`, a key or a part of one, adds to the hash at a place with code `code`, which is in a variable.
-function hashed(w: Walk, v: Value, code: Opnd): Opnd {
+function hashed(w: Walk, ls: Layouts, v: Value, code: Opnd): Opnd {
   if isNew(w.ts, v.ty) {
-    return hashed(w, plain(rootOf(w.ts, v.ty), v.op), code)
+    return hashed(w, ls, plain(rootOf(w.ts, v.ty), v.op), code)
   }
   const s = shapeOf(w.ts, v.ty)
   // There is no such value to tell from others, or it is equal to none, as a function is.
   if isVacant(w.ts, v.ty) || !canBeEqual(w.ts, v.ty, v.ty) { return code }
   if s == NULL { return folded(w, code, imm(I32, NULL_HASH)) }
-  if isBox(w.ts, v.ty) { return eachWay(w, v, I32, (x) => hashed(w, x, code)) }
+  if isBox(w.ts, v.ty) {
+    const isOne = (t: i32) => membersOf(w.ts, t).every((m) => kindOf(w.ts, m).form == "record")
+    const ways = if sharesLayout(w.ts, ls, v.ty) { toldApart(w.ts, v.ty).filter(isOne) } else { [] }
+    return eachWay(
+      w,
+      v,
+      I32,
+      (x) => if ways.length > 0 && isOne(x.ty) { hashAsStored(w, ls, x, ways, code) } else { hashed(w, ls, x, code) },
+    )
+  }
   if mayBeNull(w.ts, v.ty) {
     const none = () => folded(w, code, imm(I32, NULL_HASH))
-    return nullOr(w, v, none, (x) => hashed(w, x, code))
+    return nullOr(w, v, none, (x) => hashed(w, ls, x, code))
   }
   if isSeveral(w.ts, v.ty) {
-    return hashed(w, asPlain(w, plain(v.ty, v.op)), code)
+    return hashed(w, ls, asPlain(w, plain(v.ty, v.op)), code)
   }
-  const leaf = isKeyLeaf(s)
-  const h = let_(
+  if !isKeyLeaf(s) { return hashCall(w, v, code) }
+  return folded(w, code, hashCall(w, v, null))
+}
+
+// `hashed` by the function of the type of `v`, or the hash of a leaf, which has no code.
+function hashCall(w: Walk, v: Value, code: Opnd | null): Opnd {
+  return let_(
     w.b,
     I32,
     {
       rwOp: "call",
       rwHeap: KEY_HASH,
-      rwArgs: if leaf { [v.op] } else { [v.op, code] },
-      rwImm: s,
+      rwArgs: if code == null { [v.op] } else { [v.op, code] },
+      rwImm: shapeOf(w.ts, v.ty),
     },
   )
-  return if leaf { folded(w, code, h) } else { h }
+}
+
+// `hashed` for `v`, a record of a union of `sharesLayout`, whose record members are `ways`. Two that are one key may be
+// taken as two members, so it goes by what is stored: each number as an `f64`. A part that some record stores in another
+// way is read as its place says, and is left out where two places differ. This is written in place, once for each way to
+// it, so a part that may be another such union has a function of its own.
+function hashAsStored(
+  w: Walk,
+  ls: Layouts,
+  v: Value,
+  ways: i32[],
+  code: Opnd,
+): Opnd {
+  const h = local(w.b, I32)
+  assign(w.b, h, folded(w, code, imm(I32, 0)))
+  const from = inPlace(w, v)
+  const areNumbers = (ts: i32[]) => ts.every((t) => isNum(shapeOf(w.ts, t)))
+  const isOne = (ts: i32[]) => areNumbers(ts) || ts.every((t) => same(w.ts, t, ts[0]))
+  asEach(w, from, kindsAt(w.ts, ls, v.ty), (one) => {
+    for name, k in inOrder(kindOf(w.ts, one.ty).names) {
+      const stored: i32[] = []
+      const shown: i32[] = []
+      for t in ways {
+        const own = kindsAt(w.ts, ls, t)
+          .map((l) => fieldOf(w.ts, l, name))
+          .filter((x) => x >= 0)
+        stored.push(...own)
+        const at = fieldOf(w.ts, t, name)
+        shown.push(...(if at >= 0 { [at] } else { own }))
+      }
+      const isAsStored = isOne(stored)
+      if !isAsStored && !isOne(shown) { continue }
+      const isShown = !isAsStored && fieldOf(w.ts, v.ty, name) >= 0
+      const part = readField(w, if isShown { from } else { one }, name, -1)
+      const x = if areNumbers(stored) { widest(w, part) } else { part }
+      const at = lasting(w, folded(w, code, imm(I32, k + 1)))
+      const add = if isParted(w.ts, x.ty) { hashCall(w, x, at) } else { hashed(w, ls, x, at) }
+      assign(w.b, h, binary(w.b, I32, "add", add, ovOf(h)))
+    }
+  })
+  return ovOf(h)
 }
 
 // The only layout that a `t` has, or `t`.
@@ -1465,7 +1537,7 @@ function glimpse(w: Walk, ls: Layouts, v: Value, more: i32): Opnd {
   if isBox(w.ts, v.ty) {
     return eachWay(w, v, I32, (x) => glimpse(w, ls, x, more))
   }
-  if s == NULL || isKeyLeaf(s) { return hashed(w, v, imm(I32, 0)) }
+  if s == NULL || isKeyLeaf(s) { return hashed(w, ls, v, imm(I32, 0)) }
   if mayBeNull(w.ts, v.ty) {
     return nullOr(w, v, () => imm(I32, 0), (x) => glimpse(w, ls, x, more))
   }
@@ -1562,6 +1634,7 @@ function inOrder(names: string[]): string[] {
 // `shown` has, the same value as its place knows it, are read there.
 function partsHash(
   w: Walk,
+  ls: Layouts,
   v: Value,
   code: Opnd,
   shown: Value | null,
@@ -1577,7 +1650,7 @@ function partsHash(
     for name, k in inOrder(n.names) {
       const from = if shown != null && fieldOf(w.ts, shown.ty, name) >= 0 { shown } else { v }
       const at = lasting(w, folded(w, code, imm(I32, k + 1)))
-      add(hashed(w, readField(w, from, name, -1), at))
+      add(hashed(w, ls, readField(w, from, name, -1), at))
     }
     return ovOf(h)
   }
@@ -1586,7 +1659,7 @@ function partsHash(
       if counts { takesElement(w, () => ovOf(h)) }
       const x = widest(w, e)
       const next = binary(w.b, I32, "add", k, imm(I32, 1))
-      add(hashed(w, x, lasting(w, folded(w, code, next))))
+      add(hashed(w, ls, x, lasting(w, folded(w, code, next))))
     })
     return ovOf(h)
   }
@@ -1598,11 +1671,11 @@ function partsHash(
     eachEntry(w, v, (k, _out) => {
       one(() => {
         const own = if byObject { null } else { partAs(keyAt(w, v.ty, v.op, k), 0) }
-        const key = if own == null { imm(I32, WHOLE) } else { lasting(w, hashed(w, plain(own.ty, lasting(w, own.op)), imm(I32, WHOLE))) }
+        const key = if own == null { imm(I32, WHOLE) } else { lasting(w, hashed(w, ls, plain(own.ty, lasting(w, own.op)), imm(I32, WHOLE))) }
         add(folded(w, code, key))
         if n.form == "set" { return }
         const at = lasting(w, folded(w, key, code))
-        add(hashed(w, partAs(valueAt(w, v.ty, v.op, k, 0), 1), at))
+        add(hashed(w, ls, partAs(valueAt(w, v.ty, v.op, k, 0), 1), at))
       })
     })
   })

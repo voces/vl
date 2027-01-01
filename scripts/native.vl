@@ -89,8 +89,22 @@ function folderOf(file: string): string {
 }
 
 // `frames`: the places that a trap names, without their columns: wasm puts a call into the statement that reads what it
-// gives, and there the frame has the statement's.
-type Ran = { out: string, code: i32, trap: string, frames: string[] }
+// gives, and there the frame has the statement's. `absent`: only wasm can't have the program, as with `std:timer`, which
+// the engine lacks, or an export named `memory`.
+type Ran = {
+  out: string,
+  code: i32,
+  trap: string,
+  frames: string[],
+  absent: boolean,
+}
+
+// Cases whose two stacks differ and are both right: a job that is sent to another thread has other frames than one that
+// runs in place, and wasm wraps a function where a value with another type is wanted.
+const OWN_FRAMES = [
+  "tests/cases/closures/block-lambda-that-never-ends.vl",
+  "tests/cases/std/thread-trap.vl",
+]
 
 // Whether `own` has all of `theirs`, in that order. Under wasmtime a small function copied into its caller has no frame.
 function hasAll(own: string[], theirs: string[]): boolean {
@@ -107,7 +121,8 @@ function ran(argv: string[]): Ran {
   if r is IoError { die("native: could not start \{argv[0]}: \{r.msg}", 2) }
   let trap = ""
   const frames: string[] = []
-  for l in decodeUtf8Lossy(r.stderr).split("\n") {
+  const said = decodeUtf8Lossy(r.stderr)
+  for l in said.split("\n") {
     // Where wasmtime has more to say of one, it numbers its lines.
     const words = l.trim().split(" ")
     if l.startsWith("    at ") && words.length > 1 {
@@ -124,7 +139,14 @@ function ran(argv: string[]): Ran {
       trap = l.slice(at + head.length, l.length).trim().replaceAll("wasm ", "")
     }
   }
-  return { out: decodeUtf8Lossy(r.stdout), code: r.code, trap, frames }
+  return {
+    out: decodeUtf8Lossy(r.stdout),
+    code: r.code,
+    trap,
+    frames,
+    absent: said.includes("which this engine does not provide")
+      || said.includes("(emit error)"),
+  }
 }
 
 function makeRunnable(path: string, file: u8[]) {
@@ -142,6 +164,7 @@ function grade(files: string[]) {
   let refused = 0
   let unbuilt = 0
   let differ = 0
+  let alone = 0
   makeRunnable(exe, [])
   for f in files {
     const n = compiled(f)
@@ -170,7 +193,11 @@ function grade(files: string[]) {
     writeFile(exe, n.file)
     const own = ran([...by, exe])
     const theirs = ran([VL, "run", f, "--compiler", seed])
-    const what = if own.out != theirs.out { "output" } else if own.code != theirs.code { "exit code \{own.code}, not \{theirs.code}" } else if own.trap != theirs.trap { "trap `\{own.trap}`, not `\{theirs.trap}`" } else if !hasAll(own.frames, theirs.frames) { "frames `\{own.frames.join(", ")}`, not `\{theirs.frames.join(", ")}`" } else { "" }
+    if theirs.absent {
+      alone += 1
+      continue
+    }
+    const what = if own.out != theirs.out { "output" } else if own.code != theirs.code { "exit code \{own.code}, not \{theirs.code}" } else if own.trap != theirs.trap { "trap `\{own.trap}`, not `\{theirs.trap}`" } else if !OWN_FRAMES.includes(f) && !hasAll(own.frames, theirs.frames) { "frames `\{own.frames.join(", ")}`, not `\{theirs.frames.join(", ")}`" } else { "" }
     if what != "" {
       print("differs: \{f}: \{what}")
       differ += 1
@@ -181,7 +208,7 @@ function grade(files: string[]) {
     }
   }
   print(
-    "native: \{same} the same, \{traps} the same with a trap, \{differ} differ, \{refused} refused, \{unbuilt} not built",
+    "native: \{same} the same, \{traps} the same with a trap, \{differ} differ, \{refused} refused, \{unbuilt} not built, \{alone} only native",
   )
   const names = needs.keys().sorted((x, y) => (needs[x] ?? 0) > (needs[y] ?? 0))
   for x in names.slice(0, 12) { print("  \{needs[x] ?? 0} need \{x}") }
@@ -247,7 +274,8 @@ if args.length == 3 && args[0] == "build" {
   if all is IoError { die("native: " + all.msg, 2) }
   const own: string[] = []
   for f, i in all {
-    if i % n == k - 1 { own.push(dir + "/" + f) }
+    // A case that the checker refuses has no program to run.
+    if i % n == k - 1 && !f.includes("/error-") { own.push(dir + "/" + f) }
   }
   grade(own)
 } else {
