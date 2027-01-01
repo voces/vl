@@ -71,6 +71,7 @@ import {
   holdNames,
   instanceOf,
   isStd,
+  keepWidths,
   newModule,
   noInstances,
   startOf,
@@ -90,6 +91,7 @@ import {
   Types,
   UNKNOWN,
   intText,
+  isNumber,
 } from "./table"
 import { armType, choose, expr, innerAt } from "./exprs"
 import { judgeGetters } from "./contract"
@@ -272,6 +274,9 @@ export function newRun(
     mayWait: false,
     dropped: Set(),
     drops: false,
+    grown: false,
+    clears: false,
+    doubted: Map(),
     waited: false,
     takes: { on: false, wanted: false },
     endless: Set(),
@@ -582,6 +587,8 @@ function settleModule(
   run.open = m.key
   run.takes.on = false
   m.begun = false
+  run.grown = false
+  run.doubted = Map()
   run.filled = Map()
   run.bases = Map()
   m.start = start
@@ -605,6 +612,7 @@ function settleModule(
   let rounds = 0
   let waits = 0
   let fills = 0
+  let grows = 0
   const tells: Tells = { refused: 0, guessed: 0, mayTake: true }
   let own: Instance[] = []
   run.roundKnew = -1
@@ -658,17 +666,21 @@ function settleModule(
     }
     if !run.stale && isFilled && !tellsMore { break }
     if run.waited { waits += 1 } else { rounds += 1 }
-    const isReset = !isFilled || tellsMore || run.drops
-    if isReset {
+    const isReset = tellsMore || run.drops
+    if isReset || run.clears || !isFilled {
       // The start and the variables may know functions that filled a list of another type, or what a call gave before
       // its place said more.
-      for i in [start]
+      const shared = [start]
         .concat(m.cells)
-        .concat(run.commons.values().slice(commons, run.commons.length)) {
-        i.raised = Map()
-        i.compared = NO_COMPARED
-        i.opens = Map()
-        if tellsMore { i.shorts = Set() }
+        .concat(run.commons.values().slice(commons, run.commons.length))
+      clearShared(run, shared, !isReset)
+      if tellsMore {
+        for i in shared { i.shorts = Set() }
+      }
+      if run.clears {
+        run.filled = Map()
+        run.grown = false
+        grows += 1
       }
       if tellsMore {
         run.dropped = Set()
@@ -679,6 +691,7 @@ function settleModule(
       rounds = 0
     }
     if rounds > most()
+      || grows > MOST_GROWS
       || fills > 4 * (run.filled.length + run.remade.length) + 4 {
       start.faults.push(unsettled(start))
       break
@@ -722,6 +735,7 @@ function beginRound(run: Run, mayWait: boolean) {
   run.roundKnew = knows
   run.waited = false
   run.drops = false
+  run.clears = false
   run.stale = false
   run.takes.wanted = false
   run.anew = Set()
@@ -729,6 +743,21 @@ function beginRound(run: Run, mayWait: boolean) {
   run.readers = Map()
   run.outdated = Set()
   run.retold = Map()
+}
+
+// How many rounds of a module may each have its places forget what they took.
+const MOST_GROWS = 100
+
+// Has `shared`, places that outlive a round, forget what they took from numbers that had another size, but where it `keeps`
+// them for the sizes of their own numbers.
+function clearShared(run: Run, shared: Instance[], keeps: boolean) {
+  for i in shared {
+    const widths = if keeps { widthsOf(i) } else { null }
+    i.raised = Map()
+    if widths != null { keepWidths(i, widths) }
+    i.compared = NO_COMPARED
+    i.opens = Map()
+  }
 }
 
 // Lets go of the instances after the first `count` for another round, which begins with their `Widths`, or with none where
@@ -793,11 +822,14 @@ function askStill(
 ): Instance[] {
   const before = run.all.list.length
   const commons = run.commons.length
+  const filled = run.filled.length
   let rounds = 0
   let waits = 0
+  let grows = 0
   const tells: Tells = { refused: 0, guessed: 0, mayTake }
   run.roundKnew = -1
   run.takes.on = false
+  run.grown = false
   const most = () => 4 * (run.commons.length - commons + run.remade.length) + 4
   while true {
     beginRound(run, waits < most())
@@ -815,7 +847,20 @@ function askStill(
       rounds = 0
       keepMade(run, m, before)
     }
-    if !run.stale && !tellsMore || rounds > most() {
+    if run.clears {
+      clearShared(
+        run,
+        run.commons.values().slice(commons, run.commons.length),
+        true,
+      )
+      for name in run.filled.keys().slice(filled, run.filled.length) {
+        run.filled.delete(name)
+      }
+      run.grown = false
+      grows += 1
+      rounds = 0
+    }
+    if !run.stale && !tellsMore || rounds > most() || grows > MOST_GROWS {
       run.mayWait = false
       run.all.widths = Map()
       closeCommons(run)

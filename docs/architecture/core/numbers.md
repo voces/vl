@@ -92,9 +92,14 @@ Where functions share the variable itself (`commonHolder`), its record keeps the
 
 **A new size begins the function again.** What a walk found before a number changed its size rests on a type that is no
 more: the element type of a list that began empty, or a function value that captured the number. So the function begins
-again (`values.vl:startOver`) with nothing but the sizes of its numbers (`record.vl:widthsOf`), and a round of the whole
-module begins each function with those of the round before (`Instances.widths`). A number grows once, and goes back once
-where a use refuses it (`Instance.narrow`), so this ends.
+again (`values.vl:resized`) with nothing but the sizes of its numbers (`record.vl:widthsOf`), and a round of the whole
+module begins each function with those of the round before (`Instances.widths`). In a ring whose result others have read,
+that is so at once only for a result that is a number, which holds nothing of the old size; any other has the module go
+round again (`Run.stale`). A place that functions share, or a variable of the module, outlives the walk of the function.
+So a use that would take back an `i64` after a number grew (`Run.grown`) asks for a round that begins such places empty
+(`Run.clears`, `module.vl:clearShared`) and decides after it, at most `MOST_DOUBTS` times for each number. Only a place
+where an `i32` would fit takes an `i64` back (`values.vl:arrive`): any other refuses the number at both sizes. A number
+grows once, and goes back once where a use refuses it (`Instance.narrow`), so this ends.
 
 **Without a sign.** A `u32` or a `u64` ([T1.8](../../spec/types.md#t1-8)) is a type of its own in the checker and the
 machine's `i32` or `i64` in the program: `table.vl:machineOf` gives that one, and `unit.vl:mintedPrim` leaves the mark
@@ -150,7 +155,7 @@ inside and below tests.
 - A parameter that a test shows to be one number, and a function inside needs as a `u32`, stays an `i32` and is refused:
   `if x == 1 { ap(() => toU32(x)) }`. `toU32(x)` right there makes it a `u32`.
 - Functions nested in each other that each put the numbers of all those around them in an `i64` take about twice as long
-  with each level: 12 levels take 1.4 seconds.
+  with each level.
 - A pattern past the largest `i64` is refused beside a `u64`, since no literal type holds it.
 - At a place of several number types a constant beside a typed value takes the type that the two meet at: `~0` beside a
   `u32` is 4294967295 in an `i64 | f64`. So it does where the place is not known yet: as the argument of a generic
