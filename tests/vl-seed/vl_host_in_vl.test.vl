@@ -3,7 +3,7 @@
 // engine. Each build of the compiler takes about a minute.
 
 import { expect, fail, it, toEqual } from "std:test"
-import { listDir, readFile, readTextFile, writeFile } from "std:fs"
+import { listDir, readFile, readTextFile, removeFile, writeFile } from "std:fs"
 import { sha256 } from "std:hash"
 import { IoError, runProgram } from "std:process"
 import {
@@ -247,6 +247,36 @@ function keepsResults(vl: string) {
   expect(ask(small("b.wasm"), "0").trace).toEqual(
     "miss -O miss -O stored stored",
   )
+  // The step is checked again in a copy too, and what can't be read as a file is no tool.
+  const onNode = "PATH=\"\{tools}:$PATH\" \"$0\" run --batch -O --engine=node --out-dir out main.vl"
+  expect(ask(onNode, "0").code).toEqual(0)
+  spoil(kept)
+  expect(ask(onNode, "1").code).toEqual(71)
+  const piped = "VL_WASM_OPT=./tool \"$0\" build main.vl -O -o c.wasm"
+  writeProgram(
+    dir + "/tool",
+    "#!/bin/sh\nexec '\{binaryen("wasm-opt")}' \"$@\"\n".bytes(),
+  )
+  expect(ask(piped, "0").code).toEqual(0)
+  expect(
+    ask(
+      "rm tool; mkfifo tool; timeout 9 "
+        + piped.replace("VL_WASM_OPT", "env VL_WASM_OPT"),
+      "0",
+    ).code,
+  ).toEqual(
+    1,
+  )
+  // A limit that is no number, or one that is beyond all, removes nothing.
+  expect(ask("\"$0\" check main.vl", "0").trace).toEqual("miss stored")
+  for most in ["-1", "99999999999999"] {
+    removeFile(kept + "/.last-prune")
+    writeIn(dir, "other.vl", "print(\"\{most}\")\n")
+    expect(ask("VL_CACHE_MAX_MB=\{most} \"$0\" check other.vl", "0").trace).toEqual(
+      "miss stored",
+    )
+    expect(ask("\"$0\" check main.vl", "0").trace).toEqual("hit")
+  }
   // A lookup asks about folders that the program has left, and what is wrong there is not its own.
   const subs = ["s0", "s1", "s2", "s3", "s4", "s5"]
   for s in subs {
@@ -266,6 +296,16 @@ function keepsResults(vl: string) {
   const batch = "\"$0\" run --batch --out-dir out main.vl"
   expect(ask(batch, "0").trace).toEqual("miss miss stored")
   expect(ask(batch, "0").trace).toEqual("miss hit")
+  spoil(kept)
+  expect(ask("\"$0\" run main.vl", "1").code).toEqual(71)
+  // Others could put a program there.
+  expect(ask("chmod 777 \"$VL_CACHE_DIR\"; \"$0\" run main.vl", "0").trace).toEqual(
+    "off (unsafe dir)",
+  )
+}
+
+// Puts something else in the place of each result kept in `kept`, in the form of one.
+function spoil(kept: string) {
   const names = listDir(kept + "/compile")
   for name in if names is string[] { names } else { [] } {
     if !name.endsWith(".r") { continue }
@@ -275,11 +315,6 @@ function keepsResults(vl: string) {
       [..."VLCR0001".bytes(), ...wrong.sha256(), ...wrong],
     )
   }
-  expect(ask("\"$0\" run main.vl", "1").code).toEqual(71)
-  // Others could put a program there.
-  expect(ask("chmod 777 \"$VL_CACHE_DIR\"; \"$0\" run main.vl", "0").trace).toEqual(
-    "off (unsafe dir)",
-  )
 }
 
 // Files for `vl test`: one of whose tests each ends in another way, and those that don't get that far.

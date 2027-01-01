@@ -5,7 +5,8 @@
 **Status:** partial
 
 **Invariant.** The seed alone parses a command line and decides compile policy, except for a line the
-host answers whole without loading a seed.
+host answers whole without loading a seed. What an earlier command gave stands for a compile only where every fact that
+compile was told is the same.
 
 The host streams the arguments in and serves the commands `compiler/cli.vl:cliNext` answers, one at a
 time. It reads for itself only what it needs before a seed is loaded, or on a cache hit, which loads
@@ -16,7 +17,7 @@ none: `--compiler`, `--root`, and a `vl run`'s `--`, after which every argument 
 A command compiled by a host path that differs from the seed's; a flag one side accepts and the
 other ignores; a build flag that one command that runs a program takes and another drops; `vl run`, a `--batch` case and `vl build` compiling one file differently; a root that traps the
 compiler in a worker losing another root's record; under `tools/vl/native.vl`, a kept result that outlives a change of
-anything it was made from, also by way of another kept result.
+any file, folder, tool or other kept result that its compile was told of.
 
 ## Interface
 
@@ -96,8 +97,10 @@ anything it was made from, also by way of another kept result.
   apply `-t` themselves, until the compiler hands the driver its plan (`cli.vl:cliTestPlanRun`).
 - `tools/vl/compile_cache.vl` has a copy of the cache's rules: which variables count, where the folder is, what is removed
   from it, and the form of its files. The Rust host's copy (`compile_cache.rs`) goes with that host.
-- A tool is known by its path, its bytes and what it says of its version, so a script that starts another program of the
-  same version is taken for the same tool.
+- A tool is known by its path, its bytes and what it says of its version, so what else it reads (another program, a file,
+  a variable) is not seen. The Rust host knows a tool by the same.
+- Which `vl` compiled is known by what the system says of its file, not by its bytes, so two builds to which a file system
+  gives the same inode, size and times are taken for one. It ends when a build writes its own digest into the program.
 - `tools/vl/engine.vl` finds an engine, reads what a module needs and starts it as `js_engine.rs` does. The Rust copy
   goes with that host.
 - `pump_session` refuses build flags for a seed that exports `setMemoryPages`, which leaves them to the host. It goes
