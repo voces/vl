@@ -96,6 +96,7 @@ import {
 } from "./gen_slots"
 import { repIsNoValue, repNodeAt, repPackedRow, repPrim } from "./rep_table"
 import {
+  MF_NUMBER,
   MF_SIZE,
   MF_VALS,
   repIsNonNull,
@@ -121,6 +122,7 @@ import {
   RDeliver,
   RGetField,
   RGlobalGet,
+  RHidden,
   RListCopy,
   RListCut,
   RListElem,
@@ -212,6 +214,7 @@ import {
   LIST_JOIN_MAX,
   LIST_JOIN_STEP,
   LIST_OPEN_CAP,
+  LIST_ROOM,
   Module,
   NEW_FIXED_MAX,
   PK_I16,
@@ -952,6 +955,7 @@ function rhs(lw: Lowering, r: Rhs) {
       RValEq => lw.refs.read(lw, r)
     RListElem => entryRead(lw, r)
     RListCut => irLMiss(lw, "cut value")
+    RHidden => hidden(lw, r)
     RDeliver => deliverWrite(lw, r)
     RCopy => irLOpnd(lw, r.cpV)
     RGetField => getField(lw, r)
@@ -1510,6 +1514,19 @@ export function listCut(lw: Lowering, v: Opnd, n: Opnd) {
   return fbStructSet(lw.gen, h[0], 1)
 }
 
+// `RHidden`: the list or the map, and the number that it is given, then the read or the store.
+export function hidden(lw: Lowering, r: RHidden) {
+  const rep = opRepOf(lw, r.hnV)
+  const h = listHeapsAt(lw.gen, rep)
+  const isList = h.length == 2
+  const heap = if isList { h[0] } else { mapTypeIdxOf(lw.gen, repMapSlot(lw.gen.reps, rep)) }
+  const at = if isList { LIST_ROOM } else { MF_NUMBER }
+  irLOpnd(lw, r.hnV)
+  if r.hnTo.length == 0 { return fbStructGet(lw.wr, heap, at) }
+  irLOpnd(lw, r.hnTo[0])
+  return fbStructSet(lw.gen, heap, at)
+}
+
 // `RMapHelperOp`: the operands in order, then the shape's helper for the op; a find is tested
 // against 0 when `hoHit`.
 function mapHelperOp(lw: Lowering, r: RMapHelperOp) {
@@ -1963,6 +1980,7 @@ function nodeNow(
         r is RListPush
         || r is RListPushMany
         || r is RListCut
+        || r is RHidden
         || r is RStrOp
       ) {
         lw.refs.effect(lw, r)
@@ -2790,11 +2808,13 @@ function emitMapNew(lw: Lowering, slot: i32) {
   // count = 0, size = 0.
   fbI32Const(lw.wr, 0)
   fbI32Const(lw.wr, 0)
+  // number = 0: none yet.
+  fbI32Const(lw.wr, 0)
   // seqs (empty) and the next sequence (0), in a module that deletes.
   if mapDeletes(lw.gen) {
     fbBacking(lw.gen, ia64Ty(lw.gen), 0)
     fbI64Const(lw.wr, 0, 0)
   }
-  // map struct { keys, vals, live, index, count, size, hashes[, seqs, next] }.
+  // map struct { keys, vals, live, index, count, size, number[, seqs, next] }.
   fbStructNew(lw.wr, mapTypeIdxOf(lw.gen, slot))
 }

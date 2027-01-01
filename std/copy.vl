@@ -12,25 +12,48 @@ import { panic } from "std:panic"
 type NoChanges = new {}
 const NO_CHANGES = {} as NoChanges
 
-// In the place of what `__copies__` gives: nothing is copied but the records that changes are for.
-type Sharing = new {}
-const SHARING = {} as Sharing
+// In the place of what `__copies__` gives: nothing to remember, and nothing to copy but the records that changes are for.
+type Nothing = {}
+const NOTHING: Nothing = {}
+type Sharing = { isShared: true }
+const SHARING: Sharing = { isShared: true }
+
+// A list that was copied holds a number in the place of its room, until the clone is made: `NUMBER` less it is the place of
+// the list in `was`, counted from `first`. The numbers of a clone that the program stopped in are never given again.
+const NUMBER = -3
+let given = 0
+let first = 0
+// Of each list that has such a number: the field of `__copies__` that has it, its place there, and its room.
+const was: i32[] = []
 
 // `self` copied all the way down, with `changes`: `unit.clone({ hp: 0, pos: { x: 5 } })`. Records are merged, any other
 // value is replaced by the given one, which is not copied: `unit.clone({ target: unit.target })` keeps the target. What
-// is in `self` twice, or contains itself, is one record in the copy too, but a list, map or set in two places is copied
-// twice. Functions are shared, and a `Buf` is an address: its bytes are shared.
+// is in `self` twice, or contains itself, is one value in the copy too. Functions are shared, and a `Buf` is an address: its bytes are shared.
 export function clone<T, P>(self: T, changes: P = NO_CHANGES): T {
-  return match P {
-    NoChanges => copy(self, __copies__(self))
-    _ => merged(self, changes, __copies__(self))
-  }
+  const met = __copies__(self)
+  return if met == null { changed(self, changes, NOTHING) } else { remembering(self, changes, met) }
 }
 
 // `self` with `changes`, merged as `clone` does, and `self` isn't written. Only the records on the way to a change are
 // new, and all else is shared with `self`: `state.with({ player: { hp: 0 } })`.
 export function with<T, P>(self: T, changes: P): T {
   return merged(self, changes, SHARING)
+}
+
+function remembering<T, P, Met>(x: T, p: P, met: Met): T {
+  first = given
+  was.clear()
+  const out = changed<T, P, Met>(x, p, met)
+  giveBack<Met>(met)
+  given = first
+  return out
+}
+
+function changed<T, P, Met>(x: T, p: P, met: Met): T {
+  return match P {
+    NoChanges => copy<T, Met>(x, met)
+    _ => merged<T, P, Met>(x, p, met)
+  }
 }
 
 // `x` with the changes `p`, and copied where `met` isn't `SHARING`.
@@ -98,7 +121,7 @@ function noField<T>() {
   }
 }
 
-// `x` copied. `Met` is what `__copies__` gives, which is null where no record can be reached twice, or `Sharing`.
+// `x` copied. `Met` is what `__copies__` gives, `{}` where nothing can be reached twice, or `Sharing`.
 function copy<T, Met>(x: T, met: Met): T {
   match Met {
     Sharing => { return x }
@@ -107,31 +130,36 @@ function copy<T, Met>(x: T, met: Met): T {
   return match T {
     string | boolean | null | f64 | f32 | i32 | i64 | u32 | u64 | u8 | i8 | u16 | i16 => x
     (infer U) | null => if x == null { null } else { copy<U, Met>(x, met) }
-    (infer E)[] => {
-      const out = x.slice(0)
-      match E {
-        string | boolean | null | f64 | f32 | i32 | i64 | u32 | u64 | u8 | i8 | u16 | i16 => {}
-        _ => { for i in 0 until out.length { out[i] = copy<E, Met>(out[i], met) } }
-      }
-      out
-    }
+    (infer E)[] => copyList<T, E, Met>(x, met)
     Map<infer K, infer V> => {
+      const had = copyOf<T, Met>(x, met)
+      if had != null { return had }
       const out = Map<K, V>()
+      note<T, Met>(x, out, met)
       for k, v in x { out.set(copy<K, Met>(k, met), copy<V, Met>(v, met)) }
       out
     }
     Set<infer E> => {
+      const had = copyOf<T, Met>(x, met)
+      if had != null { return had }
       const out = Set<E>()
+      note<T, Met>(x, out, met)
       for v in x { out.add(copy<E, Met>(v, met)) }
       out
     }
     IdentityMap<infer K, infer V> => {
+      const had = copyOf<T, Met>(x, met)
+      if had != null { return had }
       const out = IdentityMap<K, V>()
+      note<T, Met>(x, out, met)
       for k, v in x { out.set(copy<K, Met>(k, met), copy<V, Met>(v, met)) }
       out
     }
     IdentitySet<infer E> => {
+      const had = copyOf<T, Met>(x, met)
+      if had != null { return had }
       const out = IdentitySet<E>()
+      note<T, Met>(x, out, met)
       for v in x { out.add(copy<E, Met>(v, met)) }
       out
     }
@@ -154,28 +182,119 @@ function copy<T, Met>(x: T, met: Met): T {
   }
 }
 
+// The copy that there is of map or set `x`, or null.
+function copyOf<T, Met>(x: T, met: Met): T | null {
+  for field f: Copies in Met {
+    match Copies {
+      (infer Has) | null => match Has {
+        IdentityMap<infer _K, infer V> => if V is T { if T is V { return met.[f]?.get(x) } else {} } else {}
+        _ => {}
+      }
+      _ => {}
+    }
+  }
+  return null
+}
+
+function note<T, Met>(x: T, out: T, met: Met) {
+  for field f: Copies in Met {
+    match Copies {
+      (infer Has) | null => match Has {
+        IdentityMap<infer _K, infer V> => if V is T {
+          if T is V {
+            const copies: Has = met.[f] ?? IdentityMap()
+            met.[f] = copies
+            copies[x] = out
+          } else {}
+        } else {}
+        _ => {}
+      }
+      _ => {}
+    }
+  }
+}
+
+// List `x` of `E` copied, or the copy that there is of it.
+function copyList<T, E, Met>(x: T, met: Met): T {
+  for field f: Lists in Met {
+    match Lists {
+      (infer Has) | null => match Has {
+        (infer V)[] => if V is T {
+          if T is V {
+            const kept: Has = met.[f] ?? []
+            met.[f] = kept
+            const room = __room__(x)
+            let at = placeOf(room)
+            while at >= 0 {
+              if was[at] == f.index { return kept[was[at + 1]] }
+              at = placeOf(was[at + 2])
+            }
+            const out = x.slice(0)
+            was.push(f.index, kept.length, room)
+            kept.push(out, x)
+            __set_room__(x, NUMBER - given)
+            given += 1
+            fill<T, E, Met>(out, met)
+            return out
+          } else {}
+        } else {}
+        _ => {}
+      }
+      _ => {}
+    }
+  }
+  const out = x.slice(0)
+  fill<T, E, Met>(out, met)
+  return out
+}
+
+// Copies what list `out` holds.
+function fill<T, E, Met>(out: T, met: Met) {
+  match E {
+    string | boolean | null | f64 | f32 | i32 | i64 | u32 | u64 | u8 | i8 | u16 | i16 => {}
+    _ => { for i in 0 until out.length { out[i] = copy<E, Met>(out[i], met) } }
+  }
+}
+
+// Where `was` has a list whose room is said to be `room`, or a negative number where this clone did not say it.
+function placeOf(room: i32): i32 { return (NUMBER - room - first) * 3 }
+
+// Gives the lists that were copied their room back.
+function giveBack<Met>(met: Met) {
+  for field f: Lists in Met {
+    match Lists {
+      (infer Has) | null => match Has {
+        (infer _V)[] => {
+          const kept = met.[f] ?? []
+          for i in 1 until kept.length step 2 {
+            let room = __room__(kept[i])
+            while placeOf(room) >= 0 { room = was[placeOf(room) + 2] }
+            __set_room__(kept[i], room)
+          }
+        }
+        _ => {}
+      }
+      _ => {}
+    }
+  }
+}
+
 // `x` copied as the record `R` with the changes `p`, or the copy that there is of it already, changed. `T` is `R`, or a
 // union in which `x` is an `R`.
 function copyRecord<R, T, P, Met>(x: T, p: P, met: Met): R {
-  match Met {
-    null => {}
-    Sharing => {}
-    _ => {
-      for field f: Copies in Met {
-        match Copies {
-          (infer Has) | null => match Has {
-            IdentityMap<infer _K, infer V> => if V is R {
-              if R is V {
-                const copies: Has = met.[f] ?? IdentityMap()
-                met.[f] = copies
-                return copyOnce<R, T, P, Has, Met>(x, p, copies, met)
-              } else {}
-            } else {}
-            _ => {}
-          }
-          _ => {}
-        }
+  for field f: Copies in Met {
+    match Copies {
+      (infer Has) | null => match Has {
+        IdentityMap<infer _K, infer V> => if V is R {
+          if R is V {
+            const copies: Has = met.[f] ?? IdentityMap()
+            met.[f] = copies
+            return copyOnce<R, T, P, Has, Met>(x, p, copies, met)
+          } else {}
+        } else {}
+        _ => {}
       }
+      _ => {}
     }
   }
   const r: R = asRecord<R, T>(x)
