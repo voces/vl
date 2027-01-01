@@ -1,7 +1,7 @@
 // Calls: which function, at which types, and what the call gives.
 
 import { findsDebug, findsShared, plainly } from "./costs"
-import { nodeOr } from "./around"
+import { Path, nodeOr } from "./around"
 import { askBody } from "./bodies"
 import { callOneOf } from "./sets"
 import { noteCalled } from "./self_made"
@@ -207,6 +207,7 @@ import {
   calledLocal,
   holdsMethod,
   keepsWhole,
+  lookedAlong,
   passedTo,
   takesAlong,
 } from "./functions"
@@ -289,7 +290,7 @@ import {
 } from "./nulls"
 import { handedFacts, standingFor } from "./handed_facts"
 import { elementOf } from "./joins"
-import { lookedAtBy } from "./free_names"
+import { lookedAtBy, takenUnder } from "./free_names"
 import { callHasTyArgs, callTyArgsOf, nodeAt } from "./tree"
 
 export function callOf(w: Walk, n: Call, node: i32, want: i32): Value {
@@ -527,6 +528,27 @@ function looksInto(w: Walk, a: Answer): boolean {
     && readThrough(w.ts, sig, sig) != 0
 }
 
+// What call `n` of built-in method `name`, which writes nothing, takes out of its receiver and uses, where `ways` is what is
+// used of what it gives.
+function takenByCall(n: Call, name: string, ways: Path[]): Path[] {
+  const out: Path[] = []
+  if isListCall(name) {
+    for arg in n.callArgs {
+      const f = nodeAt(bare(arg))
+      if !(f is FuncDecl) { return [["[]"]] }
+      const p = if f.fnParams.length == 0 { null } else { nodeAt(f.fnParams[0]) }
+      if p is Param { out.push(...takenUnder(f.fnBody, p.parName, ["[]"])) }
+    }
+  }
+  // One element, or a new list of them.
+  if name == "get" {
+    out.push(...ways.map((way) => ["[]"].concat(way)))
+  } else if ["slice", "filter", "values"].includes(name) {
+    out.push(...ways.map((way) => if way.length == 0 { ["[]"] } else { way }))
+  }
+  return out
+}
+
 // `x.f(a)`: a function in scope whose `self` takes `x`, else a method that `x`'s type has (E11.6).
 function methodOf(
   w: Walk,
@@ -543,7 +565,10 @@ function methodOf(
   // a value that is used otherwise.
   w.looks = bare(of)
   w.drawn = w.looks
+  w.drawnAt = []
   w.lent = -1
+  // What is used of what the call gives.
+  const ways = if w.looked == bare(node) { w.waysOut } else { [[]] }
   let x = w.run.expr(w, of, selfFor(w, all, of))
   let isLent = w.lent == bare(of)
   const uses = () => {
@@ -551,7 +576,26 @@ function methodOf(
     isLent = false
     w.passed = -1
     w.looks = -1
+    w.drawn = -1
     x = w.run.expr(w, of, selfFor(w, all, of))
+  }
+  // Walks it again where the call takes something out of it at `taken` and uses that.
+  const hands = (taken: Path[]) => {
+    if !isLent || taken.length == 0 { return }
+    w.looks = bare(of)
+    w.drawn = w.looks
+    w.drawnAt = taken
+    w.lent = -1
+    x = w.run.expr(w, of, selfFor(w, all, of))
+    isLent = w.lent == bare(of)
+  }
+  // What a test showed of a part, read as it is, may be of several types of container that no one method takes.
+  if elementOf(w.ts, x.ty) >= 0
+    && listNode(w, x.ty) == null
+    && !isAlikeLists(w, x.ty)
+    && !isKeyed(w, x.ty)
+    && !isMaps(w, x.ty) {
+    uses()
   }
   if x.open >= 0 { fault(w, of, { q: "unknown" }) }
   const g = if isGone(x.ty) { goneBy([x.ty]) } else { grantOf(w, x.ty, name, n.callFn) }
@@ -690,7 +734,7 @@ function methodOf(
         && missesField(w, () => selfAt(w, fit[0], x.ty), x.ty, name, n.callFn) {
         return noValue()
       }
-      if !isReader(w, fit[0]) { uses() }
+      if isReader(w, fit[0]) { hands([["[]"]]) } else { uses() }
       const on = if whole.length > 0 { asNamed(w, x) } else { x }
       const by = methodThrough(w, fit[0], x, name, of)
       const v = callTo(w, fit[0], n, on, of, node, null, want, by)
@@ -706,6 +750,7 @@ function methodOf(
     return if isBare(w, n, name, node) { method(w, x, name, n.callArgs, of, node) } else { noValue() }
   }
   if listNode(w, x.ty) != null && isListCall(name) {
+    hands(takenByCall(n, name, ways))
     if n.callArgs.length > 0 {
       handElements(w, of, elementOf(w.ts, x.ty), n.callArgs[0])
     }
@@ -718,13 +763,24 @@ function methodOf(
   }
   if (listNode(w, x.ty) != null || isAlikeLists(w, x.ty))
     && isListMethod(name) {
-    if isWriter(name) { uses() }
+    // The built-in ones take a box of lists of lists apart only where those are decided.
+    const inner = membersOf(w.ts, elementOf(w.ts, x.ty)).some(
+      (m) => elementOf(w.ts, m) >= 0,
+    )
+    if isWriter(name) || inner && isBox(w.ts, x.ty) {
+      uses()
+    } else {
+      hands(takenByCall(n, name, ways))
+    }
     mayWrite(w, elementOf(w.ts, x.ty))
     noteBuilt(w, node, of, name, -1)
     return listMethod(w, x, of, name, n, node)
   }
-  if (isKeyed(w, x.ty) || isMaps(w, x.ty)) && isWriter(name) { uses() }
-  if isKeyed(w, x.ty) {
+  if isKeyed(w, x.ty) || isMaps(w, x.ty) {
+    if isWriter(name) { uses() } else { hands(takenByCall(n, name, ways)) }
+  }
+  // One of several that a test left is asked which of them it is.
+  if isKeyed(w, x.ty) && !(isMaps(w, x.ty) && isBox(w.ts, x.ty)) {
     // An entry that is taken out reads as null. A map is never another type's, so only entries of this type change.
     const held = elementOf(w.ts, x.ty)
     mayWrite(
@@ -752,7 +808,7 @@ function methodOf(
   const home = homeOf(w, x.ty)
   for std in if home == "" { [] } else { publicsOf(w, home, name) } {
     if takesSelf(w, std, x) {
-      if !isReader(w, std) { uses() }
+      if isReader(w, std) { hands([["[]"]]) } else { uses() }
       return callTo(w, std, n, x, of, node, null, want)
     }
     if std.means == "function" && std.sig == null {
@@ -1648,7 +1704,7 @@ function run(
     types_ = within.args.concat(args)
     const more = if from != null { capturedBy(w, from, node) } else { passedTo(a.around).map((b) => {
       const own = takesAlong(w, a, b, handed(w, b, node), node)
-      return if keepsWhole(w, a, b) { own } else { typedAs(w, handedKnown(w, own, b, node), node) }
+      return if keepsWhole(w, a, b) { own } else { typedAs(w, lookedAlong(w, a, b, node, () => handedKnown(w, own, b, node)), node) }
     }) }
     s = withMore(s, more.length)
     for v in more {

@@ -1,6 +1,6 @@
 // The names that a function reads around it, and those that it assigns to.
 
-import { includes, some } from "std:array"
+import { concat, includes, some } from "std:array"
 import {
   BinExpr,
   Block,
@@ -19,7 +19,7 @@ import {
   Spread,
   TPL_RENDER_LOCAL,
 } from "../ast"
-import { nodeOr } from "./around"
+import { Path, nodeOr } from "./around"
 import {
   namesOf,
   nodeAt,
@@ -74,6 +74,65 @@ export function usesWhole(decl: i32, name: string): boolean {
   const out: string[] = []
   addFree(decl, [], out, "uses")
   return out.includes(name)
+}
+
+// What code under `node` takes out of variable `name` and uses for more than a look, each as the way to it from `way`.
+export function takenUnder(node: i32, name: string, way: Path): Path[] {
+  const out: Path[] = []
+  addTaken(node, name, way, out)
+  return out
+}
+
+function addTaken(node: i32, name: string, way: Path, out: Path[]) {
+  if node < 0 { return }
+  const n = nodeAt(node)
+  const whole = wayTo(node, name, way)
+  if whole != null { out.push(whole) }
+  const looked = lookedAtBy(node)
+  const at = wayTo(looked, name, way)
+  // A method may write to what it is called on, and a pattern may give it a name.
+  if at != null && (n is Call || n is MatchExpr) { out.push(at) }
+  if n is BinExpr && n.binOp == "=" {
+    const to = wayTo(objectOf(n.binLeft), name, way)
+    if to != null { out.push(to) }
+  }
+  if n is ForIn && at != null {
+    addTaken(n.fiBody, n.fiVar, at.concat(["1"]), out)
+    if n.fiVar2 != "" { addTaken(n.fiBody, n.fiVar2, at.concat(["2"]), out) }
+  }
+  for k in nodeChildren(node) {
+    if whole == null && (at == null || k < 0 || bare(k) != looked) {
+      addTaken(k, name, way, out)
+    }
+  }
+  // What is read by an index has that beside.
+  for k in indexesIn(if whole == null { looked } else { node }) {
+    if whole != null || at != null { addTaken(k, name, way, out) }
+  }
+}
+
+// The way to what expression `node` reads of `name` by indexes and fields, or null where it reads something else.
+function wayTo(node: i32, name: string, way: Path): Path | null {
+  const n = if node < 0 { null } else { nodeAt(bare(node)) }
+  if n is Ident { return if n.identName == name { way } else { null } }
+  const object = if n is Index { n.idxArr } else if n is Member && n.memProp != "length" { n.memObj } else if n is OptMember && n.omProp != "length" { n.omObj } else { -1 }
+  const to = if object < 0 { null } else { wayTo(object, name, way) }
+  return if to == null { null } else { to.concat([stepOf(node)]) }
+}
+
+// The step of a `Path` that index or field `node` takes from its object, or "" for one that takes nothing out.
+export function stepOf(node: i32): string {
+  const n = nodeAt(bare(node))
+  const name = if n is Member { n.memProp } else if n is OptMember { n.omProp } else { "" }
+  return if n is Index { "[]" } else if name == "length" { "" } else { name }
+}
+
+// The indexes that `wayTo` goes past in `node`.
+function indexesIn(node: i32): i32[] {
+  const n = if node < 0 { null } else { nodeAt(bare(node)) }
+  if n is Index { return indexesIn(n.idxArr).concat([n.idxIndex]) }
+  if n is Member { return indexesIn(n.memObj) }
+  return if n is OptMember { indexesIn(n.omObj) } else { [] }
 }
 
 // The expression that `node` only reads a part of or calls a method of, or -1.

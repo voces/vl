@@ -481,7 +481,7 @@ import {
   literalText,
 } from "./strings"
 import { nodeOr } from "./around"
-import { lookedAtBy, objectOf } from "./free_names"
+import { lookedAtBy, objectOf, stepOf } from "./free_names"
 import { callHasTyArgs, nodeAt, nodeChildren, nodeTokOf } from "./tree"
 
 // The value of expression `node`. `want` is the type of the place it goes to, or -1: only a join
@@ -491,11 +491,17 @@ export function expr(w: Walk, node: i32, want: i32): Value {
   const isPassed = node == w.passed
   const isSeen = bare(node) == w.looks
   const isLooked = isPassed || bare(node) == w.passed || isSeen
-  const { isDrawn } = w
-  w.isDrawn = bare(node) == w.drawn
+  const { waysOut } = w
+  w.waysOut = if w.opens.all.length > 0 && bare(node) == w.drawn { w.drawnAt } else { [] }
   const object = objectOf(node)
   if object >= 0 {
-    if nodeAt(bare(node)) is Index { w.drawn = bare(object) }
+    if w.opens.all.length > 0 && !(nodeAt(node) is Call) {
+      // What is used of this is used of its object.
+      const step = stepOf(node)
+      const ways = if isLooked || w.waysOut.length > 0 { w.waysOut } else { [[]] }
+      w.drawn = bare(object)
+      w.drawnAt = if step == "" { [] } else { ways.map((way) => [step].concat(way)) }
+    }
     w.passed = object
     // A method may write to what it is called on.
     if !(nodeAt(node) is Call) { w.looks = object }
@@ -512,7 +518,11 @@ export function expr(w: Walk, node: i32, want: i32): Value {
   const v = if own.ty == NEVER && w.live && w.gone == UNKNOWN { goneBy([UNKNOWN]) } else { own }
   w.gone = if v.ty == NEVER || around == NEVER { NEVER } else if v.ty == UNKNOWN { UNKNOWN } else { around }
   w.looked = looked
-  w.isDrawn = isDrawn
+  w.waysOut = waysOut
+  // A part is good for no more than what it is taken out of.
+  if isSeen && object >= 0 && w.lent == object && !(nodeAt(node) is Call) {
+    w.lent = bare(node)
+  }
   const c = w.cut
   if c != null { seesCut(w, node, c, v) }
   w.cut = outer
