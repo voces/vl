@@ -899,6 +899,7 @@ async function answeringServer() {
       r.write("a");
       setTimeout(() => r.destroy(), 20);
     } else if (q.url === "/moved") r.writeHead(302, { location: "/echo" }).end();
+    else if (q.url === "/kept") r.writeHead(307, { location: "/echo" }).end();
     else if (q.url === "/some") setTimeout(() => r.end("some"), 20);
     else if (q.url !== "/never") r.writeHead(404).end("none");
   });
@@ -963,13 +964,15 @@ for (const flags of [[], ...(WASM_OPT ? [["-O3"]] : [])]) {
       assertEq(await answer("/echo", "HEAD"), "200 früh 2  false", "an answer without a body");
       assertEq(await answer("/gone"), "404 - 0 none false", "a status is an answer");
       assertEq(await answer("/moved"), "200 früh 2 GET  false", "a redirect is followed");
+      assertEq(await answer("/kept", "POST", "b".repeat(9)), "200 früh 2 POST bbbbbbbbb false", "a redirect that keeps the body");
       assertEq(await answer("/zip", "GET", "", 5000), "200 - 0 5000 bytes false", "a body as large as the limit, unpacked");
-      assertEq(await answer("/zip", "GET", "", 4999), "29 an answer longer than the limit `bodyBytes: 4999` false", "one that is larger");
+      assertEq(await answer("/zip", "GET", "", 4999), "22 an answer longer than the limit `bodyBytes: 4999` false", "one that is larger");
       assertEq((await answer("/cut")).startsWith("29 "), true, "a connection that is lost");
       assertEq((await answer("http://127.0.0.1:9/")).startsWith("29 "), true, "no server");
       assertEq((await answer("/echo", "A B")).startsWith("28 "), true, "a method that is none");
       assertEq((await answer("/echo", "GET", "x")).startsWith("28 "), true, "a body that GET can't have");
       assertEq(await answer("file:///etc/passwd"), "28 the address doesn't begin with `http:` or `https:` false", "a file");
+      assertEq((await answer("search?at=12:30")).includes("http:"), false, "a colon in an address without a scheme, which Node refuses itself");
       assertEq(await answer("/a\nb"), "28 an address with a control character false", "a line feed");
 
       const before = server.seen.cut;
@@ -1021,6 +1024,25 @@ export function fail() {
     assertEq(e instanceof WebAssembly.RuntimeError, true, "`ended` rejects with the error");
     for (let k = 0; server.seen.cut === 0; k++) {
       if (k > 200) throw new Error("the other request goes on");
+      await pause(5);
+    }
+  } finally {
+    server.close();
+  }
+});
+
+test("loader: a request that passes its limit is ended also where the program's output fails", { skip: SKIP }, async () => {
+  const server = await answeringServer();
+  try {
+    const bytes = build(`
+import { fetch } from "std:http"
+const t = fetch("${server.at}/drip", limits: { bodyBytes: 3 })
+t.onEnd(() => { print("end") })
+`);
+    const vl = await load(bytes, { print: () => { throw new Error("no output") }, trap: () => {} });
+    assertEq(String(await vl.ended.then(() => null, (e: unknown) => e)), "Error: no output", "the error");
+    for (let k = 0; server.seen.cut === 0; k++) {
+      if (k > 200) throw new Error("the request goes on");
       await pause(5);
     }
   } finally {

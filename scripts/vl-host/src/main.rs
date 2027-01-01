@@ -3610,20 +3610,24 @@ fn register_fs_imports(
         .filter_map(|i| Some((i.name().to_string(), i.ty().func()?.clone())))
         .collect();
     let lacking = |name: &str| !HOST_FLOOR.iter().any(|(n, _)| *n == name);
-    // What std does for another module may need a timer too.
-    let (timers, others): (Vec<_>, Vec<_>) = declared.iter().partition(|(n, _)| n.starts_with("__timer_"));
-    for (name, _) in others.into_iter().chain(timers) {
+    // One that no native program has comes first, as the advice on others would be wrong, and a timer last, as what std does
+    // for another module may need it too.
+    let place = |n: &str| match FLOOR_SIGS.iter().find(|(name, _, _)| *name == n) {
+        Some((_, _, "loader alone")) => 0,
+        _ if n.starts_with("__timer_") => 2,
+        _ => 1,
+    };
+    let mut ranked: Vec<&String> = declared.iter().map(|(n, _)| n).collect();
+    ranked.sort_by_key(|n| place(n));
+    for name in ranked {
         let Some((_, _, mark)) = FLOOR_SIGS.iter().find(|(n, _, _)| n == name) else { continue };
         if lacking(name) {
             let module = name.trim_start_matches('_').split('_').next().unwrap_or_default();
-            if *mark == "loader" {
-                // `fetch` has no native body.
-                let (what, instead) = match module {
-                    "http" => ("`fetch` of ", ""),
-                    _ => ("", ", or build it with `vl build --target=linux-x64`"),
-                };
+            if mark.starts_with("loader") {
+                let instead =
+                    if *mark == "loader" { ", or build it with `vl build --target=linux-x64`" } else { "" };
                 bail!(
-                    "the program uses {what}`std:{module}`, which this engine does not provide: run it with \
+                    "the program uses `std:{module}`, which this engine does not provide: run it with \
                      `vl run --engine=node`{instead}"
                 );
             }

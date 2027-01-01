@@ -25,8 +25,8 @@ unreached export ([STD2.7](../spec/std.md#std2-7)). `build.rs` reads the same ta
 `floor` object and `NEEDS` in `scripts/vl-host/src/engine_shim.mjs`, and `deno_permissions` in
 `js_engine.rs` with its copy `denoAllows` in `tools/vl/engine.vl`. The host agreement test and the engine test refuse a name only one side holds; the shim's
 `withheld` set (the `__wasm_*` rows) counts as held, and the shim serves the loader every row but
-those and the ones marked `native` or `loader`, so the loader refuses a `std:wasm` module at load. The plain JS loader (`runtime/loader.js`)
-serves the rows marked `loader` or `everywhere`, to which the engine test holds it: `__timer_next__`, the `__websocket_*` rows and the `__http_*` rows (below), and
+those and the ones marked `native`, `loader` or `loader alone`, so the loader refuses a `std:wasm` module at load. The plain JS loader (`runtime/loader.js`)
+serves the rows marked `loader`, `loader alone` or `everywhere`, to which the engine test holds it: `__timer_next__`, the `__websocket_*` rows and the `__http_*` rows (below), and
 those of `std:io`, `__io_write__` on its line sinks and `__io_read__` from its `stdin`
 option. It refuses a module that imports any other row before it runs, naming the module the row's
 prefix names through `FLOOR_MODULE` ([STD2.7](../spec/std.md#std2-7)), which reads the
@@ -62,19 +62,20 @@ picks one, and `compiler/core/stmts.vl:armWhere` leaves the other out of the pro
 one by one (`std/loop.vl:eachTurn`). A turn takes those that were there when it began. So no event of a socket calls into the program by itself, and none comes inside a call. An open
 socket keeps `vl.ended` waiting, as a timer does.
 
-**Requests of the host's.** `fetch` of `std:http` has one body, over the `__http_*` rows, marked `loader`. `__http_begin__` gives the host all of a request
+**Requests of the host's.** `fetch` of `std:http` has one body, over the `__http_*` rows, marked `loader alone`, which means that a native program can't do the same. `__http_begin__` gives the host all of a request
 at once, and the whole answer, or why there is none, comes back as one event, by a queue of the same kind (`runtime/loader.js:hostRequests`). The
 loader counts the body while it comes and ends a request that passes the limit; std has the time limit, as a timer of `std:loop`. `__http_abort__` ends a request
 by its `AbortController`. Headers cross as their bytes, which a host's own text has one to a character, and a line feed separates
 them: `std/http.vl:headOf` refuses a control character in any part.
 
 **A build for a host.** `vl build --target=browser` and `--target=node` refuse a program that needs a row which
-`runtime/loader.js` lacks: one marked neither `loader` nor `everywhere` (`compiler/core/host_calls.vl:lackingCalls`). The build
+`runtime/loader.js` lacks: one marked neither `loader`, `loader alone` nor `everywhere` (`compiler/core/host_calls.vl:lackingCalls`). The build
 finds the rows as the import section does, by `compiler/core/hosts.vl:floorSlot` of what the instances that run call, so an
 `extern` of a row's name is none. `compiler/core/host_calls.vl:lackingCalls` goes from the functions of std that call such a row
 to the calls in the program's own code. Of several rows that a call needs, it names one marked `native` if there is one, since no
 host can provide that. It goes by what the program can reach before `-O`, so that a flag doesn't change which programs are
-refused; so it also refuses some whose `-O` module has lost the call and would load.
+refused; so it also refuses some whose `-O` module has lost the call and would load. `vl build --target=linux-x64` refuses, by the same search,
+a program that reaches a row marked `loader` or `loader alone`.
 
 **One errno, one capture.** `__fs_errno__` reads the last failure. A wasm import answers one
 value, so a call with several results answers one and leaves the rest in a per-instance cell read
@@ -123,7 +124,7 @@ The rows of one prefix are all marked `native` or none is, since the loader tell
 
 ## Gaps
 
-- The `vl` binary's wasmtime host serves no row marked `loader`, so it refuses a program with timers, `connect` or `fetch`, and names `--engine=node`
+- The `vl` binary's wasmtime host serves no row marked `loader` or `loader alone`, so it refuses a program with timers, `connect` or `fetch`, and names `--engine=node`
   and the native build. A loop in the host that calls `__vl_turn__` would close it. Until then no host runs a program with both `std:timer` and `std:wasm`, and each names
   another one. `vl test` names `--engine=node` too, which it doesn't take.
 - The two bodies of `connect` can drift. Only the one over `std:net` sends pings, keeps to `messageBytes`, gives a server 20 seconds to

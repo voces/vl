@@ -74,7 +74,7 @@ export class VlLoadError extends Error {
  *   readonly ended: Promise<void>,
  *   codeOffsetDelta: number,
  * }} Loaded
- *   `ended` is for the timers of the moment: it resolves once none is left, at once where there is none, and rejects
+ *   `ended` is for the timers, sockets and requests of the moment: it resolves once none is left, at once where there is none, and rejects
  *   with the error that a timer's function ended in. Read it again after a call that makes timers.
  */
 
@@ -1069,7 +1069,7 @@ function hostSockets(to) {
           over(id, code, why);
           return 0;
         }),
-      __websocket_next__: own.next,
+      __websocket_next__: () => own.next(),
       __websocket_data__: () => to.listOf(own.data()),
     },
   };
@@ -1087,6 +1087,25 @@ const textBytes = (s) => Uint8Array.from(s, (c) => c.charCodeAt(0));
 /** Why a request failed, as far as the host says. @param {any} e @returns {string} */
 const whyFailed = (e) => e?.cause?.message || e?.cause?.code || e?.message || String(e);
 
+/** The whole body of `r`, or null as soon as more than `most` bytes have come. @param {Response} r @param {number} most */
+async function bodyOf(r, most) {
+  const parts = [];
+  let size = 0;
+  const from = r.body?.getReader();
+  for (let p = await from?.read(); from && p && !p.done; p = await from.read()) {
+    size += p.value.length;
+    if (size > most) return null;
+    parts.push(p.value);
+  }
+  const body = new Uint8Array(size);
+  let at = 0;
+  for (const p of parts) {
+    body.set(p, at);
+    at += p.length;
+  }
+  return body;
+}
+
 /** Requests by the page's or Node's own `fetch`, as `std:http` makes them by the floor's `__http_…__` rows. @param {ToProgram} to */
 function hostRequests(to) {
   /** @typedef {{ head: Uint8Array, body: Uint8Array }} Came */
@@ -1103,40 +1122,30 @@ function hostRequests(to) {
       const [method, url] = asked;
       const headers = new Headers();
       for (let k = 2; k < asked.length; k += 2) headers.append(asked[k], asked[k + 1]);
-      const body = sent.length > 0 ? /** @type {BodyInit} */ (sent) : undefined;
+      // A `Blob`, since Node can't send a list of bytes again after a redirect.
+      const body = sent.length > 0 ? new Blob([/** @type {BlobPart} */ (sent)]) : undefined;
       q = new Request(utf8(false).decode(textBytes(url)), { method, headers, body, signal: stop.signal });
     } catch (e) {
       return over(id, 1, enc.encode(whyFailed(e)));
     }
     let isAnswered = false;
+    /** @type {[number, Uint8Array, Uint8Array?]} */
+    let end;
     try {
       const r = await fetch(q);
       isAnswered = true;
-      const parts = [];
-      let size = 0;
-      const from = r.body?.getReader();
-      for (let p = await from?.read(); from && p && !p.done; p = await from.read()) {
-        size += p.value.length;
-        if (size > most) {
-          over(id, 3, NONE);
-          return stop.abort();
-        }
-        parts.push(p.value);
-      }
-      const body = new Uint8Array(size);
-      let at = 0;
-      for (const p of parts) {
-        body.set(p, at);
-        at += p.length;
-      }
       const lines = [String(r.status)];
       for (const [name, value] of r.headers) lines.push(name, value);
-      over(id, 0, textBytes(lines.join("\n")), body);
+      const body = await bodyOf(r, most);
+      end = body ? [0, textBytes(lines.join("\n")), body] : [3, NONE];
     } catch (e) {
       // A page's own words say neither that the server can't be reached nor that the browser withholds the answer.
       const isPage = typeof document !== "undefined" || typeof (/** @type {any} */ (globalThis).importScripts) === "function";
-      over(id, 2, enc.encode(isPage && !isAnswered ? "" : whyFailed(e)));
+      end = [2, enc.encode(isPage && !isAnswered ? "" : whyFailed(e))];
     }
+    // Before `over`, which runs the program.
+    if (end[0] === 3) stop.abort();
+    over(id, ...end);
   };
   return {
     ...own,
@@ -1156,7 +1165,7 @@ function hostRequests(to) {
           stop?.abort();
           return 0;
         }),
-      __http_next__: own.next,
+      __http_next__: () => own.next(),
       __http_head__: () => to.listOf(own.data().head),
       __http_body__: () => to.listOf(own.data().body),
     },
