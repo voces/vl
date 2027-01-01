@@ -1,0 +1,238 @@
+// What a plain `as` that finds its value to be something else hands back (E8.2, E8.6) is a question to the text of its
+// function, not to the types of one call: the value where the text gives it a union, else null. So each function of a module's
+// top that has such a cast is walked once as its text has it, with a type of its own, a mark, for each type parameter and each
+// parameter without a type. The type that the operand has there answers for every call.
+
+import { concat, every, find, includes, mapIndexed, some } from "std:array"
+import { join, split } from "std:str"
+import { BinExpr, Call, FuncDecl, Ident, Index, Member, Unary } from "../ast"
+import { knownAs } from "./fits"
+import { signatureAt } from "./generics"
+import { settle } from "./solve"
+import { Answer, Instance, NEW, instanceOf } from "./record"
+import { castsIn } from "./says"
+import { membersOf, shapeOf, unionOf } from "./shapes"
+import { I32, intText, setBody } from "./table"
+import { hasBareParam } from "./tests"
+import { answerOf } from "./tops"
+import { nodeAt } from "./tree"
+import { isInText, newtypeOf, recordOf, slotType } from "./types"
+import {
+  TextWalk,
+  TextWalks,
+  Value,
+  Walk,
+  bare,
+  bindingOf,
+  isGone,
+  mayBeNull,
+  nothing,
+} from "./values"
+
+// Ends the name of a function inside one that is walked so.
+const AS_TEXT = "~text"
+
+// In the name of a function inside another, before the numbers of the readings that it stands for.
+const READ_AS = "~read "
+
+function topName(i: Instance): string {
+  const slash = i.name.indexOf("/")
+  return if slash < 0 { i.name } else { i.name.slice(0, slash) }
+}
+
+// Whether `w` walks a function as its text has it.
+function isReading(w: Walk, r: TextWalks): boolean {
+  if w.i.name.includes("/") { return w.i.name.endsWith(AS_TEXT) }
+  const isSame = (a: readonly i32[], b: readonly i32[]) => a.length == b.length
+    && a.mapIndexed((t, k) => t == b[k]).every((x) => x)
+  return w.i.alone && isSame(w.i.params, r.params) && isSame(w.i.args, r.args)
+}
+
+// The type of its own that stands for what `of` names.
+function markOf(w: Walk, of: string): i32 {
+  const t = newtypeOf(w.ts, "mark " + of, [])
+  if !w.ts.inText.has(t) {
+    setBody(w.ts, t, recordOf(w.ts, [{ name: "?", ty: I32, readonly_: true }]))
+    w.ts.params.add(t)
+    w.ts.inText.add(t)
+  }
+  return t
+}
+
+// The readings of the function of the top that `w` walks or is inside of, or null where no cast in it asks for them.
+function readingsOf(w: Walk): TextWalks | null {
+  if w.i.decl < 0 || !castsIn(w, w.i.decl) { return null }
+  const name = topName(w.i)
+  const key = w.i.home.key + "#" + name
+  const had = w.run.readings[key]
+  if had != null { return had }
+  const a = answerOf(w, w.i.home, name)
+  const d = if a.node < 0 { null } else { nodeAt(a.node) }
+  const sig = a.sig
+  if sig == null || !(d is FuncDecl) { return null }
+  const args = d.fnTyParams.mapIndexed((_p, k) => markOf(w, key + " " + intText(k)))
+  const own = if args.length == 0 { sig } else { signatureAt(w, a, args, a.node) ?? sig }
+  const params = own.params.mapIndexed(
+    (p, k) => if p < 0 { markOf(w, key + " of " + intText(k)) } else { p },
+  )
+  const out: TextWalks = { all: [], params, args, done: false, varies: false, unsaid: Set() }
+  w.run.readings[key] = out
+  const top = w.run.walkedAt(w.run, w.i.home, a.node, name, params, args)
+  out.done = true
+  // The last round says what calls what: an earlier one may have known less.
+  const todo = [top.key]
+  const met: Set<string> = Set()
+  while todo.length > 0 {
+    const at = todo[todo.length - 1]
+    todo.pop()
+    if met.has(at) { continue }
+    met.add(at)
+    for x in out.all {
+      if x.key == at || x.name == at { todo.push(x.key, ...x.calls.values()) }
+    }
+  }
+  out.all = out.all.filter((x) => met.has(x.key))
+  const first: Map<i32, string> = Map()
+  for r in out.all {
+    for at, is_ in r.casts {
+      if (first[at] ?? is_) != is_ { out.varies = true }
+      first[at] = is_
+    }
+  }
+  return out
+}
+
+// The reading that `w` makes, in `r`.
+function readingAt(w: Walk, r: TextWalks): TextWalk {
+  const had = r.all.find((x) => x.key == w.i.key)
+  if had != null { return had }
+  const out: TextWalk = { key: w.i.key, name: w.i.name, decl: w.i.decl, casts: Map(), calls: Map() }
+  r.all.push(out)
+  return out
+}
+
+// Which of `r` the instance that `w` walks stands for.
+function standsFor(w: Walk, r: TextWalks): TextWalk[] {
+  const at = w.i.name.indexOf(READ_AS)
+  if at < 0 { return r.all.filter((x) => x.decl == w.i.decl) }
+  const own = split(w.i.name.slice(at + READ_AS.length, w.i.name.length), ",")
+  const out: TextWalk[] = []
+  for x, k in r.all {
+    if own.includes(intText(k)) { out.push(x) }
+  }
+  return out
+}
+
+// `v`, the value of `node`, or in a function that is walked as its text has it a value of a type of its own, where `node`
+// calls a value of such a type, reads a part of it or computes with it.
+export function inText(w: Walk, node: i32, v: Value): Value {
+  const r = readingsOf(w)
+  if r == null || !isReading(w, r) { return v }
+  const n = nodeAt(node)
+  const of = if !isGone(v.ty) { [] } else if n is Call { [n.callFn] } else if n is Member { [n.memObj] } else if n is Index { [n.idxArr] } else if n is Unary { [n.unArg] } else if n is BinExpr { [n.binLeft, n.binRight] } else { [] }
+  const isUnsaid = (at: i32) => {
+    const x = nodeAt(at)
+    const b = if x is Ident { bindingOf(w, x.identName) } else { null }
+    return if b == null { r.unsaid.has(at) } else { isInText(w.ts, b.ty) }
+  }
+  const out = if of.some((x) => isUnsaid(bare(x))) { nothing(w, markOf(w, w.i.home.key + " at " + intText(node))) } else { v }
+  if isInText(w.ts, out.ty) { r.unsaid.add(node) }
+  return out
+}
+
+// Notes that plain `as` finds a value of type `t` at `node`.
+export function notesCast(w: Walk, node: i32, t: i32) {
+  const r = readingsOf(w)
+  if r == null || !isReading(w, r) { return }
+  readingAt(w, r).casts[node] = told(w, t)
+}
+
+function told(w: Walk, t: i32): "value" | "null" {
+  const all = unionOf(
+    w.ts,
+    membersOf(w.ts, t).map((m) => shapeOf(w.ts, knownAs(w.ts, m))),
+  )
+  return if membersOf(w.ts, all).length > 1 || mayBeNull(w.ts, all) { "value" } else { "null" }
+}
+
+// What the cast of the value of `node`, which is of type `t`, hands back: "unclear" where the walk of the text didn't come
+// there, or came there with both answers.
+export function handsBack(
+  w: Walk,
+  node: i32,
+  t: i32,
+): "value" | "null" | "unclear" {
+  const r = readingsOf(w)
+  if r == null || isReading(w, r) { return told(w, slotType(w.ts, t)) }
+  const all = standsFor(w, r).map((x) => x.casts[node]).filter((x) => x != null)
+  return if !r.done || all.length == 0 { "unclear" } else if all.every((x) => x == all[0]) { all[0] ?? "unclear" } else { "unclear" }
+}
+
+// What ends the name of function `decl`, which the code at `node` calls or makes, and which reaches the functions `around`:
+// the readings that it stands for, where a cast has another answer in others. `made`: where it is made as a value, or -1.
+export function nameHere(
+  w: Walk,
+  decl: i32,
+  around: i32[],
+  node: i32,
+  name: string,
+  made: i32,
+): string {
+  const r = readingsOf(w)
+  if r == null { return "" }
+  if isReading(w, r) {
+    const end = if made < 0 { AS_TEXT } else { "~value@" + intText(made) + AS_TEXT }
+    readingAt(w, r).calls[node] = name + end
+    return end
+  }
+  if !r.varies || ![decl, ...around].some((d) => castsIn(w, d)) { return "" }
+  const to = standsFor(w, r).map((x) => x.calls[node]).filter((x) => x != null)
+  const own: string[] = []
+  for x, k in r.all {
+    if to.includes(x.key) || to.includes(x.name) { own.push(intText(k)) }
+  }
+  const all = r.all.filter((x) => x.decl == decl).length
+  return if own.length == 0 || own.length == all { "" } else { READ_AS + join(own, ",") }
+}
+
+// Notes that the code at `node` calls `i`, an instance of function `a` inside another. One with type parameters or
+// parameters without a type of its own is walked at marks of its own.
+export function notesCall(w: Walk, node: i32, a: Answer, i: Instance) {
+  const r = readingsOf(w)
+  if r == null || !isReading(w, r) { return }
+  readingAt(w, r).calls[node] = (ownMarked(w, node, a, i) ?? i).key
+}
+
+function ownMarked(w: Walk, node: i32, a: Answer, i: Instance): Instance | null {
+  const d = nodeAt(i.decl)
+  const sig = a.sig
+  if !(d is FuncDecl) || sig == null || !castsIn(w, i.decl) { return null }
+  const count = d.fnTyParams.length
+  if count == 0 && (d.fnName == "" || !hasBareParam(d)) { return null }
+  const own = d.fnTyParams.mapIndexed((_p, k) => markOf(w, intText(i.decl) + " " + intText(k)))
+  const s = if count == 0 { sig } else { signatureAt(w, a, own, node) }
+  if s == null { return null }
+  const out = instanceOf(
+    w.ts,
+    w.run.all,
+    i.home,
+    i.name,
+    i.decl,
+    i.params.mapIndexed(
+      (p, k) => if k >= s.params.length { p } else if s.params[k] < 0 { markOf(w, intText(i.decl) + " of " + intText(k)) } else { s.params[k] },
+    ),
+    i.args.slice(0, i.args.length - count).concat(own),
+    s.result,
+    -1,
+    false,
+    i.shown,
+  )
+  if out.at == NEW || out.taken {
+    out.around = i.around
+    out.reach = i.reach
+    for name, t in i.types { out.types[name] = t }
+    w.run.placed[out.key] = true
+  }
+  settle(w.run.solve, out, w.i, w.run.walk)
+  return out
+}

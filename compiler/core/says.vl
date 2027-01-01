@@ -58,7 +58,7 @@ import { deliver } from "./deliver"
 import { isAssigned } from "./free_names"
 import { asideFor } from "./grants"
 import { memberAt } from "./bound_funcs"
-import { kindOf } from "./fits"
+import { kindOf, knownAs } from "./fits"
 import { methodsAsked } from "./lent"
 import { namedParts } from "./kinds"
 import { given, isOpen } from "./opens"
@@ -73,6 +73,7 @@ import {
   membersOf,
   rewrite,
   same,
+  shapeOf,
   shapeMembers,
   unionOf,
   wideOf,
@@ -87,7 +88,7 @@ import {
   setBody,
   typeAt,
 } from "./table"
-import { asideIn, isBelow, partAt } from "./tops"
+import { answerOf, asideIn, isBelow, partAt } from "./tops"
 import {
   annTsOf,
   callHasTyArgs,
@@ -97,6 +98,7 @@ import {
   nodeAt,
   nodeChildren,
 } from "./tree"
+
 import { isPlaced } from "./functions"
 import { hasBareParam, isInVaried } from "./tests"
 import { Field, listOf, newtypeOf, recordOf, slotType } from "./types"
@@ -144,7 +146,7 @@ export function isSaying(w: Walk): boolean {
 // Whether a plain `as` in the function that `w` walks may be of a value whose type only a call says.
 export function isCasting(w: Walk): boolean { return typeNames(w).casts }
 
-// The same of function `decl` or one in it.
+// Whether a plain `as` in function `decl`, or in one inside it, may be of a value whose type only a call says.
 export function castsIn(w: Walk, decl: i32): boolean {
   return textsOf(w).casting.has(decl)
 }
@@ -455,14 +457,6 @@ function noNames(): Around { return { names: Map(), only: false, deep: 0 } }
 function saysIn(w: Walk, node: i32, around: Around): i32 {
   if node < 0 { return unsaid(w) }
   const n = nodeAt(bare(node))
-  if w.lefts.on
-    && !around.only
-    && (n is Ident && !around.names.has(n.identName) || stepOf(node) != null)
-    && holdsShown(w, node) {
-    const left = leftSays(w, node)
-    if left == null { w.lefts.lost = true }
-    return if left == null { unsaid(w) } else { unionOf(w.ts, left) }
-  }
   if n is NullLit { return NULL }
   if n is NumLit || n is StrLit || n is BoolLit || n is CharLit || n is IsExpr {
     return ownMark(w)
@@ -611,31 +605,12 @@ export function noteOperator(
 // left of these.
 function noteMade(w: Walk, node: i32, of: i32[], made: () => i32) {
   const says = made()
-  const left = if of.some((x) => holdsShown(w, x)) { leftIn(w, made) } else { UNLOST }
-  const at = factAt(w, node)
   noteSays(w, node, says)
-  if left != UNLOST { w.lefts.says[at] = left }
-  else if w.lefts.says.has(at) { w.lefts.says[at] = says }
-}
-
-// What `read` gives of the text where each value is read as what tests left of it, or `LOST`.
-function leftIn(w: Walk, read: () => i32): i32 {
-  const had = w.lefts.lost
-  w.lefts.on = true
-  w.lefts.lost = false
-  const says = read()
-  const lost = w.lefts.lost
-  w.lefts.on = false
-  w.lefts.lost = had
-  return if lost { LOST } else { says }
 }
 
 // What is noted of what `node` gives, or null.
 function notedAt(w: Walk, node: i32): i32 | null {
-  const at = factAt(w, node)
-  const left = if w.lefts.on { w.lefts.says[at] } else { null }
-  if left == LOST { w.lefts.lost = true }
-  return if left == null || left == LOST { w.says[at] } else { left }
+  return w.says[factAt(w, node)]
 }
 
 // Notes what the text says of what call `node` gives.
@@ -754,10 +729,7 @@ function isNamed(node: i32, name: string): boolean {
 // What the text says of the list that `of` gives, by the types that tests left of several, or nothing where these aren't known.
 function listSays(w: Walk, of: i32): i32 {
   const says = saidOf(w, of)
-  const all = membersOf(w.ts, says)
-  if all.length < 2 || !holdsShown(w, of) { return says }
-  const left = leftSays(w, of) ?? []
-  return if left.length == 0 || !left.every((m) => all.some((x) => same(w.ts, x, m))) { unsaid(w) } else { unionOf(w.ts, left) }
+  return says
 }
 
 // Has the elements, of type `t`, of the list that node `of` gives stand for the argument `arg` of a call that runs it for each.
@@ -905,8 +877,6 @@ function argumentSays(
   around: Around,
 ): i32 {
   const handed = w.handed[node]
-  // What is handed over is noted as the text has it, whatever tests left.
-  if handed != null && w.lefts.on { w.lefts.lost = true }
   const says = handed ?? saysIn(w, node, around)
   if v == null || v.ty < 0 || v.ty == NEVER { return says }
   const one = if mayBeNull(w.ts, v.ty) { says } else { besideNull(w, says) }
@@ -1260,104 +1230,6 @@ export function beginSays(
   ) } else { -1 }
 }
 
-// `Binding.left` of variable `name`, declared without a type, which begins with the value of `init`.
-export function beginLeft(w: Walk, name: string, init: i32): i32 {
-  if !typeNames(w).casts || !holdsShown(w, init) { return UNLOST }
-  const left = if mayChange(w, name) { null } else { leftSays(w, init) }
-  // Something else may be put into a new list or record.
-  return if left == null || !isRead(init) && left.some((m) => hasParts(w, m)) { LOST } else { unionOf(w.ts, left) }
-}
-
-// Whether variable `name` may get another value later. Nothing says that of one of the module.
-function mayChange(w: Walk, name: string): boolean {
-  return w.i.decl < 0 || isAssigned(w, w.i.decl, name)
-}
-
-// `Binding.left` of variable `b`, as a function that stands here or is called here has it, with a type for `LOST`: what an
-// instance has in `types` are types.
-export function handsLeft(w: Walk, b: Binding): i32 {
-  const left = leftHere(w, b)
-  return if left == LOST { unsaid(w) } else { left }
-}
-
-function leftHere(w: Walk, b: Binding): i32 {
-  const had = leftWith(w, b)
-  const told = toldOfName(w, b)
-  if told != null && !takesOff(told, []) { return had }
-  const says = if had == UNLOST { bindingSays(w, b) } else { had }
-  if says >= 0 && !hasMark(w, says) && !same(w.ts, says, unsaid(w)) {
-    return had
-  }
-  if says < 0 || told == null || mayChange(w, b.name) { return LOST }
-  const all = membersOf(w.ts, says)
-  const left = leftBy(w, told, all, IdentityMap()) ?? []
-  // A field may be written between the test and the read, so what a test says of one doesn't go along.
-  const isSure = left.every(
-    (m) => !hasParts(w, m) || all.some((x) => same(w.ts, x, m)),
-  )
-  return if left.length == 0 || !isSure { LOST } else { unionOf(w.ts, left) }
-}
-
-function isRead(node: i32): boolean {
-  return nodeAt(bare(node)) is Ident || stepOf(node) != null
-}
-
-function hasParts(w: Walk, t: i32): boolean {
-  return isHolder(w, t) || isRecord(w, t)
-}
-
-// The same of variable `name` of a loop over the value of `iter`. `key` as in `elementSays`.
-export function turnLeft(w: Walk, name: string, iter: i32, key: boolean): i32 {
-  const left = if holdsShown(w, iter) { leftSays(w, iter) } else { [] }
-  const isLost = left == null || mayChange(w, name)
-  const all = if left != null && left.length == 0 { UNLOST } else if left == null || isLost { LOST } else { unionOf(w.ts, left) }
-  const e = if all < 0 { all } else { elementSays(w, all, key) }
-  return if e >= 0 && same(w.ts, e, unsaid(w)) { LOST } else { e }
-}
-
-// Whether the value of `node` may come of one that a test or an assignment took a type of the text off. What a cast gives is
-// of the type written.
-function holdsShown(w: Walk, node: i32): boolean {
-  if node < 0 || !typeNames(w).casts { return false }
-  const isOn = w.lefts.on
-  w.lefts.on = false
-  const holds = holdsOneShown(w, node)
-  w.lefts.on = isOn
-  return holds
-}
-
-function holdsOneShown(w: Walk, node: i32): boolean {
-  if node < 0 { return false }
-  const n = nodeAt(bare(node))
-  if n is AsExpr { return false }
-  const step = stepOf(node)
-  if step == null && !(n is Ident) {
-    return nodeChildren(bare(node)).some((k) => holdsOneShown(w, k))
-  }
-  const says = if isShownIn(w, node) || leftOf(w, node) != UNLOST { mostSays(w, node) } else { -1 }
-  return says >= 0
-    && hasMark(w, says)
-    && (membersOf(w.ts, says).length > 1 || same(w.ts, says, unsaid(w)))
-    || step != null && holdsOneShown(w, step.from)
-}
-
-// Whether `node` makes or picks its value, of one that a test or an assignment showed something of.
-function isNewOfShown(w: Walk, node: i32): boolean {
-  return !isRead(node) && holdsShown(w, node)
-}
-
-// `Binding.left` of the variable that `node` reads.
-function leftOf(w: Walk, node: i32): i32 {
-  const n = nodeAt(bare(node))
-  const b = if n is Ident { bindingOf(w, n.identName) } else { null }
-  return if b == null { UNLOST } else { leftWith(w, b) }
-}
-
-// The same of variable `b`.
-function leftWith(w: Walk, b: Binding): i32 {
-  return if b.left >= 0 && same(w.ts, b.left, unsaid(w)) { LOST } else { b.left }
-}
-
 // What is said of what a list, a map, a set, a record or a function holds stands only where its type is written or every use
 // of it reads a part that is none of these. Anything else may put another value there, through any name for it.
 
@@ -1528,404 +1400,4 @@ export function alsoSays(w: Walk, b: Binding, says: i32) {
   b.declared = both
   w.i.varies[factAt(w, b.node)] = both
   w.again = true
-}
-
-// What a plain `as` hands back that finds the value of `node`, of type `own`, to be something else (E8.2, E8.6): the value
-// itself where the text gives it a union, else null, and "unclear" where a type argument may be the union, and a test, an
-// assignment or a value of which the text says nothing leaves open whether it is.
-export function handsBack(
-  w: Walk,
-  node: i32,
-  own: i32,
-): "value" | "null" | "unclear" {
-  // The type that its place holds, without what is known of the value.
-  const t = slotType(w.ts, own)
-  const isSeveral = membersOf(w.ts, t).length > 1 || mayBeNull(w.ts, t)
-  const now = if isSeveral { "value" } else { "null" }
-  const d = walkedFunction(w)
-  if d == null { return now }
-  const says = mostSays(w, node)
-  const all = membersOf(w.ts, says)
-  if !all.some((m) => hasMark(w, m)) { return now }
-  const hasBare = hasBareParam(d)
-  if typeNames(w).list.length == 0
-    && !(d.fnName != "" && hasBare)
-    && !isInVaried(w) {
-    const isLoose = isSeveral && hasBare && !isPlaced(w)
-    return if isLoose && mayComeOf(w, t) { "unclear" } else { now }
-  }
-  // Each type of the text, as this call has it.
-  const isLess = (ms: i32[]) => ms.some((m) => isKnownIn(w, m) && !isWithin(w, inCall(w, m), t))
-  if (isShownIn(w, node) || isCut(w, node) || all.length > 1 && isLess(all))
-    && !isPartOfOwn(w, node) {
-    const left = leftSays(w, node)
-    if left != null && (isTold(w, node) || !isLess(left)) {
-      return if left.length > 1 { "value" } else { "null" }
-    }
-    // Then the types of this call say what is left, where no type parameter of the text is of a type that is gone.
-    if all.some((m) => hasMark(w, m) && isLess([m])) || hasLost(w, node, t) {
-      return "unclear"
-    }
-    if !isSeveral {
-      return if all.filter((m) => isWithin(w, t, inCall(w, m))).length > 1 { "unclear" } else { "null" }
-    }
-    return if mayComeOf(w, t) { "unclear" } else { "value" }
-  }
-  if isOwnParam(w, node) || !same(w.ts, says, unsaid(w)) {
-    return if all.length > 1 { "value" } else { "null" }
-  }
-  if isSeveral { return if mayComeOf(w, t) { "unclear" } else { "value" } }
-  return if all.filter((m) => isWithin(w, t, inCall(w, m))).length > 1 { "unclear" } else { "null" }
-}
-
-// What the text says of the value of `node`, also of a field that not every type of its record has: then some of it may be
-// gone by a test.
-function mostSays(w: Walk, node: i32): i32 {
-  const says = saidOf(w, node)
-  const step = stepOf(node)
-  if step == null || !same(w.ts, says, unsaid(w)) { return says }
-  const ms = membersOf(w.ts, besideNull(w, mostSays(w, step.from)))
-  if ms.length < 2 || !ms.every((m) => isRecord(w, m)) { return says }
-  const parts = ms.map((m) => stepSays(w, step, m)).filter((t) => t >= 0)
-  return if parts.length == 0 || parts.some((t) => same(w.ts, t, unsaid(w))) { says } else { unionOf(w.ts, parts) }
-}
-
-// Type `m` of the text as this call has it.
-function inCall(w: Walk, m: i32): i32 {
-  const list = typeNames(w).list
-  const own = (s: i32) => {
-    const p = list.find((p) => same(w.ts, p.hole, s))
-    return if p == null || p.arg < 0 { s } else { p.arg }
-  }
-  const one = own(m)
-  if one != m || !hasMark(w, m) { return slotType(w.ts, one) }
-  const label = "said " + join(list.map((p) => intText(p.arg)), " ")
-  return slotType(w.ts, rewrite(w.ts, Map(), label, m, own))
-}
-
-// Whether this call gives type `m` of the text a type of its own.
-function isKnownIn(w: Walk, m: i32): boolean {
-  const a = inCall(w, m)
-  return a >= 0 && !isOpen(w.opens, a) && !hasMark(w, a)
-}
-
-// Whether no test that `b` doesn't know took something off the types `all` that the text gives it: it has a written type
-// or is a parameter, or else it holds all that they are in this call, each another. One begun by a tested value holds
-// less, and so does one that a lambda reads past a test around it.
-function isWhole(w: Walk, b: Binding, all: i32[]): boolean {
-  const d = if b.node < 0 { null } else { nodeAt(b.node) }
-  if d is Param && d.parType >= 0 || d is LetDecl && d.letType >= 0 {
-    return true
-  }
-  const own = walkedFunction(w)
-  if d is Param && own != null && own.fnParams.includes(b.node) { return true }
-  const ms = all.map((m) => inCall(w, m))
-  const holds = slotType(w.ts, b.ty)
-  for m, k in all {
-    if !isKnownIn(w, m)
-      || !isWithin(w, ms[k], holds)
-      || ms.indexOf(ms[k]) != k {
-      return false
-    }
-  }
-  return true
-}
-
-// Whether the variable that `node` reads, or a part of it, may have lost a type by a test that its name doesn't know.
-function isCut(w: Walk, node: i32): boolean {
-  const step = stepOf(node)
-  if step == null { return leftOf(w, node) != UNLOST || isNewOfShown(w, node) }
-  if leftOf(w, step.from) != UNLOST { return true }
-  const n = nodeAt(bare(step.from))
-  const b = if n is Ident { bindingOf(w, n.identName) } else { null }
-  if b == null { return isCut(w, step.from) }
-  const all = membersOf(w.ts, saidOf(w, step.from))
-  return all.length > 1 && !isWhole(w, b, all)
-}
-
-// Whether the variable that `node` reads lost a type beside null and is now of `t`, which no type argument has: the text
-// then wrote that type, alone or beside others.
-function hasLost(w: Walk, node: i32, t: i32): boolean {
-  const n = nodeAt(bare(node))
-  const b = if n is Ident { bindingOf(w, n.identName) } else { null }
-  return b != null
-    && typeNames(w).list.length > 0
-    && !isGone(b.ty)
-    && !typeNames(w).list.some((p) => p.arg < 0 || hasWithin(w, t, p.arg, []))
-    && membersOf(w.ts, slotType(w.ts, b.ty)).some(
-    (m) => m != NULL && !isWithin(w, m, t),
-  )
-}
-
-// What the text says of the value of `node` once the tests above took what they name off it, or null where it doesn't say
-// it. A type parameter that none of them names stays. For a part it is asked of what is left of the value that has it.
-function leftSays(w: Walk, node: i32): i32[] | null {
-  // Its own parts are read as the text has them: the tests are taken off here.
-  const isOn = w.lefts.on
-  w.lefts.on = false
-  const left = leftAt(w, node)
-  w.lefts.on = isOn
-  return left
-}
-
-function leftAt(w: Walk, node: i32): i32[] | null {
-  const step = stepOf(node)
-  const from = if step == null { null } else { leftSays(w, step.from) }
-  if step != null && from == null { return null }
-  if step != null
-    && asksOf(w, toldOf(w, step.from), step.field)
-    && isRewritten(w, step.from, step.field) {
-    return null
-  }
-  const part = if step == null || from == null { -1 } else { stepSays(w, step, unionOf(w.ts, from)) }
-  const known = leftOf(w, node)
-  if known == LOST { return null }
-  const made = if isNewOfShown(w, node) { leftIn(w, () => saidOf(w, node)) } else { UNLOST }
-  if made == LOST { return null }
-  const all = membersOf(
-    w.ts,
-    if known != UNLOST { known } else if made != UNLOST { made } else if part < 0 { saidOf(w, node) } else { part },
-  )
-  if all.some((m) => same(w.ts, ownMark(w), m) || same(w.ts, unsaid(w), m))
-    && !isOwnParam(w, node) {
-    return null
-  }
-  const n = nodeAt(bare(node))
-  const b = if n is Ident { bindingOf(w, n.identName) } else { null }
-  if b != null && known == UNLOST && !isWhole(w, b, all) { return null }
-  const told = toldOf(w, node)
-  const left = if told != null { leftBy(w, told, all, IdentityMap()) } else if testedTo(w, node) { null } else { all }
-  return if left == null || left.length == 0 { null } else { left }
-}
-
-// Whether `told` has a test that a record passed for one with field `field`.
-function asksOf(w: Walk, told: Told | null, field: string): boolean {
-  return told != null
-    && (told.from.some((t) => asksOf(w, t, field))
-    || told.yes
-    && told.of.some(
-    (a) => a.field == ""
-      && fieldOf(w.ts, if a.text < 0 { a.ty } else { textSays(w, a.text) }, field) >= 0,
-  ))
-}
-
-// Whether tests that the text knows took something off the value of `node`, or off what has it.
-function isTold(w: Walk, node: i32): boolean {
-  const step = stepOf(node)
-  return toldOf(w, node) != null
-    || leftOf(w, node) >= 0
-    || step != null && isTold(w, step.from)
-}
-
-// The same by `told`. `met` has what is worked out already.
-function leftBy(
-  w: Walk,
-  told: Told,
-  all: i32[],
-  met: IdentityMap<Told, i32[] | null>,
-): i32[] | null {
-  if met.has(told) { return met.get(told) }
-  let left: i32[] | null = if told.from.length == 0 { all } else { [] }
-  for t in told.from {
-    const one = leftBy(w, t, all, met)
-    left = if left == null || one == null { null } else { membersOf(w.ts, unionOf(w.ts, left.concat(one))) }
-  }
-  if told.of.length > 0 && left != null { left = passes(w, left, told) }
-  met.set(told, left)
-  return left
-}
-
-// What is left of the types `left` of the text past the one test of `told`, or null where the text doesn't say it.
-function passes(w: Walk, left: i32[], told: Told): i32[] | null {
-  const asked: i32[] = []
-  for a in told.of {
-    asked.push(
-      ...membersOf(w.ts, if a.text < 0 { a.ty } else { textSays(w, a.text) }),
-    )
-  }
-  const marked = asked.filter((m) => hasMark(w, m))
-  if marked.some((m) => same(w.ts, m, unsaid(w))) { return null }
-  const field = told.of[0].field
-  if field != "" {
-    const x = unionOf(w.ts, asked)
-    return left.filter((m) => mayAnswer(w, m, field, x, told.yes))
-  }
-  if asked.every((x) => isRecord(w, x))
-    && left.every((m) => isRecord(w, m) || !hasMark(w, m)) {
-    return passRecords(w, left, asked, told.yes)
-  }
-  if told.yes && left.some((m) => hasMark(w, m)) { return asked }
-  if told.yes && marked.length > 0 { return null }
-  const plainly = asked.filter((m) => !hasMark(w, m))
-  const out: i32[] = []
-  for m in left {
-    if hasMark(w, m) {
-      if !marked.some((x) => same(w.ts, x, m)) { out.push(m) }
-    } else if plainly.length == 0 {
-      out.push(m)
-    } else {
-      const s = split(w.ts, m, unionOf(w.ts, plainly))
-      const rest = if told.yes { s.yes } else { s.no }
-      if rest != NEVER { out.push(...membersOf(w.ts, rest)) }
-    }
-  }
-  return out
-}
-
-function isRecord(w: Walk, t: i32): boolean {
-  return kindOf(w.ts, t).form == "record"
-}
-
-// What is left of `left` past a test for one of the records `asked`, or null where the text doesn't say it.
-function passRecords(
-  w: Walk,
-  left: i32[],
-  asked: i32[],
-  yes: boolean,
-): i32[] | null {
-  const out: i32[] = []
-  for m in left {
-    const own = kindOf(w.ts, m)
-    if own.form != "record" || ![m, ...asked].some((t) => hasMark(w, t)) {
-      const s = split(
-        w.ts,
-        m,
-        unionOf(
-          w.ts,
-          asked.filter((x) => own.form == "record" || !hasMark(w, x)),
-        ),
-      )
-      const rest = if yes { s.yes } else { s.no }
-      if rest != NEVER { out.push(...membersOf(w.ts, rest)) }
-      continue
-    }
-    let fails = true
-    for x in asked {
-      const to = kindOf(w.ts, x)
-      const hasAll = to.names.every((name) => own.names.includes(name))
-      const may = (answer: boolean) => to.names.mapIndexed((name, k) => mayAnswer(w, m, name, to.kids[k], answer))
-      if !hasAll || !may(true).every((b) => b) { continue }
-      if !may(false).some((b) => b) { fails = false }
-      if yes {
-        if to.names
-            .mapIndexed(
-              (name, k) => hasMark(w, to.kids[k]) && !hasMark(w, own.kids[own.names.indexOf(name)]),
-            )
-            .some((b) => b) {
-          return null
-        }
-        out.push(filled(w, m, x))
-      }
-    }
-    if !yes && fails { out.push(m) }
-  }
-  return out
-}
-
-// Record `m` once it passed a test for record `x`.
-function filled(w: Walk, m: i32, x: i32): i32 {
-  const n = kindOf(w.ts, m)
-  const to = kindOf(w.ts, x)
-  return recordOf(
-    w.ts,
-    n.names.mapIndexed((name, k): Field => {
-      const at = to.names.indexOf(name)
-      const ty = if at < 0 { n.kids[k] } else if hasMark(w, n.kids[k]) { to.kids[at] } else { split(w.ts, n.kids[k], to.kids[at]).yes }
-      return { name, ty, readonly_: n.marks[k] }
-    }),
-  )
-}
-
-// Whether a test of field `field` of an `m` for an `x` may give `yes`, whatever the type parameters are.
-function mayAnswer(
-  w: Walk,
-  m: i32,
-  field: string,
-  x: i32,
-  yes: boolean,
-): boolean {
-  const n = kindOf(w.ts, m)
-  const k = if n.form == "record" { n.names.indexOf(field) } else { -1 }
-  if k < 0 { return true }
-  if hasMark(w, n.kids[k]) || hasMark(w, x) {
-    const asked = membersOf(w.ts, x)
-    return yes
-      || !membersOf(w.ts, n.kids[k]).every(
-      (t) => asked.some((a) => same(w.ts, a, t)),
-    )
-  }
-  const s = split(w.ts, n.kids[k], x)
-  return (if yes { s.yes } else { s.no }) != NEVER
-}
-
-// The function that `w` walks, or null for what a module runs itself.
-function walkedFunction(w: Walk): FuncDecl | null {
-  const d = if w.i.decl < 0 { null } else { nodeAt(w.i.decl) }
-  return if d is FuncDecl { d } else { null }
-}
-
-// Whether `node` reads a parameter without a type, which is as one of a type parameter (T9.5), but for a lambda, whose
-// place may give it one.
-function isOwnParam(w: Walk, node: i32): boolean {
-  const d = walkedFunction(w)
-  return d != null && d.fnName != "" && isBareParam(w, node)
-}
-
-// Whether `node` reads a part of what `isOwnParam`, of which the text says nothing, tested or not.
-function isPartOfOwn(w: Walk, node: i32): boolean {
-  const step = stepOf(node)
-  return step != null && (isOwnParam(w, step.from) || isPartOfOwn(w, step.from))
-}
-
-// Whether expression `node` reads a parameter without a type of the function that `w` walks.
-function isBareParam(w: Walk, node: i32): boolean {
-  const n = nodeAt(bare(node))
-  const d = walkedFunction(w)
-  const b = if n is Ident { bindingOf(w, n.identName) } else { null }
-  if b == null || b.node < 0 || d == null { return false }
-  const p = nodeAt(b.node)
-  return p is Param && p.parType < 0 && d.fnParams.includes(b.node)
-}
-
-// Whether `told` has a test. `seen` are those met on the way.
-function takesOff(told: Told, seen: Told[]): boolean {
-  if told.of.length > 0 { return true }
-  if seen.some((t) => t === told) { return false }
-  seen.push(told)
-  return told.from.some((t) => takesOff(t, seen))
-}
-
-// Whether a test or an assignment showed something of what `node` reads, or of what has it.
-function isShownIn(w: Walk, node: i32): boolean {
-  const step = stepOf(node)
-  const told = toldOf(w, node)
-  return testedTo(w, node)
-    || told != null && takesOff(told, [])
-    || step != null && isShownIn(w, step.from)
-}
-
-// Whether a value of type `t` may be of a type that the call gave, as far as the walk sees that.
-function mayComeOf(w: Walk, t: i32): boolean {
-  const d = walkedFunction(w)
-  const isBare = (k: i32) => {
-    const p = if d != null && k < d.fnParams.length { nodeAt(d.fnParams[k]) } else { null }
-    return p is Param && p.parType < 0
-  }
-  const bares = w.i.params.mapIndexed(
-    (p, k) => if isBare(k) { p } else { NEVER },
-  )
-  return isInVaried(w)
-    || [...bares, ...typeNames(w).list.map((p) => p.arg)].some(
-    (a) => a < 0 || hasWithin(w, t, a, []),
-  )
-}
-
-// Whether `t` is within `u` or a part of it. `seen` are the types met on the way.
-function hasWithin(w: Walk, t: i32, u: i32, seen: i32[]): boolean {
-  if seen.includes(u) { return false }
-  seen.push(u)
-  return isWithin(w, slotType(w.ts, t), slotType(w.ts, u))
-    || membersOf(w.ts, u).some(
-    (m) => kindOf(w.ts, m).kids.some((k) => hasWithin(w, t, k, seen)),
-  )
 }

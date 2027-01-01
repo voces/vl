@@ -2,7 +2,16 @@
 // know more about a value than its place does.
 
 import { find, includes, some } from "std:array"
-import { TypeNode, Types, U8, intText, node, setBody, typeAt } from "./table"
+import {
+  NEVER,
+  TypeNode,
+  Types,
+  U8,
+  intText,
+  node,
+  setBody,
+  typeAt,
+} from "./table"
 import {
   KINDS,
   allMembers,
@@ -234,8 +243,34 @@ export function seenAs(ts: Types, own: i32, known: i32): i32 {
   return node(ts, "seen", "", [], [], [own, as_])
 }
 
+// Whether `t` is a type parameter as a walk of the text has it (`Types.inText`), also out of a slot.
+export function isInText(ts: Types, t: i32): boolean {
+  if ts.inText.length == 0 { return false }
+  return ts.inText.has(unheld(ts, t))
+}
+
+function unheld(ts: Types, t: i32): i32 {
+  const s = shapeOf(ts, t)
+  const n = ts.nodes[s]
+  return if n.form == "held" || n.form == "proved" { unheld(ts, n.kids[0]) } else { s }
+}
+
+// Value `m` of a type parameter as a walk of the text has it, split by a test for one of `xs`: it is any of them that no
+// test before took off it, or else is of its type without them, which the parts of a "proved" type after its own two say.
+export function splitInText(ts: Types, m: i32, xs: i32[]): { yes: i32[], no: i32 } {
+  const at = unheld(ts, m)
+  if xs.some((x) => unheld(ts, x) == at) { return { yes: [m], no: NEVER } }
+  const n = ts.nodes[shapeOf(ts, m)]
+  const gone = if n.form == "proved" { n.kids.slice(2, n.kids.length) } else { [] }
+  const own = xs.map((x) => shapeOf(ts, x)).filter((x) => !gone.includes(x))
+  const rest = if n.form == "proved" { n.kids[0] } else { m }
+  return { yes: own, no: node(ts, "proved", "", [], [], [rest, at].concat(gone).concat(own)) }
+}
+
 // A container of type `own` whose parts fit `known`, by a test.
 export function provedAs(ts: Types, own: i32, known: i32): i32 {
+  // Nothing but what the test named is known of a value of a type parameter.
+  if isInText(ts, own) { return known }
   const n = ts.nodes[own]
   if n.form == "proved" { return provedAs(ts, n.kids[0], known) }
   if shapeOf(ts, own) == shapeOf(ts, known) { return own }
