@@ -480,42 +480,44 @@ import {
   lengthOf,
   literalText,
 } from "./strings"
-import { nodeOr } from "./around"
+import { Path, nodeOr } from "./around"
 import { assertedIn, lookedAtBy, objectOf, stepOf } from "./free_names"
 import { callHasTyArgs, nodeAt, nodeChildren, nodeTokOf } from "./tree"
+
+// The ways out of what the code around uses nothing of. Nothing may change it.
+const NOWHERE: Path[] = []
 
 // The value of expression `node`. `want` is the type of the place it goes to, or -1: only a join
 // reads it, for its arms.
 export function expr(w: Walk, node: i32, want: i32): Value {
   // What only a part is read of may be of several types that no test tells apart: the part is asked.
   const isPassed = node == w.passed
-  const isSeen = bare(node) == w.looks
-  const isLooked = isPassed || bare(node) == w.passed || isSeen
-  const { waysOut } = w
-  w.waysOut = if w.opens.all.length > 0 && bare(node) == w.drawn { w.drawnAt } else { [] }
+  const at = bare(node)
+  const isSeen = at == w.looks
+  const isLooked = isPassed || at == w.passed || isSeen
+  const isCall = nodeAt(node) is Call
+  const isOpenNear = w.opens.all.length > 0
+  const { waysOut, lent, looked } = w
+  w.waysOut = if isOpenNear && at == w.drawn { w.drawnAt } else { NOWHERE }
   const object = objectOf(node)
+  const inner = if isLooked { assertedIn(at) } else { -1 }
   if object >= 0 {
-    if w.opens.all.length > 0 && !(nodeAt(node) is Call) {
+    if isOpenNear && !isCall {
       // What is used of this is used of its object.
-      const step = stepOf(node)
-      const ways = if isLooked || w.waysOut.length > 0 { w.waysOut } else { [[]] }
-      w.drawn = bare(object)
-      w.drawnAt = if step == "" { [] } else { ways.map((way) => [step].concat(way)) }
+      const step = stepOf(at)
+      w.drawn = object
+      w.drawnAt = if step == "" { NOWHERE } else if isLooked || w.waysOut.length > 0 { w.waysOut.map((way) => [step].concat(way)) } else { [[step]] }
     }
     w.passed = object
     // A method may write to what it is called on.
-    if !(nodeAt(node) is Call) { w.looks = object }
-  }
-  const inner = assertedIn(node)
-  if inner >= 0 && isLooked {
+    if !isCall { w.looks = object }
+  } else if inner >= 0 {
     w.passed = inner
     w.looks = inner
     w.drawn = inner
     w.drawnAt = w.waysOut
   }
-  const { lent } = w
-  const { looked } = w
-  w.looked = if isSeen { bare(node) } else { -1 }
+  w.looked = if isSeen { at } else { -1 }
   const outer = w.cut
   const cut = cutAt(w, node)
   if cut != null { w.cut = cut }
@@ -528,9 +530,11 @@ export function expr(w: Walk, node: i32, want: i32): Value {
   w.looked = looked
   w.waysOut = waysOut
   // A part is good for no more than what it is taken out of. What is beside it, as an index, says nothing of that.
-  const isPart = object >= 0 && w.lent == object && !(nodeAt(node) is Call)
-    || inner >= 0 && w.lent == inner
-  w.lent = if isSeen && (isPart || w.lent == bare(node)) { bare(node) } else { lent }
+  if isSeen
+    && (object >= 0 && w.lent == object && !isCall || inner >= 0 && w.lent == inner) {
+    w.lent = at
+  }
+  if !isSeen || w.lent != at { w.lent = lent }
   const c = w.cut
   if c != null { seesCut(w, node, c, v) }
   w.cut = outer
@@ -3741,6 +3745,7 @@ function chosen(
     v.ways = ways
   }
   v.wide = if a.value.wide >= 0 { a.value.wide } else { b.value.wide }
+  v.ours = (!a.live || a.value.ours) && (!b.live || b.value.ours)
   if a.live && b.live { v.words = wordsAmong(w.ts, [a.value, b.value], ty) }
   v.typed = typedAmong(
     w.ts,

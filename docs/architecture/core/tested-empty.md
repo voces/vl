@@ -23,6 +23,8 @@ test whose arm has no use decides nothing.
 - `opens.vl:handsOut`: whether such a way leads out of a container to something with an open part.
 - `opens.vl:usedIn`: notes a use, with the arm that it stands in or as one outside every arm.
 - `opens.vl:untold`: what a test on one of two paths leaves known where they meet.
+- `build_lists.vl:handedOut`: the walk once more of what was walked for a look, for code that uses what it takes out. Where
+  that uses nothing open, the first walk stands, so no code runs twice.
 - `build_lists.vl:lookedAt`: another container, as empty, for code that only looks into one.
 - `build_lists.vl:fieldRead`: every read of a field. `lookedField` reads one of a tested record, or of one of several,
   and a use of it is one of that field alone (`lookOf`). `asUsed` makes the whole record ready for any other read.
@@ -190,7 +192,9 @@ in records, are compared with outputs worked out from the rule.
 - A write to a list in a field, in a function that is declared outside the arm (`r.v.push(7)`), doesn't come before what
   the arm said of `r.v`.
 - A function in an arm uses nothing there where it is called above its declaration, or only by another function of the
-  arm, or takes no more than a method of the container (`xs.pop()`).
+  arm, or takes no more than a method of the container (`xs.pop()`). On a list in one of several records that is refused:
+  `() => b.v.push(1)`, and a map's `() => b.m.has("a")`. The step that removes it: `functions.vl:usesIn` takes such a
+  method as a use.
 - An alias that holds a nominal type with the open argument in its name alone, `type N<T> = { v: T[], next: Id<T> }`, fails
   the test, though a place takes it. The step that removes it: a field's test takes each open argument at what the tested
   type says for it.

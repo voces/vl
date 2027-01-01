@@ -1,5 +1,6 @@
 // Calls: which function, at which types, and what the call gives.
 
+import { handedName } from "./comes_in"
 import { findsDebug, findsShared, plainly } from "./costs"
 import { Path, nodeOr } from "./around"
 import { askBody } from "./bodies"
@@ -82,7 +83,6 @@ import {
   argumentKey,
   hasHole,
   instanceOf,
-  isInside,
   isStd,
   noteAsk,
 } from "./record"
@@ -278,6 +278,7 @@ import { asTyped, byContainer, eachWay, literalOf, typedAs } from "./unions"
 import {
   asKnown,
   bumpCall,
+  bumpHanded,
   endHere,
   handedKnown,
   mayWrite,
@@ -428,6 +429,7 @@ function asCallee(w: Walk, f: Value, node: i32): Value {
   if to < 0 { return f }
   const out = plain(to, deliverTo(w, f, to, node))
   out.read = f.read
+  out.ours = f.ours
   out.tick = f.tick
   return inVariable(w, out)
 }
@@ -528,6 +530,11 @@ function looksInto(w: Walk, a: Answer): boolean {
     && readThrough(w.ts, sig, sig) != 0
 }
 
+// Ways that nothing may change: none, that of a value itself, and that of all that a container holds.
+const NOWHERE: Path[] = []
+const ITSELF: Path[] = [[]]
+const ALL_OUT: Path[] = [["[]"]]
+
 // What call `n` of built-in method `name`, which writes nothing, takes out of its receiver and uses, where `ways` is what is
 // used of what it gives.
 function takenByCall(n: Call, name: string, ways: Path[]): Path[] {
@@ -535,7 +542,7 @@ function takenByCall(n: Call, name: string, ways: Path[]): Path[] {
   if isListCall(name) {
     for arg in n.callArgs {
       const f = nodeAt(bare(arg))
-      if !(f is FuncDecl) { return [["[]"]] }
+      if !(f is FuncDecl) { return ALL_OUT }
       const p = if f.fnParams.length == 0 { null } else { nodeAt(f.fnParams[0]) }
       if p is Param { out.push(...takenUnder(f.fnBody, p.parName, ["[]"])) }
     }
@@ -565,10 +572,10 @@ function methodOf(
   // a value that is used otherwise.
   w.looks = bare(of)
   w.drawn = w.looks
-  w.drawnAt = []
+  w.drawnAt = NOWHERE
   w.lent = -1
   // What is used of what the call gives.
-  const ways = if w.looked == bare(node) { w.waysOut } else { [[]] }
+  const ways = if w.looked == bare(node) { w.waysOut } else { ITSELF }
   let x = w.run.expr(w, of, selfFor(w, all, of))
   let isLent = w.lent == bare(of)
   const uses = () => {
@@ -588,7 +595,8 @@ function methodOf(
     }
   }
   // What a test showed of a part, read as it is, may be of several types of container that no one method takes.
-  if elementOf(w.ts, x.ty) >= 0
+  if isLent
+    && elementOf(w.ts, x.ty) >= 0
     && listNode(w, x.ty) == null
     && !isAlikeLists(w, x.ty)
     && !isKeyed(w, x.ty)
@@ -732,7 +740,7 @@ function methodOf(
         && missesField(w, () => selfAt(w, fit[0], x.ty), x.ty, name, n.callFn) {
         return noValue()
       }
-      if isReader(w, fit[0]) { hands([["[]"]]) } else { uses() }
+      if isLent && isReader(w, fit[0]) { hands(ALL_OUT) } else { uses() }
       const on = if whole.length > 0 { asNamed(w, x) } else { x }
       const by = methodThrough(w, fit[0], x, name, of)
       const v = callTo(w, fit[0], n, on, of, node, null, want, by)
@@ -748,7 +756,7 @@ function methodOf(
     return if isBare(w, n, name, node) { method(w, x, name, n.callArgs, of, node) } else { noValue() }
   }
   if listNode(w, x.ty) != null && isListCall(name) {
-    hands(takenByCall(n, name, ways))
+    if isLent { hands(takenByCall(n, name, ways)) }
     if n.callArgs.length > 0 {
       handElements(w, of, elementOf(w.ts, x.ty), n.callArgs[0])
     }
@@ -762,19 +770,21 @@ function methodOf(
   if (listNode(w, x.ty) != null || isAlikeLists(w, x.ty))
     && isListMethod(name) {
     // The built-in ones take a box of lists of lists apart only where those are decided.
-    const isNested = membersOf(w.ts, elementOf(w.ts, x.ty)).some(
-      (m) => elementOf(w.ts, m) >= 0,
-    )
-    if isWriter(name) || isNested && isBox(w.ts, x.ty) {
-      uses()
-    } else {
-      hands(takenByCall(n, name, ways))
+    if isLent {
+      const isNested = membersOf(w.ts, elementOf(w.ts, x.ty)).some(
+        (m) => elementOf(w.ts, m) >= 0,
+      )
+      if isWriter(name) || isNested && isBox(w.ts, x.ty) {
+        uses()
+      } else {
+        hands(takenByCall(n, name, ways))
+      }
     }
     mayWrite(w, elementOf(w.ts, x.ty))
     noteBuilt(w, node, of, name, -1)
     return listMethod(w, x, of, name, n, node)
   }
-  if isKeyed(w, x.ty) || isMaps(w, x.ty) {
+  if isLent && (isKeyed(w, x.ty) || isMaps(w, x.ty)) {
     if isWriter(name) { uses() } else { hands(takenByCall(n, name, ways)) }
   }
   // One of several that a test left is asked which of them it is.
@@ -806,7 +816,7 @@ function methodOf(
   const home = homeOf(w, x.ty)
   for std in if home == "" { [] } else { publicsOf(w, home, name) } {
     if takesSelf(w, std, x) {
-      if isReader(w, std) { hands([["[]"]]) } else { uses() }
+      if isLent && isReader(w, std) { hands(ALL_OUT) } else { uses() }
       return callTo(w, std, n, x, of, node, null, want)
     }
     if std.means == "function" && std.sig == null {
@@ -1478,16 +1488,6 @@ export function callValue(
   return v
 }
 
-// Whether `f` is read from a parameter with a written type of a function that the module exports, which any function may
-// come in through. Where no type is written, each call knows the functions that it gets and what they write.
-function isHanded(w: Walk, f: Value): boolean {
-  const p = if f.read == null { null } else { nodeOr(f.read.node) }
-  if !(p is Param) || p.parType < 0 || w.i.decl < 0 { return false }
-  const name = w.i.name
-  const own = if isInside(w.i.home, name) { name.slice(0, name.indexOf("/")) } else { name }
-  return w.m.exports.values().some((x) => x.key == w.m.key && x.name == own)
-}
-
 // Calls `a`, a function inside this one, with `vs`, each out of the node in `nodes`, in code that runs again and again:
 // what stands of the variables that `a` reads has to outlast the call.
 export function callAgain(
@@ -1567,8 +1567,7 @@ function holeName(i: Instance, k: i32): string {
 // The same for a call of `f` through a function type, which `stands.vl:callThrough` has counted: a function that came in
 // from anywhere may write more than those of the program.
 function throughEnded(w: Walk, f: Value) {
-  // What calls this function knows what it hands in.
-  if isHanded(w, f) { endHere(w) }
+  if !f.ours { bumpHanded(w, handedName(w, f.ty)) }
 }
 
 // The most arguments of a call that may be one of several lists or maps for one type parameter (T9.9).
