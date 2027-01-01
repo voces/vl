@@ -1,7 +1,11 @@
 // `std:parcel` — values as bytes of raw memory and back, for what `std:thread` sends to other threads and gets from them.
-// Only std imports it. The bytes are read by the same program, so nothing in them says what they are. A record or list
-// that stands in two places is written twice. Who calls makes sure that nobody can tell, and that no type contains itself.
+// Only std imports it. The bytes are read by the same program, so nothing in them says what they are.
+//
+// `putParcel` writes an object in full where it stands, so one in two places becomes two. Who calls makes sure that nobody can
+// tell, and that no type contains itself. `putLinked` writes each object once, and its number elsewhere: what comes back is what
+// `clone` of `std:copy` gives.
 
+import { endMarks, markOf, ownRoom, placeIn, startMarks } from "std:marks"
 import { isMore } from "std:member"
 import { panic } from "std:panic"
 
@@ -9,15 +13,21 @@ import { panic } from "std:panic"
 // `end`, and then nothing more is written.
 let at = 0
 let end = 0
+// Whether the value can't be written, however much room there is.
+let isStuck = false
 
 // Begins with the bytes from address `from` until `to`, to write or to read them.
 export function openParcel(from: i32, to: i32) {
   at = from
   end = to
+  isStuck = false
 }
 
 // The place behind the last byte, or -1 where there was too little room.
 export function parcelEnd(): i32 { return if at > end { -1 } else { at } }
+
+// Whether `putLinked` came upon a value that no bytes can say.
+export function isParcelStuck(): boolean { return isStuck }
 
 // The place of `size` bytes to write, or -1 without room for them.
 function roomFor(size: i32): i32 {
@@ -41,8 +51,18 @@ function getCount(): i32 {
 }
 
 // Writes `x`, and stops the program on a type that no parcel holds, such as a function. The compiler sends no job that has one
-// (`job_copies.vl:canBeSent`). A number type comes before those that it fits into.
-export function putParcel<T>(x: T) {
+// (`job_copies.vl:canBeSent`).
+export function putParcel<T>(x: T) { put<T, Nothing>(x, NOTHING) }
+
+// Reads the value that `putParcel<T>` wrote here.
+export function getParcel<T>(): T { return get<T, Nothing>(NOTHING) }
+
+// In the place of what `__numbers__` gives: no object has a number.
+type Nothing = {}
+const NOTHING: Nothing = {}
+
+// Writes `x`, where `met` has the objects that have a number. A number type comes before those that it fits into.
+function put<T, Met>(x: T, met: Met) {
   match T {
     string => {
       const text: string = x
@@ -86,36 +106,21 @@ export function putParcel<T>(x: T) {
       if p >= 0 { __store_f64__(p, x) }
     }
     (infer U) | null => {
-      putParcel<boolean>(x != null)
-      if x != null { putParcel<U>(x) }
+      put<boolean, Nothing>(x != null, NOTHING)
+      if x != null { put<U, Met>(x, met) }
     }
-    (infer E)[] => {
-      putCount(x.length)
-      for v in x {
-        if at > end { return }
-        putParcel<E>(v)
-      }
-    }
-    Map<infer K, infer V> => {
-      putCount(x.length)
-      for k, v in x {
-        putParcel<K>(k)
-        putParcel<V>(v)
-      }
-    }
-    Set<infer E> => {
-      putCount(x.length)
-      for v in x { putParcel<E>(v) }
-    }
-    record => {
-      for field f: F in T { putParcel<F>(x.[f]) }
-    }
+    (infer _E)[] => refer<T, Met>(x, met)
+    Map<infer _K, infer _V> => refer<T, Met>(x, met)
+    Set<infer _E> => refer<T, Met>(x, met)
+    IdentityMap<infer _K, infer _V> => refer<T, Met>(x, met)
+    IdentitySet<infer _E> => refer<T, Met>(x, met)
+    record => refer<T, Met>(x, met)
     union => {
       let k = 0
       for member M in T {
         if x is M && !isMore<M, T>(x) {
           putCount(k)
-          putParcel<M>(x)
+          put<M, Met>(x, met)
           return
         }
         k += 1
@@ -126,14 +131,14 @@ export function putParcel<T>(x: T) {
       if base is T {
         panic("std:parcel can't send this")
       } else {
-        putParcel(base)
+        put(base, met)
       }
     }
   }
 }
 
-// Reads the value that `putParcel<T>` wrote here.
-export function getParcel<T>(): T {
+// Reads the value that `put<T, Met>` wrote here.
+function get<T, Met>(met: Met): T {
   return match T {
     string => {
       const n = getCount()
@@ -199,157 +204,385 @@ export function getParcel<T>(): T {
       const n = __load_f64__(at - 8)
       if n is T { n } else { lost() }
     }
-    (infer U) | null => if getParcel<boolean>() { getParcel<U>() } else { null }
-    (infer E)[] => {
-      const out: E[] = []
-      for _ in 0 until getCount() { out.push(getParcel<E>()) }
-      out
-    }
-    Map<infer K, infer V> => {
-      const out = Map<K, V>()
-      for _ in 0 until getCount() {
-        const k = getParcel<K>()
-        out.set(k, getParcel<V>())
-      }
-      out
-    }
-    Set<infer E> => {
-      const out = Set<E>()
-      for _ in 0 until getCount() { out.add(getParcel<E>()) }
-      out
-    }
-    record => { for field _f: F in T: getParcel<F>() }
+    (infer U) | null => if get<boolean, Nothing>(NOTHING) { get<U, Met>(met) } else { null }
+    (infer _E)[] => found<T, Met>(met)
+    Map<infer _K, infer _V> => found<T, Met>(met)
+    Set<infer _E> => found<T, Met>(met)
+    IdentityMap<infer _K, infer _V> => found<T, Met>(met)
+    IdentitySet<infer _E> => found<T, Met>(met)
+    record => found<T, Met>(met)
     union => {
       let k = getCount()
       for member M in T {
-        if k == 0 { return getParcel<M>() }
+        if k == 0 { return get<M, Met>(met) }
         k -= 1
       }
       lost()
     }
-    _ => getBase((x: T) => __without_new__(x))
+    _ => getBase((x: T) => __without_new__(x), met)
   }
 }
 
 // Reads a `T` of a `new` type by the type `B` that it is made from, which only the result of `_of` says.
-function getBase<T, B>(_of: (T) => B): T {
-  if B is T { lost() } else { return getParcel<B>() as T }
+function getBase<T, B, Met>(_of: (T) => B, met: Met): T {
+  if B is T { lost() } else { return get<B, Met>(met) as T }
 }
 
-// Reads an `R` into item `i`: a record field by field, and anything else in the item's place.
+// Reads an `R` that `putLinked` wrote into item `i`: a record field by field, and anything else in the item's place.
 export function getParcelAt<T, R>(items: T[], i: i32) {
   match R {
     record => {
       const item = items[i]
-      for field f: F in R { item.[f] = getParcel<F>() }
+      if __numbers__(nobody<R>()) == null {
+        for field f: F in R { item.[f] = getParcel<F>() }
+      } else {
+        const r = getLinked<R>()
+        for field f: F in R { item.[f] = r.[f] }
+      }
     }
     _ => {
-      items[i] = getParcel<R>()
+      items[i] = getLinked<R>()
     }
   }
 }
 
-// Whether `x` holds a record, list, map or set in two places, which the bytes don't say.
-export function isInTwo<T>(x: T): boolean {
-  const met = __copies__(x)
-  if met == null { return false }
-  const isTwice = isMet(x, met)
-  unmark(met)
-  return isTwice
+// ── objects with a number ───────────────────────────────────────────────────
+//
+// Where an object may stand in two places, `-1` and its first half are written in the first one, and its number in the others.
+// The first half is what it takes to make the object: of a record all fields but those that may be `null`, and of a list,
+// map or set nothing. The second half comes once the value is through, from a queue. So a chain of records through `null` or lists
+// takes no stack, and an object can hold itself. Who reads goes the same way, so each object gets the number that it had.
+
+// How far a record may stand in another by fields that can't be `null`.
+const DEEPEST = 400
+let depth = 0
+// The number of a record whose first half isn't written yet.
+const OPEN = -2
+
+// Writes `x` with its objects, each once. `isParcelStuck` says whether it can't: where records hold each other in a ring by
+// fields that can't be `null`, or further than `DEEPEST`.
+export function putLinked<T>(x: T) {
+  const met = __numbers__(x)
+  if met == null {
+    putParcel<T>(x)
+  } else {
+    startMarks()
+    depth = 0
+    put<T, typeof met>(x, met)
+    putRest(met)
+    unmark(met)
+    endMarks()
+  }
 }
 
-// A list that was met holds a number in the place of its room, until `isInTwo` is done: `MARK` less its place in `rooms`.
-const MARK = -3
-const rooms: i32[] = []
+// Reads the value that `putLinked<T>` wrote here.
+export function getLinked<T>(): T {
+  const met = __numbers__(nobody<T>())
+  if met == null { return getParcel<T>() }
+  const x = get<T, typeof met>(met)
+  getRest(met)
+  return x
+}
 
-// Gives the lists that were met their room back.
-function unmark<Met>(met: Met) {
-  for field f: Copies in Met {
-    match Copies {
-      record => {
-        unmarkAll<Copies>(met.[f])
+// A value for its type alone.
+function nobody<T>(): T | null { return null }
+
+// Writes object `x`, or its number where it has one.
+function refer<T, Met>(x: T, met: Met) {
+  const numbers = __copies_of__<T>(met)
+  referIn<T, typeof numbers, Met>(x, numbers, met)
+}
+
+function referIn<T, Numbers, Met>(x: T, numbers: Numbers, met: Met) {
+  match Numbers {
+    null => {
+      putFirst<T, Met>(x, met, true)
+      putSecond<T, Met>(x, met, true)
+    }
+    _ => {
+      const had = numberOf<T, Numbers>(x, numbers)
+      if had == OPEN || depth > DEEPEST {
+        isStuck = true
+        at = end + 1
+      } else if had >= 0 {
+        putCount(had)
+      } else if at <= end {
+        putCount(-1)
+        open<T, Numbers>(x, numbers)
+        depth += 1
+        putFirst<T, Met>(x, met, false)
+        depth -= 1
+        number<T, Numbers>(x, numbers)
       }
-      _ => {}
     }
   }
-  rooms.clear()
 }
 
-function unmarkAll<Copies>(copies: Copies) {
-  for xs in copies.kept { __set_room__(xs, rooms[MARK - __room__(xs)]) }
+// The number of `x`, `OPEN`, or -1 where it has none.
+function numberOf<T, Numbers>(x: T, numbers: Numbers): i32 {
+  return match T {
+    (infer _E)[] => placeIn(numbers.at, __room__(x))
+    _ => numbers.of.get(x) ?? -1
+  }
 }
 
-// Whether `x`, or something in it, was met before.
-function isMet<T, Met>(x: T, met: Met): boolean {
+function open<T, Numbers>(x: T, numbers: Numbers) {
   match T {
-    string | boolean | null | f64 | f32 | i32 | i64 | u32 | u64 | u8 | i8 | u16 | i16 => {}
-    (infer U) | null => {
-      return if x == null { false } else { isMet<U, Met>(x, met) }
+    record => {
+      numbers.of.set(x, OPEN)
     }
+    _ => {}
+  }
+}
+
+// Gives `x` the next number.
+function number<T, Numbers>(x: T, numbers: Numbers) {
+  const n = numbers.kept.length
+  match T {
+    (infer _E)[] => __set_room__(x, markOf(numbers.at, n, __room__(x)))
+    _ => {
+      numbers.of.set(x, n)
+    }
+  }
+  numbers.kept.push(x)
+}
+
+// Writes the first half of `x`. One that `isWhole` gets both at once.
+function putFirst<T, Met>(x: T, met: Met, isWhole: boolean) {
+  match T {
+    record => {
+      for field f: F in T {
+        match F {
+          (infer _U) | null => if isWhole { put<F, Met>(x.[f], met) }
+          _ => put<F, Met>(x.[f], met)
+        }
+      }
+    }
+    _ => {}
+  }
+}
+
+function putSecond<T, Met>(x: T, met: Met, isWhole: boolean) {
+  match T {
     (infer E)[] => {
-      if isMarked(x, __copies_of__<T>(met)) { return true }
+      putCount(x.length)
       for v in x {
-        if isMet<E, Met>(v, met) { return true }
+        if at > end { return }
+        put<E, Met>(v, met)
       }
     }
     Map<infer K, infer V> => {
-      if isNoted(x, __copies_of__<T>(met)) { return true }
+      putCount(x.length)
       for k, v in x {
-        if isMet<K, Met>(k, met) || isMet<V, Met>(v, met) { return true }
+        put<K, Met>(k, met)
+        put<V, Met>(v, met)
+      }
+    }
+    IdentityMap<infer K, infer V> => {
+      putCount(x.length)
+      for k, v in x {
+        put<K, Met>(k, met)
+        put<V, Met>(v, met)
       }
     }
     Set<infer E> => {
-      if isNoted(x, __copies_of__<T>(met)) { return true }
-      for v in x {
-        if isMet<E, Met>(v, met) { return true }
-      }
+      putCount(x.length)
+      for v in x { put<E, Met>(v, met) }
+    }
+    IdentitySet<infer E> => {
+      putCount(x.length)
+      for v in x { put<E, Met>(v, met) }
     }
     record => {
-      if isNoted(x, __copies_of__<T>(met)) { return true }
+      if isWhole { return }
       for field f: F in T {
-        if isMet<F, Met>(x.[f], met) { return true }
+        match F {
+          (infer _U) | null => put<F, Met>(x.[f], met)
+          _ => {}
+        }
       }
     }
-    union => {
-      for member M in T {
-        if x is M && !isMore<M, T>(x) { return isMet<M, Met>(x, met) }
+    _ => {}
+  }
+}
+
+// Writes the second half of all objects that have a number, and of those that get one on the way.
+function putRest<Met>(met: Met) {
+  let isMoving = true
+  while isMoving {
+    isMoving = false
+    for field f: Numbers in Met {
+      if putKept<Numbers, Met>(met.[f], met) { isMoving = true }
+    }
+  }
+}
+
+// The same for one type of them: whether there was one.
+function putKept<Numbers, Met>(numbers: Numbers, met: Met): boolean {
+  const from = numbers.done
+  while numbers.done < numbers.kept.length && at <= end {
+    const x = numbers.kept[numbers.done]
+    numbers.done += 1
+    putSecond<typeof x, Met>(x, met, false)
+  }
+  return numbers.done > from
+}
+
+// Gives the lists that have a number their room back.
+function unmark<Met>(met: Met) {
+  for field f: Numbers in Met { unmarkIn<Numbers>(met.[f]) }
+}
+
+function unmarkIn<Numbers>(numbers: Numbers) {
+  for x in numbers.kept { unmarkOne(x) }
+}
+
+function unmarkOne<T>(x: T) {
+  match T {
+    (infer _E)[] => __set_room__(x, ownRoom(__room__(x)))
+    _ => {}
+  }
+}
+
+// Reads what `refer` wrote.
+function found<T, Met>(met: Met): T {
+  const numbers = __copies_of__<T>(met)
+  return foundIn<T, typeof numbers, Met>(numbers, met)
+}
+
+function foundIn<T, Numbers, Met>(numbers: Numbers, met: Met): T {
+  return match Numbers {
+    null => getWhole<T, Met>(met)
+    _ => {
+      const n = getCount()
+      if n < 0 { makeIn(numbers.made, met) }
+      numbers.made[if n < 0 { numbers.made.length - 1 } else { n }]
+    }
+  }
+}
+
+// Puts a new object that holds its first half behind the others of its type. In `T` a list is no `readonly` one.
+function makeIn<T, Met>(made: T[], met: Met) {
+  const x = getFirst<T, Met>(met, false)
+  made.push(x)
+}
+
+function getWhole<T, Met>(met: Met): T {
+  return match T {
+    (infer E)[] => {
+      const out: E[] = []
+      getSecond<E[], Met>(out, met)
+      out
+    }
+    Map<infer K, infer V> => {
+      const out = Map<K, V>()
+      getSecond<Map<K, V>, Met>(out, met)
+      out
+    }
+    Set<infer E> => {
+      const out = Set<E>()
+      getSecond<Set<E>, Met>(out, met)
+      out
+    }
+    IdentityMap<infer K, infer V> => {
+      const out = IdentityMap<K, V>()
+      getSecond<IdentityMap<K, V>, Met>(out, met)
+      out
+    }
+    IdentitySet<infer E> => {
+      const out = IdentitySet<E>()
+      getSecond<IdentitySet<E>, Met>(out, met)
+      out
+    }
+    _ => getFirst<T, Met>(met, true)
+  }
+}
+
+function getFirst<T, Met>(met: Met, isWhole: boolean): T {
+  return match T {
+    (infer _E)[] => []
+    Map<infer K, infer V> => Map<K, V>()
+    Set<infer E> => Set<E>()
+    IdentityMap<infer K, infer V> => IdentityMap<K, V>()
+    IdentitySet<infer E> => IdentitySet<E>()
+    record => { for field _f: F in T: firstOf<F, Met>(met, isWhole) }
+    _ => lost()
+  }
+}
+
+function firstOf<F, Met>(met: Met, isWhole: boolean): F {
+  return match F {
+    (infer _U) | null => if isWhole { get<F, Met>(met) } else { null }
+    _ => get<F, Met>(met)
+  }
+}
+
+function getSecond<T, Met>(x: T, met: Met) {
+  match T {
+    (infer E)[] => getItems<E, Met>(x, met)
+    Map<infer K, infer V> => getEntries<K, V, Met>(x, met)
+    Set<infer E> => getKeys<E, Met>(x, met)
+    IdentityMap<infer K, infer V> => getLinks<K, V, Met>(x, met)
+    IdentitySet<infer E> => getObjects<E, Met>(x, met)
+    record => {
+      for field f: F in T {
+        match F {
+          (infer _U) | null => {
+            __fill__(x.[f], get<F, Met>(met))
+          }
+          _ => {}
+        }
       }
     }
-    _ => {
-      const base = __without_new__(x)
-      if base is T {} else { return isMet(base, met) }
-    }
-  }
-  return false
-}
-
-// The same for list `x`, which is marked where nothing says that no two places can hold it.
-function isMarked<T, Copies>(x: T, copies: Copies): boolean {
-  return match Copies {
-    null => false
-    _ => {
-      const room = __room__(x)
-      if room <= MARK { return true }
-      copies.kept.push(x)
-      __set_room__(x, MARK - rooms.length)
-      rooms.push(room)
-      false
-    }
+    _ => {}
   }
 }
 
-// Whether `x` is among `copies`, where it is from now on.
-function isNoted<T, Copies>(x: T, copies: Copies): boolean {
-  return match Copies {
-    null => false
-    _ => {
-      if copies.get(x) != null { return true }
-      noteIn(x, copies)
-      false
+function getItems<E, Met>(xs: E[], met: Met) {
+  for _ in 0 until getCount() { xs.push(get<E, Met>(met)) }
+}
+
+function getEntries<K, V, Met>(m: Map<K, V>, met: Met) {
+  for _ in 0 until getCount() {
+    const k = get<K, Met>(met)
+    m.set(k, get<V, Met>(met))
+  }
+}
+
+function getLinks<K, V, Met>(m: IdentityMap<K, V>, met: Met) {
+  for _ in 0 until getCount() {
+    const k = get<K, Met>(met)
+    m.set(k, get<V, Met>(met))
+  }
+}
+
+function getKeys<E, Met>(s: Set<E>, met: Met) {
+  for _ in 0 until getCount() { s.add(get<E, Met>(met)) }
+}
+
+function getObjects<E, Met>(s: IdentitySet<E>, met: Met) {
+  for _ in 0 until getCount() { s.add(get<E, Met>(met)) }
+}
+
+// Reads the second half of all objects, in the order in which `putRest` wrote them.
+function getRest<Met>(met: Met) {
+  let isMoving = true
+  while isMoving {
+    isMoving = false
+    for field f: Numbers in Met {
+      if getMade<Numbers, Met>(met.[f], met) { isMoving = true }
     }
   }
 }
 
-function noteIn<T, Copies>(x: T, copies: Copies) { copies.set(x, x) }
+function getMade<Numbers, Met>(numbers: Numbers, met: Met): boolean {
+  const from = numbers.done
+  while numbers.done < numbers.made.length {
+    const x = numbers.made[numbers.done]
+    numbers.done += 1
+    getSecond<typeof x, Met>(x, met)
+  }
+  return numbers.done > from
+}
 
 function lost(): never { panic("std:parcel read what it didn't write") }

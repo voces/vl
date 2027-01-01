@@ -109,23 +109,16 @@ export function readsAlike(
   const isCut = canBeOther(ts, input, made)
   const isParted = hasTwoTypes(ts, input, made)
   if !isCut && !isParted { return true }
-  return reachedBy(run, job, []).order.every((k) => {
-    const code = run.all.list[k].code
-    const said = open(ts, code)
-    const shows = code.vars.some((v) => isKeyedByObject(ts, v.ty))
-      || code.stmts.some((n) => {
-      const h = irRhsOf(n)
-      if h == null { return false }
-      const a = askedBy(run, code, h)
-      return a.what == "any"
-        || a.what == "identity" && isParted
-        || a.what == "fields"
-        && a.of.some(
-        (o) => o is OVar && canBeOther(ts, code.vars[o.ov].ty, made),
-      )
-    })
-    close(ts, code, said)
-    return !shows
+  return !reachedBy(run, job, []).order.some((k) => {
+    return run.all.list[k].code.vars.some((v) => isKeyedByObject(ts, v.ty))
+  })
+    && !doesAny(run, job, (code, _h, a) => {
+    return a.what == "any"
+      || a.what == "identity" && isParted
+      || a.what == "fields"
+      && a.of.some(
+      (o) => o is OVar && canBeOther(ts, code.vars[o.ov].ty, made),
+    )
   })
 }
 
@@ -149,60 +142,82 @@ export function givesNew(
 }
 
 // Whether a helper gives the same for `job` as its caller does, when it gets the bytes of an input of type `input` and sends
-// back those of a `to` (`std/parcel.vl`). They say nothing of one object that stands in two places, and a helper has no variable
-// of the program but those that `isThere` names. One that `isWary` looks whether its result has such an object, and then sends none.
+// back those of a `to` (`std/parcel.vl`), and has no variable of the program but those that `isThere` names. Those bytes say what `clone`
+// keeps, and the caller's own thread runs a job that could tell its input from a copy on a copy.
 export function canBeSent(
   run: Run,
   input: i32,
   to: i32,
   job: Instance,
-  made: Made,
-  isWary: boolean,
   isThere: (g: Global) => boolean,
 ): boolean {
   const ts = run.ts
-  // What a result holds in two places is one thing for the caller, so here only the result itself is an object.
-  const isFlat = isWary
-    || objectsIn(ts, to).every((o) => {
-    return typeAt(ts, structure(ts, o)).kids.every((k) => isPlain(ts, k))
-  })
-  if !isFlat || !hasBytes(ts, input, []) || !hasBytes(ts, to, []) {
+  if !hasBytes(ts, input, [], true) || !hasBytes(ts, to, [], true) {
     return false
   }
-  if !readsAlike(run, input, job, made) { return false }
   const r = reachedBy(run, job, [])
   for key, ty in r.globals {
     if !isThere({ key, ty }) { return false }
   }
-  return r.order.every((k) => {
+  return !doesAny(run, job, (_code, _h, a) => a.what == "any")
+}
+
+// Whether the bytes of an input of type `input` have to say which objects are one: `job` may ask, or its type holds itself. Without
+// that they take less time.
+export function asksWhichAreOne(run: Run, input: i32, job: Instance): boolean {
+  const ts = run.ts
+  return !hasBytes(ts, input, [], false)
+    || reachedBy(run, job, []).order.some((k) => {
     const code = run.all.list[k].code
-    const said = open(ts, code)
-    const shows = code.vars.some((v) => isKeyedByObject(ts, v.ty))
-      || code.stmts.some((n) => {
+    return code.vars.some((v) => isKeyedByObject(ts, v.ty))
+  })
+    // A mark finds what stands in two places, as `clone` does with lists.
+    || doesAny(
+    run,
+    job,
+    (_code, h, a) => h is RHidden || a.what == "identity",
+  )
+}
+
+// Whether an operation of `job`, or of what it runs, is one that `isOne`.
+function doesAny(
+  run: Run,
+  job: Instance,
+  isOne: (code: Code, h: Rhs, a: Ask) => boolean,
+): boolean {
+  return reachedBy(run, job, []).order.some((k) => {
+    const code = run.all.list[k].code
+    const said = open(run.ts, code)
+    const does = code.stmts.some((n) => {
       const h = irRhsOf(n)
-      if h == null { return false }
-      const a = askedBy(run, code, h)
-      // A mark finds what stands in two places, as `clone` does with lists.
-      return h is RHidden || a.what == "any" || a.what == "identity"
+      return h != null && isOne(code, h, askedBy(run, code, h))
     })
-    close(ts, code, said)
-    return !shows
+    close(run.ts, code, said)
+    return does
   })
 }
 
-// Whether `std/parcel.vl` can write and read a value of type `t`. `around` has the types that it is a part of: none may be
-// a part of itself.
-function hasBytes(ts: Types, t: i32, around: i32[]): boolean {
+// Whether `std/parcel.vl` can write and read a value of type `t`. `around` has the types that it is a part of: where the
+// bytes don't say which objects are one (`isLinked`), none may be a part of itself.
+function hasBytes(
+  ts: Types,
+  t: i32,
+  around: i32[],
+  isLinked: boolean,
+): boolean {
   if t < 0 { return false }
   return shapeMembers(ts, shapeOf(ts, knownAs(ts, t))).every((m) => {
     const own = rootOf(ts, m)
     if isPlain(ts, own) { return true }
-    if around.includes(own) { return false }
+    if around.includes(own) { return isLinked }
     const n = typeAt(ts, structure(ts, own))
     const isPart = ["list", "map", "set", "record"].includes(n.form)
+    const isMap = n.form == "map" || n.form == "set"
+    // A key that is found by what it holds has to be whole before it goes into its map.
+    const isKept = if isByIdentity(n) { isLinked } else { !isMap || isPlain(ts, n.kids[0]) }
     return isPart
-      && !isByIdentity(n)
-      && n.kids.every((k) => hasBytes(ts, k, around.concat([own])))
+      && isKept
+      && n.kids.every((k) => hasBytes(ts, k, around.concat([own]), isLinked))
   })
 }
 

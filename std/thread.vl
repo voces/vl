@@ -13,11 +13,13 @@ import { bufferPeak } from "std:buffer"
 import { clone } from "std:copy"
 import { min } from "std:math"
 import {
+  getLinked,
   getParcel,
   getParcelAt,
-  isInTwo,
+  isParcelStuck,
   openParcel,
   parcelEnd,
+  putLinked,
   putParcel,
 } from "std:parcel"
 import { Task, finish, newTask } from "std:work"
@@ -183,11 +185,26 @@ function hasMore(at: i32, most: i32 = MOST): boolean {
   return true
 }
 
+// Whether the bytes of the input have to say which of its objects are one.
+function asksLinks<I, R>(
+  _n: i32,
+  input: I,
+  job: (input: I, i: i32) => R,
+  _out: R[],
+): boolean {
+  if __job_linked__(job) { return true }
+  return false
+}
+
 // Tells the host of the call, and gives the number of its parts.
-function begin<I>(entry: i32, n: i32, input: I): i32 {
+function begin<I>(entry: i32, n: i32, input: I, isLinked: boolean): i32 {
   return asBytes(
     input,
     MOST,
+    (x) => {
+      putParcel<boolean>(isLinked)
+      if isLinked { putLinked<I>(x) } else { putParcel<I>(x) }
+    },
     (at, size) => __thread_jobs__(BEGIN, entry, at, size, n),
   )
 }
@@ -201,7 +218,7 @@ function sent<I, R>(
 ): R[] {
   const entry = __job_entry__(job)
   const how = if n < 2 { 0 } else { __thread_jobs__(ASK, entry, n, 0, 0) }
-  const parts = if how == 1 { begin(entry, n, input) } else { 0 }
+  const parts = if how == 1 { begin(entry, n, input, asksLinks(n, input, job, out)) } else { 0 }
   for p in 0 until parts {
     const size = __thread_jobs__(DONE, p, 0, 0, 0) - 1
     const at = if size < 0 { -1 } else { scratch(size) }
@@ -211,7 +228,7 @@ function sent<I, R>(
       __thread_jobs__(FETCH, p, at, 0, 0)
       openParcel(at, at + size)
       for _ in startOf(p, parts, n) until startOf(p + 1, parts, n) {
-        out.push(getParcel<R>())
+        out.push(getLinked<R>())
       }
       wipe(at, size)
     }
@@ -240,7 +257,7 @@ function sentInto<T, I, R>(
     storeAll(self, out)
     return
   }
-  const shared = if how == 1 { begin(entry, n, input) } else { 0 }
+  const shared = if how == 1 { begin(entry, n, input, asksLinks(n, input, job, out)) } else { 0 }
   const parts = if shared > 0 { shared } else { min(n, PARTS) }
   for p in 0 until parts {
     const size = if shared > 0 { __thread_jobs__(DONE, p, 0, 0, 0) - 1 } else { -1 }
@@ -278,12 +295,16 @@ function keep<R>(p: i32, all: R[]): boolean {
     const at = scratch(room)
     if at < 0 { break }
     openParcel(at, at + room)
-    for r in all { putParcel<R>(r) }
+    for r in all { putLinked<R>(r) }
     const size = parcelEnd() - at
     if size >= 0 {
       __thread_jobs__(KEEP, p, at, size, 0)
       wipe(at, size)
       return true
+    }
+    if isParcelStuck() {
+      wipe(at, room)
+      break
     }
     if !hasMore(at) { break }
   }
@@ -303,17 +324,17 @@ function serve<I, R>(job: (input: I, i: i32) => R) {
   if at < 0 { return }
   __thread_jobs__(INPUT, at, 0, 0, 0)
   openParcel(at, at + size)
-  const input = getParcel<I>()
+  const input = if getParcel<boolean>() { getLinked<I>() } else { getParcel<I>() }
   at = scratch(room)
   while at >= 0 && __thread_jobs__(NEXT, at, 0, 0, 0) >= 0 {
     const first = __load_i32__(at)
     const last = __load_i32__(at + 4)
     openParcel(at, at + room)
-    for i in first until last { putParcel<R>(job(input, i)) }
+    for i in first until last { putLinked<R>(job(input, i)) }
     const end = parcelEnd()
     if end >= 0 {
       __thread_jobs__(GIVE, 0, at, end - at, 0)
-    } else if room < MOST {
+    } else if !isParcelStuck() && room < MOST {
       // The caller runs this part. The next ones get more room.
       room *= 2
       at = scratch(room)
@@ -518,14 +539,7 @@ function sentAlone<I, R>(job: (input: I) => R, input: I, out: R[]): Task<R> {
   const entry = __job_entry__(job)
   // No call comes here: it has the compiler keep what the entry calls.
   if entry < 0 { serveAlone<I, R>(job) }
-  if mayShow(job, input, out) { return here(job, input.clone(), out) }
   return given(job, input, out, entry)
-}
-
-// Whether the result may show that one object stands in two places of `input`. The bytes don't say it, so no helper knows.
-function mayShow<I, R>(job: (input: I) => R, input: I, _out: R[]): boolean {
-  if __job_keeps__(job) { return isInTwo(input) }
-  return false
 }
 
 // Gives the job to a helper. Where the host has none, and where the helper doesn't bring a result, this thread runs it: then
@@ -539,6 +553,7 @@ function given<I, R>(
   const id = asBytes(
     input,
     MOST_ALONE,
+    (x) => putLinked<I>(x),
     (at, size) => __thread_jobs__(START, entry, at, size, 0),
   )
     - 1
@@ -580,32 +595,45 @@ function brought<T>(size: i32): T {
   if at < 0 { panic("std:thread has no memory for what a job brought") }
   __thread_jobs__(INPUT, at, 0, 0, 0)
   openParcel(at, at + size)
-  const x = getParcel<T>()
+  const x = getLinked<T>()
   wipe(at, size)
   return x
 }
 
-// What `use` gives for the bytes of `x`, which it gets by address and size, or 0 where there is no room for them.
-function asBytes<T>(x: T, most: i32, use: (i32, i32) => i32): i32 {
+// What `use` gives for the bytes of `x`, which it gets by address and size, or 0 where there is no room for them or none can say
+// it. `put` writes `x`.
+function asBytes<T>(
+  x: T,
+  most: i32,
+  put: (T) => void,
+  use: (i32, i32) => i32,
+): i32 {
   while true {
     const at = scratch(room)
     if at < 0 { return 0 }
     openParcel(at, at + room)
-    putParcel<T>(x)
+    put(x)
     const size = parcelEnd() - at
     if size >= 0 {
       const r = use(at, size)
       wipe(at, size)
       return r
     }
+    if isParcelStuck() {
+      wipe(at, room)
+      return 0
+    }
     if !hasMore(at, most) { return 0 }
   }
 }
 
-// What a helper does for one job.
+// What a helper does for one job. The caller runs one whose result it doesn't give.
 function serveAlone<I, R>(job: (input: I) => R) {
   const r = job(brought<I>(__thread_jobs__(SIZE, 0, 0, 0, 0)))
-  if !isInTwo(r) {
-    asBytes(r, MOST_ALONE, (at, size) => __thread_jobs__(GIVE, 0, at, size, 0))
-  }
+  asBytes(
+    r,
+    MOST_ALONE,
+    (x) => putLinked<R>(x),
+    (at, size) => __thread_jobs__(GIVE, 0, at, size, 0),
+  )
 }

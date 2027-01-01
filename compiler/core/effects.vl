@@ -892,27 +892,34 @@ function calleesOf(fx: Effects, code: Code): string[] {
   return out
 }
 
-// Whether `i` is std's `clone` without changes, of what holds no function: it writes nothing but what it gives.
+// Whether `i` is std's `clone`, of what holds no function: it writes nothing but what it gives.
 function isClone(ts: Types, i: Instance): boolean {
-  if i.home.key != "std:copy" || i.name != "clone" { return false }
+  return i.home.key == "std:copy"
+    && i.name == "clone"
+    && !holdsFunc(ts, i.result)
+}
+
+// What `clone` does, as `i`: it gives a value that it made itself, and all in it, but for objects of the changes, which go
+// in as they are. A copy is made at the types of its places.
+function cloned(ts: Types, i: Instance): Effect {
+  const e = nothingDone()
+  const all: Places = Map()
+  add(all, place(NEW, 0))
+  addAll(e.gives, all)
   const given = shapeOf(ts, knownAs(ts, i.params[1]))
   const changes = formOf(
     ts,
     if typeAt(ts, given).form == "new" { baseOf(ts, given) } else { given },
   )
-  return changes.form == "record"
-    && changes.names.length == 0
-    && !holdsFunc(ts, i.result)
-}
-
-// What a function does that only gives a `t` that it made itself, and all in it. A copy is made at the types of its places.
-function newGiven(ts: Types, t: i32): Effect {
-  const e = nothingDone()
-  const all: Places = Map()
-  add(all, place(NEW, 0))
-  addAll(e.gives, all)
+  const isPlainRecord = changes.form == "record"
+    && !changes.kids.some((k) => holds(ts, k))
+  if !isPlainRecord {
+    if changes.form != "record" { add(e.gives, place(PARAM, 1)) }
+    add(all, place(PARAM, 1))
+    add(all, place(PARAM, 1) | INSIDE)
+  }
   keep(e.within, 0, "", all)
-  for o in objectsIn(ts, t) {
+  for o in objectsIn(ts, i.result) {
     if formOf(ts, o).form == "record" { add(into(e.records, 0), o) }
   }
   return e
@@ -940,6 +947,8 @@ export function ensure(fx: Effects, keys: string[]) {
     if i == null { continue }
     todo.push(key)
     todo.push("")
+    // What `clone` does is known without its code.
+    if isClone(fx.ts, i) { continue }
     for c in calleesOf(fx, i.code) { todo.push(c) }
   }
   // The callers among them of each: one is read again when a function that it calls turns out to
@@ -960,7 +969,7 @@ export function ensure(fx: Effects, keys: string[]) {
       waits[k] = false
       const had = fx.of[i.key]
       const said = open(fx.ts, i.code)
-      const e = if isClone(fx.ts, i) { newGiven(fx.ts, i.result) } else { effectOf(fx, i.code, i.code.body, 0, i.key) }
+      const e = if isClone(fx.ts, i) { cloned(fx.ts, i) } else { effectOf(fx, i.code, i.code.body, 0, i.key) }
       close(fx.ts, i.code, said)
       fx.of[i.key] = e
       if had != null && size(had) == size(e) { continue }

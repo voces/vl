@@ -223,14 +223,12 @@ test("std:thread: which jobs may go to a helper", { skip: SKIP }, async () => {
     // A record that the program makes may hold the list itself, and a test for a type may let code write it there.
     [false, "const T: readonly i32[] = [1, 2].map((x) => x + 1)\nconst R: readonly { readonly of: readonly i32[] }[] = T.map((_n) => ({ of: T }))", "0", "T[q] + R[i % 2].of[0]"],
     [true, P, "[p, p]", "q[i % 2].x"],
-    // The bytes make two records of one.
-    [false, P, "[p, p]", "q[0] === q[1]"],
-    [false, P, "[p, p]", "{ const s = IdentitySet<P>()\ns.add(q[0])\nreturn s.has(q[1]) }"],
-    [false, "type N = { next: N | null, v: i32 }\nconst n: N = { next: null, v: 1 }", "n", "q.v + i"],
-    // One record of a result could stand in it twice.
-    [false, P, "p", "({ a: { x: q.x }, b: { x: q.x } })"],
-    // A clone finds the one list that stands in two places.
-    [false, 'import { clone } from "std:copy"\ntype T = { a: i32[], b: i32[] }\nconst l: i32[] = [1]\nconst t: T = { a: l, b: l }', "t", "{ const c = q.clone()\nc.a[0] = 9\nreturn c.b[0] }"],
+    // The bytes say which objects are one.
+    [true, P, "[p, p]", "q[0] === q[1]"],
+    [true, P, "[p, p]", "{ const s = IdentitySet<P>()\ns.add(q[0])\nreturn s.has(q[1]) }"],
+    [true, "type N = { next: N | null, v: i32 }\nconst n: N = { next: null, v: 1 }", "n", "q.v + i"],
+    [true, P, "p", "({ a: { x: q.x }, b: { x: q.x } })"],
+    [true, 'import { clone } from "std:copy"\ntype T = { a: i32[], b: i32[] }\nconst l: i32[] = [1]\nconst t: T = { a: l, b: l }', "t", "{ const c = q.clone()\nc.a[0] = 9\nreturn c.b[0] }"],
     // A helper makes the constants for itself, but not one that rests on a variable.
     [true, "const T: readonly i32[] = [1, 2]", "1", "T[(q + i) % 2]"],
     [false, "let n = 1\nconst T: readonly i32[] = [1, n]\nn = 2", "1", "T[(q + i) % 2]"],
