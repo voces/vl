@@ -107,3 +107,6 @@ jobs and plants one act at a random place in what they run; the check has to fin
 - A job that uses `std:regex` is refused: the fields of a `Regex` can be written, so its constants can change.
 - A part of a constant may be used by `[]`, `.` and the methods of `READS`. `T[x]?.n`, `T.find(…)`, a method of the element's own and
   a constant list of functions are refused.
+- Functions that one job puts at the same type count as one where that type is called. A job that hands its input to one and its
+  own list to the other, which writes it, is refused.
+- A constant that is only `null` at a type with an object, such as `readonly i32[] | null`, is refused.
