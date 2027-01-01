@@ -14,12 +14,15 @@ test whose arm has no use decides nothing.
 - `values.vl:goesOn`: the value of an expression is used here, so what a test shows its containers to be is their type.
 - `Walk.looks`: the expression that the code around it only looks at. That code names it before it asks for the value.
 - `Walk.looked`: the innermost of those, while its own value is made.
+- `Walk.drawn`: the container that the code around it takes elements of.
 - `Walk.lent`: the last expression whose value is good for a look alone.
 - `free_names.vl:lookedAtBy`: the expression that a node only looks at. The walk and `usesWhole` both ask it.
 - `opens.vl:usedIn`: notes a use, with the arm that it stands in or as one outside every arm.
 - `opens.vl:untold`: what a test on one of two paths leaves known where they meet.
 - `build_lists.vl:lookedAt`: another container, as empty, for code that only looks into one. `lookedField`
   reads one in a field of a record, or of one of several records, and `asUsed` makes the record ready for any other read.
+- `values.vl:isWriter`: whether a built-in method of a list, a map or a set writes. The methods themselves, `onlyLooks` and
+  the checks of a write through a type parameter ask it.
 - `calls.vl:onlyLooks`: whether the method that a call means only looks at its receiver.
 - `generics.vl:toldByBounds`: what the bounds of a function say of the open parts of its arguments.
 
@@ -43,8 +46,7 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
 3. **Looks,** a closed list: the object of `.length`, an index or a method (`Walk.passed`), the list of a `for`, the
    subject of `is`, `match` and `== null`, a spread and a hole in a text. What a function does with its argument is not
    asked: passing it is a use, as T6.1a says, and so is the receiver of one of the program's own functions
-   (`calls.vl:callTo`). A built-in method that writes is a use as well, and a new one has to call `goesOn`
-   (`maps.vl:mapMethod`, `list_methods.vl:listMethod`). For `push` the value that goes in decides. To stand beside null
+   (`calls.vl:callTo`). A built-in method that writes (`isWriter`) is a use as well. For `push` the value that goes in decides. To stand beside null
    or a value made of another kind is no use (`values.vl:used`): they say no type.
    The object of a field that is itself only looked at is a look too, at any depth: `b.p.v.length` uses neither `b` nor
    `b.p`. The receiver of a method is walked as a look. Once its type
@@ -54,7 +56,8 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
 4. **What a look gets.** Another container, as empty, of the tested type or else of what the code asks for (`lookedAt`),
    whose parts go by the parts they stand for (`opens.vl:apartFrom`). In a record that stands beside another with the
    field, `lookedField` asks the test again: what passes as the open one gives that other container, and the rest
-   gives its own. The record itself keeps its type (`unions.vl:seenAsKnown`). One that holds functions stays the container it
+   gives its own. A container of others that are open may hand one out, so code that takes its elements uses the record.
+   The record itself keeps its type (`unions.vl:seenAsKnown`). One that holds functions stays the container it
    is, since what is read of it may be given another function.
 5. **Uses elsewhere come first.** `OpenType.arm` says that only arms decided, and `OpenType.outside` that a use
    elsewhere does, which drops what the arms gave (`opens.vl:usedOutside`). A write by a key, `m[k] = e` or `m.set(k, e)`,
@@ -160,6 +163,12 @@ in records, are compared with outputs worked out from the rule.
   With `new` types too.
 - A type parameter that a function in the record takes, `{ f: (x: T) => i32 }`, fits no test while nothing says it.
 - A test of one field says nothing of another whose type names the same type parameter: `if b.kids is R<i32>[] { b.v }`.
+- For `const b = { ps: [{ v: [] }] }` and a `y: string[]`, `if b is { ps: { v: i32[] }[] } { b.ps[0].v } else { y }` is
+  refused, since the join tells the list in `b` the type of `y`. The step that removes it: an element of a list that a
+  test showed keeps what the test says of it where it is read from a field.
+- In one of several records a list that holds null and an open type takes no write: `b.v.push("s")` past
+  `b is { v: (string | null)[] }` for a `v: (T | null)[]` that holds a null. The step that removes it: `asUsed` reads the
+  two lists as the tested one.
 - `b!.v.length` and `b?.v?.length` use `b`. The step that removes it: `free_names.vl:lookedAtBy` goes through both.
 - For a std function that only reads, `xs.includes(3)` is a look and `includes(xs, 3)` a use.
 - A pattern counts as a use of the whole record, also where it takes other fields: `const { n } = r`.
