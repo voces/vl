@@ -287,8 +287,9 @@ directly. Random values of one type are compared, and used as keys, where the an
 
 - What functions share takes `readonly` from a place that only reads it inside a list, map or set, or as a wider type: with
   `const c: readonly (readonly i32[])[] = r`, `r[0][0] = 2` is refused, and with `const c: { fs: readonly (string | null)[] }
-  = r` for `{ fs: ["a"] }` or `{ fs: [] }`, `r.fs.push("b")` is, and `r.fs = ys` for a `string[]` is taken. With functions
-  in the list it is the other way round.
+  = r` for `{ fs: ["a"] }` or `{ fs: [] }`, `r.fs.push("b")` is, and `r.fs = ys` for a `string[]` is taken. A list of
+  functions that the place reads as functions of a written type is the other way round; where the place adds null to them, it
+  is as for the others.
 - A method of one of several lists that are stored apart is "no method": `xs.push(2)` for `xs: i32[] | (i32 | string)[]`,
   though `xs[0] = 2` is taken.
 - A new list, map or set, or a record with one or with a field that may be null, written out where one of several types
