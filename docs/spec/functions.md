@@ -2192,7 +2192,7 @@ u.assign({ hp: "x" }) // refused: `self.hp`: expected i32, got string
 u.assign({ id: 2 }) // refused: `id` is read-only in Unit, so this code may not write it
 ```
 
-`assign` from `std:copy` does this too, and merges records further in ([std.md §STD3.14c](std.md#std3-14c)).
+`assign` from `std:copy` does this too, and merges records further in ([std.md §STD3.15c](std.md#std3-15c)).
 
 A walk takes the fields of the type, not the ones you wrote. A field left out of a literal for a declared type is null
 ([records.md §T4.4](records.md#t4-4)), and is written too:

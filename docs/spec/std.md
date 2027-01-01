@@ -318,7 +318,7 @@ later is called by std, after the top-level code has ended ([STD3.11](#std3-11))
 | `std:buffer` | byte buffers ([STD3.3](#std3-3)) |
 | `std:bytes` | a `u8[]` of zeros, reading integers from one, hex text, and bytes as text |
 | `std:compress` | compressing bytes and back: gzip, zlib and bare DEFLATE |
-| `std:copy` | copies of a value, as it is or with changes, and changes written into a record ([STD3.14](#std3-14) to [STD3.14c](#std3-14c)) |
+| `std:copy` | copies of a value, as it is or with changes, and changes written into a record ([STD3.15](#std3-15) to [STD3.15c](#std3-15c)) |
 | `std:date` | points in time, durations and calendar dates, conversion to and from UTC, and ISO 8601 text |
 | `std:debug` | any value as text, for whoever writes the program ([STD3.6c](#std3-6c)) |
 | `std:env` | the environment that the program started with |
@@ -1583,7 +1583,7 @@ Both keep the method `HEAD`, which `serve` gives to `request` as `GET`.
 > Why: Asking for a content type would refuse what many tools send. But a page on another site can send text to a
 > server without the browser asking first, which matters where the browser adds cookies.
 
-### <a id="std3-14"></a>**STD3.14** Copying a value, with changes
+### <a id="std3-15"></a>**STD3.15** Copying a value, with changes
 
 `x.clone()` from `std:copy` is a copy of `x` all the way down. `x.clone(changes)` is a copy with some fields changed.
 Neither writes `x`.
@@ -1667,7 +1667,7 @@ print(unit.clone({ target: unit.target }).target === enemy) // prints true
 
 > Why: Records are shared and can be written, so a copy of one level would still share what is inside it. Merging stops at a
 > union and at `null`, because there may be no record to merge into. No type says "any of these fields", so only
-> `clone`, `with` and `assign` ([STD3.14c](#std3-14c)) check changes like this. A function of yours takes them as a parameter without a type.
+> `clone`, `with` and `assign` ([STD3.15c](#std3-15c)) check changes like this. A function of yours takes them as a parameter without a type.
 
 > Status: partial: a call with the changes first, as `clone(changes: c, self: x)`, is refused for some changes that fit, and so
 > may be changes in a variable that hold a function. In changes that are a variable or a parameter, and in a record that an
@@ -1677,9 +1677,9 @@ print(unit.clone({ target: unit.target }).target === enemy) // prints true
 > `clone`, `with` or `assign` itself, or give it its type first.
 > A value with a field whose type is a union of a list and a `readonly` list of the same elements cannot be copied.
 
-### <a id="std3-14a"></a>**STD3.14a** What a value holds in two places, copied
+### <a id="std3-15a"></a>**STD3.15a** What a value holds in two places, copied
 
-A record, list, map or set that `x` holds in two places is one value in the copy by `clone` ([STD3.14](#std3-14)) too, and a
+A record, list, map or set that `x` holds in two places is one value in the copy by `clone` ([STD3.15](#std3-15)) too, and a
 value may contain itself. So in a copied world, a unit's target is still one of its units:
 
 ```vl
@@ -1715,9 +1715,9 @@ print(t.clone({ a: { x: 5, y: 2 } }).b.x) // prints 1
 > has as `i32[]` and another as `readonly i32[]`, or a record that one place has with fewer fields. A record that is two members of a union of records, neither of which has
 > all fields of the other, is copied as the first.
 
-### <a id="std3-14b"></a>**STD3.14b** A value with changes, sharing the rest
+### <a id="std3-15b"></a>**STD3.15b** A value with changes, sharing the rest
 
-`x.with(changes)` from `std:copy` gives `x` with the changes, merged as by `clone` ([STD3.14](#std3-14)). Only `x` and the
+`x.with(changes)` from `std:copy` gives `x` with the changes, merged as by `clone` ([STD3.15](#std3-15)). Only `x` and the
 records on the way to a change are new. Everything else is shared with `x`, which is not written:
 
 ```vl
@@ -1736,12 +1736,12 @@ print(next.tags === state.tags) // prints true
 
 > Why: `with` is for state that is replaced and never written, where `===` then finds what may have changed.
 
-### <a id="std3-14c"></a>**STD3.14c** Changes written into a record
+### <a id="std3-15c"></a>**STD3.15c** Changes written into a record
 
 `x.assign(changes)` from `std:copy` writes the changes into `x` itself, and returns nothing. Use it to set several fields at
 once, also further in, or to apply changes that a function gets as a parameter. For one field, write `x.hp = 0`.
 
-The changes are read as by `clone` ([STD3.14](#std3-14)): a record that leaves out a field is merged into the one that is
+The changes are read as by `clone` ([STD3.15](#std3-15)): a record that leaves out a field is merged into the one that is
 there, so everything that holds that record sees the change:
 
 ```vl
