@@ -260,7 +260,15 @@ function driverNew(): Driver {
       saidAt: -1,
       saidText: "",
     },
-    bank: { gen: 0, of: -1, armed: false, sites: [], walked: null, modules: [] },
+    bank: {
+      gen: 0,
+      of: -1,
+      paired: false,
+      armed: false,
+      sites: [],
+      walked: null,
+      modules: [],
+    },
     linted: [],
     formatted: "",
     built: ropeNew(),
@@ -381,10 +389,12 @@ type Load = {
 type Bank = {
   gen: i32,
   of: i32,
+  // Whether the next lint is of the program that `gen` read, and whether `modules` has its answers.
+  paired: boolean,
   armed: boolean,
   // The answers that `reportSite` noted.
   sites: PlSite[],
-  // What `reportWalked` noted, or null.
+  // What `reportWalked` noted, of a check or a build, or null.
   walked: string[] | null,
   modules: PlMod[],
 }
@@ -1074,8 +1084,8 @@ export function checkGen(): i32 { return driver.bank.gen }
 // Let the next `lintSrc`/`lintGraph` read the bank, when `gen` names the check that filled
 // it and no check has started since. The caller asserts the lint is of that check's program.
 export function lintUseCheck(gen: i32): i32 {
-  driver.bank.armed = gen == driver.bank.gen
-    && driver.bank.of == driver.bank.gen
+  driver.bank.paired = gen == driver.bank.gen
+  driver.bank.armed = driver.bank.paired && driver.bank.of == driver.bank.gen
   return 0
 }
 
@@ -1086,7 +1096,7 @@ export function plusLinksBank(drv: Driver) {
   drv.bank.modules = srcs.map(
     (src): PlMod => ({
       src,
-      sites: { plus: Map(), strIdx: Map(), scalar: Map(), walked: drv.bank.walked },
+      sites: { plus: Map(), strIdx: Map(), scalar: Map() },
       text: "",
       known: null,
     }),
@@ -1114,6 +1124,16 @@ function plBankSites(bank: Bank, table: PlTable) {
     }
     to[tokStart(tk)] = x.answer
   }
+}
+
+function unpair(bank: Bank) {
+  bank.paired = false
+  bank.armed = false
+}
+
+// The fields that the walks of the program about to be linted come to, or null where that isn't known.
+function walkedFor(bank: Bank): string[] | null {
+  return if bank.paired { bank.walked } else { null }
 }
 
 // What the banked check says of module `m`, when the bank covers `src`.
@@ -1206,7 +1226,7 @@ function checkOriginKeyOf(paths: Paths, rawKey: string): string {
 // or -1 on a lex/parse error; the host reads each via `lintCount`/`lintSev*`/`lintMsg*`.
 export function lintSrc(): i32 {
   const n = lintSrcRun(driver)
-  driver.bank.armed = false
+  unpair(driver.bank)
   return n
 }
 
@@ -1226,7 +1246,12 @@ function lintSrcRun(drv: Driver): i32 {
   }
   // No checker ran, so the never-returning calls are marked from the declarations alone.
   markNeverCallsByDecl()
-  return lint(root, stagedText(drv), lintSitesFor(drv.bank, 0, stagedText(drv)))
+  return lint(
+    root,
+    stagedText(drv),
+    lintSitesFor(drv.bank, 0, stagedText(drv)),
+    walkedFor(drv.bank),
+  )
 }
 
 export function lintSevLen(i: i32): i32 { return lintSevAt(i).length }
@@ -1370,7 +1395,7 @@ function lgKeep(drv: Driver, m: i32, sites: string, from: i32) {
 
 function lintGraphRun(drv: Driver, scope: LintScope): i32 {
   const n = lintGraphOver(drv, scope)
-  drv.bank.armed = false
+  unpair(drv.bank)
   return n
 }
 
@@ -1405,7 +1430,12 @@ function lintGraphOver(drv: Driver, scope: LintScope): i32 {
       // Same rule as `lintSrc`: a clean parse OR an all-lossless recovery.
       if !vcParseBlocked() && !dgDropped() {
         markNeverCallsByDecl()
-        lint(root, mods[m].src, lintSitesFor(drv.bank, m, mods[m].src))
+        lint(
+          root,
+          mods[m].src,
+          lintSitesFor(drv.bank, m, mods[m].src),
+          walkedFor(drv.bank),
+        )
         lgCopySink(drv, m)
         lgKeep(drv, m, sites, count)
       }

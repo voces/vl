@@ -150,7 +150,7 @@ findings are, the two about strings need only the callers there are, and they go
 It asks, too, which fields the program's walks come to (`walks.vl:fieldsWalked`, from the `copies` of every
 instance that runs, std's included), since a field that only `toJson(x)` reads is no `unused-field`. A walk counts
 whatever its body does with the field: its name, its type or its place may decide the result. The names go to
-`LintSites.walked`, which is null for a program with a mistake, whose walks may not all be known, and in
+`LintRun.walked`, after a build too (`vl check --codegen`). It is null for a program with a mistake, whose walks may not all be known, and in
 the editor, which lints before it checks; then no declared type is told to have an unused field.
 
 The map question has no answer without a check to go with the lint, so `map-has-guard-reread` is not given
