@@ -788,9 +788,18 @@ print((2147483647 + 1) as f64) // prints 2147483648
 print((2147483647 + 1) as? i32) // refused: constant 2147483648 does not fit
 ```
 
-**A hex, binary or octal literal** alone or after a minus sign, cast to a float, is the number that its digits spell,
-rounded once. Otherwise it is read as an `i64` for a cast to `i64` or `f64`, as the target for one to `u32` or `u64`, and as if no type were asked for in any
-other `as`, `as?` or `as!` ([types.md §T2.3](types.md#t2-3)):
+**Hex, binary and octal literals, `>>>` and `~`** depend on the type that `as`, `as?` or `as!` names:
+
+| cast to | a hex, binary or octal literal is read ([types.md §T2.3](types.md#t2-3)) | `>>>` of decimals works at | `~` flips |
+| --- | --- | --- | --- |
+| `u32` | for a `u32` | the size of its left side | the 32 bits of a `u32` |
+| `u64` | for a `u64` | 64 bits | the 64 bits of a `u64` |
+| `i64` | for an `i64` | 64 bits | the bits of a signed number, so `~0` is -1 |
+| `f64` | for an `i64` | the size of its left side | the same |
+| any other | as if no type were asked for | the size of its left side | the same |
+
+For a float there is one exception: such a literal alone, or after a minus sign, is the number that its digits spell,
+rounded once.
 
 ```vl
 print(0xFFFFFFFF as f32) // prints 4294967300
@@ -800,17 +809,18 @@ print((0x7FFFFFFF + 1) as f64) // prints 2147483648
 print((0x7FFFFFFF + 1) as? i32) // refused: constant 2147483648 overflows i32
 ```
 
-**`>>>` in a decimal calculation** works at the size of its left side ([E6.1](#e6-1)). Under `as i64`
-and `as u64`, every calculation with literals uses 64 bits. So the same `-1 >>> 10` has two results:
-
 ```vl
 print((-1 >>> 10) as f64) // prints 4194303
 print((-1 >>> 10) as i64) // prints 18014398509481983
 print((-0x1 >>> 10) as f64) // prints 18014398509481984
 ```
 
-**`~` in a cast to `u32` or `u64`** flips the bits of that type, so `~0 as u32` is 4294967295, although `-1 as u32` is
-refused.
+```vl
+print(~0 as i64) // prints -1
+print(~0 as u32) // prints 4294967295
+print((~0 ~/ 2) as u32) // prints 2147483647
+print(-1 as u32) // refused: constant -1 does not fit `u32`
+```
 
 **A decimal literal with a fraction, cast to `f32`, is rounded twice**, first to `f64` and then to `f32`.
 With an annotation it is rounded once ([E9.1](#e9-1)), and the results can differ:
@@ -969,6 +979,15 @@ print((0x1FF >>> 1) as% u8) // prints 255
 **`>>>` has no exact value**, so it works at a fixed size: 64 bits for a cast to `i64` or `u64`, and 32 bits
 for the other types. The calculation then goes on exactly with its result.
 
+**`~` is exact** too: it gives `-1 - x`, whatever the cast names. So `~0` is -1 within the calculation, also for a cast
+to `u32` or `u64`, where `as` flips the bits of that type ([E8.1a](#e8-1a)):
+
+```vl
+print(~0 as% u32) // prints 4294967295
+print((~0 ~/ 2) as% u32) // prints 0
+print((~0 ~/ 2) as u32) // prints 2147483647
+```
+
 **If the literals come from branches**, each path counts by itself ([E9.1a](#e9-1a)):
 
 ```vl
@@ -1009,7 +1028,16 @@ print(f("x")) // prints -1
 ```
 
 **A union of numbers is converted** if no member can fail. That is always so for a float type. For `i32`, `i64`, `u32`
-and `u64` it is so if the type holds every value of every member.
+and `u64` it is so if the type holds every value of every member. Otherwise the cast picks a member, as above:
+
+```vl
+function wide(x: u32 | i32): i64 { return x as i64 }
+print(wide(4000000000 as u32)) // prints 4000000000
+print(wide(-1)) // prints -1
+function unsigned(x: u32 | i32): u32 | null { return x as? u32 }
+print(unsigned(4000000000 as u32)) // prints 4000000000
+print(unsigned(5)) // prints null
+```
 
 **A plain `as` hands the other members to the caller.** If the value is not a `T`, the function
 returns the value itself. Use it for errors: from a result `T | E` you get the `T`, and an `E` goes
@@ -1317,7 +1345,8 @@ const x: i32 = 2147483647 + 1 // refused: constant 2147483648 overflows i32
   runs. An operation on two integers before it is still an integer one, so `7 ~/ 2 + 0.5` is 3.5. The
   result cannot be used as an integer without a cast ([types.md §T2.4](types.md#t2-4)).
 - **Dividing by a constant zero** is refused for integers. For floats it gives Infinity or NaN.
-- **`~`** flips the bits of the type that the number is used at, so `~0` is 4294967295 as a `u32`.
+- **`~`** flips the bits of the type that the number is used at, so `~0` is 4294967295 as a `u32`. Under `as%` it is
+  exact ([E8.4a](#e8-4a)).
 - **A shift count** still has its limit ([E6.2](#e6-2)).
 
 **A `const` without an annotation** is such a constant, and gets a type at each place that reads it.
