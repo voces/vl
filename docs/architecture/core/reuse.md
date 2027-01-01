@@ -15,6 +15,11 @@ when two things hold:
 1. Its **face** is the same: its syntax tree, its imports and exports, and the types it imports.
 2. Every question it asked of another declaration has the answer it had.
 
+A record doesn't say which of the host's functions the program has itself (`served.vl:isServed`), so builds share
+records only where all have the same host modules (`driver.vl:setHostModules`). A copy of the native `vl` serves one
+command, so its builds do. A compiler that may be given the records of wasm builds turns them off
+(`core_build.vl:keepClosed`).
+
 `record.vl:noteAsk` logs each question on the instance that asks, before the answer is known, so an
 "absent" is a question like any other. `savedWalks` writes the answers as text once a build is done.
 Text is compared, never a type's number, and a declared type is told by its module and a digest of its
@@ -168,6 +173,9 @@ through the same bytes (`record.vl:Saved`).
   builds at once each leave a whole one. The compiler reads a file's bytes as its own writing and checks
   nothing in them again. The folder's size limit and `VL_NO_CACHE` are those of the
   [caches](../../cli.md#caches).
+- **A copy of the native `vl` holds the records in memory** (`tools/vl/native.vl:Copy`). It compiles several files one
+  after the other, and each takes what the ones before it checked. It writes none to disk. It ends with its starter,
+  or after a file that leaves it with more than 512 MB, since the next would add to that.
 - `VL_WALK_LOG=file` lists the modules that a command walked, one a line.
 
 ## Reading only what changed
@@ -194,6 +202,9 @@ where each opened moves by what a parse added (`ast.vl:pbOpenMoved`).
 - **A look through every body needs a note in `Facts` of whether there was anything to find**, as
   `Facts.twinsWithin` has for unions, and a finding asks for its place only where its words show one
   (`words.vl:ofFinding`), or it reads the bodies of the whole program in each build.
+- **What the whole text says of the modules it needs is in its `Outline`** (`lexer.vl:HomeCalls`), since a scan that
+  leaves bodies out doesn't see their words: the home modules of its method calls, and by key each module that serves
+  in place of a host (`driver.vl:HostModule`). An outline that lacks a key of this build isn't used (`modScan`).
 - An editor's builds, the formatter and the linter parse everything.
 
 ## Keeping the code of a function
@@ -223,6 +234,7 @@ A `new` type whose declaration changed is another type, so what uses one is gene
 
 - Code kept from a build whose storage or callees were different.
 - A tree read with a body missing from it.
+- A module that the text needs and a scan without its bodies doesn't see.
 - A walk that rests on what a call reads in another module's body, or a type written with `typeof`, with nothing in its
   record.
 - An instance's record that differs with the program it was built in.
@@ -234,6 +246,8 @@ A `new` type whose declaration changed is another type, so what uses one is gene
 `tests/vl/core/linked/reuse.vl` edits programs and compares each build that takes from the one before with a
 build from nothing: the bytes, the refusals and which modules were walked. `kept.vl` does the same for the
 functions that were generated. [`core-walk`](walk.md#how-it-is-checked) says what `scripts/other-builds.vl` builds twice.
+`tests/vl-seed/vl_host_in_vl.test.vl` compiles programs that share modules in one copy of the native `vl`, which has
+modules that serve in place of a host.
 
 ## What a program pays for `std`
 
@@ -244,6 +258,9 @@ its lambda), and the code of a function, whose key holds how the program stores 
 
 ## Gaps
 
+- That builds which share records have the same host modules rests on their caller. With the keys of the host modules
+  that a module's text asks for and the build serves in its face (`reuse.vl:faceOf`), nothing would need to turn
+  records off.
 - A file of a module holds the instances and the code of the last program that walked or generated any, so programs
   that use different functions of `std` in turn each make theirs again. In a parallel batch the last to write wins.
 - A function that another module asks for first, and that makes or takes a function inside another, is walked by each
