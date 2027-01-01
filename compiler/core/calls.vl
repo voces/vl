@@ -1079,6 +1079,1372 @@ function ran(
   }
   noteLambdas(w, a, own, places, first, firstAt, node)
   const wrong = w.faults.length
+  const noted = toldIn(w)
+  const said = if types_.length > 0 { null } else { reached(w, a, s, node, want) }
+  const alone: i32[] = if said == null { [] } else { saidWhole(w, s, said) }
+  for arg, i in own {
+    const p = places[i]
+    const to = s.params[p]
+    const v = if hasHole(w.ts, s, to) { besideHoles(
+      w,
+      [arg],
+      said?.params[p] ?? to,
+      () => w.run.expr(w, arg, if said == null || isName(arg) { -1 } else { alone[p] }),
+    ) } else { w.run.expr(w, arg, to) }
+    // A parameter with no type takes its type from the argument.
+    if s.params[p] < 0 || hasHole(w.ts, s, s.params[p]) { asTyped(w, v, arg) }
+    nodes[p] = arg
+    vs[p] = if moved { inVariable(w, v) } else { v }
+    marks[p] = w.b.at.length
+  }
+  if s.rest {
+    const to = s.params[single]
+    const more = n.callArgs.slice(own.length)
+    const all = if hasHole(w.ts, s, to) { besideHoles(
+      w,
+      more,
+      slotType(w.ts, elementOf(w.ts, said?.params[single] ?? to)),
+      () => restOf(w, more, if said == null { -1 } else { alone[single] }, node),
+    ) } else { restOf(w, more, to, node) }
+    if all == null {
+      if types_.length == 0 {
+        reaches(w, s, noValue(), wrong, noted, node, want)
+      }
+      return noValue()
+    }
+    nodes[single] = node
+    vs[single] = all
+    marks[single] = w.b.at.length
+  }
+  for d, p in defaults {
+    if nodes[p] >= 0 { continue }
+    if d < 0 {
+      fault(w, node, wanted)
+      return noValue()
+    }
+    const v = if paramDefaultIsCallsite(d) { callSite(w, s.params[p], node, n.callFn) } else { filledBy(w, a, s, p, node) }
+    if v == null { return noValue() }
+    nodes[p] = node
+    left[p] = leftOut(w, a, s, p)
+    vs[p] = v
+    marks[p] = w.b.at.length
+  }
+  if moved {
+    for _m, p in marks { marks[p] = w.b.at.length }
+  }
+  if by != null {
+    const f = if from == null { nameType(w, a) } else { from.ty }
+    if via != null {
+      ended.names = []
+      return callThrough(
+        w,
+        plain(f, if from == null { ovOf(-1) } else { from.op }),
+        by.func,
+        nodes,
+        vs,
+        marks,
+        node,
+      )
+    }
+    if !by.any.every((all) => all.some((t) => isAlike(w, f, t, vs, lead))) {
+      return unsaid(w, by, node)
+    }
+  }
+  if from == null && isWholeText(w, a, vs) {
+    // It writes nothing that the program can read.
+    ended.names = []
+    return wholeText(w, vs[0], nodes[0])
+  }
+  noteCall(w, a, textsAt(nodes, left), vs, node)
+  const gives = run(
+    w,
+    a,
+    s,
+    types_,
+    {
+      nodes,
+      vs,
+      marks,
+      left,
+      rest: if s.rest { n.callArgs.slice(own.length) } else { [] },
+    },
+    node,
+    n.callFn,
+    from,
+    want,
+    ended,
+  )
+  if types_.length == 0 { reaches(w, s, gives, wrong, noted, node, want) }
+  findsShared(w, a, nodes, vs, gives, want)
+  return gives
+}
+
+// The parameters of `said`, which is `s` at what the place of a call says, that say something of a whole argument: -1 for
+// one with a type parameter left in it.
+function saidWhole(w: Walk, s: Signature, said: Signature): i32[] {
+  return said.params.map((p) => if hasHole(w.ts, s, p) { -1 } else { p })
+}
+
+// Whether `node` is a name: nothing is made there.
+function isName(node: i32): boolean { return nodeAt(bare(node)) is Ident }
+
+// Whether default `d` of a parameter, or -1, stands in for its argument wherever the function is called from.
+function isFilled(d: i32): boolean {
+  return d >= 0 && !paramDefaultIsCallsite(d)
+}
+
+// What parameter `p` of function `a`, of signature `s`, has in the call at `node` that leaves it out, or null after a
+// fault. One with no type written takes the type of its default, as it would an argument's (E11.3), and so does what binds
+// a type parameter.
+function filledBy(
+  w: Walk,
+  a: Answer,
+  s: Signature,
+  p: i32,
+  node: i32,
+): Value | null {
+  const d = s.defaults[p]
+  const made = constantLambda(w, a.home, d)
+  const at = if hasHole(w.ts, s, s.params[p]) { -1 } else { s.params[p] }
+  const v = if made != null { functionValue(w, made, node, null) } else { defaultOf(w, a, p, node, at) }
+  if v != null && at < 0 { asTyped(w, v, node) }
+  // A name in it is of the module that declares the function, and so of no type parameter here.
+  if !(nodeAt(d) is NullLit) && isSaying(w) { w.handed[d] = ownMark(w) }
+  return v
+}
+
+// The default of parameter `p` of function `a`, of signature `s`, as what stands for an argument.
+function leftOut(w: Walk, a: Answer, s: Signature, p: i32): LeftOut {
+  const d = if a.node < 0 { null } else { nodeAt(a.node) }
+  return {
+    by: if d is FuncDecl { d.fnName } else { "" },
+    module: if a.home === w.m { "" } else { a.home.key },
+    name: s.names[p],
+    node: s.defaults[p],
+  }
+}
+
+// Where argument `k` of a call is written: in the call, or as the default of its parameter.
+function textAt(nodes: i32[], left: (LeftOut | null)[], k: i32): i32 {
+  return left[k]?.node ?? nodes[k]
+}
+
+// The same for each argument.
+function textsAt(nodes: i32[], left: (LeftOut | null)[]): i32[] {
+  return nodes.mapIndexed((_x, k) => textAt(nodes, left, k))
+}
+
+// How many arguments a call of a value of signature `s` has to give: each up to the last that it does not fill in.
+function neededOf(s: Signature): i32 {
+  let least = 0
+  for d, p in s.defaults {
+    if !isFilled(d) && !(s.rest && p == s.params.length - 1) { least = p + 1 }
+  }
+  return least
+}
+
+// Adds to `vs` and `nodes` what function `a`, of signature `s`, fills in by itself for the arguments that the call at
+// `node` leaves out (E11.3a), and to `left` which default each is. It stops at the first parameter that has to be given.
+function fillsIn(
+  w: Walk,
+  a: Answer,
+  s: Signature,
+  nodes: i32[],
+  vs: Value[],
+  left: (LeftOut | null)[],
+  node: i32,
+) {
+  for p in vs.length until s.params.length {
+    const d = s.defaults[p]
+    const isRest = s.rest && p == s.params.length - 1
+    const each = if isRest && !hasHole(w.ts, s, s.params[p]) { s.params[p] } else { -1 }
+    const v = if isRest { restOf(w, [], each, node) } else if isFilled(d) { filledBy(w, a, s, p, node) } else { null }
+    if v == null { return }
+    nodes.push(node)
+    vs.push(v)
+    left.push(if isRest { null } else { leftOut(w, a, s, p) })
+  }
+}
+
+// Calls function value `callee`, in a variable, with `given`, each out of the node in `givenAt`.
+export function callValue(
+  w: Walk,
+  callee: Value,
+  givenAt: i32[],
+  given: Value[],
+  node: i32,
+): Value {
+  const f = asCallee(w, callee, node)
+  const via = funcAt(w.ts, f.ty)
+  // A function that this module never sees writes anything that others can reach (N5.1a).
+  const guest = w.guest
+  w.guest = false
+  if via != null {
+    sawAny(w, node)
+    const v = callThrough(
+      w,
+      f,
+      f.ty,
+      givenAt,
+      given,
+      given.map((_v) => w.b.at.length),
+      node,
+    )
+    if guest { bumpCall(w, null, "") } else { throughEnded(w, f) }
+    return v
+  }
+  const all = functionsIn(w.ts, f.ty)
+  if all.length > 1 { return callOneOf(w, f, all, givenAt, given, node) }
+  const a = functionOf(w, f.ty)
+  const s = if a == null { null } else { atCall(w, a.sig, given) }
+  if a == null && all.length == 0 {
+    fault(w, node, { q: "no function", on: f.ty })
+    return noValue()
+  }
+  if a == null || s == null { return unbuilt(w, node, "a call of a value") }
+  const nodes = givenAt.slice(0, givenAt.length)
+  const vs = given.slice(0, given.length)
+  const left = given.map((_v): LeftOut | null => null)
+  if a.means != "machine" { fillsIn(w, a, s, nodes, vs, left, node) }
+  const takes = s.params.length
+  // Its type may have fewer parameters, as `() => never` has for a trap whose reason is left out.
+  const low = if a.means == "machine" { floorSigOf(w, a.name) } else { null }
+  if vs.length > takes || vs.length < (low?.least ?? takes) {
+    // A written call is what is wrong, where for one that a method like `map` makes the function is.
+    const n = nodeAt(node)
+    const isWritten = n is Call && !(nodeOr(n.callFn) is Member)
+    fault(
+      w,
+      node,
+      if isWritten { { q: "arity", least: neededOf(s), most: takes, got: given.length, name: "" } } else { {
+        q: "parameters",
+        least: given.length,
+        most: given.length,
+        got: takes,
+        name: "",
+      } },
+    )
+    return noValue()
+  }
+  const marks = vs.map((_v) => w.b.at.length)
+  const args = if callHasTyArgs(node) { writtenArgs(w, a, a.name, callTyArgsOf(node), node) } else { [] }
+  const at = if args == null { null } else if args.length == 0 { s } else { signatureAt(w, a, args, node) }
+  if args == null || at == null { return noValue() }
+  if a.means == "machine" {
+    sawAny(w, node)
+    if isNumberOp(a.name) {
+      return numberOver(w, a.name, nodes, vs, marks, node)
+    }
+    const g = givenValues(w, a.name, nodes, vs, marks)
+    return floorCall(w, a.name, g, node, -1)
+      ?? unbuilt(w, node, "the machine function `" + a.name + "`")
+  }
+  const ended: Ended = { names: null, by: "", wrong: w.faults.length }
+  const v = run(
+    w,
+    a,
+    if at.rest { listed(at) } else { at },
+    args,
+    { nodes, vs, marks, left, rest: [] },
+    node,
+    -1,
+    f,
+    -1,
+    ended,
+  )
+  callEnded(w, ended)
+  return v
+}
+
+// Whether `f` is read from a parameter with a written type of a function that the module exports, which any function may
+// come in through. Where no type is written, each call knows the functions that it gets and what they write.
+function isHanded(w: Walk, f: Value): boolean {
+  const p = if f.read == null { null } else { nodeOr(f.read.node) }
+  if !(p is Param) || p.parType < 0 || w.i.decl < 0 { return false }
+  const name = w.i.name
+  const own = if isInside(w.i.home, name) { name.slice(0, name.indexOf("/")) } else { name }
+  return w.m.exports.values().some((x) => x.key == w.m.key && x.name == own)
+}
+
+// Calls `a`, a function inside this one, with `vs`, each out of the node in `nodes`, in code that runs again and again:
+// what stands of the variables that `a` reads has to outlast the call.
+export function callAgain(
+  w: Walk,
+  a: Answer,
+  nodes: i32[],
+  vs: Value[],
+  node: i32,
+): Value {
+  const s = atCall(w, a.sig, vs)
+  if s == null { return noValue() }
+  const held = takenInto(w, node)
+  const before = standingFor(w, a)
+  const marks = vs.map((_v) => w.b.at.length)
+  const ended: Ended = { names: null, by: "", wrong: w.faults.length }
+  const v = run(
+    w,
+    a,
+    s,
+    [],
+    {
+      nodes,
+      vs,
+      marks,
+      left: vs.map((_v): LeftOut | null => null),
+      rest: [],
+    },
+    node,
+    -1,
+    null,
+    -1,
+    ended,
+  )
+  callEnded(w, ended)
+  turned(w, node, held)
+  return if w.again || standingFor(w, a) == before { v } else { unbuilt(w, node, PAST_TEST) }
+}
+
+// The arguments of a call by parameter: the node of each, its value, and where in the open body its code ends.
+// `left` has the default of each that the call leaves out, whose node is the call. `rest` has the nodes of those that the
+// last parameter takes as a list.
+type Given = {
+  nodes: i32[],
+  vs: Value[],
+  marks: i32[],
+  left: (LeftOut | null)[],
+  rest: i32[],
+}
+
+// What a call writes: the names of its function (`Instance.ends`), or null where nothing says. `wrong` is how many
+// mistakes the walk had before it.
+type Ended = {
+  names: string[] | null,
+  by: string,
+  wrong: i32,
+}
+
+// Ends the facts that a call may have made untrue, once it has run. The walk's callers are not told of one that is
+// refused before it chose what it runs: they are right or wrong without it.
+function callEnded(w: Walk, ended: Ended) {
+  if ended.names == null && w.faults.length > ended.wrong {
+    endHere(w)
+  } else {
+    bumpCall(w, ended.names, ended.by)
+  }
+}
+
+// The type parameter that what a call gives parameter `k` of `i` says, for a message, or "" where it has no written type.
+function holeName(i: Instance, k: i32): string {
+  const d = if i.decl < 0 { null } else { nodeAt(i.decl) }
+  if !(d is FuncDecl) || d.fnTyParams.length == 0 { return "" }
+  if d.fnTyParams.length == 1 { return d.fnTyParams[0] }
+  const p = if k < d.fnParams.length { nodeAt(d.fnParams[k]) } else { null }
+  return if p is Param { p.parName } else { "" }
+}
+
+// The same for a call of `f` through a function type, which `stands.vl:callThrough` has counted: a function that came in
+// from anywhere may write more than those of the program.
+function throughEnded(w: Walk, f: Value) {
+  // What calls this function knows what it hands in.
+  if isHanded(w, f) { endHere(w) }
+}
+
+// The most arguments of a call that may be one of several lists or maps for one type parameter (T9.9).
+const MEMBER_ARGS = 2
+
+// Which arguments of `vs` are one of several lists, maps or sets where parameter `sig` asks for one that a type
+// parameter names a part of. Each gives that another type (T9.9).
+function severalAt(w: Walk, sig: Signature, args: i32[], vs: Value[]): i32[] {
+  if sig.holes == null || args.length > 0 || !w.live { return [] }
+  const all: i32[] = []
+  for p, k in sig.params {
+    if k >= vs.length || p < 0 || !hasHole(w.ts, sig, p) || vs[k].ty < 0 {
+      continue
+    }
+    const n = kindOf(w.ts, p)
+    const ms = membersOf(w.ts, vs[k].ty)
+    if isContainer(n)
+      && isBox(w.ts, vs[k].ty)
+      && ms.every((m) => isOneForm(kindOf(w.ts, m), n)) {
+      all.push(k)
+    }
+  }
+  return all
+}
+
+// The call `run` for each member of argument `k`, or null where the program can't tell which of them it holds.
+function runEach(
+  w: Walk,
+  a: Answer,
+  sig: Signature,
+  g: Given,
+  k: i32,
+  node: i32,
+  callee: i32,
+  from: Value | null,
+  want: i32,
+  ended: Ended,
+): Value | null {
+  // The versions share the arguments, which are made once and in order.
+  const kept = (vs: Value[]) => vs.map((v) => inVariable(w, v))
+  if !isBox(w.ts, g.vs[k].ty) { return null }
+  const vs = kept(g.vs)
+  let names: string[] | null = []
+  let n = 0
+  let isBuilt = true
+  const v = byContainer(w, vs[k], (x) => {
+    const own: Ended = { names: null, by: "", wrong: w.faults.length }
+    // Other arguments are converted before the call reads it.
+    const one = inVariable(w, x)
+    const mine = vs.mapIndexed((y, i) => if i == k { one } else { y })
+    let out = noValue()
+    const at = w.b.at.length
+    isBuilt = inCopy(w, node, callee, "member " + intText(n), () => {
+      out = run(
+        w,
+        a,
+        sig,
+        [],
+        {
+          nodes: g.nodes,
+          vs: mine,
+          marks: g.marks.map((_m) => at),
+          left: g.left,
+          rest: g.rest,
+        },
+        node,
+        callee,
+        from,
+        want,
+        own,
+      )
+    })
+      && isBuilt
+      && !isOpen(w.opens, out.ty)
+    n += 1
+    names = bothEnds(names, own.names)
+    if own.by != "" { ended.by = own.by }
+    return out
+  })
+  ended.names = names
+  if v != null && !isBuilt && !isGone(v.ty) {
+    return unbuilt(
+      w,
+      node,
+      "a call for each member of a union, which gives a type that is still open",
+    )
+  }
+  return v
+}
+
+// What two calls write between them, null where nothing says for one.
+function bothEnds(a: string[] | null, b: string[] | null): string[] | null {
+  if a == null || b == null { return null }
+  return a.concat(b.filter((x) => !a.includes(x)))
+}
+
+// The call of `a`, of signature `sig`, at `node`, whose callee is written at `callee`. `ended` is told
+// what the call writes.
+function run(
+  w: Walk,
+  a: Answer,
+  sig: Signature,
+  args: i32[],
+  g: Given,
+  node: i32,
+  callee: i32,
+  from: Value | null,
+  want: i32,
+  ended: Ended,
+): Value {
+  const nodes = g.nodes.slice(0, g.nodes.length)
+  const vs = g.vs.slice(0, g.vs.length)
+  const marks = g.marks.slice(0, g.marks.length)
+  const left_ = g.left.slice(0, g.left.length)
+  const several = severalAt(w, sig, args, g.vs)
+  if several.length > MEMBER_ARGS {
+    const k = several[MEMBER_ARGS]
+    fault(w, nodes[k], { q: "third union", on: vs[k].ty })
+    return noValue()
+  }
+  const byMember = if several.length == 0 { null } else { runEach(w, a, sig, g, several[0], node, callee, from, want, ended) }
+  if byMember != null { return byMember }
+  // One that asks for no instance runs nothing: another round may, and what it writes then is added.
+  ended.names = []
+  let s = sig
+  let types_ = args
+  sawCallee(w, node, a, g.nodes)
+  const told = heard(w)
+  const within = a.within
+  if within != null {
+    types_ = within.args.concat(args)
+    const more = if from != null { capturedBy(w, from, node) } else { passedTo(a.around).map((b) => {
+      const own = takesAlong(w, a, b, handed(w, b, node), node)
+      return if keepsWhole(w, a, b) { own } else { typedAs(w, handedKnown(w, own, b, node), node) }
+    }) }
+    s = withMore(s, more.length)
+    for v in more {
+      nodes.push(node)
+      vs.push(v)
+      marks.push(w.b.at.length)
+      left_.push(null)
+    }
+  }
+  if from == null && isLambda(a) { event(w, "read", keyOf(a), node) }
+  for v in vs { stillKnown(w, v, v.tick) }
+  const shown = if within == null || from != null { a.shown } else { handedFacts(w, a, "call") }
+  let unknown = false
+  for v, i in vs {
+    if v.ty == VOID { fault(w, nodes[i], { q: "novalue" }) }
+    if (s.params[i] < 0 || hasHole(w.ts, s, s.params[i]))
+      && (v.ty == VOID || v.ty == NEVER) {
+      unknown = true
+    }
+  }
+  if unknown { return noValue() }
+  // Code that nothing reaches asks for no instance. The call counts for the start's order all the same.
+  if !w.live {
+    if a.means != "extern" {
+      event(w, "unreached", a.home.key + "#" + a.name, node)
+    } else if hostMayCallBack(a.name) {
+      event(w, "back", hostKey(a.name), node)
+    }
+    // A result with a type parameter in it has no type where no instance is asked for.
+    return if s.result < 0 || hasHole(w.ts, s, s.result) { noValue() } else { nothing(w, s.result) }
+  }
+  if a.means == "extern" {
+    // One that calls nothing of the program back writes nothing of it (S3.2).
+    if hostMayCallBack(a.name) { ended.names = null }
+    const given = argumentsAt(w, nodes, s.params, s.params, vs, marks)
+    const own = externServed(w, a.name, s.params, s.result, given, node)
+    return own ?? externCall(w, a.name, s, given, node)
+  }
+  // Nothing outside a function says what a type parameter is that its own body calls a function with.
+  if within != null && from == null && within.of === w.i.types {
+    for name, t in within.of {
+      if isOpen(w.opens, t)
+        && s.params.concat([s.result]).some((p) => p >= 0 && hasPart(w.ts, p, [t])) {
+        fault(w, node, { q: "unbound", name })
+        return noValue()
+      }
+    }
+  }
+  // An argument of a function value says what a type parameter around the function is, where nothing did yet. One
+  // that stands at a written type hears of it where it goes there.
+  if within != null && w.i.stands == null {
+    s = withMore(s, 0)
+    for p, k in s.params {
+      if p < 0 { continue }
+      // Through a function type, its place has heard it (`stands.vl:callThrough`). The names in the function's own type
+      // are those of the call that made it, which other calls share.
+      const isOwn = w.placed
+        && isOpen(w.opens, p)
+        && !isOpen(w.opens, vs[k].ty)
+        && deliver(w.ts, vs[k].ty, given(w.opens, p), false).how
+        == "refused"
+      s.params[k] = if isOwn { vs[k].ty } else { toldParameter(w, vs[k], p, nodes[k], node) }
+      if s.params[k] < 0 { return noValue() }
+    }
+  }
+  const h = s.holes
+  const through = if h == null || args.length > 0 { -1 } else { onlyFrom(w.ts, s, h.types) }
+  // Whether the function only looks into it, which tells a list that began empty nothing.
+  const isLooked = through >= 0 && readThrough(w.ts, s, sig) == through
+  if isStd(a.home) {
+    for p, k in sig.params {
+      if k >= g.vs.length
+        || k == through
+        || !isOpen(w.opens, vs[k].ty)
+        || !onlyRead(w.ts, sig, p) {
+        continue
+      }
+      // Where nothing gave it a type yet, what the function reads it as is the best there is.
+      if !isOpen(w.opens, given(w.opens, vs[k].ty)) {
+        vs[k] = lookedAt(w, vs[k], nodes[k])
+      }
+    }
+  }
+  // The parameters that the body has a say in: with no type written, or with a type parameter in it that has no
+  // bound (T9.5).
+  const free = if h == null || args.length > 0 { [] } else { unbounded(a.node, h.types) }
+  const loose = s.params.map((p) => p < 0 || hasPart(w.ts, p, free))
+  const holed = s.params.map(
+    (p) => h != null && args.length == 0 && p >= 0 && hasPart(w.ts, p, h.types),
+  )
+  let bare = s.params.map((_p) => false)
+  // The type parameters that a result which isn't written has none of.
+  let hidden: boolean[] | null = null
+  if h != null {
+    const wide = boundBy(w, a, h, s, vs, node, want, textsAt(nodes, left_))
+    if wide == null { return noValue() }
+    const less = if s.result >= 0 || w.i.near || !vs.some((v) => isConstant(v)) { null } else { unseenAt(w, a, h, s, vs, node, want, textsAt(nodes, left_), wide) }
+    if less != null { hidden = less.hidden }
+    const met = less?.args ?? wide
+    const bound = met.map((t) => settledName(w.ts, t))
+    const at = signatureAt(w, a, bound, node)
+    if at == null { return noValue() }
+    s = withMore(at, nodes.length - at.params.length)
+    // One that began empty is made at the type of the result's place, as through a parameter that isn't `readonly`, but where
+    // that has no place for a field that its records have.
+    if isLooked && isOpen(w.opens, vs[through].ty) {
+      const p = writableOf(w.ts, s.params[through])
+      const has = given(w.opens, vs[through].ty)
+      if !same(w.ts, p, writableOf(w.ts, has)) && !leavesOut(w.ts, p, has) {
+        s.params[through] = p
+      }
+    }
+    for p, k in sig.params {
+      if p >= 0 && hasHole(w.ts, sig, p) {
+        checkFields(w, nodes[k], s.params[k], p, h.types)
+        if sig.rest && k == sig.params.length - 1 {
+          const each = elementOf(w.ts, s.params[k])
+          for x in g.rest {
+            checkFields(w, x, each, elementOf(w.ts, p), h.types)
+          }
+        }
+      }
+    }
+    bare = s.params.mapIndexed((p, k) => holed[k] && same(w.ts, p, vs[k].ty))
+    types_ = bound
+    if within != null { types_ = within.args.concat(bound) }
+  }
+  const small = s.result < 0 && w.i.narrow.has(factAt(w, node))
+  // A function in the result has a type parameter that is still open in its own type, and the uses of this call
+  // alone say what it is.
+  const isApart = h != null
+    && !isAround(w.i, a.node)
+    && mayGiveFunction(w, a, sig)
+  // The types of the functions around it are those of the instance that made it.
+  const outer = if within == null { 0 } else { within.args.length }
+  const first_: Bound = {
+    s,
+    args: types_.mapIndexed(
+      (t, k) => argumentAt(w, t, isApart || k < outer),
+    ),
+  }
+  let now = first_
+  // Whether it is a function that nothing calls whose types grow.
+  let idle = false
+  const holes = if within == null { a.sig?.holes } else { null }
+  const parameters = if holes == null { [] } else { parametersOf(w, a, holes, textsAt(nodes, left_), vs, node) }
+  // The argument types that the call asked an instance with last, by the names that it has for their parts.
+  let askedAs: i32[] = []
+  // A type that the call gives has no name in the instance, which other calls share. Null where the types
+  // of such calls grow without end.
+  const askAt = (types: i32[], asked: i32): Instance | null => {
+    if asked < 0 { askedAs = types }
+    const all = types.concat(now.args)
+    if asked < 0 && grows(w.run, w.i, a.node, all, node) {
+      idle = all.some((t) => hasPart(w.ts, t, [UNKNOWN]))
+      return null
+    }
+    const own = types.mapIndexed(
+      (t, k) => if now.s.params[k] < 0 || isOpen(w.opens, t) { anyOpen(w.opens, t) } else { t },
+    )
+    const i = instanceOf(
+      w.ts,
+      w.run.all,
+      a.home,
+      a.name,
+      a.node,
+      own,
+      if holes != null { lentTo(w, a, now.args, parameters).concat(now.args) } else { now.args },
+      now.s.result,
+      if asked < 0 { -1 } else { anyResult(w.opens, asked) },
+      small,
+      shown,
+      false,
+      walksArms(w.opens, all),
+    )
+    if i.asker == null && isFresh(i) {
+      i.asker = w.i
+      i.askedAt = node
+    }
+    if within != null && (i.at == NEW || i.taken) {
+      i.around = a.around
+      i.reach = a.reach
+      i.shown = shown
+      for name, t in within.types { i.types[name] = t }
+      w.run.placed[i.key] = true
+    }
+    noteAsk(w.run.all, w.i, "call", a.home.key, i.key, i)
+    return i
+  }
+  // The type parameters are bound anew where the body gives an argument another type than its own.
+  const ask = (types: i32[]) => {
+    const next = if h == null || args.length > 0 { null } else { boundAt(w, a, h, sig, first_, vs, types, node, want, isApart, hidden) }
+    now = next ?? first_
+    if h == null { return askAt(types, -1) }
+    return askAt(
+      types.mapIndexed(
+        (t, k) => if holed[k] { placedArgument(
+          w,
+          plain(if next == null { vs[k].ty } else { t }, vs[k].op),
+          now.s.params[k],
+          nodes[k],
+        ) } else { t },
+      ),
+      -1,
+    )
+  }
+  const at = chosen(w, ask, s.params, loose, nodes, left_, vs, node)
+  const hands = handedOn(loose, vs)
+  if at == null {
+    if idle { return goneBy([UNKNOWN]) }
+    fault(w, node, { q: "grows", name: a.name })
+    return noValue()
+  }
+  let i = at
+  if now !== first_ {
+    s = now.s
+    bare = s.params.mapIndexed((p, k) => holed[k] && same(w.ts, p, vs[k].ty))
+  }
+  // The instance has a part that nothing gave a type yet by no name. What the arguments say of it, and it of them, this
+  // walk tells the one that it named. An argument goes to its place whatever the body does with it, so what the text
+  // of the parameter says of an open part, but for the function's own type parameters, is its type.
+  for p, k in s.params {
+    if p < 0 || bare[k] { continue }
+    const isAny = holed[k] && isOpen(w.opens, p)
+    if isOpen(w.opens, vs[k].ty) {
+      const to = if holed[k] && !isAny { saidByText(
+        w.opens,
+        sig.params[k],
+        h?.types ?? [],
+        now.args.slice(outer, now.args.length),
+      ) } else { p }
+      meets(w, vs[k].ty, to, "place", nodes[k])
+    }
+    if isAny { w.run.tellsFunctions(w, vs[k].ty, p, nodes[k]) }
+  }
+  // The instance's open parts are those of `askedAs` (`opens.vl:askedParts`). A written type with none of the call's type
+  // parameters has only parts of the function around, which hears of the argument as it goes there.
+  const isAsked = vs.mapIndexed(
+    (_v, k) => (holed[k] || s.params[k] < 0 || args.length > 0 && isGenericAt(w, a, k))
+      && isOpen(w.opens, askedAs[k]),
+  )
+  const types = vs.mapIndexed(
+    (v, k) => if isAsked[k] { askedAs[k] } else { v.ty },
+  )
+  // An argument that has to be made again for the call keeps its own open parts: the names of the instance's are any
+  // caller's, and no use gives those a type.
+  const places = i.params.mapIndexed((p, k) => {
+    const isRemade = isAsked[k]
+      && vs[k].made != null
+      && deliver(w.ts, vs[k].ty, p, false).how == "refused"
+    return if isRemade { askedAs[k] } else { p }
+  })
+  const os = argumentsAt(
+    w,
+    nodes,
+    s.params.mapIndexed((p, k) => if bare[k] { OWN } else { p }),
+    places,
+    vs,
+    marks,
+    left_,
+  )
+  w.b.node = node
+  // The callee is walked first: the call reads its result and what it writes. What that says of a part which had no type
+  // is news here.
+  const untold = now.args.filter(
+    (t) => isOwnOpen(w.opens, t) && isOpen(w.opens, given(w.opens, t)),
+  )
+  settle(w.run.solve, i, w.i, w.run.walk)
+  if untold.some((t) => !isOpen(w.opens, given(w.opens, t))) { w.again = true }
+  // A type parameter that only the body binds is no fault where the call reads nothing that has it.
+  const isRead = i.open
+    || i.asked >= 0
+    || i.params.some((p) => isOpen(w.opens, p))
+  const unbound = if isRead { unboundIn(w, h, i, node) } else { "" }
+  if unbound != "" {
+    fault(w, node, { q: "unbound", name: unbound })
+    return noValue()
+  }
+  const bound_ = now.args.slice(outer, now.args.length)
+  // As `methodOf` asks for a function without type parameters.
+  if a.sig?.holes != null
+    && nodes.length > 0
+    && nodes[0] == receiverOf(callee) {
+    missesField(
+      w,
+      () => selfWith(w, a, bound_),
+      vs[0].ty,
+      calledName(callee),
+      callee,
+    )
+  }
+  for t, k in types {
+    if isOpen(w.opens, t) {
+      apartIn(w.opens, t, i.opens, k, node, holeName(i, k))
+    }
+  }
+  const carried = toldBy(w.opens, types, i.opens, "of " + placeName(w, node))
+  for t in now.args {
+    if isOwnOpen(w.opens, t) {
+      carried.from.push(t)
+      carried.to.push(t)
+    }
+  }
+  // Once a result holds itself, its open parts are fewer, and not those that calls met before.
+  const out = (if i.tied { "out tied " } else { "out " }) + placeName(w, node)
+  const left = leftBy(w, h?.names ?? [], node)
+  if h != null && left.length == 0 { leaves(w.opens, out + ":0", false) }
+  const lefts = left.map((name) => i.opens["type " + name])
+  let ty = resultAt(w.opens, i.result, carried, out, lefts)
+  // The callee's names for what is still open mean nothing here, and its uses here say what the rest becomes.
+  const gives = if i.gives < 0 { -1 } else if isOpen(w.opens, i.gives) { withoutLeft(w.opens, resultAt(w.opens, i.gives, carried, "made " + out, lefts)) } else if isOpen(w.opens, ty) { ty } else { i.gives }
+  if i.isMaker { w.makers[factAt(w, node)] = true }
+  const made: Made | null = if gives >= 0 { {
+    at: [factAt(w, node)],
+    ty: gives,
+    lists: [],
+    held: [],
+    parts: null,
+    exact: if i.exact < 0 || isOpen(w.opens, i.exact) { null } else { i.exact },
+    empty: false,
+    named: false,
+  } } else if i.hands >= 0 && loose[i.hands] { handedBack(vs[i.hands]) } else if through >= 0 && !(vs[through].made?.empty ?? false) { handedBack(vs[through]) } else { null }
+  if i.open && i.at != SETTLED && i.result != NEVER { w.opens.pending.push(ty) }
+  if i.gives >= 0 {
+    ty = raisedTo(w, node) ?? ty
+    // No code can add to what only a loop goes over.
+    if node != w.passing {
+      // Once a use decided a type parameter, the functions of the round before are none of these.
+      const round = if isApart { now.args.map((t) => argumentKey(w.ts, t)).join("") } else { "" }
+      ty = openSets(w.opens, ty, "sets " + placeName(w, node) + round)
+    }
+    ty = besideNull(w.ts, ty, i.result)
+  }
+  // What the uses of a new list or record out of the call made of it, the callee is told: another
+  // instance makes it at that type.
+  if ty != i.result && !same(w.ts, given(w.opens, ty), i.result) {
+    if asksOn(w, node, anyOpen(w.opens, ty)) {
+      return unbuilt(w, node, ASKS_ON)
+    }
+    i = askAt(i.params, ty) ?? i
+    settle(w.run.solve, i, w.i, w.run.walk)
+    toldBy(w.opens, types, i.opens, "of " + placeName(w, node))
+
+    hearsOuts(w.opens, ty, i.opens)
+    ty = namedAs(w.opens, i.result, ty, i.opens)
+  }
+  ty = withoutLeft(w.opens, ty)
+  noteRises(w)
+  w.calls.push(
+    {
+      node,
+      key: i.key,
+      args: nodes,
+      left: left_.map((x) => x?.name ?? ""),
+      hands,
+    },
+  )
+  if from != null { noteCalled(w, from.ty, sig, i.params) }
+  event(w, "call", i.key, node)
+  ended.names = i.ends
+  ended.by = i.key
+  if i.at != SETTLED { w.i.leans.push({ to: i, had: i.ends.length }) }
+  if told != null && callee >= 0 { told.calls[callee] = i.key }
+  const r = call(
+    w.b,
+    {
+      key: i.key,
+      host: false,
+      back: false,
+      params: i.params,
+      result: i.result,
+    },
+    os,
+  )
+  for p, k in i.params {
+    // A constant with no type written would be an `i64` there.
+    if p == I32
+      && loose[k]
+      && !isNumberSaid(vs[k])
+      && useOf(w, i, k, Set(), (x) => x.wide) != null {
+      notesTyped(w, textAt(nodes, left_, k), Set())
+    }
+  }
+  if i.result == VOID || i.result == NEVER {
+    stmt(w.b, { efRhs: r })
+    if i.result == NEVER {
+      // One whose result its body gives may still come back: it gives nothing yet, in a ring of calls,
+      // or something is wrong in it. One written `never` does not, whatever is wrong in it.
+      const over = !i.open || i.at == SETTLED && !i.wrong
+      if over { endsPath(w) }
+      if !over && i.wrong { w.doubt = true }
+      stmt(w.b, { tpWhy: 0 })
+      if over { end(w.b) }
+    }
+    return plain(i.result, ovOf(-1))
+  }
+  const v = plain(ty, let_(w.b, ty, r))
+  if i.open && i.wide { v.wide = factAt(w, node) }
+  if i.open { v.words = i.words }
+  for p, k in i.params {
+    if p == I64 && loose[k] && first_.s.params[k] != I64 && vs[k].ty == I32 {
+      v.wide = factAt(w, node)
+    }
+  }
+  v.made = made
+  return v
+}
+
+// For how many types of its result a call may ask, and how many of these may have another function of a declaration that one
+// before had. A call goes on where a function in the result captured a list of records with a function in them: each walk that
+// the call asks for names the place of that anew.
+const MOST_ASKS = 40
+const MOST_ANEW = 20
+
+// Whether the call at `node`, which now asks for a result of type `ty`, is taken to go on doing so. It asks for no new one then,
+// so that the rounds end. Only what the type of a function captured names what a walk made, and a program has so many
+// declarations, so a call that goes on passes both limits. One that ends may pass them too, where one function makes all that
+// its lists get. `module.vl:settleModule` has a limit for types that bring no function.
+function asksOn(w: Walk, node: i32, ty: i32): boolean {
+  const place = w.i.key + " " + intText(factAt(w, node))
+  const all = w.run.asks[place]
+    ?? { types: Set(), functions: Set(), decls: Set(), anew: 0 }
+  w.run.asks[place] = all
+  const own = functionsNamed(w.ts, ty).filter(
+    (f) => !all.functions.has(typeKey(w.ts, f)),
+  )
+  // Those whose declaration nothing says count as of one.
+  const decls = own.map((f) => {
+    const a = functionOf(w, f)
+    return if a == null { "" } else { a.home.key + " " + intText(a.node) }
+  })
+  if decls.some((d) => all.decls.has(d)) {
+    if all.anew >= MOST_ANEW && all.types.length > MOST_ASKS { return true }
+    all.anew += 1
+  }
+  all.types.add(typeKey(w.ts, ty))
+  for f in own { all.functions.add(typeKey(w.ts, f)) }
+  for d in decls { all.decls.add(d) }
+  return false
+}
+
+// Whether function `decl` is among those whose calls led to `i`, or `i` is of it.
+function isAround(i: Instance, decl: i32): boolean {
+  let at: Instance | null = i
+  while at != null {
+    if at.decl == decl { return true }
+    at = at.asker
+  }
+  return false
+}
+
+// Whether the type of parameter `k` of `a` has a type parameter of `a` in it.
+function isGenericAt(w: Walk, a: Answer, k: i32): boolean {
+  const s = a.sig
+  const h = s?.holes
+  return s != null
+    && h != null
+    && k < s.params.length
+    && hasPart(w.ts, s.params[k], h.types)
+}
+
+// Whether what function `a`, of signature `s`, gives may be a function, or hold one, that is made in its body or, where
+// the result is written so, by another function that it calls.
+function mayGiveFunction(w: Walk, a: Answer, s: Signature): boolean {
+  return if s.result < 0 { askBody(w, a).makes } else { holdsFunc(w.ts, s.result) }
+}
+
+// The types that the arguments `vs` give the type parameters of `a`, whose result isn't written, where a literal widens
+// none that the result has nothing of; and which those are. Null where that is `wide`, or the result is still open. A walk
+// that is `Instance.near` asks for none, as they change no result, and so a chain of calls is walked once for each.
+function unseenAt(
+  w: Walk,
+  a: Answer,
+  h: Holes,
+  s: Signature,
+  vs: Value[],
+  node: i32,
+  want: i32,
+  nodes: i32[],
+  wide: i32[],
+): { args: i32[], hidden: boolean[] } | null {
+  const said = w.faults.length
+  const at = (hidden: boolean[]) => {
+    const args = boundBy(w, a, h, s, vs, node, want, nodes, hidden)
+    while w.faults.length > said { w.faults.pop() }
+    return args
+  }
+  const less = at(wide.map((_t) => true))
+  if less == null || less.mapIndexed((t, k) => t == wide[k]).every((x) => x) {
+    return null
+  }
+  const { leaned } = w.run.ts
+  const was = askAmong(w.run, true)
+  const gives = resultFor(w, a, h, wide, vs, nodes, node)
+  askAmong(w.run, was)
+  w.run.ts.leaned = leaned
+  if gives < 0 { return null }
+  const hidden = wide.mapIndexed(
+    (t, k) => t != less[k] && !mayHold(w, gives, t, less[k], Set()),
+  )
+  if !hidden.some((x) => x) { return null }
+  const args = at(hidden)
+  return if args == null { null } else { { args, hidden } }
+}
+
+// Whether a part of `t` takes a member of `wide` that `less` does not, or is a function made there, whose type says none.
+function mayHold(
+  w: Walk,
+  t: i32,
+  wide: i32,
+  less: i32,
+  seen: Set<i32>,
+): boolean {
+  if t < 0 || isKnown(w.ts, t) { return true }
+  if seen.has(t) { return false }
+  seen.add(t)
+  const goes = (m: i32, to: i32) => deliver(w.ts, m, to, false).how != "refused"
+  if t != VOID
+    && t != NEVER
+    && membersOf(w.ts, wide).some((m) => !goes(m, less) && goes(m, t)) {
+    return true
+  }
+  return kindOf(w.ts, t).kids.some((k) => mayHold(w, k, wide, less, seen))
+}
+
+// The type that `a` gives at the type arguments `args`, or -1 where nothing says it yet.
+function resultFor(
+  w: Walk,
+  a: Answer,
+  h: Holes,
+  args: i32[],
+  vs: Value[],
+  nodes: i32[],
+  node: i32,
+): i32 {
+  const s = signatureAt(w, a, args.map((t) => settledName(w.ts, t)), node)
+  if s == null { return -1 }
+  const params = vs.mapIndexed(
+    (v, k) => if k < s.params.length && s.params[k] >= 0 { s.params[k] } else { v.ty },
+  )
+  const all = params.concat(args)
+  if all.some((t) => t < 0 || isOpen(w.opens, t))
+    || grows(w.run, w.i, a.node, all, node) {
+    return -1
+  }
+  const { within } = a
+  const around = if within != null { within.args } else { lentTo(w, a, args, parametersOf(w, a, h, nodes, vs, node)) }
+  const i = instanceOf(
+    w.ts,
+    w.run.all,
+    a.home,
+    a.name,
+    a.node,
+    params,
+    around.concat(args),
+    -1,
+    -1,
+    false,
+    a.shown,
+  )
+  if i.asker == null && isFresh(i) {
+    i.asker = w.i
+    i.askedAt = node
+  }
+  if within != null && (i.at == NEW || i.taken) {
+    i.around = a.around
+    i.reach = a.reach
+    for name, t in within.types { i.types[name] = t }
+    w.run.placed[i.key] = true
+  }
+  noteAsk(w.run.all, w.i, "call", a.home.key, i.key, i)
+  settle(w.run.solve, i, w.i, w.run.walk)
+  return if i.at == SETTLED && !isOpen(w.opens, i.result) { i.result } else { -1 }
+}
+
+// `onlyFrom` of `s`, which `sig` writes, where the function only reads what it takes there, or -1. A list that began empty
+// goes to it as to one that isn't `readonly`, so that the place of the result gives it a type, also before a dot.
+function readThrough(
+  ts: Types,
+  s: Signature | null,
+  sig: Signature | null,
+): i32 {
+  const holes = s?.holes
+  if s == null || sig == null || holes == null { return -1 }
+  const at = onlyFrom(ts, s, holes.types)
+  return if at >= 0 && onlyRead(ts, sig, sig.params[at]) { at } else { -1 }
+}
+
+// The parameter of `s` that alone says what type its result has: both are written as one type, but for a `readonly` of the
+// list, map or set itself, and no other parameter has a type parameter that is in it. Or -1.
+function onlyFrom(ts: Types, s: Signature, holes: i32[]): i32 {
+  const own = holes.filter((t) => s.result >= 0 && hasPart(ts, s.result, [t]))
+  if own.length == 0 { return -1 }
+  let at = -1
+  for p, k in s.params {
+    if p < 0 || !hasPart(ts, p, own) { continue }
+    if at >= 0 || !same(ts, writableOf(ts, p), writableOf(ts, s.result)) {
+      return -1
+    }
+    at = k
+  }
+  return at
+}
+
+// Signature `s` with `count` more parameters, which take the types that a call gives them.
+function withMore(s: Signature, count: i32): Signature {
+  const params = s.params.slice(0, s.params.length)
+  const defaults = s.defaults.slice(0, s.defaults.length)
+  for _k in 0 until count {
+    params.push(-1)
+    defaults.push(-1)
+  }
+  return {
+    params,
+    result: s.result,
+    names: s.names,
+    defaults,
+    rest: s.rest,
+    self: s.self,
+    holes: s.holes,
+  }
+}
+
+export function isLiteral(node: i32): boolean {
+  const n = nodeAt(node)
+  return n is ObjLit || n is ArrayLit || n is Paren && isLiteral(n.parInner)
+}
+
+// A signature at the types that a call binds its type parameters to, which are `args`, after those of the
+// functions around it.
+type Bound = { s: Signature, args: i32[] }
+
+// Type argument `t` as an instance has it: with `keeps`, an open part of the caller's own is its own there too.
+function argumentAt(w: Walk, t: i32, keeps: boolean): i32 {
+  return if keeps && isOwnOpen(w.opens, t) { t } else { anyOpen(w.opens, t) }
+}
+
+// What the call binds where its arguments have the types `types`, some of them as the body uses them. Null where
+// those are the arguments' own, as in `first`, or where another argument has no way to what is bound then.
+function boundAt(
+  w: Walk,
+  a: Answer,
+  h: Holes,
+  sig: Signature,
+  first: Bound,
+  vs: Value[],
+  types: i32[],
+  node: i32,
+  want: i32,
+  keeps: boolean,
+  hidden: boolean[] | null,
+): Bound | null {
+  const own = vs.mapIndexed((v, k) => {
+    const p = first.s.params[k]
+    const isOwn = k >= sig.params.length
+      || !hasPart(w.ts, sig.params[k], h.types)
+      || same(w.ts, types[k], placed(w, v, p))
+    return if isOwn { v } else { plain(types[k], v.op) }
+  })
+  if own.mapIndexed((v, k) => v === vs[k]).every((x) => x) { return null }
+  const said = w.faults.length
+  const met = boundBy(w, a, h, sig, own, node, want, [], hidden)
+  const s = if met == null { null } else { signatureAt(w, a, met.map((t) => settledName(w.ts, t)), node) }
+  const fits = s != null
+    && w.faults.length == said
+    && s.params
+    .mapIndexed((p, k) => isTaken(w, own[k], p))
+    .every((x) => x)
+  while w.faults.length > said { w.faults.pop() }
+  if met == null || s == null || !fits { return null }
+  const around = first.args.slice(0, first.args.length - h.types.length)
+  return {
+    s: withMore(s, vs.length - s.params.length),
+    args: around.concat(
+      met.map((t) => argumentAt(w, settledName(w.ts, t), keeps)),
+    ),
+  }
+}
+
+// The type that a parameter written at `p` has for `v`, out of argument `node`. A lambda written there takes its
+// parameter types from it, and nothing else has that lambda: the parameter knows it by itself.
+function placedArgument(w: Walk, v: Value, p: i32, node: i32): i32 {
+  const own = if nodeAt(bare(node)) is FuncDecl && funcAt(w.ts, v.ty) == null { ownOf(w.ts, v.ty) } else { -1 }
+  return if own >= 0
+    && funcAt(w.ts, p) != null
+    && isKnown(w.ts, own)
+    && lambdaStays(w, own, p) { seenAs(w.ts, own, p) } else { placed(w, v, p) }
+}
+
+// By argument, the parameter of the function being walked that it is as it came in, or -1: of those that go to a
+// parameter that is `loose`. Empty where none is.
+function handedOn(loose: boolean[], vs: Value[]): i32[] {
+  const out = vs.mapIndexed((v, k): i32 => {
+    const r = v.read
+    return if r == null || !loose[k] || r.writes != v.writes { -1 } else { parameterGiven(r) }
+  })
+  return if out.every((p) => p < 0) { [] } else { out }
+}
+
+// What `i` does with parameter `p` where that is what is looked for, or else the first function that `i` hands it on to
+// and that does so with it, or null. `seen` has the parameters looked at.
+function useOf(
+  w: Walk,
+  i: Instance,
+  p: i32,
+  seen: Set<string>,
+  isIt: (u: Use) => boolean,
+): Use | null {
+  const key = intText(p) + " " + i.key
+  if seen.has(key) { return null }
+  seen.add(key)
+  noteAsk(w.run.all, w.i, "uses", i.home.key, i.key, i)
+  settle(w.run.solve, i, w.i, w.run.walk)
+  if isIt(i.uses[p]) { return i.uses[p] }
+  for c in i.calls {
+    for from, k in c.hands {
+      const at = if from == p { w.run.all.byKey[c.key] } else { null }
+      const u = if at == null { null } else { useOf(w, w.run.all.list[at], k, seen, isIt) }
+      if u != null { return u }
+    }
+  }
+  return null
+}
+
+// Runs `make` among the instances that are `near`. What it asks of a function says nothing of what the walk calls, and no
+// answer about types that rests on it goes further.
+function searched<T>(w: Walk, make: () => T): T {
+  const { leaned } = w.run.ts
+  const calls = w.calls.length
+  askAmong(w.run, true)
+  const out = unwritten(w.b, make)
+  askAmong(w.run, false)
+  while w.calls.length > calls { w.calls.pop() }
+  w.run.ts.leaned = leaned
+  return out
+}
+
+// What a call runs, or null, at the types `types`, and every instance that the choice looked at.
+type Choice = { i: Instance | null, types: i32[], tried: Instance[] }
+
+// The instance that a call at `vs` runs. A parameter that is `loose` takes its argument's type,
+// except that the body has a say in what is written in the call (T9.5, T9.5a). Null where `ask` gives none.
+function chosen(
+  w: Walk,
+  ask: (types: i32[]) => Instance | null,
+  params: i32[],
+  loose: boolean[],
+  nodes: i32[],
+  left: (LeftOut | null)[],
+  vs: Value[],
+  node: i32,
+): Instance | null {
+  const types: i32[] = []
+  const told: boolean[] = []
+  for p, k in params {
+    types.push(
+      if p < 0 { vs[k].ty } else { placedArgument(w, vs[k], p, nodes[k]) },
+    )
+    told.push(
+      loose[k] && (vs[k].made != null || takesType(vs[k], textAt(nodes, left, k))),
+    )
+  }
+  if !told.some((t) => t) { return ask(types) }
+  const near = nearest(w, ask, types, told, vs, node)
+  const i = near.i
+  if i == null || w.i.near { return i }
+  settle(w.run.solve, i, w.i, w.run.walk)
+  // Nothing that the choice rests on looked further, so the same walks as `near` ones would say the same.
+  if near.tried.every((x) => x.at == SETTLED && !isBent(w, x))
+    && isRight(w, i) {
+    return i
+  }
+  const first = searched(w, () => {
+    const c = nearest(w, ask, types, told, vs, node)
+    const from = c.i
+    return {
+      types: c.types,
+      places: if from == null || isRight(w, from) { [] } else { told.mapIndexed(
+        (t, k) => if t && from.uses[k].first < 0 { useOf(w, from, k, Set(), (u) => u.first >= 0)?.first ?? -1 } else { -1 },
+      ) },
+    }
+  })
+  // No type that rests on those walks goes further than the search.
+  const goes = (t: i32, k: i32) => isPlainBeside(w.opens, t, types[k])
+  const at = first.types.mapIndexed(
+    (t, k) => if goes(t, k) { t } else { near.types[k] },
+  )
+  for to, k in first.places {
+    const ty = if to < 0 { -1 } else { builtAt(w, vs[k], at[k], to) }
+    if ty >= 0 && goes(ty, k) {
+      at[k] = ty
+      w.i.bent = true
+    }
+  }
+  return ask(at)
+}
+
+// Whether `v` is a whole number that is written out, or a constant that stands for one (T2.4).
+function isNumberSaid(v: Value): boolean {
+  return v.tree != null && !v.annotated && isFixed(v.tree)
+}
+
+// The type that argument `v`, new in the call and of type `ty`, is built at for a place of type `to` that doesn't take
+// it, or -1.
+function builtAt(w: Walk, v: Value, ty: i32, to: i32): i32 {
+  if deliver(w.ts, ty, to, false).how != "refused" { return -1 }
+  if v.made != null {
+    const made = madeAt(w.ts, exactly(w, v.made), ty, to)
+    if made >= 0 { return made }
+  }
+  // A literal lands at a union of literals that it is one of.
+  const lit = literalOf(w.ts, v)
+  if lit >= 0
+    && !isNum(unnamed(w.ts, to))
+    && deliver(w.ts, lit, to, false).how != "refused" {
+    return to
+  }
+  return if v.tree != null && constAt(v.tree, to).amiss == "none" { to } else { -1 }
+}
+
+// The choice of `chosen` by what the function called does itself with each parameter that is `told`: those whose
+// argument is new in the call.
+function nearest(
+  w: Walk,
+  ask: (types: i32[]) => Instance | null,
+  given_: i32[],
+  told: boolean[],
+  vs: Value[],
+  node: i32,
+): Choice {
+  const types = given_.slice(0, given_.length)
+  const tried: Instance[] = []
+  const at = (types: i32[]): Instance | null => {
+    const i = ask(types)
+    if i != null { tried.push(i) }
+    return i
+  }
+  const done = (i: Instance | null, types: i32[]): Choice => ({ i, types, tried })
+  const own = at(types)
+  if own == null { return done(own, types) }
+  // By what a literal that stays an `i32` is noted. One call may run several functions, or one made at several types, and
+  // each says for itself.
+  const noteOf = (k: i32) => placeName(w, node) + " " + intText(k) + " " + own.key
+  const firmOf = (k: i32) => w.run.solve.firm[tryKey(w.i, noteOf(k))]
+  noteAsk(w.run.all, w.i, "uses", own.home.key, own.key, own)
+  settle(w.run.solve, own, w.i, w.run.walk)
+  let wide: i32[] = []
+  for t, k in told {
+    if !t { continue }
+    const u = own.uses[k]
+    const ty = if u.first < 0 { -1 } else { builtAt(w, vs[k], types[k], u.first) }
+    if ty >= 0 {
+      types[k] = ty
+    } else if isNumberSaid(vs[k])
+      && types[k] == I32
+      && !w.i.shorts.has(noteOf(k))
+      && firmOf(k) != false
+      && (u.wide || useOf(w, own, k, Set(), (x) => x.wide) != null) {
+      wide.push(k)
+    }
+  }
+  if wide.length == 0 || w.run.solve.crowded >= 0 {
+    return done(at(types), types)
+  }
   // Notes that the try of `k` at an `i64` is dropped. What it gave the variables that functions share goes with it.
   const dropped = (k: i32) => {
     const by = w.i.key + " " + noteOf(k)
