@@ -21,7 +21,7 @@ import { signatureAt } from "./generics"
 import { asideFor, grantedBy } from "./grants"
 import { meaningsOf } from "./overloads"
 import { beginAgain, settle } from "./solve"
-import { Answer, Instance, NEW, SETTLED, instanceOf } from "./record"
+import { Answer, Instance, NEW, SETTLED, instanceOf, noteAsk } from "./record"
 import { castsIn, hasCasts } from "./says"
 import { membersOf, shapeOf, unionOf } from "./shapes"
 import { NEVER, UNKNOWN, intText, isContainer, setBody } from "./table"
@@ -77,6 +77,7 @@ function readingsOf(w: Walk): TextWalks | null {
     (p, k) => if p < 0 { markOf(w.ts, key + " of " + intText(k)) } else { p },
   )
   const out: TextWalks = {
+    top: "",
     all: [],
     params,
     args,
@@ -88,6 +89,7 @@ function readingsOf(w: Walk): TextWalks | null {
   }
   w.run.readings[key] = out
   const top = w.run.walkedAt(w.run, w.i.home, a.node, name, params, args)
+  out.top = top.key
   callMade(out)
   // The last round says what calls what: an earlier one may have known less.
   const live: Set<string> = Set()
@@ -219,7 +221,12 @@ function callMade(r: TextWalks) {
     const { w, ty, node } = r.made[k]
     k += 1
     const a = functionOf(w, ty)
-    if a == null || r.all.some((x) => x.name == a.name) { continue }
+    if a == null { continue }
+    // One whose own types the text leaves open has them from its calls there.
+    const d = nodeAt(a.node)
+    if d is FuncDecl && hasBareParam(d) && r.all.some((x) => x.name == a.name) {
+      continue
+    }
     const inside = a.around.map((x) => x.func?.decl ?? -1).filter((d) => d >= 0)
     if [a.node, ...inside].some((d) => castsIn(w, d)) {
       callAtNothing(w, ty, node, "into " + intText(a.node))
@@ -248,12 +255,21 @@ function resultAt(w: Walk, node: i32): i32 {
   return if all.some((t) => told(w, t) == "value") { unionOf(w.ts, all) } else { -1 }
 }
 
-// What function `a` is written to give, called at `node`, or -1.
+// What function `a` gives, called at `node`, or -1.
 function givenBy(w: Walk, a: Answer, node: i32): i32 {
   const d = if a.node < 0 { null } else { nodeAt(a.node) }
   if a.means != "function" || !(d is FuncDecl) { return -1 }
-  const s = if d.fnTyParams.length == 0 { a.sig } else { signatureAt(w, a, marksOf(w, a, d, "call " + intText(node)), node) }
-  return s?.result ?? -1
+  const at = "call " + intText(node)
+  const args = marksOf(w, a, d, at)
+  const s = if args.length == 0 { a.sig } else { signatureAt(w, a, args, node) }
+  if s == null || s.result >= 0 { return s?.result ?? -1 }
+  // Where no result is written, its own walk says what it gives.
+  const params = s.params.mapIndexed(
+    (p, k) => if p < 0 { markOf(w.ts, at + " of " + intText(k)) } else { p },
+  )
+  const i = w.run.walkedAt(w.run, a.home, a.node, a.name, params, args)
+  noteAsk(w.run.all, w.i, "call", a.home.key, i.key, i)
+  return i.result
 }
 
 // Notes that plain `as` finds a value of type `t` at `node`.

@@ -22,19 +22,25 @@ with a type of its own, a mark (`Types.inText`), for each type parameter and for
 that the operand has in that walk, after every test, choice, call and assignment on the way, is the answer for every
 call. So a value has one meaning there as anywhere else in the walk, and a mark needs only what no other type does: a
 test may hold for it or not, leaves it the tested type or the mark without that type (`joins.vl:splitInText`), which are
-the mark again where the two paths meet (`joins.vl:meetInText`), and may be null for a `??`. A mark of a type parameter
+the mark again where the two paths meet (`joins.vl:meetInText`), stay off in a function that captures it
+(`types.vl:keptInText`), and may be null for a `??`. A mark of a type parameter
 has the parts and methods that the bound names (`grants.vl:grantedBy`). Any other expression of which the walk makes
 nothing has what the function that it calls is written to give, and else a mark of its own (`readings.vl:inText`), so
 what an untyped callback gives is no union.
 For `x.m()` on an untyped `x` that function is the module's own `m` with a `self`. Without one, what it gives is no union
 either, as for `xs.pop()`. Each name, parameter and type parameter has a mark of its own, so a choice of two is a union.
 
-What something unknown runs may write anything. So in such a walk a call, a method, an operator, an index or a text of a
-mark, a turn of a loop over one and a call of a function value end every fact that code elsewhere may change
-(`exprs.vl:runsCode`, `values.vl:Walk.isText`), and each gives the union of what the functions that it may mean are
-written to give (`readings.vl:resultAt`). A call that hands in a function that writes nothing gets the same answer as one
-whose function writes: the value, if the place is of a union. Only `==`, `!=` and the language's own `&&`, `||`, `??` and
-`in` of a mark run no code of the program.
+What something unknown runs may write anything that another name reaches. So in such a walk a call, a method, an
+operator that a program can declare (E17.1), an index that is read or written and a text of a mark, a turn of a loop over
+one and a call of a function value end every test of such a place (`exprs.vl:runsCode`, `values.vl:Walk.isText`). A
+variable that no inner function writes and the parts of a list or record that its name alone reaches
+(`nulls.vl:notesAlone`) keep theirs. A function called with a function value that the text doesn't name has a walk of its
+own for this (`Instance.asText`). A call that hands in a function that writes nothing gets the same answer as one whose
+function writes: the value, if the place is of a union.
+
+A method or an operator of a mark gives what the one function that it can mean gives, by its written type or by a walk of
+it at marks. Of several functions, and of an operator, which the language has too, it gives a union if one of them alone
+gives a union (`readings.vl:resultAt`), and else a mark, as no single call of it finds one.
 
 The walk reaches what a call may run: each arm of a `match` on a marked type (`idle.vl:isIdle`), the body of a loop over
 a mark or over its fields or members, and a function value that nothing in the text calls, as something unknown may
@@ -182,6 +188,9 @@ the caller's for a value of its own, and a function value that does what another
   around it or `const` of the module holds (`f = (x) => x as i32`), and where one instance stands for readings with
   different answers. The key of an instance says that the place of its lambda had a function type
   (`functions.vl:PLACED`).
+- A compound write through a mark (`k.v += 1.0`) ends a test of every field of that name, as nothing says what type its
+  operator gives. So does a write to an index of a mark, for which a program may declare `[]=`.
+- A method of a mark that only the module of its type has (`o.val()`, not imported) gives a mark, which is no union.
 - A function inside another is walked in each reading of the one around it, and has an instance for each set of readings
   that its calls stand for.
 - Refused, as the text doesn't say of which type parameter the value is: one whose written type is a union or an
