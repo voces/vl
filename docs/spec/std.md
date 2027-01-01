@@ -680,12 +680,14 @@ function toString(self: Password): string { return "***" }
 print(inspect({ user: "ann", pw: "secret" as Password })) // prints { pw: ***, user: "ann" }
 ```
 
-- That of a declared union also writes its members in a wider union, as a `Secret` in a `Secret | null`. A union is known
-  by its members there, whatever name it was written with.
+- That of a declared union also writes its members in a wider union, as a `Secret` in a `Secret | null`. `inspect` knows a
+  union by its members, whatever name it was written with, so it can also write one that `\{x}` writes member by member.
+  If the `toString`s of two unions fit, which one writes the value is not promised.
 - A `toString(self: T)` that calls `inspect(self)` calls itself without end. Call `inspect` on the fields there.
 
 **The type of `x` decides.** Fields that it does not name are not shown, and a value that you pass on as another type is
-written as that type.
+written as that type. If a test leaves only some members of a union, the union's `toString` no longer writes the value.
+Only `null` can be ruled out without that.
 
 **The text is one line**, unless a `toString` puts a line end in it.
 
@@ -705,6 +707,8 @@ print(inspect(n)) // prints { next: …, v: 1 }
 use JSON ([STD3.10a](#std3-10a)).
 
 > Why: A string is in quotes also by itself, since `debug` would not show an empty one otherwise.
+
+> Status: partial: an empty list, map or set is refused if nothing in the program says what it holds. Write its type.
 
 ### <a id="std3-7"></a>**STD3.7** Reading standard input
 
