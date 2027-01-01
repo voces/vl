@@ -36,7 +36,8 @@ test whose arm has no use decides nothing.
   told open parts (`opens.vl:untell`), or what else one walk leaves for the next (`record.vl:putBack`).
 - `Walk.lends`: what a loop goes over, or a `?.` guards, where that is good for a look alone. A use of the loop's variable
   (`receivers.vl:usesTurn`) or of a step after the `?.` (`exprs.vl:lendsOn`) is then one of that.
-- `build_lists.vl:lookedAt`: another container, as empty, for code that only looks into one.
+- `build_lists.vl:lookedAt`: another container, as empty, for code that only looks into one. One that an arm gave a type is
+  read as it is, at that type with what the test showed of it, so a method that takes one layout gets one.
 - `tested_fields.vl:twinOf`: the same for a container of undecided ones in a field: another with as many empty ones, of the
   tested type.
 - `tested_fields.vl:fieldRead`: every read of a field. `lookedField` reads one of a tested record, or of one of several,
@@ -130,6 +131,7 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
 ## Prevents by construction
 
 - An expression in an arm, but for the looks above, that carries an empty container out at a type other than the tested one.
+  Gaps names the parts of lists of lists and records for which this doesn't hold.
 - A test of one field that is taken for one of another field.
 - A test without a use that decides a type for the code past its arm.
 - An argument whose open parts go by what the body of the function does and not by the written type of the parameter
@@ -138,8 +140,8 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
 - A test and its arm that disagree about an undecided nominal type: the arm asks `isUndecidedOf`, which asks the test
   (`fits.vl:tests`).
 - A use that meets none of a record's open fields, and decides one of them: what is told is what `saidOf` finds at the part.
-- A call of a built-in method that counts otherwise in a loop, in a function or in what another method takes: one table
-  says what it uses (`values.vl:yieldOf`, `isWriter`, `free_names.vl:takenByCall`).
+- A call of a built-in method that counts otherwise in a loop or in what another method takes: one table says what it uses
+  (`values.vl:yieldOf`, `isWriter`, `free_names.vl:takenByCall`). In a function two methods of Gaps do.
 - A walk that goes by what a dropped one learnt: what a receiver is used for is known before the walk that counts begins.
 - Two arms that disagree and aren't refused, where the value is one of several: `usedIn` takes each member by its own type.
 - Two arms that agree and are refused, since their tests name the part through different holders.
@@ -218,6 +220,10 @@ in records, are compared with outputs worked out from the rule.
 - A function in an arm uses nothing there where it is called above its declaration. A method in it that only reads,
   `() => b.v.get(0)`, is a use where `b` is one of several records, and on a list in a list, `() => b.v[0].get(0)`, it is refused. The
   step that removes both: as in the one on a captured record below.
+- A function in an arm that only looks at an undecided container tells it what its elements meet: for `const b = []`,
+  `if b is i32[] { const g = () => b.get(0) ?? "x"; g() }` makes `b` a `string[]`, so the arm isn't entered. So do
+  `["a", ...b]` and a `push` to a copy, `b.slice(0).push(3)`, in such a function. The step that removes it: what a function
+  takes of a tested container is read there at the tested type.
 - An open container of another module takes no write in an arm: past `if other is { l: string[] }` for an imported
   `const other = { l: [] }`, `other.l.push("t")` is refused. The step that removes it: a use in a module that imports the
   container tells the open part of the module that declares it.
@@ -231,16 +237,17 @@ in records, are compared with outputs worked out from the rule.
 - In one of several records a list that holds null and an open type takes no write: `b.v.push("s")` past
   `b is { v: (string | null)[] }` for a `v: (T | null)[]` that holds a null. The step that removes it: `asUsed` reads the
   two lists as the tested one.
-- A list of open lists that stands alone hands them out through `filter`, `slice`, `map` and `values` at no type:
+- A list of open lists or of records with open lists, which stands alone, hands them out through `filter`, `slice`, `map` and `values` at no type:
   `if c is i32[][] { c.filter((e) => true)[0] } else { y }` for `const c = [[]]` and a `y: string[]` of two gives 2. So
-  does `d.kids[0].v` for a `new { kids: { v: T[] }[], v: T[] }`. The step that removes it: `lookedAt` counts code that
+  do `c.slice(0)[0].v` for `const c = [{ v: [] }]` and `d.kids[0].v` for a `new { kids: { v: T[] }[], v: T[] }`. The step that removes it: `lookedAt` counts code that
   takes elements of such a list as a use, as `lookedField` does.
 - Past two tests of other arms, the read of a neighbouring field that one of them narrowed uses the record: for a
   `b: { v: T[], k: i32 | string } | B`, `b.k` in the arm of `b is { v: boolean[], k: i32 | string }` after
   `if b is { v: string[] } { }` and `if b is { k: i32 } { }`. The step that removes it: `lookOf` reads the field as the
   record's own type says and then as the test does.
 - `free_names.vl:takenUnder` says by the text what a function will use, beside what the walk finds used (`Walk.waysOut`),
-  since a function's type is asked before its body is walked. Where the two disagree, an arm uses too much or too little.
+  since a function's type is asked before its body is walked. `calls.vl:methodKind` says there again what `methodOf` finds
+  a method to be. Where the two disagree, an arm uses too much or too little.
   The step that removes it: the walk of a body records the ways, and the call asks that record.
 - For a std function that only reads, `xs.includes(3)` is a look and `includes(xs, 3)` a use.
 - A pattern counts as a use of the whole record, also where it takes other fields: `const { n } = r`.
