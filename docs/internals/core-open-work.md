@@ -153,8 +153,7 @@ the owner, who may change the rule instead.
   `lists/record-list-into-a-union-holding-its-own-type-beside-a-view.vl`,
   `unions/number-list-boxed-as-the-wider-list-beside-a-literal-list.vl`), a set or map read at another element type
   (`Set<string>` as a `readonly Set<string | null>`, `sets/union-elements-take-the-list-s-members.vl`,
-  `sets/readonly-view-member-beside-one-that-cannot-view.vl`,
-  `narrowing/set-map-test-unwritten-then-arm-reads-it-empty.vl`), and `==` of parts stored apart
+  `sets/readonly-view-member-beside-one-that-cannot-view.vl`), and `==` of parts stored apart
   (`lists/error-list-eq-elements-stored-apart.vl`).
 - A function's type as a value of the program: a choice by a type that nothing has given yet
   (`generics/shape-fn-value-callback.vl`, `generics/shape-passers-bound.vl`), a test between two function types
