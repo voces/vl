@@ -957,8 +957,8 @@ print(f(a, 1.5)) // refused: constant 1.5 is a float, so i64 cannot hold it
 types, see [T9.6a](#t9-6a).
 
 **When the place needs another type.** If the place where the call's result goes refuses the type that
-the arguments give, or the call is refused at it, the type parameters take their types from the place
-([T9.6b](#t9-6b)).
+the arguments give, if the call is refused at that type, or if a hexadecimal number would be another
+number at the place, the type parameters take their types from the place ([T9.6b](#t9-6b)).
 
 **When a parameter's type is a union.** Of the types that members of a union such as `T | T[]` say, the member
 that describes more of the argument decides ([T9.6c](#t9-6c)).
@@ -1119,10 +1119,15 @@ print(getOr(sizes, "hat", "none")) // prints none
 
 ### <a id="t9-6b"></a>**T9.6b** When the place of a call needs another type
 
-If the place where a call's result goes refuses the type that the arguments give, the type parameters
-take their types from that place instead. The same holds where the call itself, or a call or a lambda in
-its arguments, is refused at the types that the arguments give. Every argument must go to its new type,
-and each bound must hold.
+The type parameters of a call take their types from the place where its result goes instead if, at the
+types that the arguments give,
+- the place refuses the result,
+- the call, or a call or a lambda in its arguments, is refused, or
+- a hexadecimal number in the arguments is not the number that it is at the place's type
+  ([types.md §T2.3](types.md#t2-3)).
+
+Every argument must go to its new type, and each bound must hold. Otherwise the call is refused, except for
+a hexadecimal number (see below).
 
 ```vl
 import { filled } from "std:array"
@@ -1135,6 +1140,13 @@ const p: P = { x: 1 }
 const row: (P | null)[] = filled(2, p) // `T` is `P | null`
 row[0] = null
 print(row[1]?.x ?? 0) // prints 1
+```
+
+```vl
+function keep<T>(x: T): T { return x }
+const a: i64 = 0xFFFFFFFF
+const b: i64 = keep(0xFFFFFFFF) // `T` is `i64`: as an `i32` this would be -1
+print(a == b) // prints true
 ```
 
 - A call, a lambda, a list or a record written as an argument is built at the new type. A variable that
@@ -1159,17 +1171,41 @@ const k: i32 = 3
 const g: f64[] = filled(2, k) // refused: `g`: expected f64[], got i32[]
 ```
 
+**Where the place cannot decide a hexadecimal number.** The number is read for another type than the
+place's if
+- another argument or a bound gives the type parameter that type,
+- the body assigns or passes the parameter itself where that type is declared, as in `const y: i32 = x`, or
+- the place asks for two types for one type parameter, as an `{ readonly a: i64, readonly b: f64 }` does for a result
+  `{ a: T, b: T }`. An `{ a: A, b: B }` that is a parameter with two type parameters does the same if the
+  place says only one of them.
+
+If another use in the body does not allow the place's type, such as `xs[x]` at an `i64`, the call is
+refused ([T9.7](#t9-7)).
+
+```vl
+function last<T>(_a: T, b: T): T { return b }
+const n: i32 = 7
+const a: i64 = last(n, 0xFFFFFFFF) // `T` is the `i32` of `n`
+print(a) // prints -1
+```
+
+An operand, a value before `as`, and an element of a list with no type asked for do not count as such a
+place. For an `i64` `l`, `l + last(1, 0xFFFFFFFF)` is `l - 1`. Write `last<i64>(1, 0xFFFFFFFF)` there.
+
 > Why: A list written at a place is built for it, and the same list made by a call should be too. A
 > number passed by itself keeps its type, so that the place of a call does not turn whole-number
-> arithmetic in the function into float arithmetic.
+> arithmetic in the function into float arithmetic. A hexadecimal number has no
+> fixed value until its type is known, so there the place decides, and `keep(0xFFFFFFFF)` is the number
+> that `0xFFFFFFFF` is at that place.
 
 > Status: partial: the place is not used for the value a method is called on, as in
-> `filled(3, 0).concat(…)`, for a place that is a union of several list types, or for a call or lambda
-> passed to a function with no declared result. A call or an `if` that gives a literal number, as in
-> `filled(1, id(7))`, keeps the literal's own type. Where the place takes the type that the arguments
-> give, a variable or a literal passed by itself keeps its type though the call is refused at it:
+> `filled(3, null).concat(…)`, for a place that is a union of several list types, or for an argument of a
+> function with no declared result, such as `keep(0xFFFFFFFF)` for
+> `function keep(x) { return x }`. Where the place takes the type that the arguments give, a variable or a literal passed by itself keeps its type though the call is refused at it:
 > `half(7)` at an `f64`, for `function half<T>(x: T): T { return x / 2 }`. In `pair(k, null)` at an
-> `(f64 | null)[]`, an `i32` variable `k` becomes an `f64`.
+> `(f64 | null)[]`, an `i32` variable `k` becomes an `f64`. A hexadecimal number that only a lambda gives,
+> as in `run(() => 0xFFFFFFFF)`, or that stands beside a named generic function, as in `ap(0xFFFFFFFF, keep)`
+> for `function ap<T>(a: T, f: (x: T) => T): T { return f(a) }`, is read as if no type were asked for.
 > Two arguments whose types only the place's union takes are refused: an `i64` and a `string` passed to
 > `last`, for an `i64 | string`.
 
