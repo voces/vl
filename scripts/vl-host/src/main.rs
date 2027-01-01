@@ -3117,7 +3117,7 @@ fn stdout_or_stop(r: std::io::Result<()>) {
     std::process::exit(EXIT_FAILED);
 }
 
-/// A program's stdin read that failed ends the program (STD3.7, D5.1) with the reason and
+/// A program's stdin read that failed ends the program (STD3.6b, D5.1) with the reason and
 /// `EXIT_FAILED`, after the output written so far, as a failed stdout write does.
 fn stdin_or_stop(r: std::io::Result<()>) {
     let Err(e) = r else { return };
@@ -4019,7 +4019,7 @@ fn floor_io_write(f: &Floor, c: &mut Caller<'_, ()>, a: &[Val]) -> Result<Ans> {
 
 /// `__io_read__(fd, addr, cap)` — up to `cap` bytes of stdin into `[addr, addr + cap)`: the count,
 /// 0 at the end of input. Reads share the process's one buffered stdin. A read error ends the
-/// program (STD3.7) as `stdin_or_stop` does; any fd but 0, or stdin outside `vl run`, is 0.
+/// program (STD3.6b) as `stdin_or_stop` does; any fd but 0, or stdin outside `vl run`, is 0.
 fn floor_io_read(f: &Floor, c: &mut Caller<'_, ()>, a: &[Val]) -> Result<Ans> {
     use std::io::BufRead;
     let (fd, addr, cap) = (int(&a[0])?, int(&a[1])?, int(&a[2])?);

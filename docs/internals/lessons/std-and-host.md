@@ -8,6 +8,8 @@ Read before changing `std/`, intrinsics, `extern`, `runtime/loader.js`, the Rust
 - std can't use a new intrinsic, operator or type until a released seed knows it. The modules that the compiler imports (`std:utf8`, `std:bytes`, `std:str`) neither.
 - Errors in std look like errors in the program.
 - A new module owes: `stdFloor` in `scripts/self-lint-rules.vl`, the floor list in [`std-api-review.md`](../std-api-review.md), a row in `docs/spec/std.md`, and `tests/node/lsp_ufcs_import.ts` if it takes any receiver.
+- What several exports share, with its edges and examples, stands in a section: a `// ── title ──` block with a blank line between it and the next doc comment, so the 4 lines of a doc comment don't bind it. A ```` ```vl ```` fence in a comment of `std/*.vl` is graded as one in the spec is (`tests/vl-scripts/spec_examples.test.vl`).
+- A comment that moves lines changes the `as!` reasons of its module in every program that holds them (`as! u8 at std:json:749:21`), and nothing else in a build.
 - A name that std loses gets a row in `compiler/std_removed.vl`, and an intrinsic's name one in `check_builtin_names.vl:isMathName`. The advice gives the same result type.
 - A parameter changed from `T[]` to `readonly T[]` no longer tells a list that began empty its type. Test `f(e)` and `e.f()`, with a wider result, in a record, and beside another list. `<T, N: T>` for a needle refuses ordinary calls.
 - A module-level `const` filled by a loop stays in every program that uses the module. Fill tables on first use.

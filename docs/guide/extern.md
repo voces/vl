@@ -406,7 +406,7 @@ for (const { pos, hp } of units) draw(pos.x, pos.y, hp);
 * **Only results of functions** are read in place. An `export const` that holds a record isn't on `vl.exports`.
 
 Reading a field calls the module, which takes about 30 ns. To give the host many numbers each frame, or records that the
-program replaces each frame, `storeRows` in `std:buffer` is faster ([std.md](../spec/std.md#std3-3)).
+program replaces each frame, `storeRows` in `std:buffer` is faster.
 
 Without the loader, each of these is an opaque object.
 

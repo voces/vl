@@ -141,7 +141,7 @@ The rows of one prefix are all marked `native` or none is, since the loader tell
   in `ensureDir`'s path by spelling.
 - A JS engine keeps at most 1 GiB of a child's output: more is an `IoError`.
 - The native host reads a standard input open only for writing as empty, and it and Deno drop output
-  to a standard output open only for reading, where STD3.6b and STD3.7 end the program with the
+  to a standard output open only for reading, where STD3.6b ends the program with the
   reason.
 - A JS engine's call stack holds fewer frames than wasmtime's, so a deep recursion can trap there
   alone.
