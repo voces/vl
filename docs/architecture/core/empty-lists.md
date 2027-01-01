@@ -160,8 +160,11 @@ which stays when an argument's part gets its type.
 **What a variable of the module holds outlives every walk.** So a part in it is the module's too: one that belongs to a
 walk or to its caller becomes one of the variable's (`opens.vl:outliving`). A caller whose argument or asked result had
 that part joins its own to it (`toldBy`, `hearsOuts`), and a call that gives such a variable gives the part itself
-(`resultAt`), so a use of any of them says it of all. A variable whose type goes on growing around what it was, in one round after
-another, holds itself: `growth.vl:holdsItself` ends the rounds there, and `module.vl:refuseRing` says so.
+(`resultAt`), so a use of any of them says it of all.
+
+Each `typeof` of a variable has the type that the round before found, so a row of lists that take each other's type
+settles one list a round, and a ring of them never does. `growth.vl:holdsItself` ends the rounds where the same variables
+have grown around what they were for more rounds than there are of them, and `module.vl:refuseRing` says so.
 
 **A type parameter that a call leaves out** ([T9.6](../../spec/functions.md#t9-6)), as `none(null)` does for
 `function none<T>(t: T | null): T[]`, takes its type from later uses like any other open part
@@ -183,6 +186,8 @@ that type and becomes what gave it.
   closed. For a part that came in with an argument see Gaps.
 - An empty list that is lost behind the name of a generic type: `opens.vl:partsOf` alone says which open parts a type
   has. Whether a type without their names has a part of no type yet is asked of its shape, see Gaps.
+- A part of a module's variable that belongs to one call, so that each round of the module reads it wrapped once more:
+  `opens.vl:outliving` puts one of the variable's own in its place.
 - A new record, list, map or function in a result that is made at another type than its function is written with:
   there is no other type for it, whatever a call leaves open.
 
@@ -263,6 +268,9 @@ that type and becomes what gave it.
   through types that hold themselves, and `made.vl:madeFor`, `stmts.vl:literalsOf`, `exprs.vl:severalOf`, `beside.vl`,
   `functions.vl:isSaid` and `stands.vl` by `shapes.vl:hasPart`, which doesn't. The step that removes them: they ask
   `partsOf` before the names are taken off.
+- A list that began with null is refused in a shared list which got a new `[]` from a function before: `a.push(b)` after
+  `b.push(null)` and `function m() { const l = []` / `a.push(l) }`, where `b.push(1)` comes later. The step that removes it:
+  the part of `l` stands beside null from the meeting on, as that of `b` does.
 - An open part beside a member of the same form takes nothing of that form: `(T | { a: i32 })[]` refuses `{ b: "x" }`.
 - A write to a field whose type is in one of two members of one form is refused where no other use says that part: `c.v
   = "a"` after `const c = mk(1, [])` for `{ v: T } | { v: E }`.

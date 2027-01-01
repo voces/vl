@@ -4,7 +4,7 @@
 
 import { some } from "std:array"
 import { faultAt } from "./asked"
-import { isKnown } from "./fits"
+import { functionsIn, isKnown } from "./fits"
 import { hasPart, same, shapeOf } from "./shapes"
 import { Instance, Instances, Twins, forget } from "./record"
 import { Types, UNKNOWN, isOneForm, pairKey, typeAt } from "./table"
@@ -71,22 +71,36 @@ export function hasGrown(ts: Types, now: i32[], before: i32[][]): boolean {
   return grown >= STEPS
 }
 
-// The variable among `cells`, those of a module whose walk goes round again, that holds itself: its type goes on
-// growing around what it was, as `was` has it by the variable's key from the rounds before. Null where none does.
+// What a module's rounds show of its variables: the type of each by its key, those that grew around what they were in the
+// last round, and for how many rounds the same ones have.
+export type Growing = { types: Map<string, i32>, names: string, times: i32 }
+
+// The variable among `cells`, those of a module whose walk goes round again, that holds itself, or null. Each reads the
+// types that the round before found, so one that holds the next of a row grows for as many rounds as come after it. Of a
+// row, one has its type each time, so where the same ones grow for longer than there are of them, they hold each other.
+// One that gets functions made from its own ends by itself (self_made.vl).
 export function holdsItself(
   run: Run,
   cells: Instance[],
-  was: Map<string, i32[][]>,
+  was: Growing,
 ): Instance | null {
-  let found: Instance | null = null
+  const grown: Instance[] = []
   for c in cells {
-    const now = [given(newWalk(run, c).opens, c.result)]
-    const before = was[c.key] ?? []
-    if found == null && hasGrown(run.ts, now, before) { found = c }
-    before.push(now)
-    was[c.key] = before
+    const x = newWalk(run, c).opens
+    const now = given(x, c.result)
+    const had = was.types[c.key] ?? -1
+    was.types[c.key] = now
+    if had >= 0
+      && now != had
+      && functionsIn(run.ts, now).length == 0
+      && isWider(run.ts, [now], [had]) {
+      grown.push(c)
+    }
   }
-  return found
+  const names = grown.map((c) => c.key).join(" ")
+  was.times = if names == was.names { was.times + 1 } else { 1 }
+  was.names = names
+  return if grown.length > 0 && was.times > grown.length + STEPS { grown[0] } else { null }
 }
 
 // Whether each of `now` is or holds what is at its place in `had`, and one holds it without being in it.
