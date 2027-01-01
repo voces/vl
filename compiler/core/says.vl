@@ -68,9 +68,11 @@ import { Answer, Holes, withTold } from "./record"
 import {
   hasPart,
   isSmall,
+  literalBase,
   membersOf,
   same,
   shapeMembers,
+  shapeOf,
   unionOf,
   wideOf,
 } from "./shapes"
@@ -1357,13 +1359,11 @@ export function handsBack(
     return if isLoose && mayComeOf(w, t) { "unclear" } else { now }
   }
   // Each type of the text, as this call has it.
-  const inCall = (m: i32) => slotType(w.ts, typeNames(w).list.find((p) => same(w.ts, p.hole, m))?.arg ?? m)
-  const isKnown = (a: i32) => a >= 0 && !isOpen(w.opens, a) && !hasMark(w, a)
-  const isLess = (ms: i32[]) => ms.some((m) => isKnown(inCall(m)) && !isWithin(w, inCall(m), t))
+  const isLess = (ms: i32[]) => ms.some((m) => isKnownIn(w, m) && !isWithin(w, inCall(w, m), t))
+  if isSwallowed(w, all) { return "unclear" }
   if (isShownIn(w, node) || all.length > 1 && isLess(all))
     && !isPartOfOwn(w, node) {
     const left = leftSays(w, node)
-    // A name begun by a tested value is less than its text says, by tests that it doesn't know.
     if left != null && (toldOf(w, node) != null || !isLess(left)) {
       return if left.length > 1 { "value" } else { "null" }
     }
@@ -1372,7 +1372,7 @@ export function handsBack(
       return "unclear"
     }
     if !isSeveral {
-      return if all.filter((m) => isWithin(w, t, inCall(m))).length > 1 { "unclear" } else { "null" }
+      return if all.filter((m) => isWithin(w, t, inCall(w, m))).length > 1 { "unclear" } else { "null" }
     }
     return if mayComeOf(w, t) { "unclear" } else { "value" }
   }
@@ -1380,39 +1380,91 @@ export function handsBack(
     return if all.length > 1 { "value" } else { "null" }
   }
   if isSeveral { return if mayComeOf(w, t) { "unclear" } else { "value" } }
-  return if all.filter((m) => isWithin(w, t, inCall(m))).length > 1 { "unclear" } else { "null" }
+  return if all.filter((m) => isWithin(w, t, inCall(w, m))).length > 1 { "unclear" } else { "null" }
 }
 
-// Whether the variable that `node` reads is of a type, beside null, that what is known of it, `t`, has not.
+// Type `m` of the text as this call has it.
+function inCall(w: Walk, m: i32): i32 {
+  return slotType(
+    w.ts,
+    typeNames(w).list.find((p) => same(w.ts, p.hole, m))?.arg ?? m,
+  )
+}
+
+// Whether a literal type among `all` is of a type that this call gives another of them: a test for it leaves the type of
+// the value as it is, so nothing says that one ran.
+function isSwallowed(w: Walk, all: i32[]): boolean {
+  return all.length > 1
+    && all.some((m) => {
+    const own = shapeOf(w.ts, inCall(w, m))
+    const base = literalBase(w.ts, own)
+    return base != own && all.some((k) => isWithin(w, base, inCall(w, k)))
+  })
+}
+
+// Whether this call gives type `m` of the text a type of its own.
+function isKnownIn(w: Walk, m: i32): boolean {
+  const a = inCall(w, m)
+  return a >= 0 && !isOpen(w.opens, a) && !hasMark(w, a)
+}
+
+// Whether no test that `b` doesn't know took something off the types `all` that the text gives it: it has a written type
+// or is a parameter, or else it holds all that they are in this call, each another. One begun by a tested value holds
+// less, and so does one that a lambda reads past a test around it.
+function isWhole(w: Walk, b: Binding, all: i32[]): boolean {
+  const d = if b.node < 0 { null } else { nodeAt(b.node) }
+  if b.brought < 0
+    && (d is Param && d.parType >= 0 || d is LetDecl && d.letType >= 0) {
+    return true
+  }
+  const own = nodeAt(w.i.decl)
+  if d is Param && own is FuncDecl && own.fnParams.includes(b.node) {
+    return true
+  }
+  const ms = all.map((m) => inCall(w, m))
+  const holds = slotType(w.ts, b.ty)
+  for m, k in all {
+    if !isKnownIn(w, m)
+      || !isWithin(w, ms[k], holds)
+      || ms.indexOf(ms[k]) != k {
+      return false
+    }
+  }
+  return true
+}
+
+// Whether the variable that `node` reads lost a type beside null and is now of `t`, which no type argument has: the text
+// then wrote that type, alone or beside others.
 function hasLost(w: Walk, node: i32, t: i32): boolean {
   const n = nodeAt(bare(node))
   const b = if n is Ident { bindingOf(w, n.identName) } else { null }
   return b != null
+    && typeNames(w).list.length > 0
     && !isGone(b.ty)
+    && !typeNames(w).list.some((p) => p.arg < 0 || hasWithin(w, t, p.arg, []))
     && membersOf(w.ts, slotType(w.ts, b.ty)).some(
     (m) => m != NULL && !isWithin(w, m, t),
   )
 }
 
 // What the text says of the value of `node` once the tests above took what they name off it, or null where it doesn't say
-// it. A type parameter that none of them names stays.
+// it. A type parameter that none of them names stays. For a part it is asked of what is left of the value that has it.
 function leftSays(w: Walk, node: i32): i32[] | null {
-  const all = membersOf(w.ts, holderSays(w, node))
+  const step = stepOf(node)
+  const from = if step == null { null } else { leftSays(w, step.from) }
+  if step != null && from == null { return null }
+  const part = if step == null || from == null { -1 } else { stepSays(w, step, unionOf(w.ts, from)) }
+  const all = membersOf(w.ts, if part < 0 { saidOf(w, node) } else { part })
   if all.some((m) => same(w.ts, ownMark(w), m) || same(w.ts, unsaid(w), m))
     && !isOwnParam(w, node) {
     return null
   }
+  const n = nodeAt(bare(node))
+  const b = if n is Ident { bindingOf(w, n.identName) } else { null }
+  if b != null && !isWhole(w, b, all) { return null }
   const told = toldOf(w, node)
   const left = if told != null { leftBy(w, told, all, IdentityMap()) } else if testedTo(w, node) { null } else { all }
   return if left == null || left.length == 0 { null } else { left }
-}
-
-// What the text says of the value of `node`, which for a part is asked of what the tests above leave of the value that has it.
-function holderSays(w: Walk, node: i32): i32 {
-  const step = stepOf(node)
-  const left = if step == null { null } else { leftSays(w, step.from) }
-  const part = if step == null || left == null { -1 } else { stepSays(w, step, unionOf(w.ts, left)) }
-  return if part < 0 { saidOf(w, node) } else { part }
 }
 
 // The same by `told`. `met` has what is worked out already.
