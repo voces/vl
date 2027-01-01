@@ -6,7 +6,7 @@ import { Asked } from "./asked"
 import { LetDecl } from "../ast"
 import { Answer, Instance, Module, OpenType, Signature } from "./record"
 import { publicsOf } from "./overloads"
-import { nodeAt } from "./tree"
+import { nodeOr } from "./around"
 import { given, isOpen, withPart } from "./opens"
 import {
   anyOf,
@@ -36,10 +36,9 @@ import { KEPT_ANY, Run, Walk, hidesGiven, isLent, newWalk } from "./values"
 
 // What the walk over the exports of a module has met: the types, the functions, and the types of the slots that
 // can be written and the types of the functions that are values. `gives`: the types of its variables, and of the
-// results of its functions where none is written. `lets`: those of its `let`s.
+// results of its functions where neither that nor a call says it. `lets`: those of its `let`s.
 type Shown = {
   w: Walk,
-  made: Map<i32, Instance[]>,
   isOfCalls: boolean,
   types: i32[],
   nodes: Set<i32>,
@@ -57,7 +56,7 @@ export function openSlots(run: Run, m: Module, start: Instance) {
   const all = [start].concat(m.cells)
   if !all.some((i) => i.opens.length > 0) { return }
   const w = newWalk(run, start)
-  const s = shownBy(w, m, madeOf(run), true)
+  const s = shownBy(w, m, true)
   for slot in s.slots {
     const any = anyAt(w, functionsIn(w.ts, slot))
     const f = if any < 0 || isCaptured(s, slot) { writtenAs(w, slot) } else { any }
@@ -79,28 +78,11 @@ function isCaptured(s: Shown, slot: i32): boolean {
   )
 }
 
-// The instances of each declaration but those that stand at a type.
-export function madeOf(run: Run): Map<i32, Instance[]> {
-  const out: Map<i32, Instance[]> = Map()
-  for i in run.all.list {
-    if i.stands != null { continue }
-    const all = out[i.decl]
-    if all == null { out[i.decl] = [i] } else { all.push(i) }
-  }
-  return out
-}
-
-// What the exports of `m` hand out. `made` is what `madeOf` gives. Without `isOfCalls`, what a function gives counts
-// only where no call of it decides the type: a module above would say else what this one hands out.
-export function shownBy(
-  w: Walk,
-  m: Module,
-  made: Map<i32, Instance[]>,
-  isOfCalls: boolean,
-): Shown {
+// What the exports of `m` hand out. Without `isOfCalls`, what a function gives counts only where neither its
+// signature nor a call of it says the type: a module above would say else what this one hands out.
+export function shownBy(w: Walk, m: Module, isOfCalls: boolean): Shown {
   const s: Shown = {
     w,
-    made,
     isOfCalls,
     types: [],
     nodes: Set(),
@@ -118,7 +100,7 @@ export function shownBy(
       } else if cell != null {
         showType(s, cell.result)
         s.gives.push(cell.result)
-        const d = nodeAt(a.node)
+        const d = nodeOr(a.node)
         if d is LetDecl && d.letKw == "let" { s.lets.push(cell.result) }
       }
     }
@@ -145,7 +127,7 @@ export function fillShown(run: Run, m: Module, start: Instance): Instance[] {
   if !gives { return out }
   const w = newWalk(run, start)
   if !isLeft && !hasSets(w) { return out }
-  for t in shownBy(w, m, madeOf(run), true).known {
+  for t in shownBy(w, m, true).known {
     const a = functionOf(w, t)
     const s = if a == null || a.within == null { null } else { a.sig }
     if s == null || s.holes != null || s.rest || s.params.some((p) => p < 0) {
@@ -275,12 +257,14 @@ function showFunction(s: Shown, a: Answer) {
   s.answers.push(a)
   const sig = a.sig
   const isOwn = sig != null
+    && sig.result < 0
     && sig.holes == null
     && !sig.params.some((p) => p < 0)
   if !isOwn && !s.isOfCalls { return }
-  for i in s.made[a.node] ?? [] {
+  for i in s.w.run.all.list {
+    if i.decl != a.node || i.stands != null { continue }
     showType(s, i.result)
-    if sig == null || sig.result < 0 { s.gives.push(i.result) }
+    if isOwn { s.gives.push(i.result) }
   }
 }
 

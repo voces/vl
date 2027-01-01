@@ -8,23 +8,26 @@
 
 import { some } from "std:array"
 import { startsWith } from "std:str"
-import { isFixed, madeOf, shownBy } from "./export_slots"
+import { isFixed, shownBy } from "./export_slots"
 import { NEVER_FITS, mayFit, testsAtSome } from "./fits"
 import { signatureAt } from "./generics"
 import { given } from "./opens"
 import { Answer, Instance, Module, asideOf } from "./record"
 import { structure, typeKey } from "./shapes"
 import { writtenFunc } from "./stands"
-import { Types, UNKNOWN, bodyOf, isContainer, typeAt } from "./table"
+import { Types, UNKNOWN, bodyOf, isContainer, pairKey, typeAt } from "./table"
 import { ANYTHING, ThroughWrites } from "./through_writes"
 import { typeAt as writtenAt } from "./tops"
 import { fnTpBoundOf } from "./tree"
 import { Run, Walk, newWalk } from "./values"
 
+// What each such name begins with.
+const FROM = ANYTHING + "(in "
+
 // What the name begins with under which `i` counts its calls of functions that came in: the module and the function
 // at its top that `i` is, or is inside.
 function handedBy(i: Instance): string {
-  return ANYTHING + "(in " + i.home.key + "#" + outermost(i.name) + ")"
+  return FROM + i.home.key + "#" + outermost(i.name) + ")"
 }
 
 function outermost(name: string): string {
@@ -35,9 +38,13 @@ function outermost(name: string): string {
 // The name for a call in walk `w` of a value of type `f`. The type that is written there decides, not which function
 // the walk knows the value to be: another caller hands in another.
 export function handedName(w: Walk, f: i32): string {
+  const at = pairKey(w.i.decl, f)
+  const had = if w.i.decl < 0 { null } else { w.run.handedNames[at] }
+  if had != null { return had }
   const key = typeKey(w.ts, writtenFunc(w.ts, f))
   const name = handedBy(w.i) + key
   w.run.handed[name] = { home: w.m, by: outermost(w.i.name), key }
+  w.run.handedNames[at] = name
   return name
 }
 
@@ -50,12 +57,12 @@ export function withHanded(
 ): ThroughWrites {
   const names: Set<string> = Set()
   for i in all {
-    const by = handedBy(i)
-    for name in i.relies.keys() {
-      if !startsWith(name, by) { continue }
+    for name, _steps in i.relies {
+      if !startsWith(name, FROM) { continue }
       names.add(name)
       // One of the build before, whose walk isn't made again.
-      if run.handed[name] == null {
+      if !run.handed.has(name) {
+        const by = handedBy(i)
         run.handed[name] = {
           home: i.home,
           by: outermost(i.name),
@@ -72,12 +79,11 @@ export function withHanded(
   for n, t in run.ts.nodes {
     if n.form == "func" { byKey[typeKey(run.ts, t)] = t }
   }
-  const made = madeOf(run)
   const modules: Map<string, Coming> = Map()
   for name in names {
     const h = run.handed[name]
     if h == null { continue }
-    const c = modules[h.home.key] ?? comingInto(run, h.home, made)
+    const c = modules[h.home.key] ?? comingInto(run, h.home)
     modules[h.home.key] = c
     const t = byKey[h.key]
     const generic = c.byGeneric[h.by] ?? []
@@ -118,7 +124,7 @@ type Coming = {
 
 // What comes into `m` by what its exports take and by what they hand out that can be written. A parameter with no
 // written type brings in nothing: each call knows the functions that it gives one.
-function comingInto(run: Run, m: Module, made: Map<i32, Instance[]>): Coming {
+function comingInto(run: Run, m: Module): Coming {
   const c: Coming = {
     w: newWalk(run, asideOf(m)),
     funcs: [],
@@ -128,7 +134,7 @@ function comingInto(run: Run, m: Module, made: Map<i32, Instance[]>): Coming {
     taken: Set(),
     given: Set(),
   }
-  const shown = shownBy(c.w, m, made, false)
+  const shown = shownBy(c.w, m, false)
   for t in shown.gives { shows(c, t, false) }
   for t in shown.lets { shows(c, t, true) }
   for a in shown.answers {
