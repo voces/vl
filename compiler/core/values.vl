@@ -35,6 +35,7 @@ import {
   ShapeForm,
   StrLit,
   Unary,
+  isWaiting,
 } from "../ast"
 import { OImm, OStr, OVar, Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
 import { commonNumber, join, twinText, twinsIn } from "./joins"
@@ -92,6 +93,7 @@ import {
   Places,
   SETTLED,
   Shown,
+  Stale,
   Store,
   Tags,
   Takes,
@@ -575,6 +577,11 @@ export type Walk = {
   faults: Fault[],
   said: Said[],
   drops: Drop[],
+  stale: Stale[],
+  // By variable of the code of a function that waits, the variable of the program that it stands for.
+  readFrom: Map<i32, Binding>,
+  // The variables of the code that a name of the program has or had, and whether nothing assigns to it later.
+  named: Map<i32, boolean>,
   // As `Instance.typed`. `held`: the calls of a function out of a variable, and where one that gives nothing is handed on,
   // each with the variable. `mute`: the variables that got a function whose type says that it gives nothing. `idle`: the
   // lambdas at a place whose function type gives nothing as they are walked. One that has its type parameter from the
@@ -835,6 +842,8 @@ export type Run = {
   asked: Map<i32, string[]>,
   // By node: the names that code in it assigns to (`free_names.vl:isAssigned`).
   assigned: Map<i32, Set<string>>,
+  // By block: the names around it that functions in it assign to (`free_names.vl:assignedInside`).
+  assignedInside: Map<i32, string[]>,
   // By name, the last count of written names that had it, and how many counts there are (`nulls.vl:endsOf`).
   counted: Map<string, i32>,
   counts: i32,
@@ -1091,6 +1100,9 @@ function madeWalk(run: Run, i: Instance): Walk {
     faults: [],
     said: [],
     drops: [],
+    stale: [],
+    readFrom: Map(),
+    named: Map(),
     typed: [],
     places: noPlaces(),
     held: [],
@@ -1232,6 +1244,13 @@ export function readOf(w: Walk, b: Binding, node: i32): Value {
       // One declared with no value is null until its first write, which each read comes after.
       op = w.run.narrowed(w, op, whole, b.ty)
     }
+  }
+  // One that this function doesn't assign may be assigned by the one around it.
+  if (!b.fixed || b.common >= 0)
+    && isWaiting(w.i.decl)
+    && op is OVar
+    && op.ov != b.slot {
+    w.readFrom[op.ov] = b
   }
   return {
     ty: b.ty,
@@ -2727,7 +2746,8 @@ function deliveredNow(
     && root != I64
   const lit = if written && (isNamed() || alone || isSeveral(w.ts, root)) { w.run.literalInto(w, v, if isNew(w.ts, to) { root } else { to }, node) } else { null }
   if lit != null { return lit }
-  if isNew(w.ts, to) && literal && !isSeveral(w.ts, root) {
+  const isApart = v.tree != null && kindOf(w.ts, root).form == "record"
+  if isNew(w.ts, to) && literal && !isApart && !isSeveral(w.ts, root) {
     return deliveredNow(w, v, root, node, slot, text)
   }
   if shapeOf(w.ts, v.ty) == NULL
@@ -3819,6 +3839,8 @@ export function bindingOf(w: Walk, name: string): Binding | null {
 // not told apart by it.
 export function seat(w: Walk, b: Binding, at: i32) {
   if b.slot < 0 { return }
+  // What a `match` looks at is no variable of the program.
+  if b.name != "match" { w.named[b.slot] = b.fixed }
   let over: Binding | null = null
   let k = w.bySlot[b.slot] ?? -1
   while k > at {

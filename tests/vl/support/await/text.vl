@@ -1,0 +1,134 @@
+// A program of the generator as vl text, with `await` and tasks as values.
+import { Exp, Fn, Stm, anyWait, need, spelled } from "./tree"
+
+function quoted(s: string): string { return "\"" + s + "\"" }
+function literal(e: Exp): string {
+  const t = e.ty
+  if t == "i" { return "\{e.n}" }
+  if t == "b" { return "(\{e.n} as% u8)" }
+  if t == "f" { return "(\{e.n} * 0.5)" }
+  if t == "s" { return quoted(e.s) }
+  if t == "l" { return "[\{e.n}, 1]" }
+  if t == "u" {
+    return if e.n % 2 == 0 { "asU(\{e.n})" } else { "asU(\{quoted(e.s)})" }
+  }
+  return if e.n % 2 == 0 { "asO(null)" } else { "asO(\{quoted(e.s)})" }
+}
+// The operation of `e` over the texts of its parts.
+function operation(e: Exp, a: string[]): string {
+  const k = e.k
+  if k == "add" { return "((\{a[0]} + \{a[1]}) & 4095)" }
+  if k == "mul" { return "((\{a[0]} * \{a[1]}) & 4095)" }
+  if k == "badd" { return "((\{a[0]} as i32 + \{a[1]} as i32) as% u8)" }
+  if k == "fadd" { return "(\{a[0]} * 0.5 + \{a[1]})" }
+  if k == "cat" { return "cat(\{a[0]}, \{a[1]})" }
+  if k == "len" { return "\{a[0]}.length" }
+  if k == "sum" { return "sum(\{a[0]})" }
+  if k == "lt" { return "(\{a[0]} < \{a[1]})" }
+  if k == "not" { return "!\{a[0]}" }
+  if k == "list" { return "[\{a[0]}, \{a[1]}, 5]" }
+  if k == "str" { return "show\{e.a[0].ty}(\{a[0]})" }
+  if k == "uni" { return "asU(\{a[0]})" }
+  if k == "opt" { return "asO(\{a[0]})" }
+  return a[0]
+}
+function text(e: Exp): string {
+  const k = e.k
+  if k == "lit" { return literal(e) }
+  if k == "var" { return need(e.v).name }
+  if k == "glob" { return "G.c" }
+  if k == "bump" { return "\{need(e.v).name}()" }
+  const a = e.a.map((x) => text(x))
+  if k == "if" { return "(if \{a[0]} { \{a[1]} } else { \{a[2]} })" }
+  if k == "sw" {
+    return "(match \{a[0]} & 3 { 0 => \{a[1]}, 1 => \{a[2]}, _ => \{a[3]} })"
+  }
+  if k == "or" { return "(\{a[0]} ?? \{a[1]})" }
+  if k == "and" { return "(\{a[0]} && \{a[1]})" }
+  if k == "or2" { return "(\{a[0]} || \{a[1]})" }
+  if k == "wait" { return "(await \{a[0]})" }
+  if k == "got" { return "(await \{need(e.v).name})" }
+  if k == "call" {
+    const f = e.f
+    return if f != null { "\{f.name}(\{a.join(", ")})" } else if e.s == "same" { "same<\{spelled(e.ty.slice(1, e.ty.length))}>(\{a[0]})" } else { "askI(\{a[0]}, \{a[1]})" }
+  }
+  return operation(e, a)
+}
+// How a loop goes over the first elements of list `t`: in the list, or in a map, with an entry that is gone or without.
+function walked(name: string, t: string): string {
+  if t.length % 3 == 0 { return "\{name}_ in few(\{t})" }
+  return "_, \{name}_ in byIndex(few(\{t}), \{t.length % 3 == 1})"
+}
+function lines(b: Stm[], out: string[]) {
+  for s in b {
+    const k = s.k
+    const v = s.v
+    const e = s.e
+    const t = if e == null { "" } else { text(e) }
+    const name = if v == null { "" } else { v.name }
+    if s.late > 0 { out.push("// late \{s.late}") }
+    if k == "let" {
+      out.push(
+        "\{if need(v).ty.length == 2 { "const" } else { "let" }} \{name}: \{spelled(need(v).ty)} = \{t}",
+      )
+    } else if k == "set" {
+      out.push("\{name} = \{t}")
+    } else if k == "print" {
+      out.push("print(\"\{s.n} \" + \{t})")
+    } else if k == "push" {
+      out.push("\{name}.push(\{t})")
+    } else if k == "gset" {
+      out.push("G.c = \{t}")
+    } else if k == "do" {
+      out.push("use(\{t})")
+    } else if k == "clo" {
+      out.push(
+        "const \{name} = (): i32 => { \{t} = (\{t} + \{s.n}) & 4095; return \{t} }",
+      )
+    } else if k == "fn" {
+      whole(need(s.f), out)
+    } else if k == "cancel" {
+      out.push("\{name}.cancel()")
+    } else if k == "keep" {
+      out.push("K.t = \{name}")
+    } else if k == "cancelkept" {
+      out.push("cancelKept()")
+    } else if k == "onend" {
+      out.push("\{name}.onEnd(() => { print(\"end \{s.n}\") })")
+    } else if k == "ret" {
+      out.push("return \{t}")
+    } else if k == "brk" {
+      out.push("break @\{s.label}")
+    } else if k == "cont" {
+      out.push("continue @\{s.label}")
+    } else {
+      out.push(
+        if k == "if" { "if \{t} {" } else if k == "block" { "@\{s.label} {" } else if k == "for" { "@\{s.label} for \{name}_ in 0 until \{t} {" } else if k == "each" { "@\{s.label} for \{walked(name, t)} {" } else { "@\{s.label} while \{t} {" },
+      )
+      if k == "for" || k == "each" { out.push("let \{name} = \{name}_") }
+      if k == "while" { out.push("\{name} += 1") }
+      lines(s.body, out)
+      if s.els.length > 0 {
+        out.push("} else {")
+        lines(s.els, out)
+      }
+      out.push("}")
+    }
+  }
+}
+function whole(f: Fn, out: string[]) {
+  const late = anyWait(f.body)
+  // Every other one leaves its result to the compiler.
+  const ret = if f.vars.length % 2 == 0 && late && f.ret != "b" && f.ret != "f" { "" } else { ": " + spelled("T" + f.ret) }
+  out.push(
+    "function \{f.name}(\{f.ps.map((p) => "\{p.name}_: \{spelled(p.ty)}").join(", ")})\{ret} {",
+  )
+  for p in f.ps { out.push("let \{p.name}: \{spelled(p.ty)} = \{p.name}_") }
+  lines(f.body, out)
+  out.push("}")
+}
+export function waiting(f: Fn): string[] {
+  const out = []
+  whole(f, out)
+  return out
+}

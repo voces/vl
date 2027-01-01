@@ -64,5 +64,5 @@ native `vl` CLI, and an in-browser playground.
   SIMD `f64x2`/relaxed SIMD, SIMD single-lane loads and stores, `f32x4` negate and rounding,
   atomics other than `i32`, memory over 4 GB, `std:build`, lazy identity hash serials, deferred import forms
   (import maps, namespace/default imports, export-all), workspace symbols/DAP/call hierarchy.
-- **Standing non-goals:** exceptions, `async`/`await`, separate compilation/wasm linking, WASI,
+- **Standing non-goals:** exceptions, separate compilation/wasm linking, WASI,
   and in-language GC knobs.

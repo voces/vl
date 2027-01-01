@@ -600,6 +600,9 @@ const FIX_CAST = "redundant cast"
 const FIX_STRICT_EQ = "strict equality"
 const FIX_ANNOTATE = "annotate the binding"
 const FIX_NAME_ARG = "name the argument"
+const FIX_AWAIT = "no `await` here"
+const FIX_TASK = "write the result"
+const FIX_STALE = "wait on the line before"
 // The imports this file's own errors ask for, one exporter each (`cliAskImport`): the
 // specifier text to add, the module to add it to ("" for none), and whether a method call asks.
 type CliImpAsk = { item: string, spec: string, method: boolean }
@@ -3332,7 +3335,15 @@ function cliCollectFixes(cli: Cli, src: string) {
     rq = rq + 1
   }
   // Of two edits at one offset, the one listed earlier is applied first.
-  for w in [FIX_CAST, FIX_STRICT_EQ, FIX_ANNOTATE, FIX_NAME_ARG] {
+  for w in [
+    FIX_CAST,
+    FIX_STRICT_EQ,
+    FIX_ANNOTATE,
+    FIX_NAME_ARG,
+    FIX_AWAIT,
+    FIX_TASK,
+    FIX_STALE,
+  ] {
     cliAskedEdits(cli.fix, src, starts, w)
   }
   cliMissingImportEdits(cli.fix, src, clauses, starts, moves)
@@ -3611,6 +3622,15 @@ function cliAskFix(cli: Cli, i: i32) {
   } else if code == "named-arg-out-of-position" {
     // Each positional argument after a misplaced named one takes its name.
     cliAskInserts(cli.fix, FIX_NAME_ARG, data, "", "name", ": ")
+  } else if code == "await-no-task" {
+    cliAskEdits(cli.fix, FIX_AWAIT, data)
+  } else if code == "task-exported" {
+    cliAskEdits(cli.fix, FIX_TASK, data)
+  } else if code == "stale-read" {
+    // One in a round, since two would take one name.
+    if !cli.fix.asks.some((a) => a.what == FIX_STALE) {
+      cliAskEdits(cli.fix, FIX_STALE, data)
+    }
   } else if code == "redundant-cast" {
     const kv = cliDataVals(data, "keep")
     if kv.length == 1 { cliAskSpan(cli.fix, i, FIX_CAST, decDigitsOf(kv[0])) }
@@ -3673,6 +3693,28 @@ function cliAskInserts(
   }
 }
 
+// Asks for fix `what` to make each edit of payload `data`: its `text` from `line` and `col` to `endLine` and `endCol`.
+function cliAskEdits(fix: CliFixes, what: string, data: string) {
+  const all = (key: string) => cliDataVals(data, key).map((v) => decDigitsOf(v))
+  const lines = all("line")
+  const cols = all("col")
+  const endLines = all("endLine")
+  const endCols = all("endCol")
+  for txt, k in cliDataVals(data, "text") {
+    fix.asks.push(
+      {
+        what,
+        line: lines[k],
+        col: cols[k],
+        endLine: endLines[k],
+        endCol: endCols[k],
+        keep: 0,
+        txt,
+      },
+    )
+  }
+}
+
 // The edits for the asked fixes named `what`.
 function cliAskedEdits(
   fix: CliFixes,
@@ -3687,7 +3729,9 @@ function cliAskedEdits(
       // Another fix's, or a span outside this source.
     } else if what == FIX_RETURN {
       cliPushReturn(fix, so, starts)
-    } else if a.txt != "" || (a.keep > 0 && so + a.keep < eo) {
+    } else if a.txt != ""
+      || what == FIX_AWAIT
+      || (a.keep > 0 && so + a.keep < eo) {
       const txt = src.slice(so, so + a.keep) + a.txt
       cliPushFixRepl(fix, so, eo - so, txt, what, starts)
     }

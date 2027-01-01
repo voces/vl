@@ -1,0 +1,93 @@
+// `vl check --fix` around `await` (E18.1, E18.2, E18.4): it writes what is certain, and leaves the rest as it is.
+
+import { expect, it } from "std:test"
+import { env, readOrFail, scratchDir, vl, writeIn } from "./support/harness"
+
+// `src` becomes `want` by `--fix`, and `vl check` has nothing to say of it then.
+function becomes(name: string, src: string[], want: string[]) {
+  const text = (lines: string[]) =>
+    "import { Task } from \"std:task\"\n\n" + lines.join("\n") + "\n"
+  const file = writeIn(scratchDir("await-" + name), "main.vl", text(src))
+  const compiler = env("VL_COMPILER_WASM")
+  vl(["check", file, "--fix", "--concise", "--compiler", compiler])
+  expect(readOrFail(file)).toEqual(text(want))
+  const again = vl(["check", file, "--concise", "--compiler", compiler])
+  expect(again.code).toEqual(0)
+}
+
+it("takes away an `await` with nothing to wait for", () => {
+  becomes(
+    "no-task",
+    [
+      "export function f(a: i32, t: Task<i32>): Task<i32> {",
+      "  return await a + await t", "}",
+    ],
+    [
+      "export function f(a: i32, t: Task<i32>): Task<i32> {",
+      "  return a + await t", "}",
+    ],
+  )
+})
+
+it("writes the result of an exported function that waits", () => {
+  becomes(
+    "exported",
+    ["export function f(t: Task<i32>) {", "  return await t", "}"],
+    ["export function f(t: Task<i32>): Task<i32> {", "  return await t", "}"],
+  )
+})
+
+it("waits on a line before, where a value may be out of date", () => {
+  becomes(
+    "stale",
+    [
+      "let total = 0",
+      "",
+      "export function f(t: Task<i32>): Task<null> {",
+      "  total += await t",
+      "}",
+      "",
+      "print(total)",
+    ],
+    [
+      "let total = 0",
+      "",
+      "export function f(t: Task<i32>): Task<null> {",
+      "  const answer = await t",
+      "  total += answer",
+      "}",
+      "",
+      "print(total)",
+    ],
+  )
+})
+
+it("waits before in a body on one line, and on the left of a `??`", () => {
+  becomes(
+    "inline",
+    [
+      "let total = 0",
+      "",
+      "export function f(t: Task<i32>): Task<null> { total += await t }",
+      "",
+      "export function g(t: Task<i32 | null>): Task<null> {",
+      "  total += await t ?? 0",
+      "}",
+      "",
+      "print(total)",
+    ],
+    [
+      "let total = 0",
+      "",
+      "export function f(t: Task<i32>): Task<null> { const answer = await t",
+      "  total += answer }",
+      "",
+      "export function g(t: Task<i32 | null>): Task<null> {",
+      "  const answer2 = await t",
+      "  total += answer2 ?? 0",
+      "}",
+      "",
+      "print(total)",
+    ],
+  )
+})

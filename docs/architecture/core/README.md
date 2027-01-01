@@ -51,6 +51,7 @@ module does. Unless a program is loose, a text at a fixed type is the program's 
 | `around.vl` | what holds a node, and how a value is written | `compiler/core/around.vl:aroundAll` |
 | `literal_flow.vl` | whether texts are compared by reference | `compiler/core/literal_flow.vl:settleFlows`, `compiler/core/literal_flow.vl:isFixedType` |
 | `tasks.vl` | a task that nothing keeps, and why ([findings.md](findings.md)) | `compiler/core/tasks.vl:refuseDropped`, `compiler/core/fits.vl:dropsTask` |
+| `pieces.vl`, `owned.vl`, `stale.vl` | how a function with an `await` stops and goes on, which tasks end with it, and what may be out of date ([waiting.md](waiting.md)) | `compiler/core/pieces.vl:cut`, `compiler/core/owned.vl:keepTasks`, `compiler/core/stale.vl:refuseStale` |
 | `jobs.vl`, `job_constants.vl`, `job_reach.vl`, `job_calls.vl`, `job_copies.vl` | whether a function can run on another thread, and why not, and the calls of `std:thread` that ask ([jobs.md](jobs.md)) | `compiler/core/jobs.vl:findingsOf`, `compiler/core/job_calls.vl:jobAnswers`, `compiler/core/job_constants.vl:whyNotRead` |
 | `storage.vl` | how a type is stored, and what its slots hold | `compiler/core/storage.vl:putInto`, `compiler/core/storage.vl:layoutsOf`, `compiler/core/storage.vl:storageOf`, `compiler/core/storage.vl:armAt`, `compiler/core/storage.vl:brokenBy` |
 
@@ -328,8 +329,7 @@ Programs that are refused, faults and slow code are listed in [core-open-work.md
   type and a type stored as its base is: a `{f: G, x: i32}[]` is read as a
   `readonly ({x: i32} | N)[]` where `N` is a nominal type over that record.
 - No law on random types covers reading in place yet, only the examples in `storage.test.vl`.
-- `inPlace` walks a group for each pair of members: a union of 800 function types takes seconds to
-  deliver in place.
+- `inPlace` walks a group for each pair of members: a union of 800 function types takes seconds to deliver in place.
 - Reading in place is refused by types alone where the closed logs could show that no value of the
   other function type reaches the place. `null` alone is read as a nullable function, and as no other
   nullable reference that is stored another way.
