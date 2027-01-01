@@ -79,6 +79,7 @@ import {
   widthsOf,
 } from "./record"
 import { callsBack, earlyIn, leftBelow } from "./early"
+import { handsOver } from "./handed_facts"
 import { crowdedIn, newSolve, settle, unsettled } from "./solve"
 import {
   BOOL,
@@ -296,6 +297,7 @@ export function newRun(
     doubting: Set(),
     shrank: false,
     retried: Set(),
+    hands: Map(),
     waited: false,
     takes: { on: false, wanted: false },
     endless: Set(),
@@ -642,6 +644,8 @@ function settleModule(
   let rounds = 0
   let waits = 0
   let fills = 0
+  let hands = 0
+  let wasHanded = false
   const tells: Tells = { refused: 0, guessed: 0, mayTake: true }
   const trial = newTrial()
   let own: Instance[] = []
@@ -663,6 +667,12 @@ function settleModule(
     run.begins = false
     if m.begun && !run.stale {
       dropLeft(run, m, [start].concat(m.cells).concat(own), before)
+    }
+    // Only once the types have settled without it: a fact can rest on one that a use is yet to give.
+    const isHanded = !run.stale && handsOver(run)
+    if isHanded {
+      hands += 1
+      run.stale = true
     }
     if fillInside(newWalk(run, start).opens) { run.stale = true }
     if !run.stale && !isStd(m) { takeWanted(run, start) }
@@ -703,10 +713,10 @@ function settleModule(
     if run.waited { waits += 1 } else { rounds += 1 }
     // A place may have the `i64` of a number that went back.
     if run.shrank && run.stale { run.clears = true }
-    const isReset = tellsMore || run.drops || trial.goes
+    const isReset = tellsMore || run.drops || isHanded || trial.goes
     if isReset || run.clears || !isFilled {
-      // The start and the variables may know functions that filled a list of another type, or what a call gave before
-      // its place said more.
+      // The start and the variables may know functions that filled a list of another type, what a call gave before its
+      // place said more, or new values at a type that the facts handed over rule out.
       const shared = [start]
         .concat(m.cells)
         .concat(run.commons.values().slice(commons, run.commons.length))
@@ -732,8 +742,13 @@ function settleModule(
         fills += 1
       }
       rounds = 0
+    } else if wasHanded {
+      // A variable whose type went has it again from this round on. An open part may have taken what it began with.
+      for i in [start].concat(m.cells) { i.opens = Map() }
     }
+    wasHanded = isHanded
     if rounds > most()
+      || hands > most()
       || fills > 4 * (run.filled.length + run.remade.length) + 4 {
       start.faults.push(unsettled(start))
       break
@@ -780,6 +795,7 @@ function beginRound(run: Run, mayWait: boolean) {
   run.clears = false
   run.doubting = Set()
   run.shrank = false
+  run.hands = Map()
   run.stale = false
   run.takes.wanted = false
   run.anew = Set()

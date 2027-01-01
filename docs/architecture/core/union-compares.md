@@ -21,7 +21,8 @@ null included. The function is written once the storage is known, so two members
 fields need no code (`equals.vl:neverMeet`), nor does an arm that is never equal, unless a record may be of two arms
 (`by_layout.vl:sharesLayout`).
 
-A record that fits two members is taken as the first one, so the order of the members is a part of the function's name,
+A record that fits two members is taken as the first that the other side has too (`unions.vl:waysFrom`), else as the first
+one, so the order of the members is a part of the function's name,
 as are the own type of each side and, where it differs, the type that its place knows it as (`glance.vl:equalKey`).
 
 These stay in place: a side that its place, its variable or a test knows as another type or in another order, or whose
