@@ -64,11 +64,11 @@ in an error it also reads `check_suggest.vl`, whose answers depend on spellings 
 
 ## How it works
 
-**Types.** A type is a handle into one `Types` table, and a node is made once. A handle is no
-identity between two tables; `typeKey` is, because it spells a type's content and its declaring
-module. A written name is an alias node, kept for messages. `shapeOf` gives a type without its
-names, and two types are the same when their shapes are one handle. A nominal type stands for
-itself; `baseOf` is the one way to what it is made of, and storage, reads and tests all ask it.
+**Types.** A type is a handle into one `Types` table, and a node is made once. A handle is no identity between two
+tables; `typeKey` is: the type's own text, its declaring module in it, with the keys of its parts, and its digest where
+it is long. The order of keys means nothing. A written name is an alias node, kept for messages. `shapeOf` gives a type
+without its names, and two types are the same when their shapes are one handle. A nominal type stands for itself;
+`baseOf` is the one way to what it is made of, and storage, reads and tests all ask it.
 
 **Kept answers.** `membersOf`, `stands`, `tests`, `deliver`, `split` and `join` keep their answers in
 the `Types` table, by handle. An answer rests on the bodies of the names in it, which are set before it
