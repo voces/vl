@@ -219,13 +219,20 @@ it("knows what a collection does to references", () => {
   }
   const slot = memAt(RBP, -16)
   expect(
-    [over([-16], slot), over([-16], RBX), over([], slot), over([-8, -16], slot)],
+    [
+      over([-16], slot),
+      over([-16], RBX),
+      over([], slot),
+      over([-8, -16], slot),
+      over([-20], slot),
+    ],
   ).toEqual(
     [
       "right",
       "step 13, ask: register 3 does not hold v1",
       "step 13, ask: frame -16 does not hold v1",
       "step 12, call: frame -8 holds no reference",
+      "step 12, call: frame -20 holds no reference",
     ],
   )
 })
@@ -480,4 +487,43 @@ it("says what is wrong", () => {
       "step 4, copy: a write to v1",
     ],
   )
+})
+
+it("reads what a later way back changes again, as far as that goes", () => {
+  // Three loops in one another, each with the next in the middle of it. The innermost writes another value over what rsi
+  // holds, which the first step of the outermost reads.
+  const loops = (writes: boolean): string => short((a) => {
+    const heads = [newLabel(a), newLabel(a), newLabel(a)]
+    for h, k in heads {
+      bind(a, h)
+      insImm(a, CMP, true, if k == 0 { old(RSI, 1) } else { old(RDI, 0) }, 0)
+    }
+    if writes { ins(a, MOV, true, RSI, old(RDI, 0)) }
+    for k in 2 to 0 step -1 { jcc(a, CC_NE, heads[k]) }
+  })
+  expect([loops(false), loops(true)]).toEqual(
+    ["right", "step 5, ask: register 6 does not hold v1"],
+  )
+})
+
+it("says the first mistake in the order of the steps", () => {
+  // The second read is wrong the first time that it is reached, the one before it only by the way back.
+  const found = short((a) => {
+    const again = newLabel(a)
+    bind(a, again)
+    insImm(a, CMP, true, old(RSI, 1), 0)
+    insImm(a, CMP, true, old(RBX, 0), 0)
+    ins(a, MOV, true, RSI, old(RDI, 0))
+    jcc(a, CC_NE, again)
+  })
+  expect(found).toEqual("step 5, ask: register 6 does not hold v1")
+})
+
+it("takes no label at two places", () => {
+  const found = short((a) => {
+    const twice = newLabel(a)
+    bind(a, twice)
+    bind(a, twice)
+  })
+  expect(found).toEqual("a label at two places")
 })

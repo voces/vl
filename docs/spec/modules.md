@@ -163,8 +163,8 @@ program uses of the host.
 > Why: Every function that the host can call must be kept in the output, so exporting those of all modules
 > would keep code that nobody calls. A number crosses to the host as it is, a `u32` or a `u64` as
 > its bits, which JavaScript reads as signed. A string, list or record crosses
-> as a reference that the host cannot read or build itself. The module has helper functions for that, for a
-> loader that asks for them.
+> as a reference that the host cannot read or build itself. The module has helper functions, with which the
+> JavaScript loader copies a string or a `u8[]`.
 
 ## <a id="m3"></a>M3. Imports
 
@@ -1006,23 +1006,48 @@ The host's function may call what the entry module exports before it returns ([s
 
 ### <a id="m8-2"></a>**M8.2** What can cross
 
-The parameters and the result of an `extern function` are an `i32`, `i64`, `f32`, `f64` or `boolean`. No other type
-is accepted, also none that is made from these, such as `i32 | null`, `1 | 2` or a `new` type:
+The parameters and the result of an `extern function` are an `i32`, `i64`, `f32`, `f64`, `boolean`, `string`, `u8[]`
+or `readonly u8[]`. The result can also be `void` or `never` ([M8.1](#m8-1)). No other type is accepted, not even one
+made from these, such as `string | null`, `1 | 2` or a `new` type:
 
 ```vl
-extern function show(s: string): void // refused: extern `show` takes `string`, which cannot cross a host boundary
+extern function ask(question: string): string
+extern function save(name: string, data: readonly u8[]): boolean
+extern function show(names: string[]): void // refused: extern `show` takes `string[]`, which cannot cross a host boundary
 ```
 
-To give the host bytes, put them in a buffer and pass its `base` and `length` ([std.md §STD3.3](std.md#std3-3)).
+**A string or list is copied.** If one side changes the list later, the other doesn't see it. With
+`readonly u8[]`, a parameter also takes a list that may only be read:
 
-> Why: Every host has these five types. It cannot read or build a string, a list or a record of VL.
+```vl
+extern function save(name: string, data: readonly u8[]): boolean
 
-> Status: partial: another name for one of the five types, as `type Id = i32`, is refused too.
+export function saveTwice(data: u8[]) {
+  save("a.bin", data) // the host gets a copy
+  data.push(0) // the host still has the old bytes
+  save("b.bin", data)
+}
+```
+
+The JavaScript loader makes the copy. It also checks the values: the call fails if a string is not valid UTF-8
+([types.md §T1.7](types.md#t1-7)), or if the host returns a value of another type where a result is expected. The error
+names the function. Two programs that are linked without the loader can share the list, so pass only numbers and
+booleans between them.
+
+To share bytes without a copy, put them in a buffer and pass its `base` and `length`
+([std.md §STD3.3](std.md#std3-3)). To pass a record or another list, pass its JSON text ([std.md
+§STD3.10](std.md#std3-10), [§STD3.10a](std.md#std3-10a)).
+
+> Why: Every host has numbers, text and bytes of its own, so these can be copied. It has nothing that matches a
+> record of VL.
+
+> Status: partial: another way to write one of these types, as `type Id = i32` or `Array<u8>`, is refused too. In a
+> program with its own `type string = i32`, an extern's `string` is still text.
 
 ### <a id="m8-3"></a>**M8.3** `extern let` and `extern const`
 
-These are variables that the host or another program owns. You write the type, one of those in [M8.2](#m8-2), and
-no value:
+These are variables that the host or another program owns. You write the type, which is `i32`, `i64`, `f32`, `f64` or
+`boolean`, and no value:
 
 ```vl
 extern let counter: i64
@@ -1043,3 +1068,5 @@ extern let counter: i64 = 0 // refused: `extern let counter` has no initializer
 ```
 
 `vl run` takes the values from `--extern counter=5`.
+
+> Status: partial: another name for one of these types, as `type Id = i32`, is refused.
