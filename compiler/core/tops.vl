@@ -30,6 +30,7 @@ import { ownFunctions } from "./own_records"
 import {
   Answer,
   AnswerKind,
+  Ask,
   Import,
   Instance,
   Known,
@@ -185,9 +186,7 @@ function declaredAs(w: Walk, m: Module, name: string): Answer {
       own.i.types[p] = t
     }
     a.sig = signatureOf(own, node, d)
-    a.asks = own.i.asks
-    a.askings = own.i.askings
-    for f in own.faults { m.faults.push(f) }
+    says(a, own)
     return a
   }
   const lambda = if d is LetDecl && d.letKw == "const" && d.letType < 0 { lambdaAt(d.letInit) } else { -1 }
@@ -196,24 +195,30 @@ function declaredAs(w: Walk, m: Module, name: string): Answer {
     const own = newWalk(w.run, asideOf(m))
     const a = kept(m, name, "function", lambda)
     a.sig = signatureOf(own, lambda, f)
-    a.asks = own.i.asks
-    a.askings = own.i.askings
-    for x in own.faults { m.faults.push(x) }
+    says(a, own)
     return a
   }
   // A `const` that leads to itself reads a variable, here.
   const a = kept(m, name, "variable", node)
-  a.known = if d is LetDecl && d.letKw == "const" && d.letInit >= 0 { knownAt(w, m, d.letInit, d.letType) } else { null }
+  const plainly = asideOf(m)
+  a.known = if d is LetDecl && d.letKw == "const" && d.letInit >= 0 { knownAt(newWalk(w.run, plainly), m, d.letInit, d.letType) } else { null }
+  for key, q in plainly.asks { w.i.asks[key] = q }
+  a.rests = plainly.asks
   if a.known != null {
     a.means = "constant"
   } else if d is LetDecl && (m.held.has(name) || m.hostVars.has(node)) {
     const typed = newWalk(w.run, asideOf(m))
     const ann = if d.letType < 0 { -1 } else { typeAt(typed, d.letType) }
-    a.asks = typed.i.asks
-    a.askings = typed.i.askings
-    for x in typed.faults { m.faults.push(x) }
+    says(a, typed)
     // What each place puts there keeps its own type.
     const written = if ann >= 0 && varies(w.ts, ann) { heldAt(w.ts, ann) } else { ann }
+    const had = w.run.cells[node]
+    if had != null {
+      if written >= 0 { had.result = written }
+      had.open = written < 0
+      a.cell = had
+      return a
+    }
     // Every module that declares a variable of the host's reads the same one.
     const own = m.hostVars[node]
     const cell = newInstance(
@@ -243,6 +248,55 @@ export function passedOn(
   const a = kept(m, name, "machine", -1)
   a.name = replaceAll(from.name, "_", "")
   return a
+}
+
+// Has answer `a` keep what the walk `own` of its declaration asked and found wrong.
+function says(a: Answer, own: Walk) {
+  a.asks = own.i.asks
+  a.askings = own.i.askings
+  a.faults = own.faults
+  const rests: Map<string, Ask> = Map()
+  for all in [a.rests ?? Map(), own.i.asks] {
+    for key, q in all { rests[key] = q }
+  }
+  a.rests = rests
+  for f in own.faults { a.home.faults.push(f) }
+}
+
+// Forgets the answers of `m` whose types rest on a variable of `m` or on what a function of it gives, and those that rest
+// on one of these: a round of its walk may give those other types, and whoever names one from now on has it read anew.
+export function forgetTyped(run: Run, m: Module) {
+  const gone: Set<string> = Set()
+  const isLoose = (q: Ask): boolean => {
+    return q.module == m.key
+      && (q.about == "cell"
+      || q.about == "call"
+      || q.about == "name" && gone.has(q.name))
+  }
+  let count = -1
+  while count < gone.length {
+    count = gone.length
+    for name, a in m.answers {
+      if !gone.has(name) && (a.rests?.values().some(isLoose) ?? false) {
+        gone.add(name)
+      }
+    }
+  }
+  for name in gone {
+    const wrong = m.answers[name]?.faults ?? []
+    if wrong.length > 0 {
+      m.faults = m.faults.filter((f) => !wrong.some((x) => x === f))
+    }
+    m.answers.delete(name)
+    // What they say as text (`reuse.vl:answerAmong`) goes too.
+    run.means.delete("name " + m.key + "#" + name)
+    run.means.delete("guard " + m.key + "#" + name)
+    for shown, x in m.exports {
+      if x.key == m.key && x.name == name {
+        run.means.delete("public " + m.key + "#" + shown)
+      }
+    }
+  }
 }
 
 // What the public name `name` of module `key` is, or null for one that the program doesn't hold.
