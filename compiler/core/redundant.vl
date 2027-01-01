@@ -2,35 +2,37 @@
 // D3.3): the body is walked once more without its annotations, and an annotation is redundant where
 // the binding has the same type then.
 
-import { keyedNamed } from "./table"
+import { F64, I32, I64, keyedNamed } from "./table"
 import {
   ArrayLit,
-  BinExpr,
+  AsExpr,
+  Block,
   Call,
+  ForIn,
+  ForRange,
   FuncDecl,
   Ident,
   LetDecl,
   NumLit,
   ObjLit,
+  Program,
   StrLit,
-  Unary,
+  WhileStmt,
   declExported,
   tsTypeofOps,
   tsWritesParamNames,
 } from "../ast"
 import { cexIsRadix } from "../const_exact"
-import { aloneType } from "./consts"
+import { Tree, aloneType, constAt, isRun, literalTree } from "./consts"
 import { plainly } from "./costs"
 import { isKnown, ownOf } from "./fits"
-import { hasHex } from "./written_numbers"
-import { holdsNumber, holdsType, readsWider } from "./joints"
-import { answerOf, functionOf } from "./tops"
+import { readsWider } from "./joints"
+import { answerOf, functionOf, typeAt } from "./tops"
 import { given } from "./opens"
 import { walkedAt } from "./place"
-import { Instance, Signature, asideOf, isInside, newInstance } from "./record"
+import { Instance, asideOf, isInside, newInstance } from "./record"
 import { namesKey, shapeOf } from "./shapes"
 import { settle } from "./solve"
-import { I32 } from "./table"
 import { funcOf, heldAt, slotType } from "./types"
 import {
   Binding,
@@ -77,80 +79,6 @@ export function findsGiver(w: Walk, b: Binding, v: Value) {
   }
 }
 
-// Which annotations a call needs: of each `const`, for a parameter that would take the number as an `i64`; of each variable,
-// beside a hexadecimal number (`vl check --fix` may make a `let` a `const`); or of one that may begin with such a number.
-type Needs = "const" | "any" | "radix"
-
-// Notes that the annotations of the variables that the number at `node` reads are needed there, as `needs` says. `seen`
-// holds those on the way.
-export function notesTyped(
-  w: Walk,
-  node: i32,
-  seen: Set<i32>,
-  needs: Needs = "const",
-) {
-  if node < 0 { return }
-  const n = nodeAt(bare(node))
-  if n is Unary { notesTyped(w, n.unArg, seen, needs) }
-  if n is BinExpr {
-    notesTyped(w, n.binLeft, seen, needs)
-    notesTyped(w, n.binRight, seen, needs)
-  }
-  if !(n is Ident) { return }
-  const at = bindingOf(w, n.identName)?.node
-    ?? answerOf(w, w.m, n.identName).node
-  const d = if at < 0 { null } else { nodeAt(at) }
-  if !(d is LetDecl) || seen.has(at) { return }
-  const isConst = d.letKw == "const"
-  if !isConst && needs == "const" { return }
-  seen.add(at)
-  if d.letType < 0 {
-    if isConst { notesTyped(w, d.letInit, seen, needs) }
-    return
-  }
-  if needs == "radix" && !maySayRadix(d.letInit) { return }
-  finds(w, at, false, plainly("redundant-type", I32, at, d.letName))
-}
-
-// Notes the annotations that say what the numbers in the arguments `vs` at `nodes` of a call with signature `s` are (T9.6b): all
-// that are read beside a hexadecimal number, and else those of such numbers, where the place of type `want` may read them as others.
-export function findsNeeded(
-  w: Walk,
-  s: Signature,
-  nodes: i32[],
-  vs: Value[],
-  want: i32,
-) {
-  const isHex = vs.some(hasHex)
-  if isHex
-    || readsWider(w.ts, want)
-      && vs.some((v) => holdsNumber(w.ts, v.ty))
-      && (s.holes?.types ?? []).some((hole) => holdsType(w.ts, s.result, hole)) {
-    notesAll(w, nodes, if isHex { "any" } else { "radix" }, Set())
-  }
-}
-
-function notesAll(w: Walk, nodes: i32[], needs: Needs, seen: Set<i32>) {
-  for node in nodes {
-    const n = if node < 0 { null } else { nodeAt(node) }
-    if n is Ident {
-      notesTyped(w, node, seen, needs)
-    } else if n != null && !(n is NumLit) && !(n is StrLit) {
-      notesAll(w, nodeChildren(node), needs, seen)
-    }
-  }
-}
-
-// Whether the value at `node` may have a radix number in it: one is written there, or a variable is read.
-function maySayRadix(node: i32): boolean {
-  if node < 0 { return false }
-  const n = nodeAt(node)
-  if n is NumLit { return cexIsRadix(n.numText) }
-  if n is Ident { return true }
-  const isNamed = n is Call && n.callFn >= 0 && nodeAt(n.callFn) is Ident
-  return if n is Call && isNamed { n.callArgs.some(maySayRadix) } else { nodeChildren(node).some(maySayRadix) }
-}
-
 // Whether this walk leaves out the annotation of the binding at `node`.
 export function isDropped(w: Walk, node: i32): boolean {
   const p = w.run.plain
@@ -165,9 +93,94 @@ function isLent(w: Walk, node: i32, v: Value): boolean {
   if r != null && (r.from >= 0 || !r.written && isRaised(w, r.node)) {
     return true
   }
+  const d = nodeAt(node)
+  if v.read == null && d is LetDecl && d.letType >= 0 {
+    const isWide = readsWider(w.ts, typeAt(w, d.letType))
+    if readsByPlace(w, d.letInit, isWide, Set()) { return true }
+    if isWide && startsEmpty(node) {
+      const root = if w.i.decl < 0 { w.m.root } else { w.i.decl }
+      const its: Set<string> = Set()
+      its.add(d.letName)
+      if filledByPlace(w, root, its) { return true }
+    }
+  }
   const m = v.made
   return !startsEmpty(node)
     && (isRaised(w, node) || m != null && m.at.some((k) => isRaised(w, k)))
+}
+
+// Whether `node` holds a number that its place may give another value: a radix number that an `i32` and an `i64` read
+// otherwise, or a variable that takes an `i64` from a use. One may have taken it, which `isWide` asks for, or have been kept
+// from it by a use that needs an `i32`. `seen` has the variables looked into so far.
+function readsByPlace(
+  w: Walk,
+  node: i32,
+  isWide: boolean,
+  seen: Set<i32>,
+): boolean {
+  if node < 0 { return false }
+  const n = nodeAt(node)
+  if n is NumLit { return isWideRadix(n) }
+  // A cast says how what is in it is read.
+  if n is AsExpr { return false }
+  if !(n is Ident) {
+    return nodeChildren(node).some((k) => readsByPlace(w, k, isWide, seen))
+  }
+  const b = bindingOf(w, n.identName)
+  const at = if b == null { answerOf(w, w.m, n.identName).node } else { b.node }
+  const d = if at < 0 || seen.has(at) { null } else { nodeAt(at) }
+  if !(d is LetDecl) || d.letType >= 0 { return false }
+  seen.add(at)
+  const h = holderOf(w, at)
+  return isWide && h.raised[at] == I64
+    || h.narrow[at] == true
+    || readsByPlace(w, d.letInit, isWide, seen)
+}
+
+// Whether a statement under `node` that reads one of `names` holds such a number.
+function filledByPlace(w: Walk, node: i32, names: Set<string>): boolean {
+  if node < 0 { return false }
+  if ownsStatements(node) {
+    return nodeChildren(node).some((k) => filledByPlace(w, k, names))
+  }
+  return mentions(node, names) && readsByPlace(w, node, true, Set())
+}
+
+// Whether `node` is made of statements.
+export function ownsStatements(node: i32): boolean {
+  const n = nodeAt(node)
+  return n is Program
+    || n is Block
+    || n is FuncDecl
+    || n is WhileStmt
+    || n is ForRange
+    || n is ForIn
+}
+
+// Whether something under `node` reads one of `names`.
+export function mentions(node: i32, names: Set<string>): boolean {
+  if node < 0 { return false }
+  const n = nodeAt(node)
+  return if n is Ident { names.has(n.identName) } else { nodeChildren(node).some((k) => mentions(k, names)) }
+}
+
+// Whether `n` is a radix number that an `i32` and an `i64` read otherwise.
+export function isWideRadix(n: NumLit): boolean {
+  const t = literalTree(n.numText)
+  return cexIsRadix(n.numText)
+    && constAt(t, I32).amiss == "none"
+    && !isAlike(t, I32)
+}
+
+// Whether constant `t` is the same number wherever it is read as where type `ty` holds it.
+export function isAlike(t: Tree, ty: i32): boolean {
+  if t.op == "pick" { return t.kids.every((k) => isAlike(k, ty)) }
+  if isRun(t) || t.float != (ty == F64) { return false }
+  if t.float { return t.op == "" || t.op == "neg" }
+  if ty != I32 && ty != I64 { return false }
+  const own = constAt(t, ty)
+  const wide = constAt(t, I64)
+  return own.amiss == "none" && wide.amiss == "none" && own.bits == wide.bits
 }
 
 function isRaised(w: Walk, node: i32): boolean {
@@ -268,7 +281,7 @@ function keptIn(run: Run, i: Instance): Map<i32, boolean> {
   for node in at.keys() { drops[node] = true }
   for turn in 0 until TURNS {
     if drops.length == 0 { return drops }
-    const of = againOf(i, turn)
+    const of = againOf(i, "~~~~".slice(0, turn + 1))
     const got: Map<i32, i32> = Map()
     run.plain = { of, drops, got }
     settle(run.solve, of, null, run.walk)
@@ -290,7 +303,7 @@ function keptIn(run: Run, i: Instance): Map<i32, boolean> {
 }
 
 // Gives `i` the questions of `other`, whose answers its hints rest on: a build that takes `i` takes those too.
-function asksToo(i: Instance, other: Instance) {
+export function asksToo(i: Instance, other: Instance) {
   for key, q in other.asks {
     if i.asks[key] == null { i.asks[key] = q }
   }
@@ -320,9 +333,9 @@ function calledAs(run: Run, i: Instance, t: i32): i32 {
 }
 
 // `i`, still to be walked, under a name that no call asks for.
-function againOf(i: Instance, turn: i32): Instance {
+export function againOf(i: Instance, more: string): Instance {
   const of = newInstance(
-    i.key + "~~~~".slice(0, turn + 1),
+    i.key + more,
     i.home,
     i.decl,
     i.params,

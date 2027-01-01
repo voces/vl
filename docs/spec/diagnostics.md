@@ -38,8 +38,6 @@ print(b) // prints 8
 A warning, info or hint never changes what a program means. If you do what an info or a hint says,
 by hand or with `vl check --fix`, the program still builds and prints the same.
 
-> Status: partial: `prefer-const` and `redundant-type` are also reported where a number would be another one as an exact constant, as for `let m = 100000` before `const y: i64 = m * 100000`.
-
 ## <a id="d2"></a>D2. Errors
 
 ### <a id="d2-1"></a>**D2.1** Every error is reported
@@ -234,13 +232,13 @@ A warning, an info or a hint is called a finding. Each has a `code`, a name that
 | `filled-shares-value` | warning | `filled(n, v)` or `xs.fill(v)` from `std:array` with a list, map, set or record `v` that can be changed: every slot holds the same one |
 | `debug-call` | warning | a call of `debug` from `std:debug`, which is for trying something out |
 | `non-home-to-string` | warning | a `toString(self: T)` outside the module that declares `T`, in a file that puts a `T` into a string, where the one of that module is used |
-| `prefer-const` | info | a `let` that is never assigned again |
+| `prefer-const` | info | a `let` that is never assigned again, unless a `const` could change a number ([D3.3a](#d3-3a)) |
 | `prefer-interpolation` | info | a string built with `+` that has three or more string literals among its pieces |
 | `map-has-guard-reread` | info | a `has` test that guards a read of the same key, `m[k]` or `m[k] as!` |
 | `union-let-no-melt` | info | a `let` with a union type that is written on more than one path inside a loop |
 | `collapsed-arm-value-test` | hint | `x is L` for a literal `L`, where the union of `x` also names the whole type of `L`, as `"a" \| string` does. The test then compares the value, as `==` does |
 | `contained-arm-is-test` | hint | `x is T` for a record type `T`, where every `T` also fits another record type of the union. So every `{ x: i32, y: i32 }` fits `{ x: i32 }`, and every `{ k: i32 }` fits `{ k: i32 \| string }`. The test then looks at the value |
-| `redundant-type` | hint | an annotation of a `let` or `const` that says what VL works out anyway ([D3.3](#d3-3)) |
+| `redundant-type` | hint | an annotation of a `let` or `const` that says what VL works out anyway ([D3.3](#d3-3), [D3.3a](#d3-3a)) |
 | `prefer-match` | hint | an `if` chain that a `match` could replace ([D3.1e](#d3-1e)) |
 | `prefer-filled` | hint | a variable without an annotation that starts as `[]` and is filled by `for _ in 0 until k`, where `k` is an integer literal and the body only pushes one literal value other than `null`; `filled(k, v)` from `std:array` builds the same list in one call |
 | `identity-null-test` | hint | `x === null` or `x !== null`, for which `==` is the usual form |
@@ -526,6 +524,22 @@ print(k + j + g()) // prints 6
 
 > Why: Those tell others how to use it.
 
+### <a id="d3-3a"></a>**D3.3a** Numbers that need their `let` or annotation
+
+A `let`, or a `const` with an annotation, gives its number a type. A `const` without one is exact
+([expressions.md §E9.1](expressions.md#e9-1)), so a calculation with it can have another result. Where
+it could, neither `prefer-const` nor `redundant-type` is reported:
+
+```vl
+let m = 100000 // no finding: as a `const`, `big` would be 10000000000
+const big: i64 = m * 100000
+print(big) // prints 1410065408
+let k = 1000 // info: `k` is never reassigned; use `const` instead of `let`
+print(k * 2) // prints 2000
+```
+
+A finding can also be missing where the program would print the same.
+
 ### <a id="d3-4"></a>**D3.4** `step 0`
 
 A range with `step 0` is an error and not a finding ([statements.md §S5.3](statements.md#s5-3)). It
@@ -621,8 +635,8 @@ keeps a change, and drops one that would stop a building file from building.
   ([modules.md §M6.1](modules.md#m6-1)). An import that an error names is added. If several modules
   export the name, the one that fits the value is taken: `xs.lastIndexOf(1)` on a list gets the one
   from `std:array`, and on a string the one from `std:str`.
-- **Variables.** A `let` that is never assigned again becomes a `const`, and an unneeded annotation
-  is removed.
+- **Variables.** A `let` that `prefer-const` reports becomes a `const`, and an annotation that
+  `redundant-type` reports is removed.
 - **Braces.** A body of an `if`, an `else` or a loop that begins on the same line gets its missing
   braces ([statements.md §S4.1](statements.md#s4-1)): `if (c) return x` becomes `if (c) { return x }`.
   It stays if there is another syntax error in it or right behind it.

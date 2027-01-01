@@ -144,6 +144,18 @@ since their uses are not in the walk. A number literal keeps its annotation wher
 number type. A function whose types a caller chooses is judged once, with nothing known of them.
 `driver.vl:reportRedundant` finds the text that `--fix` deletes.
 
+A `const` with no annotation is an exact constant, so a `let` or an annotation can be all that gives a number its type
+(D3.3a). `typed_numbers.vl:typedNumbers` asks what the program would be without it. Each body of the entry module that reads
+such a variable is walked twice more, once as it is and once with each of them read as the constant that it begins with
+(`Run.exact`, `exprs.vl:asExact`). Every expression has to have the same type and number in both, and every call the same
+function. The variables read in one that doesn't are kept, and so are all in a statement with a hexadecimal number that an
+`i32` and an `i64` read otherwise, since what stands beside it decides. The rest are walked again, until nothing differs. A
+kept `let` is a site for the linter (`reads typed`), which `prefer-const` passes over.
+
+What the walk of one function can't see about an annotation, `redundant.vl:readsByPlace` reads off the first value: such a
+hexadecimal number, or a variable that a use made an `i64` or that another use kept from it (`Instance.raised`, `narrow`).
+An empty container is asked for in the statements that name it.
+
 An error that `vl check --fix` or an editor repairs carries its `Repair`: the code of the repair, the token it starts at and
 the facts that they read (`repairs.vl:repairOf`). `driver.vl:reportWrong` writes them beside the text.
 A repair is given only where the text says the same thing to do: an import where one module has the name and
@@ -293,9 +305,9 @@ The cases of `tests/cases/` name theirs with `@hint`, `@info` and `@warning`.
   mistakes and passes over a function by `isSaidWhole`, and `stored.vl` has the findings. `walkStored` could take both from there.
 - A lambda that a function with an untyped parameter gets is judged by the calls there are.
 - `xs.pop() ?? d` and `xs.pop()!` inside `while xs.length > 0` are not found (`nulls.vl:isFilled`).
-- An annotation is told redundant by the type of its own binding. A variable that is computed from it and has no
-  type written can get another number type without it: `const a: i32 = 100000` and then `const b = a * a`.
-  So does a constant such as `0xFFFFFFFF`, which is `-1` as an `i32` and a larger number as an `i64`.
+- An annotation or a `let` is kept, though it changes nothing, where a statement has a hexadecimal number that an `i32` and an
+  `i64` read otherwise and names the variable, where two variables of one name are declared, and where eight rounds aren't
+  enough (`typed_numbers.vl:TURNS`).
 - An annotation that takes its type from one that has to stay is not found, nor any of a body that still loses one
   after four walks (`redundant.vl:TURNS`).
 - An empty map given a value of a second type gets no edit in an editor, since the type of its keys isn't at hand, nor
