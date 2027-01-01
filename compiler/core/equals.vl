@@ -1427,17 +1427,12 @@ function hashed(w: Walk, ls: Layouts, v: Value, code: Opnd): Opnd {
   if s == NULL { return folded(w, code, imm(I32, NULL_HASH)) }
   if isBox(w.ts, v.ty) {
     const isOne = (t: i32) => membersOf(w.ts, t).every((m) => kindOf(w.ts, m).form == "record")
-    const kinds: i32[] = []
-    if sharesLayout(w.ts, ls, v.ty) {
-      for t in toldApart(w.ts, v.ty) {
-        if isOne(t) { kinds.push(...kindsAt(w.ts, ls, t)) }
-      }
-    }
+    const ways = if sharesLayout(w.ts, ls, v.ty) { toldApart(w.ts, v.ty).filter(isOne) } else { [] }
     return eachWay(
       w,
       v,
       I32,
-      (x) => if kinds.length > 0 && isOne(x.ty) { hashAsStored(w, ls, x, kinds, code) } else { hashed(w, ls, x, code) },
+      (x) => if ways.length > 0 && isOne(x.ty) { hashAsStored(w, ls, x, ways, code) } else { hashed(w, ls, x, code) },
     )
   }
   if mayBeNull(w.ts, v.ty) {
@@ -1465,26 +1460,39 @@ function hashCall(w: Walk, v: Value, code: Opnd | null): Opnd {
   )
 }
 
-// `hashed` for `v`, a record of a union of `sharesLayout`, whose records are stored as `all`. Two that are one key may be
-// taken as two members, so it goes by what is stored: each number as an `f64`, and no part that some of `all` store in
-// another way, as a record with a narrower number in it. This is written in place, once for each way to it, so a part that
-// may be another such union has a function of its own.
+// `hashed` for `v`, a record of a union of `sharesLayout`, whose record members are `ways`. Two that are one key may be
+// taken as two members, so it goes by what is stored: each number as an `f64`. A part that some record stores in another
+// way is read as its place says, and is left out where two places differ. This is written in place, once for each way to
+// it, so a part that may be another such union has a function of its own.
 function hashAsStored(
   w: Walk,
   ls: Layouts,
   v: Value,
-  all: i32[],
+  ways: i32[],
   code: Opnd,
 ): Opnd {
   const h = local(w.b, I32)
   assign(w.b, h, folded(w, code, imm(I32, 0)))
-  asEach(w, inPlace(w, v), kindsAt(w.ts, ls, v.ty), (one) => {
+  const from = inPlace(w, v)
+  const areNumbers = (ts: i32[]) => ts.every((t) => isNum(shapeOf(w.ts, t)))
+  const isOne = (ts: i32[]) => areNumbers(ts) || ts.every((t) => same(w.ts, t, ts[0]))
+  asEach(w, from, kindsAt(w.ts, ls, v.ty), (one) => {
     for name, k in inOrder(kindOf(w.ts, one.ty).names) {
-      const ts = all.map((t) => fieldOf(w.ts, t, name)).filter((t) => t >= 0)
-      const isNumber = ts.every((t) => isNum(shapeOf(w.ts, t)))
-      if !isNumber && ts.some((t) => !same(w.ts, t, ts[0])) { continue }
-      const part = readField(w, one, name, -1)
-      const x = if isNumber { widest(w, part) } else { part }
+      const stored: i32[] = []
+      const shown: i32[] = []
+      for t in ways {
+        const own = kindsAt(w.ts, ls, t)
+          .map((l) => fieldOf(w.ts, l, name))
+          .filter((x) => x >= 0)
+        stored.push(...own)
+        const at = fieldOf(w.ts, t, name)
+        shown.push(...(if at >= 0 { [at] } else { own }))
+      }
+      const isAsStored = isOne(stored)
+      if !isAsStored && !isOne(shown) { continue }
+      const isShown = !isAsStored && fieldOf(w.ts, v.ty, name) >= 0
+      const part = readField(w, if isShown { from } else { one }, name, -1)
+      const x = if areNumbers(stored) { widest(w, part) } else { part }
       const at = lasting(w, folded(w, code, imm(I32, k + 1)))
       const add = if isParted(w.ts, x.ty) { hashCall(w, x, at) } else { hashed(w, ls, x, at) }
       assign(w.b, h, binary(w.b, I32, "add", add, ovOf(h)))

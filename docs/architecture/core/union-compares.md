@@ -48,7 +48,8 @@ a member, such as a read of a field, goes by the layout alone (`BOX_IS`) and tak
 
 Keys and the values of maps are compared by the types of their storage, which have no literals and no names: there the
 literals are parts like others, and only the right member has those of both. The hash of such a record goes by what it
-stores (`equals.vl:hashAsStored`), with each number as an `f64`. It is written in place, so a field that may be another
+stores (`equals.vl:hashAsStored`), with each number as an `f64`, and a field that some record stores in another way is read as
+its member says. It is written in place, so a field that may be another
 union has a function of its own, and the code doesn't grow with the nesting.
 
 The order of the members is a part of the function's name, as are the own type of each side and, where it differs, the
@@ -83,6 +84,8 @@ many members at many places.
   takes the two records that hold 3 for one, and `==` doesn't.
 - Literals in the elements of a list, a map or a set, or behind a field that leads to its own type, don't tell two members
   apart, nor do two function types.
+- The hash leaves out a field that some record stores in another way, if two members say different types for it. So a large
+  set or map of records that differ only in such fields is slow: they all have one hash.
 - Where a record can't be told to fit any member, as the types behind a link may hold more than each of them, nothing
   asks whether it can be read as the one that its layout gives.
 - `anyWay`, which has code only for the ways that may be equal, asks by the layout alone. It is used where no two
