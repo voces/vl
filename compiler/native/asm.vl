@@ -1,0 +1,575 @@
+// The code of a program while it is written, whatever the processor: its bytes, labels and places in the source, the way
+// back from each byte (`follow`), and the operations that a processor has for all others to use (`Machine`).
+import { Does, Mem, NONE, Place, Step, regOf } from "./machine"
+
+// The registers, by what the code uses them for; each processor says which of its own they are. Code that is written out
+// may use the scratch registers `T0` to `T3`, `F0`, `F1` and `F15`, and no variable is there. `A0` to `A4` take arguments, and
+// a call may change them; `S0` to `S2` outlast it. `T0` and `F0` have what a function gives.
+export const T0 = 0
+export const T1 = 1
+export const T2 = 2
+export const T3 = 11
+export const A0 = 7
+export const A1 = 6
+export const A2 = 8
+export const A3 = 9
+export const A4 = 10
+export const S0 = 3
+export const S1 = 12
+export const S2 = 13
+export const STACK = 4
+export const FRAME = 5
+export const HEAP_START = 14
+export const THREAD = 15
+export const F0 = 16
+export const F1 = 17
+export const F15 = 31
+
+// The register that a value of a rep needs: a whole one for four or eight bytes, or a float one for four, eight or 16. A
+// `ref` is a reference to an object, all 64 bits of it whatever it takes in one (`layout.vl`). `none` is what no
+// register here holds.
+export type RegKind = "none" | "i32" | "i64" | "f32" | "f64" | "v128" | "ref"
+
+// Whether that is a float register.
+export function inSse(k: RegKind): boolean {
+  return k == "f32" || k == "f64" || k == "v128"
+}
+
+// What an operation reads: a place, or a constant by its bits.
+export type Bits = { bits: i64 }
+export type Source = Place | Bits
+
+export type Ask = "eq"
+  | "ne"
+  | "lt"
+  | "ltu"
+  | "le"
+  | "leu"
+  | "gt"
+  | "gtu"
+  | "ge"
+  | "geu"
+export type TakeAsk = "eq" | "lt" | "ltu"
+// A question that code can branch on: how `x` and `y` of kind `ofKind` compare, whether the object of reference `object` has
+// a type with a number from `first` to `last`, or whether the 64 bits at `isBelow0` are. A NaN differs from everything, and
+// is neither less nor greater.
+export type Compare = { asks: Ask, x: Source, y: Source, ofKind: RegKind }
+export type TypeIs = { object: Source, first: i32, last: i32 }
+export type Sign = { isBelow0: Place }
+export type Test = Compare | TypeIs | Sign
+
+export type ChangeOp = "add"
+  | "sub"
+  | "mul"
+  | "and"
+  | "or"
+  | "xor"
+  | "shl"
+  | "shr"
+  | "shru"
+  | "min"
+  | "max"
+export type WholeOp = "add"
+  | "sub"
+  | "mul"
+  | "and"
+  | "or"
+  | "xor"
+  | "shl"
+  | "shr"
+  | "shru"
+  | "min"
+  | "max"
+  | "rotl"
+  | "rotr"
+  | "div"
+  | "divu"
+  | "rem"
+  | "remu"
+// `low8` to `low32` read that many low bits as a signed number.
+export type WholeOne = "neg"
+  | "abs"
+  | "clz"
+  | "ctz"
+  | "popcnt"
+  | "low8"
+  | "low16"
+  | "low32"
+export type FloatOp = "add" | "sub" | "mul" | "div" | "min" | "max" | "copysign"
+export type FloatOne = "neg"
+  | "abs"
+  | "ceil"
+  | "floor"
+  | "trunc"
+  | "nearest"
+  | "sqrt"
+
+// How a read fills a vector: with eight bytes of memory, each `lane` of them made twice as wide, with its sign where
+// `signed`; or with one `lane` in every place, or in the first with zeros above it.
+export type Lane = "i8" | "i16" | "i32" | "i64"
+export type VectorRead = {
+  fills: "widened" | "everywhere" | "first",
+  lane: Lane,
+  signed: boolean,
+}
+
+// What a place in memory has: a number of so many bits, or a vector.
+export type Width = "i8" | "i16" | "i32" | "i64" | "f32" | "f64" | "v128"
+
+// A processor: its numbers for the system's calls, and one function for each operation, by what it means. Nothing that one
+// leaves behind, such as flags, is for another one. Those from `move` to `fence` read their operands wherever they are before
+// they write their target, which may be the place of one of them, and change scratch registers only.
+export type Machine = {
+  calls: SystemCalls,
+  // Puts `from`, of kind `kind`, at `to`, with no meaning in the upper bytes where it has four. Callers of this, `read` and `write` may
+  // keep values in scratch registers other than `T0`, `T3` and `F1`, and in those where one place is a register of the kind.
+  move: (a: Asm, to: Place, from: Source, kind: RegKind) => void,
+  // Reads the `as` at `from`, which for a whole number may be the low bits of a register. Above it the register gets its
+  // sign, up to bit `sign`, and then zeros.
+  read: (a: Asm, as_: Width, from: Place, sign: i32, to: Place) => void,
+  // Writes the low bits of `x` to `to`. A whole number that is no register comes by way of `t`.
+  write: (a: Asm, as_: Width, x: Source, to: Mem, t: i32) => void,
+  // Goes to label `to` where `t` answers `want`; and puts the answer at `to`, 0 or 1. `goIf` changes at most `T0`,
+  // `T1`, `F0` and `F1`, and not `T0` where an operand is there.
+  goIf: (a: Asm, t: Test, want: boolean, to: i32) => void,
+  setIf: (a: Asm, t: Test, to: Place) => void,
+  // Whole numbers of kind `kind`. A shift counts modulo the kind's bits. A division by zero traps, and so does the least
+  // number by -1, whose remainder is 0.
+  whole: (a: Asm, op: WholeOp, x: Source, y: Source, kind: RegKind, to: Place) => void,
+  wholeOne: (a: Asm, op: WholeOne, x: Source, kind: RegKind, to: Place) => void,
+  // `min` and `max` give a NaN where one is, and have -0 below 0. `nearest` rounds a half to the even number.
+  float: (a: Asm, op: FloatOp, x: Source, y: Source, kind: RegKind, to: Place) => void,
+  floatOne: (a: Asm, op: FloatOne, x: Source, kind: RegKind, to: Place) => void,
+  // The float in register `from`, of kind `src`, as one of the other kind in register `to`.
+  resize: (a: Asm, to: i32, from: i32, src: RegKind) => void,
+  // An i32 as an i64.
+  widen: (a: Asm, x: Source, signed: boolean, to: Place) => void,
+  // The float of kind `dst` nearest to a whole number.
+  toFloat: (a: Asm, x: Source, src: RegKind, signed: boolean, dst: RegKind, to: Place) => void,
+  // A float cut to a whole number of 64 bits where `wide`, or 32. Where it doesn't fit, `toWhole` traps, and `toNearest`
+  // gives the nearest one, or 0 for a NaN.
+  toWhole: (a: Asm, x: Source, src: RegKind, signed: boolean, wide: boolean, to: Place) => void,
+  toNearest: (a: Asm, x: Source, src: RegKind, signed: boolean, wide: boolean, to: Place) => void,
+  // The operation on vectors with number `op` in wasm, of `x` and the numbers `imm` beside it, which gives a vector or a
+  // number; and the vector that `how` makes of what is at `from`.
+  vector: (a: Asm, op: i32, x: Source[], imm: i32[], isVector: boolean, to: Place) => void,
+  readVector: (a: Asm, how: VectorRead, from: Mem, to: Place) => void,
+  // The atomic read, write or change `op`, by the low byte of its number in wasm, of the `1 << bytes` bytes at `at`, with the
+  // values `x` of kind `kind`. Each is in one order with all others, as `fence` is.
+  atomic: (a: Asm, op: i32, bytes: i32, at: Mem, x: Source[], kind: RegKind, to: Place | null) => void,
+  fence: (a: Asm) => void,
+
+  // The steps of code that says itself where everything is. They change nothing but what they name.
+  //
+  // `r` becomes what `op` gives for it and `by`, in place. A shift is by a constant or by `T1`.
+  change: (a: Asm, op: ChangeOp, r: Place, by: Source, wide: boolean) => void,
+  negate: (a: Asm, r: i32) => void,
+  // Takes `by` from `r`, and goes to `to` if it had less, or the same for `eq`.
+  take: (a: Asm, r: i32, by: i32, asks: TakeAsk, to: i32) => void,
+  // Goes to `above` where the 64 bits in `r` are above 0, and to `below` where they are below.
+  goBySign: (a: Asm, r: i32, above: i32, below: i32) => void,
+  // Goes to `to` unless `r` is a multiple of `1 << bytes`. `r` is changed.
+  goUnlessMultiple: (a: Asm, r: i32, bytes: i32, to: i32) => void,
+  // `T0` by `T1`, both without a sign, with the rest in `T2`.
+  divideOut: (a: Asm) => void,
+  address: (a: Asm, r: i32, at: Mem) => void,
+  labelAddress: (a: Asm, r: i32, label: i32) => void,
+  // Copies `T1` bytes from address `A1` to `A0`, the lowest first, and counts all three on.
+  copyBytes: (a: Asm) => void,
+  push: (a: Asm, r: i32) => void,
+  pop: (a: Asm, r: i32) => void,
+
+  jump: (a: Asm, label: i32) => void,
+  // Jumps to `to[r]`, where the caller has checked `r`, which fills its register. `r` and `t` are changed.
+  jumpTo: (a: Asm, r: i32, t: i32, to: i32[]) => void,
+  // Calls `label`, which may change the `room` bytes above the stack pointer, and the references that are `kept` in the
+  // frame (`machine.vl:Step`). The call is the last instruction that this writes, and adds the place to `Asm.rows`.
+  call: (a: Asm, label: i32, room: i32, kept: i32[] | null) => void,
+  // Calls `label`, code that reads `reads` and changes only the scratch registers `lost`. A function without a
+  // frame does it too, and still finds its way back.
+  callSmall: (a: Asm, label: i32, reads: i32[], lost: i32[]) => void,
+  // Goes on in function `label`, which returns to this one's caller; and returns.
+  goOn: (a: Asm, label: i32) => void,
+  giveBack: (a: Asm) => void,
+  // Makes the frame of a function, and takes it down. Saved register `i` stands at `FRAME - 8 * (i + 1)`.
+  openFrame: (a: Asm, x: FrameSize) => void,
+  closeFrame: (a: Asm, x: FrameSize) => void,
+  // The system call whose number is in `T0` and whose arguments are in `A0`, `A1`, `T2`, `A4`, `A2` and `A3`. What it gives
+  // is in `T0`. The arguments stay, and `T1` and `T3` are lost.
+  system: (a: Asm) => void,
+  // Stops the program with a signal: what follows it never runs.
+  never: (a: Asm) => void,
+  // Fills up with instructions that do nothing to where a function or a loop starts best.
+  toLine: (a: Asm) => void,
+  // Before all else: goes to `bad` on a processor without the instructions that the code takes for granted, which `needed` names.
+  checkProcessor: (a: Asm, bad: i32) => void,
+  needed: string,
+  // Fills in the distance to byte `to` at `f`, or answers false where that is too far.
+  aim: (code: u8[], f: Fix, to: i32) => boolean,
+}
+
+// The registers that a function saves, the bytes of its frame with them and with the `room` at its end, and whether there is
+// nothing else in it.
+export type FrameSize = {
+  saved: i32[],
+  bytes: i32,
+  room: i32,
+  isPlain: boolean,
+}
+
+export type SystemCalls = {
+  write: i32,
+  mmap: i32,
+  sigaction: i32,
+  dup2: i32,
+  clone: i32,
+  execve: i32,
+  exit: i32,
+  chdir: i32,
+}
+
+// A place in the code, at `at`, that holds the distance to a label from the place `from`.
+export type Fix = { at: i32, label: i32, from: i32 }
+
+// A stretch of code that stands at one place of the source, and goes to the next: from byte `from`, at `at`.
+export type Row = { from: i32, at: i32 }
+// `labels[l]` is where label `l` stands in `code`, or -1. `place` is where the next code stands (`lines.vl:Lines`), and
+// `rows` has it for every call. `runs` has for all code where it stands as a debugger shows it (`stand`).
+export type Asm = {
+  code: u8[],
+  m: Machine,
+  labels: i32[],
+  fixes: Fix[],
+  steps: Step[],
+  place: i32,
+  rows: Row[],
+  runs: Row[],
+  // The functions, in their order.
+  pieces: Piece[],
+  // How to leave the function at each byte: the bytes from the stack pointer to behind the return address, or `BY_FRAME`.
+  rules: Row[],
+  // The one that holds now, the one behind the function's start, the one at each label, and a function where a place has two.
+  rule: i32,
+  body: i32,
+  arrive: i32[],
+  torn: string,
+  traps: Trap[],
+  // Those of the function that is written now, or null for the code of `start.vl`, which its callers stand for.
+  stops: Stop[] | null,
+  // What the program needs and nothing here writes.
+  refused: Set<string>,
+}
+
+// A function whose code begins at byte `from`, where it makes its frame, and goes on at `body`: its number, or -1 for code
+// of `start.vl` and the like, and its place as a whole (`lines.vl:Lines`).
+export type Piece = {
+  from: i32,
+  body: i32,
+  name: string,
+  fn: i32,
+  place: i32,
+}
+
+// The rule of a function that has its frame: the return address stands behind the caller's `FRAME`, which `FRAME` points to.
+export const BY_FRAME = -1
+// The rule of code that nothing called.
+export const NO_CALLER = -2
+// Of code that nothing written so far comes to.
+const UNKNOWN = -3
+
+export function newAsm(m: Machine): Asm {
+  return {
+    m,
+    code: [],
+    labels: [],
+    fixes: [],
+    steps: [],
+    place: 0,
+    rows: [],
+    runs: [],
+    rules: [],
+    pieces: [],
+    rule: NO_CALLER,
+    body: NO_CALLER,
+    arrive: [],
+    torn: "",
+    traps: [],
+    stops: null,
+    refused: Set(),
+  }
+}
+
+function addRow(rows: Row[], from: i32, at: i32) {
+  if rows.length > 0 && rows[rows.length - 1].from == from { rows.pop() }
+  if rows.length == 0 || rows[rows.length - 1].at != at {
+    rows.push({ from, at })
+  }
+}
+
+// The code from here on stands at `place`, and a debugger shows it there or, from 0 on, at `shown`.
+export function stand(a: Asm, place: i32, shown: i32 = -1) {
+  a.place = place
+  addRow(a.runs, a.code.length, (if shown < 0 { place } else { shown }) ~/ 2)
+}
+
+// The code from here on is left by `rule`.
+function leaveBy(a: Asm, rule: i32) {
+  a.rule = rule
+  if rule != UNKNOWN { addRow(a.rules, a.code.length, rule) }
+}
+// The function now written has a place with two rules.
+function tear(a: Asm) { a.torn = a.pieces[a.pieces.length - 1].name }
+// Code comes to `label` from here, or from before it, by the rule that holds, the same one from everywhere.
+function comeTo(a: Asm, label: i32) {
+  if a.rule == UNKNOWN { return }
+  if a.arrive[label] == UNKNOWN { a.arrive[label] = a.rule }
+  if a.arrive[label] != a.rule { tear(a) }
+}
+
+// What a step means for the way back, which follows the code as it branches.
+function follow(a: Asm, what: Does, target: Place, source: Place, arg: i32) {
+  match what {
+    "stack" => {
+      if a.rule >= 0 { leaveBy(a, a.rule - arg) }
+    }
+    "copy" => {
+      if !isIt(target, FRAME) { return }
+      if a.rule == 16 && isIt(source, STACK) {
+        a.body = BY_FRAME
+        leaveBy(a, BY_FRAME)
+      } else if a.rule == BY_FRAME && !(source is i32) && source.base == STACK {
+        // The stack pointer is back where it saved `FRAME`.
+        leaveBy(a, 16)
+      }
+    }
+    "branch" => comeTo(a, arg)
+    "jump" => {
+      comeTo(a, arg)
+      a.rule = UNKNOWN
+    }
+    "bind" => {
+      // Where only code further on comes to it, it has the function's own rule, and that code is held to it.
+      if a.arrive[arg] == UNKNOWN {
+        a.arrive[arg] = if a.rule == UNKNOWN { a.body } else { a.rule }
+      }
+      if a.rule == UNKNOWN { leaveBy(a, a.arrive[arg]) } else { comeTo(a, arg) }
+    }
+    "leave" => {
+      if ![8, NO_CALLER, UNKNOWN].includes(a.rule) { tear(a) }
+      a.rule = UNKNOWN
+    }
+    "stop" => {
+      a.rule = UNKNOWN
+    }
+    "into" | "address" | "change" | "ask" | "call" | "name" | "settle" => {}
+  }
+}
+
+// Function `name` starts at `label`, with its return address at the stack's top, or with none where nothing calls it. `fn`
+// and `place` are those of `Piece`.
+export function enter(
+  a: Asm,
+  label: i32,
+  name: string,
+  isCalled: boolean = true,
+  fn: i32 = -1,
+  place: i32 = 0,
+) {
+  a.body = if isCalled { 8 } else { NO_CALLER }
+  // The code in front may already go on in this function.
+  if ![UNKNOWN, a.body].includes(a.arrive[label]) { tear(a) }
+  const from = a.code.length
+  a.pieces.push({ from, body: from, name, fn, place })
+  a.rule = UNKNOWN
+  a.arrive[label] = a.body
+  bind(a, label)
+}
+// From here on nothing leads back.
+export function endHere(a: Asm) {
+  a.body = NO_CALLER
+  leaveBy(a, NO_CALLER)
+}
+
+export function does(
+  a: Asm,
+  what: Does,
+  target: Place,
+  source: Place,
+  arg: i32,
+  kept: i32[] | null = null,
+) {
+  a.steps.push({ doing: what, target, source, arg, kept })
+  follow(a, what, target, source, arg)
+}
+
+export function newLabel(a: Asm): i32 {
+  a.labels.push(-1)
+  a.arrive.push(UNKNOWN)
+  return a.labels.length - 1
+}
+
+export function bind(a: Asm, label: i32) {
+  a.labels[label] = a.code.length
+  does(a, "bind", NONE, NONE, label)
+}
+
+// Whether nothing runs what would be written here: the code in front has ended, and none written so far goes to `label`, if
+// one is given.
+export function isOver(a: Asm, label: i32 = -1): boolean {
+  return a.rule == UNKNOWN && (label < 0 || a.arrive[label] == UNKNOWN)
+}
+
+// Fills in every use of a label. False where a used label has no place, or one too far away.
+export function link(a: Asm): boolean {
+  for f in a.fixes {
+    const to = a.labels[f.label]
+    if to < 0 || !a.m.aim(a.code, f, to) { return false }
+  }
+  return true
+}
+
+// Whether `place` is register `reg`.
+export function isIt(place: Place, reg: i32): boolean {
+  return place is i32 && regOf(place) == regOf(reg)
+}
+
+export function isReg(p: Place): boolean { return p is i32 && regOf(p) < F0 }
+export function isSse(p: Place): boolean { return p is i32 && regOf(p) >= F0 }
+
+// Whether they are one place, whatever value each is read for.
+export function isSame(p: Place, q: Place): boolean {
+  if p is i32 || q is i32 {
+    return p is i32 && q is i32 && regOf(p) == regOf(q)
+  }
+  return regOf(p.base) == regOf(q.base)
+    && regOf(p.index) == regOf(q.index)
+    && p.scale == q.scale
+    && p.disp == q.disp
+}
+
+// `x`, which fits. A checked cast would print its failure by way of a host, and the compiler has none.
+export function fitting(x: i64): i32 {
+  const n = x as% i32
+  if n as i64 != x { __trap__() }
+  return n
+}
+
+export function memAt(base: i32, disp: i32): Mem {
+  return { base, index: -1, scale: 0, disp }
+}
+
+// What wasm says of a number that an operation can't give.
+export const DIV_ZERO = "integer divide by zero"
+export const OVERFLOW = "integer overflow"
+export const BAD_INT = "invalid conversion to integer"
+
+export type Trap = { text: string, label: i32 }
+// The code of a function that calls the one of trap `text` from a place (`Asm.place`), so that it is known there.
+export type Stop = { text: string, at: i32, label: i32 }
+
+// The label of the code that stops the program for `text`, for a jump from where the code is now.
+export function trapTo(a: Asm, text: string): i32 {
+  const stops = a.stops
+  if stops == null { return trapLabel(a, text) }
+  const at = a.place
+  for s in stops {
+    if s.text == text && s.at == at { return s.label }
+  }
+  const label = newLabel(a)
+  stops.push({ text, at, label })
+  return label
+}
+
+// The label of that code itself. The stack's top is an address in the code that failed.
+export function trapLabel(a: Asm, text: string): i32 {
+  for t in a.traps {
+    if t.text == text { return t.label }
+  }
+  const l = newLabel(a)
+  a.traps.push({ text, label: l })
+  return l
+}
+
+// `x` in a register: its own, or scratch register `t`.
+export function regFrom(a: Asm, x: Source, kind: RegKind, t: i32): i32 {
+  if x is i32 { return x }
+  a.m.move(a, t, x, kind)
+  return t
+}
+
+// `x` as a place to read, with a constant in scratch register `t`.
+export function placeFrom(a: Asm, x: Source, kind: RegKind, t: i32): Place {
+  if !(x is Bits) { return x }
+  a.m.move(a, t, x, kind)
+  return t
+}
+
+// Stops the writer's work on `what`, which has no code here.
+export function noCode(a: Asm, what: string) { a.refused.add(what) }
+
+// ── short forms ──────────────────────────────────────────────────────────────
+
+export function mov(a: Asm, to: Place, from: Place) {
+  a.m.move(a, to, from, "i64")
+}
+// Puts the bits `v` of a value of kind `kind` at `to`.
+export function movBits(a: Asm, to: Place, kind: RegKind, v: i64) {
+  a.m.move(a, to, { bits: v }, kind)
+}
+export function movImm(a: Asm, r: i32, v: i64) { movBits(a, r, "i64", v) }
+
+// The `i32` at `from` with zeros above it, in register `r`.
+export function read32(a: Asm, r: i32, from: Place) {
+  a.m.read(a, "i32", from, 0, r)
+}
+
+// Goes to `to` where `x` is `asks` than `y`, or equal to it; and the same for the constant `k`.
+export function when(
+  a: Asm,
+  x: Place,
+  asks: Ask,
+  y: Place,
+  to: i32,
+  kind: RegKind = "i64",
+) {
+  a.m.goIf(a, { asks, x, y, ofKind: kind }, true, to)
+}
+export function whenIs(
+  a: Asm,
+  x: Place,
+  asks: Ask,
+  k: i64,
+  to: i32,
+  kind: RegKind = "i64",
+) {
+  a.m.goIf(a, { asks, x, y: { bits: k }, ofKind: kind }, true, to)
+}
+// `r` after `op` with `by`, and with the constant `k`.
+export function change(
+  a: Asm,
+  op: ChangeOp,
+  r: Place,
+  by: Place,
+  wide: boolean = true,
+) {
+  a.m.change(a, op, r, by, wide)
+}
+export function changeBy(
+  a: Asm,
+  op: ChangeOp,
+  r: Place,
+  k: i64,
+  wide: boolean = true,
+) {
+  a.m.change(a, op, r, { bits: k }, wide)
+}
+// Calls `label`, which may change the `room` bytes above the stack pointer and moves no object that the frame refers to.
+export function callOf(a: Asm, label: i32, room: i32) {
+  a.m.call(a, label, room, null)
+}
+
+// The system call `n`, whose arguments are in place.
+export function system(a: Asm, n: i32) {
+  movImm(a, T0, n as i64)
+  a.m.system(a)
+}
