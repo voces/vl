@@ -71,10 +71,34 @@ would read from the working directory. Going the other way the shim answers `EIL
 that are not UTF-8, never another name; Node and Bun open such a path as its bytes, except in
 `__fs_mkdirs__` and `__fs_rmtree__`. Every decoder keeps a leading byte order mark.
 
+The rows of one prefix are all marked `native` or none is, since the loader tells them by prefix.
+
+## Prevents by construction
+
+- **A host function that only some hosts know of**, or know at another signature: each reads the one table.
+- **A program that fails in the middle of its work for want of a host function:** it is refused at load, by the module's name.
+- **A call into the program while its code runs, and an order of timers that differs by host:** the host only calls
+  `turn`, and `std/loop.vl` alone orders what is due.
+
+## Interface
+
+- **Producers:** `compiler/check_intrinsics.vl:FS_FLOOR`, the rows with their marks; `compiler/core/module.vl:walkProgram`,
+  the call behind the top-level code and `Walked.turn`; `std/loop.vl:tellHost`, when the host is to call next.
+- **Readers:** the checker and the emitter through `fsIntrinsic*`; `scripts/vl-host/build.rs` and
+  `main.rs:register_fs_imports`; `runtime/loader.js`; `engine_shim.mjs`; `compiler/core/program.vl`, which writes the export.
+
+## How it is checked
+
+- `tests/vl/host_agreement.test.vl` and `tests/vl/engine.test.vl` hold each host's names to the table, by the marks.
+- `tests/vl/core/linked/native_host.vl` holds `compiler/native/linux.vl` to it.
+- `tests/node/loader.ts` and `tests/vl/engine.test.vl` run timers under JavaScript, `tests/vl-seed/native_target.test.vl`
+  in native programs.
+
 ## Gaps
 
 - The `vl` binary's wasmtime host serves no `__timer_next__`, so it refuses a program with timers, and names `--engine=node`
-  and the native build. A loop in the host that calls `__vl_turn__` would close it.
+  and the native build. A loop in the host that calls `__vl_turn__` would close it. Until then no host runs a program with both `std:timer` and `std:wasm`, and each names
+  another one. `vl test` names `--engine=node` too, which it doesn't take.
 - `std/loop.vl:patience` gives -1 for a program that has open sockets and no timer, which the loader takes for its end. No
   JavaScript host serves sockets; one that does has to count them.
 - `std/http.vl:admit` has the loop pause a listener by the private `source` of `std:net`, as `net.vl:rest` does. Exports

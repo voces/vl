@@ -326,7 +326,8 @@ vl.instance;               // the raw instance
 - `tests/node/live.ts`: records and lists read in place at each build level, what each refuses, identity, that the slot
   is in no comparison, walk or JSON, and the `null` of a union in both directions.
 - `tests/node/loader.ts`: every kind in both directions at the default build and at `-O3`, each refused
-  value by name, an unknown generation, a module with no section, and memory after growth.
+  value by name, an unknown generation, a module with no section, memory after growth, and timers with `ended` and
+  an error in a call.
 - `tests/vl-scripts/runtime_sites.test.vl` refuses a JS or TS file outside the loader that instantiates a
   module, unless `tests/vl-scripts/wasm-instantiate-sites.txt` lists it with its reason.
 - `tests/vl/engine.test.vl`: the Node shim on the loader.

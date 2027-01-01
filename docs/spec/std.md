@@ -299,8 +299,8 @@ std calls once the top-level code has ended, one call at a time ([STD3.11](#std3
 
 > Why: A program that needs files can do nothing without them, so it is best to know before it starts, by the
 > name of the module that you imported. A program that loads on a host today still loads there later, because
-> what it can reach only gets smaller. Since host functions never call back, you can call them while the
-> program starts, before every variable has its value ([statements.md §S3.2a](statements.md#s3-2a)).
+> what it can reach only gets smaller. Since none calls back before it returns, and std calls nothing
+> until the top-level code has ended, you can call them while the program starts, before every variable has its value ([statements.md §S3.2a](statements.md#s3-2a)).
 
 > Status: partial: `std:time` and `std:random` need their host functions as soon as anything is imported from them,
 > also if it is not used, in a build without `-O`.
@@ -1276,8 +1276,9 @@ ended, std makes the calls, of `std:timer` and `std:net` alike:
   making where these are equal;
 - until no timer is left and no listener or connection of `std:net` is open. Then the program ends. A
   connection that was ended counts as open until the other side has closed too, but, once everything is
-  sent, for 2 seconds at most ([STD3.12b](#std3-12b)). Under JavaScript it goes on
-  ([STD3.11a](#std3-11a)).
+  sent, for 2 seconds at most ([STD3.12b](#std3-12b)).
+
+In a program that JavaScript loaded, the page can still call the exports after that ([STD3.11a](#std3-11a)).
 
 `exit` and an error that stops the program end it at once.
 
@@ -1305,11 +1306,11 @@ const t = every(50, (_) => { t.cancel() }) // refused: `t` may be read before it
 
 ### <a id="std3-11a"></a>**STD3.11a** Timers under JavaScript
 
-In a web page and under Node, the host's own event loop makes the calls of [STD3.11](#std3-11), the same ones in the same
-order.
+In a web page, and under Node, Bun or Deno, std makes the calls of [STD3.11](#std3-11) from the host's own event loop, in
+the same order.
 
 ```vl
-import { Timer, cancel, every } from "std:timer"
+import { Timer, every } from "std:timer"
 
 let t: Timer | null = null
 let n = 0
@@ -1322,10 +1323,12 @@ export function stop() { t?.cancel() }
 
 - **The first call** comes after the JavaScript loader's `load` has returned.
 - **Exports** that the page calls by itself run between the calls, and may make and cancel timers. Timers that are due
-  together are called without a pause.
-- **When no timer is left**, the program doesn't end: the page can still call its exports.
-- **An error in a call** is reported like one in the top-level code, and std calls the program no more. An error in an
-  export goes to the page that called it, and the timers go on.
+  together may be called without a pause.
+- **When no timer is left**, the page can still call the program's exports, and these may make new timers.
+  `vl run --engine=node` ends then, as a native program does.
+- **An error in a call** is reported like one in the top-level code, and std makes no more calls, also none of timers that
+  an export makes later. The page can still call the exports.
+- **An error in an export** goes to the page that called it, and the timers go on.
 - **A browser may call later than asked:** timers that follow each other come at most about every 4 milliseconds, and in a
   tab that is hidden they may be late by a minute or more.
 

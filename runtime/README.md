@@ -120,8 +120,17 @@ export a function that cancels it.
 `await vl.ended` waits until no timer is left. Read `vl.ended` again after a call that makes timers.
 
 If a timer's function fails, `vl.ended` rejects with the error, and no timer of the program is called again, also none that
-an export makes later: load the program anew. To handle the error, attach to `vl.ended` right after `load`, as it is an
-unhandled rejection otherwise. An error in an export that you call goes to you, and the timers go on.
+an export makes later: load the program anew. An error that nobody handles is an unhandled rejection, which ends Node. So
+attach to `vl.ended` right after `load`, and after each call of an export that makes timers, as it is a new promise each
+time the program gets a timer while it has none:
+
+```js
+vl.exports.start();
+vl.ended.catch(showError);
+```
+
+An error in an export that you call goes to you, and the timers go on. Text that the program writes without a line end
+waits for the end of its line, or until no timer is left.
 
 ## TypeScript
 
@@ -166,6 +175,8 @@ Use the newest version of this package: it also loads modules from older compile
 return records or lists, or whose externs take strings, among others. Its error is `built by a vl whose vl-abi generation
 is 2; this loader reads generation 1`. Update to 0.2.
 
-Programs with timers need version 0.3. An older one says ``the module imports `std:timer`, which this host does not provide``.
+Programs with timers need version 0.3. Version 0.2.1 says ``the module imports `std:timer`, which this host does
+not provide``, and earlier ones ``the module imports `__timer_next__`, which this loader does not know``. Update the
+package: you don't need the native build that 0.2.1 names.
 
 More on calling VL from JavaScript: [the extern guide](https://github.com/voces/vl/blob/master/docs/guide/extern.md).
