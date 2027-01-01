@@ -22,7 +22,7 @@ test whose arm has no use decides nothing.
 - `receivers.vl:ASKED`: the way to the subject of `is` and `match`.
 - `calls.vl:usesByMethod`: what a call of a built-in method uses of its receiver. `calls.vl:usesByReader` is the same for a
   function of std that only reads.
-- `Instance.usedOf`: the ways to what a lambda uses of its parameters, and any function of what it gets from around it.
+- `Instance.usedOf`: the ways to what a function uses of its parameters and of what it gets from around it.
   `receivers.vl:usesTurn` notes each as the walk of the body meets it.
 - `receivers.vl:handsPart`, `receivers.vl:handsAround`: what a call gives such a function of a container that is good for a
   look alone. `usesHanded` asks `usedOf` of it at the end of the walk, and has that be used.
@@ -30,6 +30,8 @@ test whose arm has no use decides nothing.
   a test showed of the open parts. Its walk begins with that.
 - `opens.vl:apartIn`: tells the open parts of what a call hands over what the walk of the function found used, and in which
   arm.
+- `opens.vl:saidAs`: what arms said of a part, for the next round of the module, which begins with the type that one gave.
+- `opens.vl:isTaken`, `Opens.hearsMore`: what the walk of a function kept as a value says after the arm that gave the type.
 - `Local.before`: the variables around a function of which only a test past its declaration showed something.
 - `opens.vl:usesOpen`: whether such a way leads to something with an open part, or that had one before a use gave it a type.
 - `opens.vl:usedIn`: notes a use, with the arm that it stands in or as one outside every arm.
@@ -121,7 +123,10 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
 8. **Arms that disagree.** What two arms need is compared as the type that each test says the open part is, whatever holds
    the part: `b is N<string>` and `b.v is string[]` agree. Where the two aren't one type, what holds them in neither test
    fits the other, and no use outside a test says which, the second use is refused, or the call where a function has both
-   (`opens.vl:apartIn`).
+   (`opens.vl:apartIn`). A function that is kept as a value may be called, or come into a variable, after the walk went
+   past the arms. The arms are then walked again with the part open (`Opens.hearsMore`, `opens.vl:walksSkipped`). One made
+   after another arm gave the part a type is walked by itself (`exprs.vl:lambda`), since the next round makes it at that
+   type. What arms said outlives the round that ends with them (`opens.vl:saidAs`).
 9. **A generic nominal type.** `mk()` for `type N<T> = new { v: T[] }` and `mk<T>(): N<T>` gives an `N` whose argument
    nothing decided. Its tests ask what it is stored as, which has no names in it (`shapes.vl:nameless`): it passes one
    for an `N` with another argument there if some value of that does (`fits.vl:isUndecidedOf`), and in the arm it is of
@@ -154,7 +159,8 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
   runs says what is used.
 - A walk that goes by what a dropped one learnt: what a receiver is used for is known before the walk that counts begins.
 - Two arms that disagree and aren't refused, also where the value is one of several or an arm is in a function that is
-  called: `usedIn` and `apartIn` both compare by `usedInArm`. A module's own value is a gap.
+  called, or kept as a value there: `usedIn` and `apartIn` both compare by `usedInArm`. A module's own value is a gap, and a
+  `let` that gets a function in each of the arms.
 - Two arms that agree and are refused, since their tests name the part through different holders.
 
 ## How it is checked
@@ -189,7 +195,8 @@ in records, are compared with outputs worked out from the rule.
   `const m = Map()`, `g(m)` for `g<T: Map<string, i32>>(x: T)`, and `h(mk())` for `h<T: N<string>>(x: T)`, also in a
   field. The step that removes it: `listed_bounds.vl:staysAs` takes each as it takes an open list.
 - A function of std called on a list of lists that stands alone uses what it holds, also where it only looks: past `if c is
-  i32[][] { c.some((x) => x.length == 0) }` for `const c = [[]]`, `c is string[][]` is false. So do `map`, `filter`,
+  i32[][] { c.some((x) => x.length == 0) }` or `c.filter((x) => true)[0].length` for `const c = [[]]`, `c is string[][]` is
+  false. So do `map`, `filter`,
   `slice`, `some` and `reduce` on a list of records with open lists in one of several records, which take a list of one
   layout, and a method on an element that the same code asks the type of: `for x in b.v { x.slice(0); x is i32[] }`. The step
   that removes it: `tested_fields.vl:twinOf` makes records too, and those that the code writes to stay the ones they are.
@@ -219,6 +226,12 @@ in records, are compared with outputs worked out from the rule.
 - Not a use of the tested container: one by another name for it that was given before the test, one under a test whose
   answer a name holds (`const c = xs is i32[]`), a whole record after a test of one of its fields (`r.v is i32[]`), and
   a module's container in a lambda.
+- Two arms that each write a function into one `let` aren't refused where the functions need the list at two types:
+  `if s is i32[] { hold = () => ints(s); hold() }` and then `if s is string[] { hold = () => texts(s); hold() }`. The step
+  that removes it: a `let` keeps the functions of all its writes in one round.
+- A function with an arm that decides a list, called where a function that captured the list goes into a `let`, doesn't
+  settle: `const f = () => { if s is i32[] { s.push(1) }; hold = () => s.length }`. The step that removes it: each round
+  calls `f` with the type that its arm gave in the round before.
 - What a use in a module's lambda gives a container of the module stays, also where a use outside every arm disagrees.
   Neither is an arm in a function of the module compared with one outside it: the second isn't entered.
 - A map that passed a test for whole numbers is still made again at `f64` for a place that wants it.

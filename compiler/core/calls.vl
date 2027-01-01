@@ -349,7 +349,7 @@ import {
 } from "./nulls"
 import { handedFacts, standingFor } from "./handed_facts"
 import { elementOf } from "./joins"
-import { lookedAtBy } from "./free_names"
+import { isTypedAt, lookedAtBy } from "./free_names"
 import { callHasTyArgs, callTyArgsOf, isExportedLambda, nodeAt } from "./tree"
 
 export function callOf(w: Walk, n: Call, node: i32, want: i32): Value {
@@ -725,16 +725,43 @@ function usesByReader(w: Walk, a: Answer, n: Call, r: Receiver) {
   }
   const held = elementOf(w.ts, sig.params[0])
   for arg, k in n.callArgs {
-    const f = nodeAt(bare(arg))
-    const takes = if k + 1 < sig.params.length && sig.params[k + 1] >= 0 { funcAt(w.ts, sig.params[k + 1]) } else { null }
-    if f is NumLit || f is StrLit || f is BoolLit { continue }
-    if !(f is FuncDecl) || takes == null { return usesOut(w, r, ALL_OUT) }
+    const p = if k + 1 < sig.params.length { sig.params[k + 1] } else { -1 }
+    if p < 0 { return usesOut(w, r, ALL_OUT) }
+    const takes = funcAt(w.ts, p)
+    // Beside an element stands what may be one.
+    if p == held && holdsParts(w, elementOf(w.ts, r.x.ty)) {
+      usesOut(w, r, ALL_OUT)
+    }
+    if takes == null { continue }
     for t, j in takes.kids {
       if j < takes.kids.length - 1 && (t == held || holdsParts(w, t)) {
-        handsPart(w, bare(arg), j, r)
+        handsTo(w, arg, j, r)
       }
     }
   }
+}
+
+// Has the function that `arg` gives get what `r` holds as its parameter `k`, which its own walk says the uses of. Of one that
+// isn't known here nothing says them, so it may use all. A parameter with a written type decides, as in any call.
+function handsTo(w: Walk, arg: i32, k: i32, r: Receiver) {
+  const decl = givenDecl(w, bare(arg))
+  if decl < 0 || isTypedAt(decl, k) {
+    usesOut(w, r, ALL_OUT)
+  } else {
+    handsPart(w, decl, k, r)
+  }
+}
+
+// The declaration of the one function that `node` gives, or -1.
+function givenDecl(w: Walk, node: i32): i32 {
+  const n = nodeAt(node)
+  if n is FuncDecl { return node }
+  if !(n is Ident) { return -1 }
+  const b = bindingOf(w, n.identName)
+  if b != null && b.func != null { return b.func.decl }
+  if b != null { return functionOf(w, b.ty)?.node ?? -1 }
+  const all = meaningsOf(w, n.identName)
+  return if all.length == 1 { all[0].node } else { -1 }
 }
 
 // Whether a value of type `t` may hold another.
@@ -759,20 +786,12 @@ function usesByMethod(
   if isWriter(name) { return usesOut(w, r, ITSELF) }
   if gives == "all" { return usesOut(w, r, ALL_OUT) }
   if ["map", "filter"].includes(name) {
-    for arg in args {
-      if nodeAt(bare(arg)) is FuncDecl {
-        handsPart(w, bare(arg), 0, r)
-      } else {
-        usesOut(w, r, ALL_OUT)
-      }
-    }
+    for arg in args { handsTo(w, arg, 0, r) }
   }
   if gives == "one" { usesOut(w, r, ways.map((way) => ["[]"].concat(way))) }
   if gives == "each" {
     // An element of the new container is one of the old. The second variable of a loop over it is a number.
-    const held = ways.filter(
-      (way) => way.length == 0 || !["2", "(on)"].includes(way[0]),
-    )
+    const held = ways.filter((way) => way.length == 0 || way[0] != "2")
     usesOut(
       w,
       r,

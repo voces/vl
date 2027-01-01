@@ -106,6 +106,9 @@ export type Opens = {
   itself: boolean,
   // Whether something new takes another type in the next round, so that what this one read out of it is no more.
   remakes: boolean,
+  // Whether the next round hears more of what functions use of the empty containers around them: a called one's part got a
+  // type here, or a variable got another function.
+  hearsMore: boolean,
   // Whether what a test showed of a container that nothing gave a type stays with a type that is named anew.
   shows: boolean,
   // Whether a part got functions made from its own that have no one written type.
@@ -161,6 +164,7 @@ export function openAt(x: Opens, key: string, reader: OpenOf): i32 {
     isRest: false,
     tested: if reader == "caller" && x.i.arms { "anew" } else { "no" },
   }
+  const was = x.all[name]
   x.i.opens[key] = o
   x.all[name] = o
   if x.i.asked >= 0 {
@@ -168,7 +172,10 @@ export function openAt(x: Opens, key: string, reader: OpenOf): i32 {
     setBody(x.ts, base, NOTHING)
     x.bases[name] = base
   }
-  if reader == "walk" { refill(x, o) }
+  if reader == "walk" {
+    refill(x, o)
+    if was != null && o.ty >= 0 { saidAs(o, was) }
+  }
   return typeNow(x, o, key, reader)
 }
 
@@ -210,6 +217,16 @@ function refill(x: Opens, o: OpenType) {
   if to == null || isPast(x, to) || holds(x, given(x, to), o.name) { return }
   o.ty = to
   o.by = "write"
+}
+
+// Has `o` begin with what arms said of it where one gave `was`, the same part in the round before, its type. No test finds
+// that type open in this round, so nothing else tells of two arms that need it apart.
+function saidAs(o: OpenType, was: OpenType) {
+  if was.arm == -1 || was.outside { return }
+  o.arm = was.arm
+  o.armSays = was.armSays
+  o.armTy = was.armTy
+  o.apart = was.apart
 }
 
 // Has the next walk find anew what the open parts of the instance being walked take. One that an earlier round gave a
@@ -625,16 +642,13 @@ export function usesOpen(x: Opens, t: i32, way: Path): boolean {
 // Whether `way` leads out of a container in type `t` to a container or a record with an open part, so that code which uses
 // it may write to that.
 function handsOut(x: Opens, t: i32, way: Path): boolean {
-  if way.length == 0 || ["(is)", "(on)"].includes(way[way.length - 1]) {
-    return false
-  }
+  if way.length == 0 || way[way.length - 1] == "(is)" { return false }
   if !["[]", "1", "2"].includes(way[0]) {
     const of = fieldOf(x.ts, t, way[0])
     return of >= 0 && handsOut(x, of, way.slice(1, way.length))
   }
   let at = t
   for step in way {
-    if step == "()" { break }
     // Nothing is taken out of null.
     at = split(x.ts, at, NULL).no
     const isMap = membersOf(x.ts, at).every(
@@ -696,6 +710,19 @@ export function openIn(x: Opens, t: i32): i32[] {
   const out: i32[] = []
   addOpen(x, t, out)
   return out
+}
+
+// The same but for what a function of the program in `t` holds: its own walk says what it uses of that.
+function heldIn(x: Opens, t: i32): i32[] {
+  const out: i32[] = []
+  addHeld(x, t, out)
+  return out
+}
+
+function addHeld(x: Opens, t: i32, out: i32[]) {
+  if x.all.has(t) { return addOpen(x, t, out) }
+  if !isOpen(x, t) || typeAt(x.ts, t).form == "known" { return }
+  for k in partsOf(x.ts, t) { addHeld(x, k, out) }
 }
 
 function addOpen(x: Opens, t: i32, out: i32[]) {
@@ -983,6 +1010,7 @@ export function keptBy(x: Opens, h: Instance, t: i32): i32 {
     shared: false,
     itself: false,
     remakes: false,
+    hearsMore: false,
     shows: false,
     endless: false,
     others: [],
@@ -1215,6 +1243,20 @@ function isPartOf(x: Opens, t: i32, o: OpenType): boolean {
   return part != null && rootOf(x, part) === o
 }
 
+// Whether a test shows of what type an open part of `t` is that the arm of another test gave one.
+export function isTaken(x: Opens, t: i32): boolean {
+  return isShown(x, t)
+    && openIn(x, t).some((name) => {
+    const had = x.all[name]
+    const o = if had == null { null } else { rootOf(x, had) }
+    return o != null
+      && o.arm != -1
+      && o.ty >= 0
+      && !o.outside
+      && o.apart == null
+  })
+}
+
 // Whether a test shows of what type an open part of `t` is, which no use has made it yet.
 export function isShown(x: Opens, t: i32): boolean {
   return membersOf(x.ts, t).some((m) => {
@@ -1320,7 +1362,7 @@ export function usedIn(
       return if n.form == "proved" || n.form == "seen" { n.kids[0] } else { m }
     }),
   )
-  for name in openIn(x, mine) {
+  for name in heldIn(x, mine) {
     const had = x.all[name]
     if had == null { continue }
     const o = rootOf(x, had)
@@ -1795,8 +1837,13 @@ export function walksSkipped(x: Opens): boolean {
     // The walks that come after this one tell a variable that they share.
     const waits = o.reader == "module" && isOpen(x, given(x, o.name))
     if o.tested == "anew" && !waits {
+      // What a function said of it in an arm isn't said again.
+      if o.ty < 0 { refill(x, o) }
       o.tested = "done"
       again = true
+    }
+    if x.hearsMore && o.arm != -1 && ["no", "done"].includes(o.tested) {
+      o.tested = "late"
     }
     if o.tested != "skips" && o.tested != "late" { continue }
     if isOpen(x, given(x, o.name)) {
@@ -2169,14 +2216,21 @@ function noteRise(x: Opens, o: OpenType) {
   match o.reader {
     "walk" => {
       x.rose = true
-      if o.owner != ownerOf(x.i) { x.others.push(o) }
+      if o.owner != ownerOf(x.i) {
+        x.others.push(o)
+        // Its maker may have come to other arms before, and finds the part with this type from now on.
+        if o.arm != -1 && o.tested == "no" { o.tested = "late" }
+      }
     }
     "module" => {
       x.shared = true
     }
     "caller" => {
       // The call that made that instance is told in the next round.
-      if o.owner != ownerOf(x.i) { x.rose = true }
+      if o.owner != ownerOf(x.i) {
+        x.rose = true
+        x.hearsMore = true
+      }
     }
   }
 }
@@ -2205,6 +2259,7 @@ export function openText(
     shared: false,
     itself: false,
     remakes: false,
+    hearsMore: false,
     shows: false,
     endless: false,
     others: [],
