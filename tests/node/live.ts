@@ -35,6 +35,13 @@ const units: Unit[] = [make(0), make(1), make(2)]
 units[0].target = units[1]
 units[1].near.push(units[1])
 units[2].target = units[2]
+type Ring = { v: i32, a: Ring | null, b: Ring[] }
+const ringed: Ring = { v: 1, a: null, b: [] }
+ringed.a = ringed
+ringed.b.push(ringed)
+type Nest = Nest[]
+export function ring(): Ring { return ringed }
+export function nest(): Nest { return [[], [[]]] }
 export function all(): Unit[] { return units }
 export function hurt(u: Unit, by: i32) { u.hp -= by }
 export function grow() { units.push(make(units.length)) }
@@ -114,6 +121,12 @@ for (const flags of LEVELS) {
     assertEq([JSON.stringify(u.grid), structuredClone([...u.ns])], ["[[1.5],[]]", [1, 2, 0]], "copies of lists");
     refused("a clone of a list", () => structuredClone(us), "DataCloneError");
     assertEq([inspect(u.pos), inspect(u.ns)], ["{ x: 0, y: 2 }", "[ 1, 2, 0 ]"], "as Node prints them");
+    x.hurt(u, 1);
+    assertEq(inspect(less, { depth: 0 }), "{ hp: 94, pos: [Object] }", "as Node prints one again after a write");
+    const ring = x.ring();
+    assertEq(inspect(ring, { depth: Infinity }), "<ref *1> { a: [Circular *1], b: [ [Circular *1] ], v: 1 }", "as Node prints one that holds itself");
+    const nest = x.nest();
+    assertEq([nest.length, nest[1].length, nest[1][0].length], [2, 1, 0], "a list of lists of its own type");
   });
 }
 

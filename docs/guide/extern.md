@@ -224,12 +224,16 @@ await load(bytes, {
 
 `vl.memory.u8()` is a view that follows the memory when it grows.
 
-`vl build --dts app.d.ts` writes a TypeScript declaration with four parts:
+`vl build --dts app.d.ts` writes a TypeScript declaration with these parts:
 
 * `VlApi`: the exports as `load` gives them;
 * `VlExterns`: the `externs` that `load` takes;
 * `VlExports`: the raw wasm exports;
-* `VlImports`: the raw wasm imports.
+* `VlImports`: the raw wasm imports;
+* an interface for each type of [records read in place](#exported-records), under the type's name. A type without a name
+  that TypeScript can use is `VlRecord` and a number, which may change when you add an export: give the type a name.
+
+TypeScript also accepts a plain object where a parameter has one of these interfaces, and the loader then refuses it.
 
 **Without the loader.** A compiled module has two import namespaces:
 

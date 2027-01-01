@@ -598,10 +598,20 @@ const INSPECT = Symbol.for("nodejs.util.inspect.custom");
 const unchanged = (/** @type {string} */ what) =>
   new TypeError(`${what} can't be changed from JavaScript: export a function that changes it`);
 
+/** What Node prints for a live object: always the same copy of it, brought up to date, so that Node finds cycles. */
+const printed = new WeakMap();
+/** @param {object} live @param {object} now its parts @param {object} none an empty object or list */
+const printedAs = (live, now, none) => {
+  const copy = printed.get(live) ?? none;
+  printed.set(live, copy);
+  if (Array.isArray(copy)) copy.length = 0;
+  return Object.defineProperties(copy, Object.getOwnPropertyDescriptors(now));
+};
+
 /** The target of a live list's proxy. Node prints a proxy by its target's `INSPECT`. */
 class ListTarget extends Array {
   [INSPECT]() {
-    return [...this];
+    return printedAs(this, [...this], []);
   }
 }
 
@@ -666,7 +676,7 @@ function liveObjects(abi, helpers, out) {
       [TYPE]: { value: live.type },
       [INSPECT]: {
         value() {
-          return { ...this };
+          return printedAs(this, { ...this }, {});
         },
       },
     });

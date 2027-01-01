@@ -4,11 +4,9 @@
 
 **Status:** partial
 
-**Invariant.** Every crossing kind a JavaScript host needs is written into the module's `vl-abi`
-section, from the checked type and the rep that the import or export signature is written from.
-`runtime/loader.js` is the only JavaScript outside the seed loaders that turns a user module
-into an instance. A record that JavaScript reads in place is one object at each type, and nothing in the program
-reads the slot that holds it.
+**Invariant.** Everything a JavaScript host needs to know of a value that crosses, and of the records and lists it reads
+in place, is in the module's `vl-abi` section, written from the checked type and the rep that the signatures are
+written from, and `runtime/loader.js` alone acts on it, except in the seed loaders.
 
 ## Prevents by construction
 
@@ -287,6 +285,7 @@ vl.instance;               // the raw instance
 ## Gaps
 
 - A record, another list and a union of several types don't cross an extern.
+- A union of records, a map, a set and a `flat type` record are opaque to JavaScript, which can't read them in place.
 - A live record costs the program one more reference in each record, which slows loops over many records, most where a
   loop makes them anew.
 - A kind-9 value is a new token at each read, so a field of a `new` number type or a function never equals itself in

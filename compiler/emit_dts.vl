@@ -198,11 +198,26 @@ function dtsOfCrossing(lives: DtsLive[], c: DtsKind): string {
   return if c.orNull { one + " | null" } else { one }
 }
 
-// The TS type of live type `at`: a record is the interface `dtsRecords` writes.
+// The TS type of live type `at`, by name where `dtsRecords` writes an interface for it.
 function dtsOfLive(lives: DtsLive[], at: i32): string {
-  const x = lives[at]
-  if !x.isList { return dtsLiveName(lives, at) }
-  return "ReadonlyArray<" + dtsOfCrossing(lives, x.parts[0].abi) + ">"
+  return if isDtsNamed(lives, at) { dtsLiveName(lives, at) } else { dtsArrayOf(lives, at) }
+}
+
+function dtsArrayOf(lives: DtsLive[], at: i32): string {
+  return "ReadonlyArray<" + dtsOfCrossing(lives, lives[at].parts[0].abi) + ">"
+}
+
+// Whether live type `at` has an interface: a record, or a list that is an element of itself through lists alone, as in
+// `type Nest = Nest[]`, which has no end when written out.
+function isDtsNamed(lives: DtsLive[], at: i32): boolean {
+  let to = at
+  for _i in 0 until lives.length {
+    if to < 0 { return false }
+    if !lives[to].isList { return to == at }
+    to = lives[to].parts[0].abi.live
+    if to == at { return true }
+  }
+  return false
 }
 
 // The name of the interface for live type `at`: its own where no type before it has that, and TypeScript and this file
@@ -214,7 +229,8 @@ function dtsLiveName(lives: DtsLive[], at: i32): string {
     name,
   )
     && lives.findIndex((x) => x.name == name) == at
-  return if isOwn { name } else { "VlRecord" + i32ToStr(at) }
+  if isOwn { return name }
+  return (if lives[at].isList { "VlList" } else { "VlRecord" }) + i32ToStr(at)
 }
 
 function isDtsName(name: string): boolean {
@@ -227,11 +243,21 @@ function isDtsName(name: string): boolean {
   return name != "" && !startsWith(name, "Vl")
 }
 
-// An interface for each type of records that JavaScript reads in place.
+// An interface for each type that JavaScript reads in place and `isDtsNamed` picks.
 function dtsRecords(lives: DtsLive[]): string {
   let out = ""
   for x, at in lives {
-    if x.isList { continue }
+    if x.isList {
+      if isDtsNamed(lives, at) {
+        out = out
+          + "\n/** A list of the program's, read in place. */\nexport interface "
+          + dtsLiveName(lives, at)
+          + " extends "
+          + dtsArrayOf(lives, at)
+          + " {}\n"
+      }
+      continue
+    }
     out = out
       + "\n/** A record of the program's, read in place: each field has its value of that moment. */\n"
       + "export interface "
