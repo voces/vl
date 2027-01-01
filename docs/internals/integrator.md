@@ -79,12 +79,7 @@ The work moves between several Claude accounts during a week. Each account has i
 
 ## Releases
 
-Binaries and seeds are released on a schedule. Start one by hand only for:
-- **a wrong answer that users have**: the binaries;
-- **a landing that changes `compiler/`, `std/`, `runtime/` or `scripts/vl-host/`**: the seed, once for each batch, right after it. Fresh machines set up from it.
-  ```sh
-  gh api -X POST repos/voces/vl/actions/workflows/release.yml/dispatches -f ref=master -f "inputs[target]=seed" -f "inputs[sha]=<sha of master>"
-  ```
+Binaries and seeds are released on a schedule. Start a release by hand only for a critical fix. No landing owes a seed: `fetch-seed.sh` takes one a few merges old, and `fetch-host.sh` builds the host where the published one does not match.
 
 ## Supervisor findings
 
