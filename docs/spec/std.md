@@ -285,8 +285,8 @@ nothing.
 statements, its exports, and every function that those reach by name or by type. A compiler may
 leave out code that it can prove never runs. A later compiler never leaves out less.
 
-**If the host does not provide it**, the program is refused when it is loaded, and the error names
-the module. So the JavaScript loader refuses a program that calls `readTextFile`, and names
+**If the host does not provide it**, the program is refused when it is loaded, or built where it
+is a native one, and the error names the module. So the JavaScript loader refuses a program that calls `readTextFile`, and names
 `std:fs`.
 
 **No std host function calls back into your program.** It returns without running any of the
@@ -1142,7 +1142,7 @@ valid UTF-8. In very rare cases an `f32` comes back as its neighbour, because `f
 `ms` milliseconds, the first time `ms` from now. Both return a `Timer`, and `f` receives it.
 
 ```vl
-import { after, cancel, every } from "std:timer"
+import { after, every } from "std:timer"
 
 let n = 0
 every(1000, (t) => {
@@ -1158,20 +1158,32 @@ ended, std makes the calls, of `std:timer` and `std:net` alike:
 - one at a time, each to its end, so no call comes while another one waits;
 - a timer never before its time, and timers that are due in the order of their times, and of their
   making where these are equal;
-- until no timer is left and no listener or connection of `std:net` is open. Then the program ends. After
-  `c.end()` that can take up to 2 seconds, if the other side doesn't close.
+- until no timer is left and no listener or connection of `std:net` is open. Then the program ends. A
+  connection that was ended counts as open until the other side has closed too ([STD3.12b](#std3-12b)).
 
 `exit` and an error that stops the program end it at once.
 
 **`t.cancel()`** ends the calls of a timer, also inside its own `f`. After the last call it does nothing.
 
 **A call that comes late** doesn't move the later ones of `every`. Times that have passed by then are
-skipped: `every(100, f)` behind code that runs for 250 milliseconds calls `f` at 250, 300 and 400. An `ms` below 0 counts as 0, and `every(0, f)` calls `f` again and again, with the other calls
-in between.
+skipped: `every(100, f)` behind code that runs for 250 milliseconds calls `f` at 250, 300 and 400.
+
+**An `ms` below 0** counts as 0, and `every(0, f)` calls `f` again and again, with the other calls in between.
+
+**A variable that is declared further down** has no value yet where `f` is written, so `f` can't read it
+([statements.md §S3.2a](statements.md#s3-2a)), also where it would run later:
+
+```vl
+import { every } from "std:timer"
+
+const t = every(50, (_) => { t.cancel() }) // refused: `t` may be read before its initializer runs
+```
+
+If a file also imports `every` of `std:array`, one of them needs another name:
+`import { every as repeat } from "std:timer"`.
 
 > Why: Top-level code often makes several things that belong together, and a call before all of them are there
-> would find some missing. `f` receives the timer, because the variable that `every` is to fill has no value
-> yet where `f` is written.
+> would find some missing. `f` receives the timer, since it can't read the variable that `every` is to fill.
 
 ### <a id="std3-12"></a>**STD3.12** Connections to other programs
 
@@ -1180,7 +1192,7 @@ makes one. `start` receives each connection and returns the functions to call fo
 `start` before it returns, and `listen` when a connection comes, as [STD3.11](#std3-11) says.
 
 ```vl
-import { IoError, connect, end, listen, send } from "std:net"
+import { IoError, connect, listen } from "std:net"
 
 const l = listen(
   { port: 9000 },
@@ -1197,16 +1209,20 @@ connect({ port: 9000 }, (c) => {
 **The address** is a TCP port, `{ port, host }`, or the path of a Unix socket, `{ path }`.
 - `host` is `localhost` if it is left out, which only programs on the same machine reach. Otherwise it is
   an IPv4 or IPv6 address in numbers. Listening at `0.0.0.0` or `::` takes connections from other machines.
+  Listening at `localhost` takes IPv4 connections alone, and `::1` the IPv6 ones.
 - Port 0 has the system choose one, which is the listener's `port`.
 - A socket's file that no program listens at any more is replaced. Any other file is left, and is an error.
+  To tell them apart, `listen` connects to a socket that is there, which a program that listens at it sees as
+  a connection that ends at once.
 
 **Errors** are of the type `IoError`. `listen` returns one. `connect` always returns the connection, and
 `close` receives the reason if the other side can't be reached.
 
-**`l.close()`** ends a listener, and removes the file of a Unix socket, unless another program listens there
-by now. Its connections stay. `start` also receives the listener, as `(c, l) => …`.
+**`l.close()`** ends a listener, and removes the file of its Unix socket, unless another file has taken its
+place. Its connections stay. `start` also receives the listener, as `(c, l) => …`.
 
-Clients can connect as soon as `listen` has returned. They wait until the top-level code has ended.
+Clients can connect as soon as `listen` has returned. They wait until the top-level code has ended. Those
+that still wait when the listener is closed are refused.
 
 > Why: Most programs want to serve their own machine first, and a port that is open to all by mistake is a
 > danger.
@@ -1228,12 +1244,12 @@ Once the program has called `c.end()` or `c.drop()`, only `close` is called.
 When the other side has sent everything and ends, the connection ends as by `c.end()`.
 
 ```vl
-import { connect, end } from "std:net"
+import { connect } from "std:net"
 
 let n = 0
 connect(
   { path: "log.sock" },
-  (c) => ({
+  (_) => ({
     open: () => { print("there") },
     data: (bytes) => { n += bytes.length },
     close: (error) => { print(error?.msg ?? "\{n} bytes") },
@@ -1253,24 +1269,31 @@ connect({ port: 1 }, (_) => ({ open: () => {} })) // refused: this object litera
   `c.unsent` counts it. There is no limit, so a program that sends much has to look at `c.unsent`. The list
   may be changed afterwards.
 - **`c.end()`** closes the connection once everything is sent, and **`c.drop()`** at once. After either,
-  `send` does nothing. After `c.end()` the other side has 2 seconds to close too. If it still sends after
-  them, it may not receive the rest.
+  `send` does nothing. There is no limit to how long the other side takes to read what is sent: if it
+  reads nothing, the connection stays open until `c.drop()`.
+- **Once everything is sent** after `c.end()`, `close` is called, and the other side has 2 seconds to close
+  too, or until `c.drop()`. If it still sends after that, it may not receive the rest.
 - **`c.pause()`** has `data` not called until **`c.resume()`**. That the other side has ended also shows only
   then.
 
 ```vl
-import { connect, listen, pause, resume, send } from "std:net"
+import { connect, listen } from "std:net"
 
 listen({ port: 9000 }, (from) => {
   const to = connect(
     { path: "app.sock" },
-    (c) => ({ data: (bytes) => { from.send(bytes) }, drained: () => { from.resume() } }),
+    (_) => ({
+      data: (bytes) => { from.send(bytes) },
+      drained: () => { from.resume() },
+      close: (_) => { from.end() },
+    }),
   )
   return {
     data: (bytes) => {
       to.send(bytes)
       if to.unsent > 1000000 { from.pause() }
     },
+    close: (_) => { to.end() },
   }
 })
 ```

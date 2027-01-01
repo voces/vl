@@ -3,7 +3,7 @@
 // code is refused by name. Building that compiler takes a minute.
 
 import { expect, fail, it, toEqual } from "std:test"
-import { readFile, stat } from "std:fs"
+import { ensureDir, readFile, stat } from "std:fs"
 import { IoError, ProcessOutput } from "std:process"
 import { endsWith, includes, startsWith } from "std:str"
 import { decodeUtf8Lossy } from "std:utf8"
@@ -151,12 +151,12 @@ function net(name: string): string {
 it("connections and timers are called after the top level, in order", () => {
   expect(net("order")).toEqual(
     "0 top level ends\nsoon\nopen\ndrained 0\nhello you\nclosed true 0\nserver had 9 true\n"
-      + "net.connect x.y:1: EINVAL (invalid argument)\n"
+      + "net.connect x.y:1: EINVAL (the host is no address in numbers, and names are not looked up)\n"
       + "net.connect 127.0.0.1:1: ECONNREFUSED (nothing listens there)\n"
       + "before 0\ntick 1\ntick 2\ntick 3\n",
   )
   expect(net("late")).toEqual("0 250 300 400 500\n")
-  expect(net("times")).toEqual("0 now\nzero\ninner\n30 true\ntrue 0\n")
+  expect(net("times")).toEqual("0 now\ninner\n30 true\ntrue 0 true\n")
   const r = net("stops")
   expect(r.startsWith("1 first\na\nb\nindex 2 is out of range")).toEqual(true)
   expect(r.includes("stops.vl:6:")).toEqual(true)
@@ -170,6 +170,11 @@ it(
     )
     expect(net("unread")).toEqual("0 s true\nc 6 ended\n")
     expect(net("mesh")).toEqual("0 6000 12000 0 true\n")
+    buildNet("parted")
+    const parted = "(./parted other &); sleep 0.3; timeout 1 ./parted; echo $?"
+    expect(text(runIn(dir, ["bash", "-c", parted]))).toEqual(
+      "0 closed true\n0\n",
+    )
   },
 )
 
@@ -188,6 +193,10 @@ it("addresses are numbers, and a Unix socket is a file", () => {
       + "37\nfalse\ntrue\nhi\ntrue\n0\ntrue\n"
       + "net.connect left.sock: ENOENT (no such file or directory)\n",
   )
+  buildNet("full")
+  expect(text(runIn(dir, ["bash", "-c", "ulimit -n 4; ./full"]))).toEqual(
+    "0 net.listen localhost:0: EMFILE (too many open files)\n",
+  )
   buildNet("few")
   const few = "(ulimit -n 12; timeout 30 ./few) & sleep 0.3; timeout 30 ./few clients; wait"
   const said = text(runIn(dir, ["bash", "-c", few]))
@@ -201,6 +210,15 @@ it(
     expect(text(ran(["check", "loop.vl"])).includes("no module \"std:loop\"")).toEqual(
       true,
     )
+    // A folder of the program's own named `std` is no part of std, and a file of std is, whatever its path.
+    ensureDir("\{dir}/std")
+    writeIn(dir, "std/mine.vl", "import { run } from \"std:loop\"\nrun()\n")
+    expect(
+      text(ran(["check", "std/mine.vl"])).includes("no module \"std:loop\""),
+    ).toEqual(
+      true,
+    )
+    expect(ran(["check", "\{root}/std/net.vl"]).code).toEqual(0)
     writeIn(
       dir,
       "after.vl",

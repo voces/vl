@@ -41,11 +41,17 @@ function next(): i64 {
 // Calls `f` once this call has ended.
 export function callSoon(f: () => void) { soon.push(f) }
 
-// Has `ready` called with what the system tells of socket `fd`, of the kinds in `asks`.
-export function hold(fd: i32, asks: i32, ready: (Source, i32) => void): Source {
-  const s: Source = { fd, tag: next(), asks: 0, ready }
+// Has `ready` called with what the system tells of socket `fd`, of the kinds in `asks`, of which there is
+// one at least. The system's number below 0 if it can't watch another socket.
+export function hold(
+  fd: i32,
+  asks: i32,
+  ready: (Source, i32) => void,
+): Source | i32 {
+  const s: Source = { fd, tag: next(), asks, ready }
+  const r = __net_watch__(fd, 0, asks, s.tag)
+  if r < 0 { return r }
   sources[s.tag] = s
-  s.ask(asks)
   return s
 }
 
@@ -83,13 +89,13 @@ export function startTimer(
   return t
 }
 
-// Ends the calls of a timer, if any is to come.
-export function stopTimer(t: Timer) {
-  const at = t.place
+// Ends the calls. It may be called inside the timer's own function, and does nothing once no call is to come.
+export function cancel(self: Timer) {
+  const at = self.place
   if at < 0 { return }
-  t.place = -1
+  self.place = -1
   const last = timers.pop()
-  if last == null || last === t { return }
+  if last == null || last === self { return }
   put(last, at)
   rise(last)
   sink(last)
@@ -134,7 +140,7 @@ function callTimers() {
     const t = timers[0]
     if t.at > now { return }
     if t.gap < 0 {
-      stopTimer(t)
+      t.cancel()
     } else {
       t.at = if t.gap == 0 { now + 1 } else { t.at + ((now - t.at) ~/ t.gap + 1) * t.gap }
       sink(t)

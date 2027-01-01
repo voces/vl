@@ -146,6 +146,8 @@ let ranCpu: i64 = -1
 let clockStart: i64 = -1
 // What tells of sockets, or -1 until something waits.
 let poll: i64 = -1
+// Each open listener at a path, and the inode of its file, which no other file gets while it is open.
+const listeners: i64[] = []
 
 // System call `n`, made again where a signal ended it.
 function sys(n: i32, a: i64 = 0, b: i64 = 0, c: i64 = 0, d: i64 = 0): i64 {
@@ -1371,7 +1373,14 @@ export function net_listen(at: u8[], port: i32): i32 {
     close(fd)
     return counted(r)
   }
+  if port < 0 { listeners.push(fd, inodeOf(at)) }
   return fd as% i32
+}
+
+// The inode of what `path` names, or -1.
+function inodeOf(path: u8[]): i64 {
+  const s = zeros(STAT_BYTES)
+  return if stat(LSTAT, path, s) < 0 { -1 } else { long(s, AT_INODE) }
 }
 
 export function net_port(fd: i32): i32 {
@@ -1441,18 +1450,24 @@ export function net_finish(fd: i32): i32 {
 }
 
 export function net_close(fd: i32, path: u8[]): i32 {
+  const n = listeners.length - 2
+  for k in 0 to n {
+    if k % 2 == 1 || listeners[k] != fd as i64 { continue }
+    // Another file may have taken its place.
+    if inodeOf(path) == listeners[k + 1] { onPath(UNLINK, path) }
+    listeners[k] = listeners[n]
+    listeners[k + 1] = listeners[n + 1]
+    listeners.pop()
+    listeners.pop()
+    break
+  }
   close(fd as i64)
-  const a = if path.length > 0 { socketAddress(path, -1) } else { EINVAL }
-  // Another program may listen there by now.
-  if a is u8[] && isLeft(a) { onPath(UNLINK, path) }
   return 0
 }
 
+// What tells of sockets, or the system's number below 0.
 function pollHere(): i64 {
-  if poll < 0 {
-    poll = sys(EPOLL_CREATE1, O_CLOEXEC)
-    if poll < 0 { stop("vl: cannot wait for sockets or timers", poll) }
-  }
+  if poll < 0 { poll = sys(EPOLL_CREATE1, O_CLOEXEC) }
   return poll
 }
 
@@ -1462,12 +1477,14 @@ export function net_watch(fd: i32, had: i32, asks: i32, tag: i64): i32 {
   putLong(e, 4, tag)
   const how: i64 = if had == 0 { 1 } else if asks == 0 { 2 } else { 3 }
   const p = pollHere()
+  if p < 0 { return counted(p) }
   return counted(sys(EPOLL_CTL, p, how, fd as i64, __bytes_address__(e)))
 }
 
 export function timer_wait(into: u8[], millis: i64): i32 {
   const most = (into.length ~/ 12) as i64
   const p = pollHere()
+  if p < 0 { stop("vl: cannot wait for sockets or timers", p) }
   const r = __system__(
     EPOLL_WAIT,
     p,

@@ -28,20 +28,23 @@ unreached export ([STD2.7](../spec/std.md#std2-7)). `build.rs` reads the same ta
 those, so the loader refuses a `std:wasm` module at load. The plain JS loader (`runtime/loader.js`)
 serves the two `std:io` rows: `__io_write__` on its line sinks and `__io_read__` from its `stdin`
 option. It refuses a module that imports any other row before it runs, naming the module the row's
-prefix names through `FLOOR_MODULE` ([STD2.7](../spec/std.md#std2-7)), the one reader of the
+prefix names through `FLOOR_MODULE` ([STD2.7](../spec/std.md#std2-7)), which reads the
 prefix convention; the engine test refuses an `FS_FLOOR` prefix `FLOOR_MODULE` lacks. A native program has no host:
 `compiler/native/linux.vl` exports a function for each row but those of `std:wasm`, which
 `tests/vl/core/linked/native_host.vl` checks, and one at other types than its row's is never called
 ([native-code](native-code.md)).
 
 **Rows of native programs.** A row marked `native` is served by `compiler/native/linux.vl` alone. The `vl`
-binary refuses a program that imports one and names `vl build --target=linux-x64`; the loader, and so the
-shim, does too. The checks of the other hosts' tables leave these rows out by that mark. `std/loop.vl` is the
+binary refuses a program that imports one and names `vl build --target=linux-x64`, with the module's name cut
+from the row's (`main.rs:register_fs_imports`); the loader, and so the shim, does too, by `FLOOR_NATIVE`, which
+the engine test holds to the mark. The checks of the other hosts' tables leave these rows out by that mark. `std/loop.vl` is the
 code above them: it keeps the sockets and timers, and `run` calls the program until none is left. A socket is
 known by a number that is never given twice, so what the system tells of one that is closed reaches no other.
 The compiler calls `run` after the last top-level statement of a program that reaches a function of that module
-(`compiler/core/module.vl:walkProgram`), so no other program changes. Only std may import it
-(`compiler/driver.vl`).
+(`compiler/core/module.vl:walkProgram`), so no other program changes. Only std may import it:
+a module `std:…`, or a file of the checkout's `std/` (`driver.vl:modVisit`). This keeps out an event of a closed
+socket that reaches the one that got its number, a program with timers that ends without running them, and a
+call of the program's while its top-level code runs.
 
 **One errno, one capture.** `__fs_errno__` reads the last failure. A wasm import answers one
 value, so a call with several results answers one and leaves the rest in a per-instance cell read
