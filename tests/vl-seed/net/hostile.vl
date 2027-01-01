@@ -1,6 +1,7 @@
 // A server of `std:http` whose clients read slowly, send slowly, stay without asking, or don't close.
 import { Request, Server, close, serve, text } from "std:http"
 import {
+  Connection,
   IoError,
   close,
   connect,
@@ -13,7 +14,8 @@ import {
 import { exit } from "std:process"
 import { after, cancel, every } from "std:timer"
 import { monotonicNanos } from "std:time"
-import { padEnd } from "std:str"
+import { join, padEnd } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
 import { zeroBytes } from "std:bytes"
 
 const app = (q: Request) => text(
@@ -213,6 +215,69 @@ steps.push(() => {
     if n == 0 {
       n = 1; print("another client when full: none"); s.close(); next()
     }
+  })
+})
+
+// A client that waits long after an empty line has its full time for a request.
+steps.push(() => {
+  const s = serve(
+    {
+      port: 0,
+      request: app,
+      limits: { headerSeconds: 2, idleSeconds: 9 },
+    },
+  )
+  let n = 0
+  connect(
+    { port: s.port },
+    (c) => ({
+      open: () => {
+        c.send("\r\n".bytes())
+        after(3500, (_) => { c.send("GET / HTTP/1.1\r\n".bytes()) })
+        after(4300, (_) => { c.send("host: a\r\n\r\n".bytes()) })
+      },
+      data: (b) => {
+        print("late after an empty line: \{decodeUtf8Lossy(b).slice(9, 12)}")
+        c.drop(); s.close(); next()
+      },
+    }),
+  )
+})
+
+// A client that asked while the server was busy isn't the one to make room.
+steps.push(() => {
+  const s = serve(
+    {
+      port: 0,
+      request: (q) => {
+        const until = millis() + 1500
+        while q.path == "/long" && millis() < until {}
+        return app(q)
+      },
+      limits: { connections: 2 },
+    },
+  )
+  const got: string[] = []
+  const ask = (c: Connection, path: string) => {
+    c.send("GET /\{path} HTTP/1.1\r\nhost: a\r\n\r\n".bytes())
+  }
+  const first = connect(
+    { port: s.port },
+    (_) => ({ data: (_) => { got.push("first") } }),
+  )
+  ask(first, "")
+  after(300, (_) => {
+    const other = connect(
+      { port: s.port },
+      (_) => ({ data: (_) => { got.push("other") } }),
+    )
+    ask(other, "long")
+    after(1, (_) => { ask(first, "") })
+  })
+  after(3500, (_) => {
+    print("asked while busy: \{join(got, " ")}")
+    s.close()
+    next()
   })
 })
 
