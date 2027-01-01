@@ -5,7 +5,7 @@ Read before changing `compiler/native/`, `tools/vl/` or `vl build --target`. How
 ## Working on it
 
 - Build the tool once: `vl build scripts/native.vl -o t.wasm --no-validate`. Then `<tool> build scripts/native.vl tool` natively takes 40 s, and a second round shows a wrong generator. `<tool> build tools/vl/native.vl <out>` builds the driver, after `vl run scripts/gen-std.vl`.
-- `vl run t.wasm -- grade k/4`, four at once, compares all of `tests/cases` with the wasm build in a few minutes. `grade --moves` moves every object at each allocation; `regex-syntax` and `pair-index-insert-only` pass its 10 s limit there and are right alone.
+- `vl run t.wasm -- grade k/4`, four at once, compares all of `tests/cases` with the wasm build in a few minutes. `grade --moves` moves every new object at each allocation; `inspect-ends` passes its 10 s limit there.
 - The quick loop is `tests/vl/native`: IR built by hand (`tests/vl/support/native_ir.vl`), 3 s. It must not import `compiler/ir_unit.vl`.
 - One linked module alone: a file `tests/vl/core/x.test.vl` with `import {} from "./linked/native"`, run with `VL_TEST_TMP`, `VL_BIN` and `VL_COMPILER_WASM` set. Delete it afterwards.
 - The best single test is the compiler: it builds `compiler/entry.vl` to the same bytes as under wasmtime.

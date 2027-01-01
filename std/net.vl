@@ -48,10 +48,93 @@ export {
   errnoName,
 } from "std:fs"
 
+// ── listening and connecting ───────────────────────────────────────────────
+//
+// `listen(at, start)` takes connections from other programs, and `connect(at, start)` makes one. `start` receives
+// each connection and returns the functions to call for it. `connect` calls `start` before it returns, and `listen`
+// when a connection comes, once the top-level code has ended. `std:timer` says more on when such calls come.
+//
+// ```vl
+// import { IoError, connect, listen } from "std:net"
+//
+// const l = listen(
+//   { port: 9000 },
+//   (c) => ({ data: (bytes) => { c.send(bytes) } }),
+// )
+// if l is IoError { print(l.msg) }
+//
+// connect({ port: 9000 }, (c) => {
+//   c.send("hello".bytes())
+//   return { data: (bytes) => { c.end() }, close: (error) => { print("over") } }
+// })
+// ```
+//
+// **The address** is a TCP port, `{ port, host }`, or the path of a Unix socket, `{ path }`.
+// - `host` is `localhost` if it is left out, which only programs on the same machine reach. Otherwise it is an IPv4
+//   or IPv6 address in numbers, or for `connect` also a name. Listening at `0.0.0.0` or `::` takes connections from
+//   other machines, and a port that is open to all by mistake is a danger. Listening at `localhost` takes IPv4
+//   connections alone, and `::1` the IPv6 ones.
+// - Port 0 has the system choose one, which is the listener's `port`.
+// - A socket's file that no program listens at any more is replaced. Any other file is left, and is an error. To tell
+//   them apart, `listen` connects to a socket that is there, which a program that listens at it sees as a connection
+//   that ends at once.
+//
+// **A name**, such as `example.com`, is looked up by each `connect`, in `/etc/hosts` and then by the name servers of
+// `/etc/resolv.conf`, without waiting.
+// - Its addresses are tried in turn, those of IPv4 first, and each but the last for 5 seconds.
+// - `localhost`, and a name that ends in `.localhost`, is always this machine.
+// - The ends that `/etc/resolv.conf` lists under `search` are added to a name as the system does it, and never to one
+//   that ends in a dot. A name server whose address has a `%`, as `fe80::1%eth0`, is left out.
+// - `close` gets `ENOENT` if a name has no address, `ETIMEDOUT` if no name server answers, and `EIO` if they fail.
+// - It gets `EINVAL` for what is no name: one with an empty part, a part of more than 63 characters, a last part that
+//   is a number, or others than ASCII letters, digits, `-` and `_`. Write other letters as `xn--…`.
+//
+// **Errors** are of the type `IoError`. `listen` returns one. `connect` always returns the connection, and `close`
+// receives the reason if the other side can't be reached.
+//
+// **`l.close()`** ends a listener, and removes the file of its Unix socket, unless another file has taken its place.
+// Its connections stay. `start` also receives the listener, as `(c, l) => …`.
+//
+// Clients can connect as soon as `listen` has returned. They wait until the top-level code has ended. Those that
+// still wait when the listener is closed are refused.
+
 // Where to listen or connect: a TCP port, or the path of a Unix socket. `host` is `localhost` unless
 // given, which only this machine reaches, or a numeric address; listening at `0.0.0.0` takes connections from
 // every IPv4 network, and at `::` from IPv6 ones too. `connect` also takes a name, as `example.com`.
 export type Address = { port: i32, host: string | null } | { path: string }
+
+// ── what is called for a connection ────────────────────────────────────────
+//
+// `start` returns these functions. Only `data` is required:
+//
+// - `open()`: when `connect` has reached the other side.
+// - `data(bytes)`: with bytes that came; where one `send` ended doesn't show.
+// - `drained()`: when bytes had to wait, and all are sent.
+// - `close(error)`: once, when the connection is over, and nothing after it; `error` is `null` unless it broke.
+//
+// Once the program has called `c.end()` or `c.drop()`, only `close` is called.
+//
+// When the other side has sent everything and ends, the connection ends as by `c.end()`.
+//
+// ```vl
+// import { connect } from "std:net"
+//
+// let n = 0
+// connect(
+//   { path: "log.sock" },
+//   (_) => ({
+//     open: () => { print("there") },
+//     data: (bytes) => { n += bytes.length },
+//     close: (error) => { print(error?.msg ?? "\{n} bytes") },
+//   }),
+// )
+// ```
+//
+// ```vl
+// import { connect } from "std:net"
+//
+// connect({ port: 1 }, (_) => ({ open: () => {} })) // refused: this object literal leaves out `data`
+// ```
 
 // What is called for one connection.
 export type Handlers = {
@@ -190,6 +273,42 @@ export function connect(
   c.handlers = start(c)
   return c
 }
+
+// ── sending, pausing and ending ────────────────────────────────────────────
+//
+// - **`c.send(bytes)`** sends, and never waits. What the other side doesn't take yet is kept, and `c.unsent` counts
+//   it. There is no limit, as only the program can choose whether to throw bytes away or end the connection. So a
+//   program that sends much has to look at `c.unsent`. The list may be changed afterwards.
+// - **`c.end()`** closes the connection once everything is sent, and **`c.drop()`** at once. After either, `send`
+//   does nothing. There is no limit to how long the other side takes to read what is sent: if it reads nothing, the
+//   connection stays open until `c.drop()`.
+// - **Once everything is sent** after `c.end()`, `close` is called, and the other side has 2 seconds to close too, or
+//   until `c.drop()`. If it still sends after that, it may not receive the rest.
+// - **`c.pause()`** has `data` not called until **`c.resume()`**. That the other side has ended also shows only then,
+//   or if it has closed fully, after something is sent: then the connection is over, and what came during the pause
+//   is lost.
+//
+// ```vl
+// import { connect, listen } from "std:net"
+//
+// listen({ port: 9000 }, (from) => {
+//   const to = connect(
+//     { path: "app.sock" },
+//     (_) => ({
+//       data: (bytes) => { from.send(bytes) },
+//       drained: () => { from.resume() },
+//       close: (_) => { from.end() },
+//     }),
+//   )
+//   return {
+//     data: (bytes) => {
+//       to.send(bytes)
+//       if to.unsent > 1000000 { from.pause() }
+//     },
+//     close: (_) => { to.end() },
+//   }
+// })
+// ```
 
 // Sends `bytes`, without waiting: what the other side doesn't take yet is kept without limit, and counts as
 // `unsent`. Nothing is sent once the connection has ended. Each call that needs no waiting is one of
@@ -594,15 +713,6 @@ function digitOf(c: i32): i32 {
 }
 
 // ── names ────────────────────────────────────────────────────────────────────
-
-// - `connect` looks up a name such as `example.com` each time, in `/etc/hosts` and then by the name servers of
-//   `/etc/resolv.conf`, without waiting. `localhost`, and a name that ends in `.localhost`, is always this machine.
-// - The addresses are tried in turn, those of IPv4 first, and each but the last for 5 seconds.
-// - The ends that `/etc/resolv.conf` lists under `search` are added to a name as the system does it, and never to one that
-//   ends in a dot. A name server whose address has a `%`, as `fe80::1%eth0`, is left out.
-// - `close` gets `ENOENT` if a name has no address, `ETIMEDOUT` if no name server answers, and `EIO` if they fail.
-// - It gets `EINVAL` for what is no name: one with an empty part, a part of more than 63 characters, a last part that is a
-//   number, or others than ASCII letters, digits, `-` and `_`. Write other letters as `xn--…`.
 
 // Whether `s` can be the name of a host. What ends in a number is meant as an address, as `127.1`.
 function isName(s: string): boolean {
