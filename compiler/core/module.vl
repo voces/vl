@@ -23,6 +23,7 @@ import {
 import { isOutdated, isPast } from "./known_funcs"
 import { bodyIn } from "./bodies"
 import { testOf } from "./tests"
+import { endsTrial, keepsTags, newTags } from "./tags"
 import { reservedSpellingRefusal } from "../check_intrinsics"
 import { agreed } from "./findings"
 import { fieldsWalked } from "./walks"
@@ -127,7 +128,7 @@ import { faceOf, remadeOf, reuse, reuseModule, savedWalks } from "./reuse"
 import { pack } from "./saved_code"
 import { isGuest } from "./saved"
 import { checkShared } from "./overloads"
-import { answerOf, wrongDefaults } from "./tops"
+import { answerOf, forgetTyped, wrongDefaults } from "./tops"
 import { isUnsaid } from "./stored"
 import { walkStored } from "./uncalled"
 import { listOf } from "./types"
@@ -306,6 +307,7 @@ export function newRun(
     hands: Map(),
     waited: false,
     takes: { on: false, wanted: false },
+    tags: newTags("", null),
     endless: Set(),
     walks: 0,
     makers: Map(),
@@ -584,12 +586,15 @@ function keptOf(
     tries += 1
     run.stale = false
     const kept = reuseModule(run, m, start, before)
+    // One that isn't taken has no types for its variables yet.
+    forgetTyped(run, m)
     if kept == null { return null }
     walkAsked(run)
     if !run.stale {
       const old = if run.before == null { null } else { run.before.modules[m.key] }
       m.calm = old != null && old.calm
       m.begun = old != null && old.begun
+      m.testsTags = old != null && old.testsTags
       if old != null {
         m.thrown = old.thrown
         m.below = old.below
@@ -622,6 +627,7 @@ function settleModule(
   if isStd(m) && !runs(m) { return [] }
   run.open = m.key
   run.takes.on = false
+  run.tags = newTags(m.key, run.tags)
   m.begun = false
   run.grown = false
   run.forgot = 0
@@ -769,6 +775,7 @@ function settleModule(
     }
     keepAsks(run, m, start, before)
     goRound(run, before, isReset)
+    forgetTyped(run, m)
   }
   run.all.widths = Map()
   sizesGo(run)
@@ -1188,6 +1195,20 @@ function heldIn(i: Instance | null): Instance[] {
   return if i == null { [] } else { [i] }
 }
 
+// Has `m` read the types of its functions again that `typeof` says some of, since its records get others.
+function forgetTypeofs(m: Module) {
+  const old = m.answers
+    .keys()
+    .filter((name) => {
+      const a = m.answers[name]
+      return a != null
+        && a.means == "function"
+        && a.askings != null
+        && a.askings.length > 0
+    })
+  for name in old { m.answers.delete(name) }
+}
+
 // Whether `reachesMore` tells a call in one of `reached` more, counted in `tells`. Only those that this round made are
 // asked: the ones in `own`, and those after the first `count`.
 function tellsIn(
@@ -1197,24 +1218,34 @@ function tellsIn(
   own: Instance[],
   count: i32,
 ): boolean {
-  if tells.refused >= MOST_TELLS { return false }
+  // Where this is the last round, what its walks left out counts no more.
+  const ends = () => {
+    endsTrial(run.tags)
+    return false
+  }
+  if tells.refused >= MOST_TELLS { return ends() }
   const made: Set<string> = Set()
   let isWrong = false
   for i in own.concat(run.all.list.slice(count, run.all.list.length)) {
     made.add(i.key)
     if isUnsettled(i) { isWrong = true }
   }
-  if !isWrong { return false }
+  if !isWrong { return ends() }
   const here = reached().filter((i) => made.has(i.key))
   const more = reachesMore(run, here, tells.guessed < MOST_GUESSES, isRight)
   if more == "refused" { tells.refused += 1 }
   if more == "guessed" { tells.guessed += 1 }
-  if more != "no" || run.takes.on { return more != "no" }
-  // The last try is `takes`.
-  run.takes.on = tells.mayTake
-    && run.takes.wanted
-    && here.some((i) => i.faults.length > 0)
-  return run.takes.on
+  if more != "no" { return true }
+  if !tells.mayTake || !here.some((i) => i.faults.length > 0) { return ends() }
+  if run.takes.wanted && !run.takes.on {
+    run.takes.on = true
+    return true
+  }
+  // The last try is `tags`: what is right without them never has them.
+  const home = run.modules[run.tags.home]
+  if !keepsTags(run, here) { return false }
+  if home != null { forgetTypeofs(home) }
+  return true
 }
 
 // What `ask` gives, functions of `m` asked for once no module is open: it is run again until the variables of
@@ -1240,6 +1271,8 @@ function askStill(
   run.doubted = Map()
   run.retried = Map()
   run.wideArgs = Set()
+  // What `m` has of them already counts for these too.
+  if run.tags.home != m.key { run.tags = newTags(m.key, run.tags) }
   const most = () => 4 * (run.commons.length - commons + run.remade.length) + 4
   while true {
     beginRound(run, waits < most())

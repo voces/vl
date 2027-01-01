@@ -48,10 +48,10 @@ import {
   SLet,
   irRhsOf,
 } from "../ir"
-import { Code } from "./code"
+import { ALIKE, Code, isFunctionObject } from "./code"
 import { Effects, ensure, givesOwn } from "./effects"
 import { knownAs, objectsIn } from "./fits"
-import { isPlain } from "./job_constants"
+import { isPlain, isSilent } from "./job_constants"
 import { reachedBy } from "./job_reach"
 import { mayBeOne } from "./overlaps"
 import { Instance } from "./record"
@@ -71,14 +71,15 @@ import {
   U32,
   U64,
   U8,
+  isByIdentity,
   typeAt,
 } from "./table"
 import { Run } from "./values"
 
 const NUMBERS = [I32, I64, U32, U64, F32, F64, U8, I8, U16, I16]
 
-// The names of the fields of each kind of record that some code makes: no other record has more fields than its place names.
-export type Made = string[][]
+// The type of each kind of record that some code makes: no other record has more fields than its place names.
+export type Made = i32[]
 
 export function madeBy(ts: Types, by: Instance[]): Made {
   const out: Made = []
@@ -88,7 +89,7 @@ export function madeBy(ts: Types, by: Instance[]): Made {
     for s in i.code.stmts {
       if !(s is SLet && s.lRhs is RMakeRec) { continue }
       const t = structure(ts, rootOf(ts, i.code.vars[s.lDst].ty))
-      if !had.has(t) { out.push(typeAt(ts, t).names) }
+      if !had.has(t) { out.push(t) }
       had.add(t)
     }
     close(ts, i.code, said)
@@ -146,6 +147,65 @@ export function givesNew(
   return !canBeOther(ts, to, made) && !hasTwoTypes(ts, to, made)
 }
 
+// Whether a helper gives the same for `job` as its caller does, when it gets the bytes of an input of type `input` and sends
+// back those of a `to` (`std/parcel.vl`). They say nothing of one object that stands in two places, and a helper has no variable
+// of the program.
+export function canBeSent(
+  run: Run,
+  input: i32,
+  to: i32,
+  job: Instance,
+  made: Made,
+): boolean {
+  const ts = run.ts
+  // What a result holds in two places is one thing for the caller, so here only the result itself is an object.
+  const isFlat = objectsIn(ts, to).every((o) => {
+    return typeAt(ts, structure(ts, o)).kids.every((k) => isPlain(ts, k))
+  })
+  if !isFlat || !hasBytes(ts, input, []) || !hasBytes(ts, to, []) {
+    return false
+  }
+  if !readsAlike(run, input, job, made) { return false }
+  const r = reachedBy(run, job, [])
+  for key, ty in r.globals {
+    if !isSilent(key)
+      && !isFunctionObject(ts, { key, ty })
+      && !key.startsWith(ALIKE) {
+      return false
+    }
+  }
+  return r.order.every((k) => {
+    const code = run.all.list[k].code
+    const said = open(ts, code)
+    const shows = code.vars.some((v) => isKeyedByObject(ts, v.ty))
+      || code.stmts.some((n) => {
+      const h = irRhsOf(n)
+      if h == null { return false }
+      const a = askedBy(run, code, h)
+      // A mark finds what stands in two places, as `clone` does with lists.
+      return h is RHidden || a.what == "any" || a.what == "identity"
+    })
+    close(ts, code, said)
+    return !shows
+  })
+}
+
+// Whether `std/parcel.vl` can write and read a value of type `t`. `around` has the types that it is a part of: none may be
+// a part of itself.
+function hasBytes(ts: Types, t: i32, around: i32[]): boolean {
+  if t < 0 { return false }
+  return shapeMembers(ts, shapeOf(ts, knownAs(ts, t))).every((m) => {
+    const own = rootOf(ts, m)
+    if isPlain(ts, own) { return typeAt(ts, own).form != "new" }
+    if around.includes(own) { return false }
+    const n = typeAt(ts, structure(ts, own))
+    const isPart = ["list", "map", "set", "record"].includes(n.form)
+    return isPart
+      && !isByIdentity(n)
+      && n.kids.every((k) => hasBytes(ts, k, around.concat([own])))
+  })
+}
+
 // What an operation finds out about the objects `of`: "identity" whether two are one, "fields" which ones a record has,
 // "any" maybe anything, and "none" nothing that a copy has otherwise.
 type Ask = { what: "none" | "identity" | "fields" | "any", of: Opnd[] }
@@ -190,7 +250,9 @@ function isKeyedByObject(ts: Types, t: i32): boolean {
 function canBeOther(ts: Types, t: i32, made: Made): boolean {
   return objectsIn(ts, t).some((o) => {
     const n = typeAt(ts, structure(ts, o))
-    return if n.form == "record" { made.some((m) => n.names.length < m.length && hasAll(m, n.names)) } else { n.marks[0] && n.kids.some((k) => NUMBERS.includes(shapeOf(ts, knownAs(ts, k)))) }
+    return if n.form == "record" { made.some(
+      (m) => n.names.length < typeAt(ts, m).names.length && standsAt(ts, m, o),
+    ) } else { n.marks[0] && n.kids.some((k) => NUMBERS.includes(shapeOf(ts, knownAs(ts, k)))) }
   })
 }
 
@@ -203,7 +265,7 @@ function hasTwoTypes(ts: Types, t: i32, made: Made): boolean {
     const other = typeAt(ts, structure(ts, b))
     return one.form != "record"
       || other.form != "record"
-      || made.some((m) => hasAll(m, one.names) && hasAll(m, other.names))
+      || made.some((m) => standsAt(ts, m, a) && standsAt(ts, m, b))
   }
   return all.some((a) => {
     return all.some(
@@ -212,6 +274,25 @@ function hasTwoTypes(ts: Types, t: i32, made: Made): boolean {
   })
 }
 
-function hasAll(has: readonly string[], names: readonly string[]): boolean {
-  return names.every((n) => has.includes(n))
+// Whether a record made at type `made` may be one of type `at`: it has those fields, and what each can hold.
+function standsAt(ts: Types, made: i32, at: i32): boolean {
+  const has = typeAt(ts, made)
+  const named = typeAt(ts, structure(ts, at))
+  return named.names.every((n) => has.names.includes(n))
+    && named.names.every((n) => {
+    return !areOtherLiterals(
+      ts,
+      has.kids[has.names.indexOf(n)],
+      named.kids[named.names.indexOf(n)],
+    )
+  })
+    && mayBeOne(ts, made, at, Map())
+}
+
+// Whether both types have only texts as they are written, and none in common: no field has two such types.
+function areOtherLiterals(ts: Types, a: i32, b: i32): boolean {
+  const ms = shapeMembers(ts, shapeOf(ts, knownAs(ts, a)))
+  const ks = shapeMembers(ts, shapeOf(ts, knownAs(ts, b)))
+  return ms.every((m) => typeAt(ts, m).form == "strLit")
+    && ks.every((k) => typeAt(ts, k).form == "strLit" && !ms.includes(k))
 }

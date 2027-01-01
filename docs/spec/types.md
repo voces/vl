@@ -496,8 +496,9 @@ print(9223372036854775808) // refused: integer literal … overflows i64
 ```
 
 > Why: An unannotated number has a number type such as `i32`, not a literal type such as `3`. Literal
-> number types come only from an annotation such as `let x: 0 | 1`, or from `typeof` of a constant
-> ([T11.2](functions.md#t11-2)). Strings are the other way round ([T2.7](#t2-7)).
+> number types come from an annotation such as `let x: 0 | 1`, from `typeof` of a constant
+> ([T11.2](functions.md#t11-2)), or from a tested field of a new record ([T4.10](records.md#t4-10)). Strings
+> are the other way round ([T2.7](#t2-7)), except in a record's fields.
 
 ### <a id="t2-2"></a>**T2.2** Numbers with a fraction or an exponent
 
@@ -596,7 +597,14 @@ print(h) // prints 2147483600
 const r: f32 = 0xFFFFFFFF * 0.5 // refused: constant 4294967295 is not exact at f32
 ```
 
-- **The count of a shift** is a number of its own, so `1 << 0x1F` is a decimal calculation.
+- **The count of a shift** is a number of its own, so `1 << 0x1F` is a decimal calculation. The
+  count is read as if no type were asked for, whatever type the shift is for, also under `as%`:
+
+```vl
+print((9 << (7 % 0xFFFFFFFF)) as% i64) // prints 9
+print((7 % 0xFFFFFFFF) as% i64) // prints 7
+```
+
 - **`>>>` of a negative number** needs a size. In a calculation with a hexadecimal number, such as `(-1 >>> 1) + 0x1`, it
   is refused where a float, several number types or only literal types are asked for. Write `(-0x1 as i32) >>> 1`.
 
@@ -640,7 +648,7 @@ print(toString(0xFFFFFFFF)) // refused: 0xFFFFFFFF may stand for its bits or its
 
 > Why: You write hex when you mean bits, so `const k: i32 = 0xb81a1aaa` needs no cast.
 
-> Status: partial: in a calculation at a small integer type, and in the count of a constant's shift, the digits count. `>>>` of a negative number, as in `-0x10 >>> 60`, is accepted where this rule refuses it if the count is 32 or more, or the number does not fit an `i32`. These read the number as if nothing were asked for: `{ x: 0xFFFFFFFF }` as an `{ x: i32 } | { x: f64 }`; a number in a branch or a call on the left of `??`; a number that only a lambda gives for a type parameter, as in `run(() => 0xFFFFFFFF, l)` for an `i64` `l`. `[x] == [0xFFFFFFFF]` for an `x: 1 | 4294967295` is false where `x == 0xFFFFFFFF` is true. After `x == -1` for an `x: -1 | i64`, `0xFFFFFFFFFFFFFFFF` is refused, beside `==` and as a pattern.
+> Status: partial: these read the number as if nothing were asked for: `{ x: 0xFFFFFFFF }` as an `{ x: i32 } | { x: f64 }`; a number in a branch or a call on the left of `??`; a number that only a lambda gives for a type parameter, as in `run(() => 0xFFFFFFFF, l)` for an `i64` `l`. `[x] == [0xFFFFFFFF]` for an `x: 1 | 4294967295` is false where `x == 0xFFFFFFFF` is true. After `x == -1` for an `x: -1 | i64`, `0xFFFFFFFFFFFFFFFF` is refused, beside `==` and as a pattern.
 
 ### <a id="t2-4"></a>**T2.4** Constants
 
@@ -796,7 +804,8 @@ if mode() == "release" { print(1) } else { print(2) } // prints 2
 
 **Where it holds.** An unannotated variable or return, the branches of an `if` or another construct
 whose values meet ([T3.6](#t3-6), [expressions.md §E13.2a](expressions.md#e13-2a)), and the elements
-and fields of a list or record literal. Where a type is written, that type decides.
+of a list literal. Where a type is written, that type decides. A string in a field of a new record keeps
+its exact type only where [records.md §T4.10](records.md#t4-10) says so, and is a `string` otherwise.
 
 **An unannotated variable** gets the narrowest type that fits everything assigned to it and every
 place it is used ([statements.md §S2.2](statements.md#s2-2)). So `let s = "a"; s = "b"` has the type
@@ -982,7 +991,8 @@ go("e") // refused: argument 1: expected Dir ("n" | "s"), got "e"
 **`true` and `false`** can tell the records of a union apart, as other literals can
 ([narrowing.md §N2.4](narrowing.md#n2-4)). They can also be patterns in a `match`, and two arms,
 `true` and `false`, cover every `boolean` ([statements.md §S7.2](statements.md#s7-2)). Where no
-literal type is asked for, `true` and `false` are still `boolean`.
+literal type is asked for, `true` and `false` are `boolean`. In a field of a new record they can tell
+records apart all the same ([records.md §T4.10](records.md#t4-10)).
 
 ```vl
 type Sign = -1 | 0 | 1

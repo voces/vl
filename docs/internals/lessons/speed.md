@@ -14,10 +14,11 @@ Read before making the compiler or its programs faster, or changing IR passes, r
 - A module walked again as a whole comes from a variable that a lambda shares and that gets another type. Only its readers are walked again (`values.vl:changed`), leftovers are dropped at one place (`module.vl:dropLeft`), and modules with a module-level `let` are still walked twice.
 - For a small program the engine's machine code is the large cost, not the check. Work out the milliseconds first: 5 G fuel is about one second.
 - A new import such as `std:array` with `.some` in the first `ir_*.vl` file, one `list.includes(x)` in a hot scan, closures in a large function, and literal arguments at two call sites each cost up to 4% of the self-build.
+- A function is built once for each type that its arguments have, and a record made right there is of another type than one read of a field or a parameter (`types.vl:heldAt`). `newWalk` hands its record on through a field, and `equalPair` takes both sides in one: that is 5% of the self-build.
 - `match` over nodes tries its arms in order: frequent kinds first. Many `is` tests in a row cost more than one `match`.
 - A field walk that matches on `f.name` inside compares texts for each field. Pass the name to a plain function.
 
-Measured without gain, so not worth another try: another order of functions in the module, moving a list's elements right behind it at collection, the first growth of a list without the empty copy, short copies inline in wasmtime, keeping std as objects in one process, a rewrite of `newWalk` and `newInstance`, a text compare that tests `ref.eq` first in the map search.
+Measured without gain, so not worth another try: another order of functions in the module, moving a list's elements right behind it at collection, the first growth of a list without the empty copy, short copies inline in wasmtime, keeping std as objects in one process, a rewrite of `newWalk` and `newInstance` to copy less, a text compare that tests `ref.eq` first in the map search.
 
 Not tried: the sort of a type as its own column, text keys that could be numbers, answers asked again within one round.
 
