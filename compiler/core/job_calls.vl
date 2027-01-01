@@ -101,7 +101,7 @@ export function jobAnswers(
 // Notes what the jobs of `by` run. A call in a job has no helpers: the helpers run jobs themselves, and a job asks
 // the host for nothing.
 function noteJobs(a: Asked, by: Instance) {
-  const g = questionOf(a.run, by, JOB)
+  const g = questionOf(a.run, by)
   if g == null { return }
   const named = namedBy(a.run, by, g)
   for c in askedAt(a.seen, by) {
@@ -139,6 +139,7 @@ function settle(a: Asked, by: Instance) {
   const named = namedBy(run, by, g)
   // One question stands in a function.
   const asks = g.key.slice(JOB_FACT.length, g.key.indexOf(" ", JOB_FACT.length))
+  const sender = if asks == JOB_SENT { calledBy(run, by).find((i) => i.name.startsWith("sent")) } else { null }
   // Who may send the job gives the number.
   if asks == JOB_ENTRY { return }
   let isSame = true
@@ -162,18 +163,24 @@ function settle(a: Asked, by: Instance) {
       JOB => readsAlike(run, by.params[1], job, a.made)
       JOB_KEEPS => givesNew(run, a.fx, elementOf(run.ts, by.params[last]), job)
       _ => named == null
-        || !canBeSent(run, by.params[1], elementOf(run.ts, by.params[last]), job, a.made)
+        || !canBeSent(
+        run,
+        by.params[1],
+        elementOf(run.ts, by.params[last]),
+        job,
+        a.made,
+        sender?.name == "sentAlone",
+      )
     }
     if !alike { isSame = false }
   }
-  const sender = if asks == JOB_SENT { calledBy(run, by).find((i) => ["sent", "sentInto"].includes(i.name)) } else { null }
   // Code that stops for want of a type must not run, so the job stays on the caller's thread.
   if sender != null && reachedBy(run, sender, []).globals.has(UNTOLD) {
     isSame = true
   }
   answer(run.ts, by.code, !isSame)
   if isSame || named == null || sender == null { return }
-  const code = calledBy(run, sender).find((i) => i.name == "serve")
+  const code = calledBy(run, sender).find((i) => i.name.startsWith("serve"))
   if code == null { return }
   number(run.ts, sender.code, a.entries.length)
   a.entries.push({ number: a.entries.length, code, job: named })
@@ -242,7 +249,8 @@ function answer(ts: Types, c: Code, isCopied: boolean) {
   keepOnly(c)
 }
 
-// Lets go of the statements of `c` that its body lacks, and of the functions and variables that only they name.
+// Lets go of the statements of `c` that its body lacks, and of the functions and variables that only they name. So a function
+// that asks about a job neither makes a function itself nor stores into a variable of its module.
 function keepOnly(c: Code) {
   const left: Set<i32> = Set()
   const todo = c.body.slice(0)
