@@ -17,7 +17,8 @@ function nameOf(k: Sized): string { return k.of + " " + intText(k.node) }
 // How many groups of a search (`asksOwn`) may be wrong before it ends without one to blame.
 const MOST_HALVES = 24
 
-// The numbers of a search that function `name` of the program has, with those in it, or all where `name` is "".
+// The numbers of a search that functions of the program have that run one another, with those in them: `name` is one of these
+// functions, or "" where it has all numbers.
 type Share = {
   name: string,
   // Those that are `i64`s for certain, and those that the round has as `i64`s beside them.
@@ -41,9 +42,10 @@ export type Trial = {
   all: Sized[],
   // Those that a use took back before the search, which begin as `i32`s in all of it.
   back32: Sized[],
-  // What gives the `i64`s back by groups: one for the numbers of each function first, all in the same rounds, and one for all
-  // numbers where that isn't right together.
+  // What gives the `i64`s back by groups: one each for functions that have nothing to do with each other first, all in the same
+  // rounds, and one for all numbers where that isn't right together. And by function with a number, the name of its share.
   shares: Share[],
+  parts: Map<string, string>,
   // All that they have.
   rest: Sized[],
   // By node, what is wrong for one of the numbers, with the bits of the numbers' places in `all` whose rounds show it: in
@@ -72,6 +74,7 @@ export function newTrial(): Trial {
     all: [],
     back32: [],
     shares: [],
+    parts: Map(),
     rest: [],
     ones: Map(),
     zeros: Map(),
@@ -187,19 +190,21 @@ export function asksOwn(
       if !bad.has(n) { rest.push(k) }
     }
     t.rest = rest
-    const names: string[] = []
+    t.parts = partsOf(run, rest, reached)
+    const shares: Map<string, Sized[]> = Map()
     for k in rest {
-      if !names.includes(partOf(k)) { names.push(partOf(k)) }
+      const name = t.parts[partOf(k)] ?? ""
+      const now = shares[name] ?? []
+      now.push(k)
+      shares[name] = now
     }
-    t.shares = names.map(
-      (name) => newShare(name, rest.filter((k) => partOf(k) == name)),
-    )
+    t.shares = shares.keys().map((name) => newShare(name, shares[name] ?? []))
     return triesShares(run, t)
   }
   if t.at == "last" {
     const isWrong = wrong > t.wrong || faults.some((node) => t.ones.has(node))
     if !isWrong || t.shares.length == 1 { return ends(run, t, wrong) }
-    // Numbers of two functions are only wrong together.
+    // Numbers of two shares are only wrong together.
     t.at = "groups"
     t.shares = [newShare("", t.rest)]
     return triesShares(run, t)
@@ -256,22 +261,45 @@ function outerName(of: string): string {
   )
 }
 
+// By the name of each function that has a number of `all`, that of the share that it is in. Those that run one another are in
+// the same one: what is wrong in one of them may be the fault of a number of the other.
+function partsOf(
+  run: Run,
+  all: Sized[],
+  reached: Instance[],
+): Map<string, string> {
+  const parts: Map<string, string> = Map()
+  for k in all { parts[partOf(k)] = partOf(k) }
+  for name in parts.keys() {
+    const from = reached.filter((i) => outerName(codeName(i)) == name)
+    for i in withChecks(run, from) {
+      const to = parts[outerName(codeName(i))]
+      const own = parts[name]
+      if to == null || own == null || to == own { continue }
+      for other, at in parts {
+        if at == to { parts[other] = own }
+      }
+    }
+  }
+  return parts
+}
+
 // The shares of `t` that something wrong in this round may come of: the one of the function that it is in, or else of each that
 // runs that.
 function faultyIn(run: Run, t: Trial, reached: Instance[]): Set<string> {
-  const names = Set<string>()
-  for x in t.shares { names.add(x.name) }
   const out: Set<string> = Set()
   const others: Set<string> = Set()
   for i in reached {
     if i.faults.every((f) => t.always.has(f.at.node)) { continue }
-    const name = outerName(codeName(i))
-    if names.has(name) { out.add(name) } else { others.add(i.key) }
+    const name = t.parts[outerName(codeName(i))]
+    if name == null { others.add(i.key) } else { out.add(name) }
   }
   if others.length == 0 { return out }
-  for name in names.values() {
-    const from = reached.filter((i) => outerName(codeName(i)) == name)
-    if withChecks(run, from).some((i) => others.has(i.key)) { out.add(name) }
+  for x in t.shares {
+    const from = reached.filter(
+      (i) => t.parts[outerName(codeName(i))] == x.name,
+    )
+    if withChecks(run, from).some((i) => others.has(i.key)) { out.add(x.name) }
   }
   return out
 }

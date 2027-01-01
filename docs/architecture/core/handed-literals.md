@@ -60,13 +60,13 @@ In a ring that is still walked nothing is certain. `calls.vl:nearest` takes its 
 (`Solve.firm`). What is wrong and no number's fault is refused as it is outside a ring.
 
 What such a walk finds rests on the sizes that other numbers had then. So where a number grew since (`Run.widened`), the
-calls forget what they noted once the module has settled, and say it anew beside those sizes (`number_search.vl:asksOwn`, at
-most `MOST_DOUBTS` times).
+calls forget what they noted once the module has settled, and say it anew beside those sizes
+(`number_search.vl:asksOwn`, at most `MOST_DOUBTS` times).
 
 A number may still be to blame for what is wrong where the call itself doesn't lead: in a function that the call hands
 over, by itself or in a record, a list or a choice, or in one that the function called returns. Once the module has
-settled, its search for the numbers to blame ([on its own page](number-search.md)) tries those of calls too, and the call keeps one to
-blame an `i32` (`Run.shortArgs`), whatever `nearest` finds.
+settled, its search for the numbers to blame ([on its own page](number-search.md)) tries those of calls too, and the
+call keeps one to blame an `i32` (`Run.shortArgs`), whatever `nearest` finds.
 
 Nor does a call know that a variable in the function that it runs may be to blame and not its number: `f(2147483647)`,
 with `let a = 1`, `l.push(a)`, `l.push(p)`, `to64(p)` and `to32(a)` in `f`. So where a use made a number of a variable an
@@ -115,6 +115,10 @@ once the program's instances are filled.
 
 ## Gaps
 
+- Three places say that a number of a call stays an `i32`: the call for its own numbers (`calls.vl:isBlamed`), a ring for
+  those of its calls (`solve.vl:asksFirm`), and the module for the rest (`number_search.vl:asksOwn`). Each only looks at
+  what the one before left. To leave it all to the search of the module would need that search in near walks too, and no
+  step does that yet.
 - A whole number stays an `i32` where the function stores it, or its caller the result, in an unannotated list, map or
   field that began with an `i32`: that refuses an `i64`, as a declared one does.
 - Where a use needs the result of a call as an `i32`, an unannotated variable that the function stored the

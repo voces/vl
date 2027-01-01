@@ -40,19 +40,21 @@ that is all there is, each gets its `i64` back. Else two rounds for each bit of 
 with the bit as `i64`s, and then the others: the rounds in which a fault shows spell a number that is alone to blame.
 
 **Those that are wrong together.** Then the rest are `i64`s together, or, where that is wrong, one half after the other,
-each beside those that are right. The numbers of each function of the program, with the functions inside it, are a share
-of their own (`Share`), and a literal is in that of the function called. A round tries a group of every share, and what is
-wrong counts for the share of the function that it is in, or for each that runs that (`faultyIn`). So functions that have
-nothing to do with each other take as many rounds together as one of them alone. Where all shares are not right
-together, the numbers are searched once more as one share. A number that a use takes back itself was no `i64` in that
-round, so the round says nothing for it, and it is tried once more at the end.
+each beside those that are right. Functions of the program that run one another have their numbers searched together, as
+a share (`Share`, `partsOf`), since what is wrong in one of them may be the fault of a number of the other. A function
+inside another counts as that one, and a literal is in the function called. A round tries a group of every share, and
+what is wrong counts for the share of the function that it is in, or for each that runs that (`faultyIn`). So functions
+that have nothing to do with each other take as many rounds together as one of them alone. Where all shares are not
+right together, the numbers are searched once more as one share. A number that a use takes back itself was no `i64` in
+that round, so the round says nothing for it, and it is tried once more at the end.
 
-**The end.** A last round has only those to blame begin as `i32`s, and the uses say of the others which are `i64`s: one may
-have become an `i64` only for a number that is none in the end (`closes`). Where nothing is wrong but a use took a number
-back, the search is that last round alone. So a size is the same whether or not something else in the module is searched. If
-no less is wrong than before the search, or more than `MOST_HALVES` groups of one share were, all are `i64`s, and the
-program is refused. The one to blame stays an `i32` also where a list or record was written with it. What a call gives and
-the program then stores doesn't ([T9.5a](../../spec/functions.md#t9-5a)).
+**The end.** A last round has only those to blame begin as `i32`s, and the uses say of the others which are `i64`s: one
+may have become an `i64` only for a number that is none in the end (`closes`). Where nothing is wrong, but a use took a
+number back and another one is an `i64` because of what was stored in it (`Run.tookWide`), the search is that last round
+alone. So a size is the same whether or not something else in the module is searched. If no less is wrong than before
+the search, or more than `MOST_HALVES` groups of one share were, all are `i64`s, and the program is refused. The one to
+blame stays an `i32` also where a list or record was written with it. What a call gives and the program then stores
+doesn't ([T9.5a](../../spec/functions.md#t9-5a)).
 
 So the rounds grow with the logarithm of the numbers. Only a program that is wrong with each of its numbers an `i64` pays
 for them, so one that is refused for such a reason does too.
