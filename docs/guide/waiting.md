@@ -1,0 +1,174 @@
+# Waiting for answers
+
+Some work gives its answer later: a request to a server, for example. In vl such work is a `Task<T>`. It runs already when you get it,
+and gives a `T` once. `await` waits for it, and the rest of the program goes on meanwhile.
+
+`fetch` of `std:http` gives such a task:
+
+```vl
+import { IoError, fetch } from "std:http"
+
+function main() {
+  const r = await fetch("https://example.com/")
+  print(if r is IoError { r.msg } else { "\{r.status}" })
+}
+main().detach()
+```
+
+`await` needs a host that calls the program later: a web page, `vl run --engine=node` or a native program, and not plain `vl run`. In
+the modules below, `load` is a function that gives a task, and is handed in from outside.
+
+## One answer after another
+
+```vl
+import { IoError } from "std:fs"
+import { Task } from "std:task"
+
+type Load = (string) => Task<string | IoError>
+
+function title(load: Load, name: string) {
+  const page = await load("/pages/\{name}")
+  if page is IoError { return "no page: \{page.msg}" }
+  return page.slice(0, page.indexOf("\n"))
+}
+
+function main(load: Load) {
+  print(await title(load, "home"))
+  print(await title(load, "about"))
+}
+
+export function start(load: Load) { main(load).detach() }
+```
+
+There is no `async`. A function with an `await` in its body gives a `Task`, here a `Task<string>`, and you wait for that in turn. Where
+nobody waits, as in `start`, write `.detach()`. A task on a line by itself is an error, since it nearly always means a
+forgotten `await`.
+
+If you write the result type, write `Task<string>`. An exported function that waits has to.
+
+## Several at once
+
+A task runs from the moment you make it. So make them first, then wait:
+
+```vl
+import { Task } from "std:task"
+
+export function both(load: (string) => Task<i32>): Task<i32> {
+  const a = load("/a")
+  const b = load("/b") // runs beside the first
+  const x = await a
+  return x + await b
+}
+```
+
+The same goes for a list of them:
+
+```vl
+import { Task } from "std:task"
+
+export function total(ids: i32[], price: (i32) => Task<i32>): Task<i32> {
+  const all = ids.map(price) // all of them run
+  let sum = 0
+  for t in all { sum += await t }
+  return sum
+}
+```
+
+## What changes while you wait
+
+Between two `await`s no other code runs, so nothing changes there unnoticed. During an `await` anything can. Two rules help:
+
+- What you tested before is no longer known after it, if others can change it. Test again.
+- A statement can't use something old. `total += await price()` is refused if `total` belongs to the module. Wait first:
+
+```vl
+import { Task } from "std:task"
+
+let total = 0
+
+export function add(price: () => Task<i32>): Task<null> {
+  const p = await price()
+  total += p
+}
+```
+
+`vl check --fix` writes that line for you, unless something before the `await` in the statement has to run first.
+
+## Ending early
+
+`t.cancel()` ends the work. A function stops at its `await`, and nothing else of it runs. Functions that wait for `t` end as well,
+since no answer will come. To clean up in any case, hang a function on the task:
+
+```vl
+import { Task } from "std:task"
+
+let busy = false
+
+export function save(upload: () => Task<boolean>): Task<null> {
+  busy = true
+  const t = upload()
+  t.onEnd(() => { busy = false }) // at once, by an answer or by a cancel
+  const isSaved = await t
+  print(if isSaved { "saved" } else { "not saved" })
+}
+```
+
+**A function that waits cleans up after itself.** When it ends, by a `return` or by a cancel, the tasks that it made and kept in its own
+variables are cancelled too. A task that others may have runs on: one that you stored, returned, passed on, put in a list,
+detached or gave an `onDone`. Any other function that ends cancels nothing.
+
+**Only the last one counts.** Cancel the earlier task before you begin the next:
+
+```vl
+import { IoError } from "std:fs"
+import { Task } from "std:task"
+
+let shown: Task<string | IoError> | null = null
+
+export function show(load: (string) => Task<string | IoError>, name: string) {
+  shown?.cancel()
+  const t = load("/pages/\{name}")
+  t.onDone((page) => { print(if page is IoError { page.msg } else { page }) })
+  shown = t
+}
+```
+
+**A time limit** is a timer that cancels. What waits for `t` ends with it, so say in `onEnd` what happens then:
+
+```vl
+import { Task } from "std:task"
+import { after } from "std:timer"
+
+export function limit(t: Task<string>, ms: i32) {
+  const timer = after(ms, () => { t.cancel() })
+  t.onEnd(() => {
+    timer.cancel()
+    if t.answer() == "cancelled" { print("too slow") }
+  })
+}
+```
+
+## One task for many
+
+Several functions can wait for one task, and each gets the answer. So a cache keeps tasks, not answers, and nothing is loaded twice:
+
+```vl
+import { Task } from "std:task"
+
+const pages: Map<string, Task<string>> = Map()
+
+export function page(
+  load: (string) => Task<string>,
+  name: string,
+): Task<string> {
+  const had = pages[name]
+  if had != null { return await had }
+  const t = load("/pages/\{name}")
+  pages[name] = t
+  return await t
+}
+```
+
+If the first who asked is cancelled, the page still comes for the others, since the map has the task.
+
+The exact rules are in [expressions.md §E18](../spec/expressions.md#e18).

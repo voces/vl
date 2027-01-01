@@ -4,6 +4,8 @@ import { numbersGiven } from "./written_numbers"
 import { handedName } from "./comes_in"
 import { findsDebug, findsShared, plainly } from "./costs"
 import { refuseUnheard } from "./tasks"
+import { RELEASE_WAITS } from "./words"
+import { asStep } from "./pieces"
 import { nodeOr } from "./around"
 import { askBody } from "./bodies"
 import { callOneOf } from "./sets"
@@ -39,6 +41,7 @@ import {
   withoutLeft,
 } from "./opens"
 import {
+  TASK_MODULE,
   funcAt,
   functionsIn,
   functionsNamed,
@@ -46,11 +49,16 @@ import {
   holdsFunc,
   isKnown,
   isSlotAny,
+  isTask,
+  isTaskItself,
   kindOf,
   ownOf,
+  plainOf,
 } from "./fits"
 import {
+  AWAIT,
   ArrayLit,
+  BEGIN,
   Call,
   FuncDecl,
   Ident,
@@ -63,13 +71,17 @@ import {
   Paren,
   Spread,
   TPL_RENDER_LOCAL,
+  declIsExportedFn,
+  hasWaits,
   hostMayCallBack,
+  isWaiting,
   paramDefaultIsCallsite,
 } from "../ast"
 import {
   COPIES,
   COPIES_OF,
   FILL,
+  GO,
   JOB,
   JOB_ENTRY,
   JOB_KEEPS,
@@ -136,6 +148,7 @@ import {
   settledName,
   shapeMembers,
   shapeOf,
+  structure,
   typeKey,
   unionOf,
   unnamed,
@@ -219,6 +232,7 @@ import {
   isContainer,
   isOneForm,
   keyedNamed,
+  typeAt,
 } from "./table"
 import { knownFunc, seenAs, slotType, unproved } from "./types"
 import { isMathName } from "../check_builtin_names"
@@ -323,12 +337,15 @@ import {
 import { handedFacts, standingFor } from "./handed_facts"
 import { elementOf } from "./joins"
 import { lookedAtBy } from "./free_names"
-import { callHasTyArgs, callTyArgsOf, nodeAt } from "./tree"
+import { callHasTyArgs, callTyArgsOf, isExportedLambda, nodeAt } from "./tree"
 
 export function callOf(w: Walk, n: Call, node: i32, want: i32): Value {
   if n.callFn < 0 || n.callFn >= P.nodes.length { return noValue() }
   w.says.delete(factAt(w, node))
   const f = nodeAt(n.callFn)
+  if f is Member && f.memProp == AWAIT {
+    return awaited(w, n, f.memObj, node, want)
+  }
   if f is Member { return methodOf(w, n, f.memObj, f.memProp, node, want) }
   if f is OptMember { return methodOf(w, n, f.omObj, f.omProp, node, want) }
   if !(f is Ident) { return ofValue(w, n, node, want) }
@@ -344,6 +361,7 @@ export function callOf(w: Walk, n: Call, node: i32, want: i32): Value {
     }
     return hole(w, v, arg, (x) => texted(w, x, arg, node, n.callFn, null))
   }
+  if name == BEGIN { return begun(w, n, node) }
   const own = bindingOf(w, name)
   if own != null {
     if own.func == null { return ofValue(w, n, node, want) }
@@ -384,6 +402,83 @@ export function callOf(w: Walk, n: Call, node: i32, want: i32): Value {
     return ofValue(w, n, node, want)
   }
   return callTo(w, a, n, null, -1, node, null, want)
+}
+
+// What an `await` of the task `arg` gives, which is call `n` of `node`.
+function awaited(w: Walk, n: Call, arg: i32, node: i32, want: i32): Value {
+  const v = w.run.expr(w, arg, -1)
+  if isGone(v.ty) { return v }
+  if !isTask(w.ts, v.ty) {
+    // Where a function with an `await` has another result written, `begun` has refused that.
+    const by = nodeAt(arg)
+    const f = if by is Call { nodeOr(by.callFn) } else { null }
+    const own = if f is Ident { bindingOf(w, f.identName) } else { null }
+    const to = if f is Ident && own == null { answerOf(w, w.m, f.identName).node } else { own?.func?.decl ?? -1 }
+    if to < 0 || !hasWaits(to) { fault(w, node, { q: "no task", on: v.ty }) }
+    return v
+  }
+  if !isWaiting(w.i.decl) {
+    fault(w, node, { q: "await here" })
+    return noValue()
+  }
+  const own = plainOf(w.ts, v.ty)
+  const of = structure(w.ts, own)
+  if !isTaskItself(w.ts, of) {
+    fault(w, node, { q: "other task", on: v.ty })
+    return noValue()
+  }
+  // It is read again behind the wait. The functions that take a task don't see through another name for its type.
+  const t = inVariable(
+    w,
+    if typeAt(w.ts, own).form == "alias" { plain(of, v.op) } else { v },
+  )
+  ofTasks(w, "pauses", n, t, arg, node, -1)
+  const got = ofTasks(w, "gives", n, t, arg, node, want)
+  // Other code runs until the answer is there, and may write anything that it can reach (N5.1).
+  callEnded(w, { names: null, by: "", wrong: w.faults.length })
+  return got
+}
+
+// Call `n` of function `name` of the module that makes tasks, its first argument `first` if it has one.
+function ofTasks(
+  w: Walk,
+  name: string,
+  n: Call,
+  first: Value | null,
+  firstAt: i32,
+  node: i32,
+  want: i32,
+): Value {
+  const m = w.run.modules[TASK_MODULE]
+  const a = if m == null { null } else { answerOf(w, m, name) }
+  if a == null || a.sig == null {
+    return unbuilt(w, node, "`await`" + (a?.means ?? ""))
+  }
+  return callTo(w, a, n, first, firstAt, node, null, want)
+}
+
+// The task that a function with an `await` gives: call `n` of `node` is its whole body.
+function begun(w: Walk, n: Call, node: i32): Value {
+  const t = ofTasks(
+    w,
+    "begin",
+    n,
+    null,
+    -1,
+    node,
+    if w.i.bound >= 0 { w.i.bound } else if w.i.open { -1 } else { w.result },
+  )
+  const d = nodeAt(w.i.decl)
+  if isGone(t.ty) || !(d is FuncDecl) { return t }
+  if d.fnRet < 0 && (declIsExportedFn(w.i.decl) || isExportedLambda(w.i.decl)) {
+    fault(w, w.i.decl, { q: "task exported", on: t.ty })
+  }
+  const to = if d.fnRet < 0 { -1 } else if w.i.bound >= 0 { w.i.bound } else { w.result }
+  if to >= 0 && !isGone(to) && !isTask(w.ts, to) {
+    fault(w, d.fnRet, { q: "no task given", on: t.ty })
+    return noValue()
+  }
+  return t
 }
 
 // What `own`, else the `toString` of the type of `v`, the value of `arg`, makes of it, or null where it has none.
@@ -436,6 +531,7 @@ function texted(
 function toInspect(w: Walk, name: string, n: Call, node: i32): Value {
   const arg = n.callArgs[0]
   w.looks = lookedAtBy(node)
+  if name == GO { return stepped(w, n, arg, node) }
   if name == FILL { return filledField(w, arg, n.callArgs[1], node) }
   const v = w.run.expr(w, arg, -1)
   if isGone(v.ty) { return noValue() }
@@ -460,6 +556,24 @@ function toInspect(w: Walk, name: string, n: Call, node: i32): Value {
   const around = callTyArgsOf(node).map((t) => writtenAt(w, t))
   const own = if around.length == 0 { null } else { rendererOf(w, around[0]) ?? rendererWithin(w, around[0], v.ty) }
   return texted(w, v, arg, node, n.callFn, own) ?? nullValue()
+}
+
+// What the function inside one that waits, `arg`, gives for one step: its value in a record, or null where it waits.
+function stepped(w: Walk, n: Call, arg: i32, node: i32): Value {
+  const v = ofValue(
+    w,
+    {
+      callFn: arg,
+      callArgs: [n.callArgs[1]],
+      callArgNames: [""],
+      pos: n.pos,
+    },
+    node,
+    -1,
+  )
+  if isGone(v.ty) { return v }
+  return asStep(w, v.ty)?.step
+    ?? unbuilt(w, node, "a step of what does not wait")
 }
 
 // The forms of types that hold no function.
@@ -973,6 +1087,11 @@ export function callTo(
       return noValue()
     }
     return floorCall(w, a.name, low, node, want) ?? noValue()
+  }
+  if a.name == "bufferRelease"
+    && a.home.key == "std:buffer"
+    && isWaiting(w.i.decl) {
+    fault(w, node, { q: "refuse", name: RELEASE_WAITS })
   }
   const ended: Ended = { names: null, by: "", wrong: w.faults.length }
   // `expr` takes the value before a dot for one that only a part is read of.

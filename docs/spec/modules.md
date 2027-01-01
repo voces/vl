@@ -946,7 +946,8 @@ circle, only the order of their output shows it.
 ### <a id="m7-1"></a>**M7.1** A module's types come from that module
 
 VL works out the type of every export from its own module alone. How an importer uses it is checked
-against that type and never changes it. No export needs an annotation.
+against that type and never changes it. No export needs an annotation but a function that waits
+([expressions.md §E18.2](expressions.md#e18-2)).
 
 ```vl
 // file: lib.vl

@@ -274,8 +274,8 @@ Some std modules need something from the host, such as files.
 
 | host | provides |
 | --- | --- |
-| `vl run`, `vl test` | every std module but `std:net`, `std:timer`, `onDone` of `std:task`, `serve` and `fetch` of `std:http` and `connect` of `std:websocket` |
-| `vl run --engine=node`, `bun`, `deno` or `js` | those of `vl run`, `std:timer`, `onDone` of `std:task`, `fetch` of `std:http` and `connect` of `std:websocket`, but not `std:wasm` |
+| `vl run`, `vl test` | every std module but `std:net`, `std:timer`, `await`, `onDone`, `serve` and `fetch` of `std:http` and `connect` of `std:websocket` |
+| `vl run --engine=node`, `bun`, `deno` or `js` | those of `vl run`, `std:timer`, `await`, `onDone`, `fetch` of `std:http` and `connect` of `std:websocket`, but not `std:wasm` |
 | the JavaScript loader | `std:io`, `std:time`, `std:random`, `std:timer`, `std:task`, `fetch` of `std:http` and `connect` of `std:websocket`, but not `std:fs`, `std:process`, `std:env`, `std:args`, `std:wasm`, `std:net` or `serve` of `std:http` |
 | a program from `vl build --target=linux-x64` | every one but `std:wasm` and `fetch` of `std:http` |
 

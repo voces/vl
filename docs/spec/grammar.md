@@ -202,8 +202,9 @@ shift = sum { _ ( "<<" | ">>>" | ">>" ) _ sum }
 sum = product { ( _ "+" | MINUS ) _ product }
 product = unary { _ ( "*" | "/" | "~/" | "%" ) _ unary }
 
-unary = ( prefixed | postfix ) { cast } [ test ]
-prefixed = ( "!" | "-" | "~" | "++" | "--" ) ( prefixed | postfix [ test ] )
+unary = ( prefixed | waited | postfix ) { cast } [ test ]
+prefixed = ( "!" | "-" | "~" | "++" | "--" ) ( prefixed | ( waited | postfix ) [ test ] )
+waited = "await" { "await" } postfix
 cast = ( "as" | _ "as" &( [ "?" | "!" | "%" ] NAME ) ) [ "?" | "!" | "%" ] ( typeAtom | NAME )
 test = ( "is" | _ "is" !":" | "!" "is" ) ( "null" !"[" | type )
 ```

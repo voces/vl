@@ -280,6 +280,8 @@ type ParseCx = {
   // braces may open an object (A1). Read before any nested body.
   arrowNext: boolean,
   arrowBody: boolean,
+  // Whether the body being parsed has an `await` of its own.
+  waits: boolean,
   // The `{` of the first block whose `}` sits left of its opening line, or -1.
   misnested: i32,
   // The tokens of each `{[K]: V}` type since `refuseBraceMaps`, and how many are open.
@@ -326,6 +328,7 @@ function newParseCx(): ParseCx {
     asTargetCtx: false,
     arrowNext: false,
     arrowBody: false,
+    waits: false,
     misnested: -1,
     braceMaps: [],
     braceMapDepth: 0,
@@ -666,7 +669,7 @@ function isSyncKind(k: TokKind) {
 // ordinary path, and `else` because `if c else { … }` is a missing then-branch.
 function startsStmt(k: TokKind) {
   if isStmtKeyword(k) { return true }
-  return k is "IDENT" | "LABEL" | "NUMBER" | "STRING" | "TEMPLATE_HEAD" | "CHAR" | "TRUE" | "FALSE" | "NULL" | "MATCH" | "LPAREN" | "LBRACK" | "BANG" | "MINUS" | "TILDE" | "PLUSPLUS" | "MINUSMINUS"
+  return k is "IDENT" | "LABEL" | "NUMBER" | "STRING" | "TEMPLATE_HEAD" | "CHAR" | "TRUE" | "FALSE" | "NULL" | "MATCH" | "LPAREN" | "LBRACK" | "BANG" | "MINUS" | "TILDE" | "AWAIT" | "PLUSPLUS" | "MINUSMINUS"
 }
 
 // Whether the token kind plausibly starts an expression — `startsStmt`'s set minus the
@@ -2872,15 +2875,15 @@ function parseUnary(cx: ParseCx) {
   const p0 = peekTok().start
   const k = peekKind()
   const node = match k {
-    "BANG" | "PLUSPLUS" | "MINUSMINUS" | "MINUS" | "TILDE" => parsePrefixed(cx)
+    "BANG" | "PLUSPLUS" | "MINUSMINUS" | "MINUS" | "TILDE" | "AWAIT" => parsePrefixed(cx)
     _ => parsePostfix(cx)
   }
   return parseGuardSuffix(cx, parseCastChain(cx, node, p0), p0)
 }
 
-// Prefix `!` / `-` / `~` / `++` / `--` over a prefixed operand, bottoming out in a postfix
-// operand and its type guard. No `as` is read here: a cast after a prefixed operand belongs to
-// `parseUnary`, which applies it to the whole prefixed value.
+// Prefix `!` / `-` / `~` / `await` / `++` / `--` over a prefixed operand, bottoming out in a postfix
+// operand and its type guard, which is of what an `await` gives. No `as` is read here: a cast after a
+// prefixed operand belongs to `parseUnary`, which applies it to the whole prefixed value.
 function parsePrefixed(cx: ParseCx): i32 {
   const p0 = peekTok().start
   const k = peekKind()
@@ -2904,6 +2907,17 @@ function parsePrefixed(cx: ParseCx): i32 {
   if k == "TILDE" {
     advance()
     return mkUnary("~", parsePrefixed(cx), p0)
+  }
+  if k == "AWAIT" {
+    cx.waits = true
+    const at: i32[] = []
+    while peekKind() == "AWAIT" {
+      at.push(peekTok().start)
+      advance()
+    }
+    let node = parsePostfix(cx)
+    for p in at.reversed() { node = synPush({ awTask: node, pos: p }, p) }
+    return parseGuardSuffix(cx, node, p0)
   }
   return parseGuardSuffix(cx, parsePostfix(cx), p0)
 }
@@ -4255,6 +4269,8 @@ function parseFuncBodyAndBuild(
   cx.lblIsBlk = []
   cx.arrowBody = cx.arrowNext
   cx.arrowNext = false
+  const around = cx.waits
+  cx.waits = false
   const fix = parseFuncBodyInner(
     cx,
     name,
@@ -4266,6 +4282,7 @@ function parseFuncBodyAndBuild(
   )
   cx.lblNames = lblSaved
   cx.lblIsBlk = lblBlkSaved
+  cx.waits = around
   return fix
 }
 
@@ -4284,6 +4301,7 @@ function parseFuncBodyInner(
   // because this is the one entry every body goes through and the signature is already parsed.
   const btTpSaved = cx.btTyParams.length
   const kwSaved = cx.kwParamsMark
+  const from = peekTok().start
   for typaram in typarams { cx.btTyParams.push(typaram) }
   // No body at all: a line break, or a statement whose `{` is missing.
   if !cx.arrowBody && peekKind() is "NEWLINE" | "LET" | "CONST" | "RETURN" {
@@ -4294,7 +4312,9 @@ function parseFuncBodyInner(
   }
   if peekKind() != "LBRACE" {
     // The FuncDecl anchors at the function form's start; the body has no span.
-    const bix = mkFunc(
+    const bix = mkBodied(
+      cx,
+      from,
       name,
       typarams,
       params,
@@ -4311,7 +4331,9 @@ function parseFuncBodyInner(
   // a field list (`looksLikeFieldList`).
   const objBody = cx.arrowBody && looksLikeFieldList(P.pos)
   if objBody {
-    const oix = mkFunc(
+    const oix = mkBodied(
+      cx,
+      from,
       name,
       typarams,
       params,
@@ -4325,11 +4347,29 @@ function parseFuncBodyInner(
     return oix
   }
   const body = parseFuncBlock(cx)
-  const fix = mkFunc(name, typarams, params, ret, body, funcPos)
+  const fix = mkBodied(cx, from, name, typarams, params, ret, body, funcPos)
   mkDeclNameTok(fix, nameTok)
   btTyParamsTrimTo(cx, btTpSaved)
   kwTrimTo(cx, kwSaved)
   return fix
+}
+
+// The function with body `body`, just parsed, which starts at `from`. The slots of one that waits come before it, as all that is in a function does.
+function mkBodied(
+  cx: ParseCx,
+  from: i32,
+  name: string,
+  typarams: string[],
+  params: i32[],
+  ret: i32,
+  body: i32,
+  pos: i32,
+): i32 {
+  if cx.waits {
+    const at = synPush({ wtFn: P.nodes.length + 4, pos: from }, from)
+    P.rows.funcDeclNodes.push(at - 2)
+  }
+  return mkFunc(name, typarams, params, ret, body, pos)
 }
 
 // The function bodies that the parse of a module leaves out, the module's first token, and how many it has
@@ -4353,6 +4393,7 @@ function parseFuncBlock(cx: ParseCx): i32 {
     bodies.at = bodies.at + 1
     nodesHold(g.nodes, g.ts, g.kids)
     cx.patSerial = cx.patSerial + g.pats
+    cx.waits = g.waits
     P.pos = open + g.toks + 2
     return P.nodes.length - 1
   }
@@ -4375,6 +4416,7 @@ function parseFuncBlock(cx: ParseCx): i32 {
       ts: now[2] - was[2],
       kids: now[3] - was[3],
       pats: cx.patSerial - pats,
+      waits: cx.waits,
       from: tokStart(open) + 1,
       to: tokStart(P.pos - 1),
       line: tokLine(P.pos - 1),

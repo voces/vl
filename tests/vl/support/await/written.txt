@@ -1,0 +1,282 @@
+import { asked, start, then } from "std:trial"
+import { Task } from "std:task"
+
+// Answers of each form.
+type T = { a: i32 } | { b: string } | null
+function id<X>(x: X) {
+  await asked(1, 1)
+  return x
+}
+function un(n: i32): Task<T> {
+  await asked(n, 1)
+  return if n == 0 { null } else if n == 1 { { a: n } } else { { b: "x" } }
+}
+function pair(n: i32) {
+  await asked(n, 1)
+  return [n, n]
+}
+function counts(): Task<Map<string, i32>> {
+  const m = Map<string, i32>()
+  m["a"] = await asked(3, 1)
+  return m
+}
+function adder(n: i32) {
+  await asked(n, 1)
+  return (x: i32) => x + n
+}
+function some(n: i32) {
+  await asked(1, 1)
+  return if n > 0 { [n] } else { null }
+}
+function nested(n: i32) {
+  await asked(0, 1)
+  return un(n)
+}
+function apply<A, B>(a: A, f: (A) => Task<B>) { return await f(a) }
+function answers() {
+  for k in 0 until 3 {
+    const t = await un(k)
+    if t == null { print("null") }
+    else if t is { a: i32 } { print(t.a) }
+    else { print(t.b) }
+  }
+  print((await pair(2)).length)
+  print((await counts())["a"] ?? 0)
+  print((await adder(2))(5))
+  print(await asked(2.5, 1))
+  print(await id("s"))
+  print((await id([1, 2])).length)
+  print((await some(1)) == null)
+  print((await some(0)) == null)
+  print((await apply(4, pair))[1])
+  print(await apply("y", (x) => id(x)))
+  if await await nested(1) is { a: i32 } { print("nested") }
+  if !await await nested(2) is { a: i32 } { print("twice") }
+  print(-await asked(3, 1) + 4)
+}
+
+// Nothing is null, by a bare `return` and at the end alike.
+function bare(stop: boolean): Task<null> {
+  const t = asked(1, 1)
+  if stop { return }
+  await t
+}
+function free(stop: boolean) {
+  const t = asked(1, 1)
+  if stop { return }
+  await t
+}
+function nothing() {
+  print((await bare(true)) == null && (await bare(false)) == null)
+  print((await free(true)) == null && (await free(false)) == null)
+}
+
+// A call runs up to its first `await`, which pauses also where the answer is there.
+function steps(name: string, t: Task<i32>) {
+  print("\{name} begins")
+  print("\{name} has \{await t}")
+  print("\{name} has it again: \{await t}")
+}
+function order() {
+  const t = asked(1, 1)
+  await t
+  steps("a", t).detach()
+  steps("b", t).detach()
+  print("both begun")
+}
+
+// A cancel goes down to the work, and ends run from the inside out.
+function inner() {
+  const t = asked(1, 9)
+  t.onEnd(() => { print("work ends") })
+  print(await t)
+}
+function outer() {
+  const t = inner()
+  t.onEnd(() => { print("inner ends") })
+  await t
+  print("never")
+}
+function cancelled() {
+  const t = outer()
+  t.onEnd(() => { print("outer ends") })
+  t.cancel()
+  t.cancel()
+  print("after the cancel")
+}
+
+// An end cancels what the function kept, and nothing that others have.
+const shared: Map<string, Task<i32>> = Map()
+function named(name: string) {
+  const t = asked(1, 5)
+  t.onEnd(() => {
+    print(
+      "\{name} ends: \{if t.answer() == "cancelled" { "cancelled" } else { "answered" }}",
+    )
+  })
+  return t
+}
+function long(name: string) {
+  await asked(0, 5)
+  print("\{name} came to its end")
+}
+function early(stop: boolean) {
+  const own = long("own")
+  own.onEnd(() => { print("own ends") })
+  const kept = long("kept")
+  shared["kept"] = long("shared").onward()
+  kept.detach()
+  await asked(0, 1)
+  if stop { return }
+  await own
+}
+function onward(self: Task<null>): Task<i32> {
+  self.detach()
+  return asked(1, 1)
+}
+function give() { return named("given") }
+
+// Walks go on behind a wait where they stood, also if the map changed.
+function walks() {
+  const m: Map<string, i32> = Map()
+  for k, i in ["a", "b", "c", "d"] { m[k] = i }
+  for k, v in m {
+    if k == "a" { m.delete("b") }
+    print("\{k} \{await asked(v, 1)}")
+    if k == "d" { m["e"] = 9 }
+  }
+  for v in m.values() {
+    await asked(0, 1)
+    print(v)
+  }
+  const s: Set<i64> = Set()
+  s.add(5)
+  s.add(6)
+  for x in s {
+    await asked(0, 1)
+    print(x)
+  }
+}
+
+// A `let` keeps a task as a `const` does, and a name in a function inside hides the one outside.
+let count = 1
+function lets() {
+  let t = long("first")
+  t.onEnd(() => { print("first ends") })
+  t = long("second")
+  t.onEnd(() => { print("second ends") })
+  const add = (count: i32) => count + 1
+  const n = count + add(1)
+  print(n + await asked(3, 1))
+}
+
+// An answer that only its type says may be something else, also in an instance.
+type Fault = { code: i32 }
+function saved(): Task<Fault | null> {
+  await asked(0, 1)
+  return null
+}
+function ends(): Task<string | null> { await asked(0, 1) }
+function asText<T>(x: T): Task<string | null> {
+  await asked(0, 1)
+  if x is string { return x }
+  return null
+}
+function nulls() {
+  print(await saved() == null)
+  print(await ends() ?? "none")
+  print(await asText(3) ?? "none")
+  print(await asText("text") ?? "none")
+}
+
+// A job that begins in the `onEnd` of a task that the job before kept: all ends of that one come first.
+let isBusy = false
+let job: Task<null> | null = null
+function part() { await asked(0, 20) }
+function work(again: boolean) {
+  const p = part()
+  if again { p.onEnd(() => { begin(false) }) }
+  await asked(0, 30)
+}
+function begin(again: boolean) {
+  job?.cancel()
+  isBusy = true
+  const t = work(again)
+  t.onEnd(() => {
+    isBusy = false
+    print("off")
+  })
+  job = t
+}
+function restarts() {
+  begin(true)
+  await asked(0, 1)
+  job?.cancel()
+  print("busy \{isBusy}")
+}
+
+then(() => { answers().detach() })
+then(() => { nothing().detach() })
+then(() => { order().detach() })
+then(cancelled)
+then(() => { early(true).detach() })
+then(() => { give().detach() })
+then(() => { walks().detach() })
+then(() => { lets().detach() })
+then(() => { nulls().detach() })
+then(() => { restarts().detach() })
+start()
+// prints
+// null
+// 1
+// x
+// 2
+// 3
+// 7
+// 2.5
+// s
+// 2
+// false
+// true
+// 4
+// y
+// nested
+// twice
+// 1
+// true
+// true
+// a begins
+// b begins
+// both begun
+// a has 1
+// b has 1
+// a has it again: 1
+// b has it again: 1
+// work ends
+// inner ends
+// outer ends
+// after the cancel
+// own ends
+// kept came to its end
+// shared came to its end
+// given ends: answered
+// a 0
+// c 2
+// d 3
+// e 9
+// 0
+// 2
+// 3
+// 9
+// 5
+// 6
+// 6
+// first ends
+// second ends
+// true
+// none
+// none
+// text
+// off
+// busy true
+// off

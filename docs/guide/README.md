@@ -21,18 +21,19 @@ front page, [README.md](../../README.md), shows how to install `vl` and run a pr
 11. [Writing tests](testing.md): `*.test.vl` files, `vl test` and the matchers of `std:test`.
 12. [Finding text by a pattern](regex.md): regex syntax, patterns from parts, and reading a
     match into a record.
+13. [Waiting for answers](waiting.md): `await`, several tasks at once, and ending them early.
 
 ## Performance and data
 
-13. [What collections cost](costs.md): the cost of each operation, and when to pick another
+14. [What collections cost](costs.md): the cost of each operation, and when to pick another
     representation.
-14. [Reading binary data](bytes.md): integers out of a `u8[]` with `std:bytes`.
-15. [Writing binary files](writing-bytes.md): building bytes and writing them to a file or a
+15. [Reading binary data](bytes.md): integers out of a `u8[]` with `std:bytes`.
+16. [Writing binary files](writing-bytes.md): building bytes and writing them to a file or a
     JavaScript host.
-16. [Numeric and GPU code](numeric-gpu.md): vector types, rounding, number buffers and vertex
+17. [Numeric and GPU code](numeric-gpu.md): vector types, rounding, number buffers and vertex
     layouts.
 
 ## Running with a host
 
-17. [Calling host functions](extern.md): `extern function`, and the types that cross.
-18. [Workers and shared memory](workers.md): one module in several workers over one memory.
+18. [Calling host functions](extern.md): `extern function`, and the types that cross.
+19. [Workers and shared memory](workers.md): one module in several workers over one memory.
