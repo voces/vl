@@ -12,6 +12,10 @@ Read before changing `compiler/native/`, `tools/vl/` or `vl build --target`. How
 - Plant mistakes in the generator, each new mechanism with one of its own; each must end with a "step N" message of the checker. Of the first twelve, five went unseen because no program reached them. Include distances that are not multiples of 8.
 - Compare wasm output with a compiler built from the same merge base. `seed-latest` is older than master.
 - After `refresh --quick`, the compare in `optimize-seed.vl --native` fails: it needs a proven fixpoint.
+- A driver keeps no results in the first two seconds after it was built. Set `VL_COMPILE_CACHE_TRACE=1` to see what it
+  takes from the cache, and `VL_NO_CACHE=1` to time a compile. To try the cache, start the driver in place of the Rust host
+  in `tests/vl/compile_cache_*.test.vl` (`VL_BIN`), and run folders of `tests/cases` twice, the second time under
+  `VL_COMPILE_CACHE_VERIFY=1`.
 - The seed tests (`tests/vl-seed`) run nightly only and are the one check that compiles the driver. Run them once by hand, not beside the linked tests.
 - Programs that write or remove files run as another user in a throwaway folder (`setpriv --reuid 65534 --regid 65534 --clear-groups`). Never probe `removeTree` on `/` or `/tmp`.
 

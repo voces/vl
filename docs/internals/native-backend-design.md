@@ -214,7 +214,7 @@ The compiler in VL parses every command line and owns help, messages, the build 
 | the floor beneath `std` (`fs`, `args`, `env`, `process`, `io`, clocks) | 1,350 | native code, which makes system calls |
 | the pump: reading, writing and running tools for the compiler | 1,000 | native code; `tools/vl/driver.vl` is its replacement |
 | `vl test`, `vl check` and `--batch` on several workers | 900 | native code; the native driver starts copies of itself |
-| the compile cache and the kept records | 900 | native code: a hit answers in 3 ms because it loads no compiler, and a small build that loads one takes 40 ms |
+| the compile cache and the kept records | 900 | native code; `tools/vl/compile_cache.vl` is the cache of the native driver, which keeps no records on disk |
 | JavaScript engines (`--engine=node`) | 450 | nothing: `tools/vl/engine.vl` does it in the native driver |
 | finding `std` and a module's root | 500 | native code; the driver does both |
 
@@ -271,17 +271,32 @@ waits for the engine to end, to show a trap with its source lines.
 file, and a new copy goes on behind it. Under `--batch` that file's record says so; without it the driver then checks
 the file itself, and ends as it does for that file alone.
 
-**Times**, native against the Rust host with its compile cache off (`VL_NO_CACHE=1`) and with the program cached, the
-median of 5 to 9 runs on 4 cores:
+**The compile cache** (`tools/vl/compile_cache.vl`) has the folder, the variables, the limits and the files of the Rust
+host's (`scripts/vl-host/src/compile_cache.rs`), so a user sees one cache. `driver.vl` tells it what the compiler is told
+(`noteRead`) and asks for the same again on a lookup (`askAgain`). A `vl run`, `build` or `check` is kept whole: what it
+said and wrote, and the program. The files of a `vl test` and the cases of a batch are kept one by one
+(`native.vl:compileOrTake`): the driver asks for each before a copy gets it, and the copy says what it read (`.reads`).
 
-| command | native | Rust host, no cache | Rust host, cached |
-|---|---|---|---|
-| `vl run`, one line | 14 ms | 41 ms | 4 ms |
-| `vl run scripts/fuzzgen.vl`, 1,409 lines | 107 ms | 290 ms | 7 ms |
-| `vl run bench/games/rts/main.vl` | 1.33 s | 1.97 s | 1.88 s |
-| `vl test`, 40 files of one small test | 0.33 s | 0.46 s | 0.04 s |
-| `vl run --batch`, the same 40 files | 0.14 s | 0.41 s | 0.05 s |
-| `vl check tests/cases/maps` | 1.07 s | 1.51 s | 0.02 s |
+- **Which `vl` compiled** is part of each name: the device, inode, size and times of the driver's own file, as the system
+  has them. To hash its 33 MB would take 0.5 s at each start. Nothing can write to a program that runs, so what one run
+  keeps belongs to the bytes that its file had then, and any later write moves the time. Some file systems count whole
+  seconds, so nothing is kept in the first two seconds after the file was written. A copy of the driver begins with
+  nothing kept.
+- **A read that says anything but the text or "there is no such file"** is not kept: no rights, bytes that are not text, a
+  pipe. Nor is a command that changed files it may have read, took stdin, or ran a tool that said something.
+- **What the driver carries** (`std`, the modules in place of a host) stands for its build, so it is not listed.
+
+**Times**, native against the Rust host, each without a compile cache (`VL_NO_CACHE=1`) and with the program kept, the
+median of 3 to 9 runs on 4 cores:
+
+| command | native | native, cached | Rust host | Rust host, cached |
+|---|---|---|---|---|
+| `vl run`, one line | 15 ms | 3 ms | 45 ms | 5 ms |
+| `vl run scripts/fuzzgen.vl`, 1,409 lines | 86 ms | 8 ms | 272 ms | 9 ms |
+| `vl run bench/games/rts/main.vl` | 1.37 s | 1.34 s | 2.22 s | 2.11 s |
+| `vl test`, 40 files of one small test | 0.39 s | 0.06 s | 0.63 s | 0.06 s |
+| `vl run --batch`, the same 40 files | 0.16 s | 0.04 s | 0.55 s | 0.06 s |
+| `vl check tests/cases/maps` | 1.31 s | 0.05 s | 1.87 s | 0.02 s |
 
 **What the driver lacks**, of what the commands do under the Rust host. The numbers say about how many
 tests under `tests/vl` fail when they start the driver in its place. As their runner, the driver runs all of those files
@@ -289,7 +304,6 @@ but the one of `std:wasm`, with the same results.
 
 | command | lacks | tests |
 |---|---|---|
-| `build`, `check`, `run` | the caches | 45 |
 | `vl check --codegen`, `--fix` | a verdict on a module: the first stops, the second changes nothing | 25 |
 | `vl run` | arguments of the program that are not UTF-8, `$VL_ENGINE_DIR` | 1 |
 | `vl run`, `vl test` | `--extern`, also for a module on an engine, a test file that declares a host function, `std:wasm` | 3 |
@@ -311,9 +325,7 @@ A test file can have no function `vltServe` of its own.
    owner's decision.
 3. `--compiler` in the gate: each row names a seed, and the driver is its own compiler. The rows that grade a wasm seed
    keep an engine; the others leave the flag out.
-4. The compile cache. By the times above it saves 10 ms on one line, 100 ms on 1,400, and nearly all of a repeated
-   `vl test`.
-5. Which `std` a `vl` beside a checkout reads, `--version`, and what users download. The owner decides on the last.
+4. Which `std` a `vl` beside a checkout reads, `--version`, and what users download. The owner decides on the last.
    The Rust host leaves with the last target of step 12.
 
 ## Builds and platforms

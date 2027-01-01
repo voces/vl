@@ -5,6 +5,8 @@
 
 import { programArgs } from "std:args"
 import { getEnv } from "std:env"
+import { extend, includes } from "std:array"
+import { i64le } from "std:bytes"
 import {
   EACCES,
   EEXIST,
@@ -35,7 +37,7 @@ import {
 } from "std:io"
 import { dirname, joinPath } from "std:path"
 import { currentDir, exit, runProgram } from "std:process"
-import { join, split, startsWith, trim } from "std:str"
+import { endsWith, join, split, startsWith, trim } from "std:str"
 import { decodeUtf8, decodeUtf8Lossy } from "std:utf8"
 import {
   CliAsk,
@@ -59,6 +61,25 @@ import {
   vlRootCommit,
   vlRootPush,
 } from "../../compiler/driver"
+import {
+  ABSENT,
+  Action,
+  EXIT_CACHE_MISMATCH,
+  Found,
+  Reads,
+  UNSURE,
+  actionOf,
+  beginReads,
+  digestOf,
+  endReads,
+  isReading,
+  keepsResults,
+  lookUp,
+  lose,
+  noteRead,
+  readsText,
+  settle,
+} from "./compile_cache"
 import { carriedStd } from "./std_carried"
 import { stdHash, stdTree } from "./std_tree"
 
@@ -71,12 +92,22 @@ export type Programs = {
   // The compiler has read the command line of a `vl run`, and nothing of the program yet.
   compiles: (fields: string[]) => void,
   // `vl run`: the compile went well. `fields` are as `cli_build.vl:buildRunData` has them, with all arguments of the
-  // program, and `given` is the command line. It gives whether that is all: else the program is to be a module, for
-  // `runModule`.
-  run: (fields: string[], given: readonly string[]) => boolean,
+  // program, and `given` is the command line. `keep` takes the program before it starts. It gives whether that is all: else
+  // the program is to be a module, for `runModule`.
+  run: (
+    fields: string[],
+    given: readonly string[],
+    keep: (program: u8[]) => void,
+  ) => boolean,
   // `vl run`: `module` is the program, from the file at `path`, or compiled where that is "". It comes back
   // where that is all.
   runModule: (path: string, module: u8[], fields: string[]) => void,
+  // `vl run`: starts `program`, which an earlier compile of this command line made for its `fields`. It doesn't come back.
+  start: (program: u8[], fields: string[]) => void,
+  // Whether file `path` is none that can be read twice, such as a pipe.
+  isPlain: (path: string) => boolean,
+  // Whether it is a copy, which compiles for the one that started it.
+  isCopy: boolean,
   // Serves command `cmd` for many files: a `CMD_TEST_*`, `CMD_DEFINE`, a `CMD_CHECK_*` or `CMD_RUN_BATCH`.
   serve: (cmd: i32, ask: CliAsk) => void,
   // The command is done: the next command line, or null where this program is about to end.
@@ -150,6 +181,89 @@ function absolute(path: string): string {
   return "/" + join(parts, "/")
 }
 
+// ── what the compiler is told, as the compile cache keeps it ─────────────────
+
+// What comes before the path in the name of a fact that is no file's text: the root of a module, the names in a
+// directory, a path with its links followed, and which tool a name stands for.
+const ROOT_OF = "\0root:"
+const NAMES_IN = "\0dir:"
+const REAL_OF = "\0real:"
+const TOOL = "\0spawn:"
+
+// The digest of fact `key` as it is now. What this program carries is no fact: it stands for its build.
+export function askAgain(key: string): string {
+  if key.startsWith(ROOT_OF) {
+    return digestOf(rootOf(key.slice(ROOT_OF.length, key.length)).bytes())
+  }
+  if key.startsWith(NAMES_IN) {
+    return digestOfNames(namesIn(key.slice(NAMES_IN.length, key.length)))
+  }
+  if key.startsWith(REAL_OF) {
+    const path = realPath(key.slice(REAL_OF.length, key.length))
+    return if path is string { digestOf(path.bytes()) } else { ABSENT }
+  }
+  if key.startsWith(TOOL) {
+    return digestOfTool(key.slice(TOOL.length, key.length))
+  }
+  if key.startsWith("std:") { noteStd() }
+  const path = pathOf(key)
+  return if isPlain(path) { digestOfText(readFile(path)) } else { UNSURE }
+}
+function isPlain(path: string): boolean {
+  return programs == null || programs.isPlain(path)
+}
+
+// Only a file that isn't there is the same once more without its text: the compiler is told any other reason.
+function digestOfText(bytes: u8[] | IoError): string {
+  if bytes is IoError {
+    return if bytes.code == ENOENT { ABSENT } else { UNSURE }
+  }
+  return if decodeUtf8(bytes) is string { digestOf(bytes) } else { UNSURE }
+}
+
+function digestOfNames(
+  names: { name: string, isDir: boolean }[] | null,
+): string {
+  if names == null { return ABSENT }
+  const text = names.map(
+    (n) => (if n.isDir { "1" } else { "0" }) + n.name + "\0",
+  )
+  return digestOf(join(text, "").bytes())
+}
+
+// Which program `tool` is: its path, its bytes, and what it says of its version, since it may be a script that starts
+// another. That of the npm package `binaryen` is one file, which the package names.
+function digestOfTool(tool: string): string {
+  const exe = exeOf(tool)
+  const real = realPath(foundIn(exe))
+  if real is IoError { return ABSENT }
+  const bytes = readFile(real)
+  if bytes is IoError { return UNSURE }
+  return digestOf(
+    join([exe, real, digestOf(bytes), versionOf(exe, real)], "\0").bytes(),
+  )
+}
+function versionOf(exe: string, real: string): string {
+  const folder = real.dirname()
+  if folder.endsWith("/binaryen/bin") {
+    const named = readTextFile(folder.dirname().joinPath("package.json"))
+    if named is string && named.includes("\"name\": \"binaryen\"") {
+      return named
+    }
+  }
+  const said = runProgram(exe, ["--version"])
+  return if said is IoError { "" } else { "\{said.code} \{decodeUtf8Lossy(said.stdout)}" }
+}
+// The path that `exe` is started from: itself, or the first of that name on `$PATH`.
+function foundIn(exe: string): string {
+  if exe.includes("/") { return exe }
+  for dir in split(envOr("PATH", "/bin:/usr/bin"), ":") {
+    const path = "\{if dir == "" { "." } else { dir }}/\{exe}"
+    if pathKind(path) == "file" { return path }
+  }
+  return exe
+}
+
 // Whether `dir` marks a project's root (M3.7): a `vl.json`, which must be empty, or a `.git`.
 function marksRoot(dir: string): boolean {
   const manifest = readTextFile(dir.joinPath("vl.json"))
@@ -193,22 +307,33 @@ function answerFile(key: string) {
   }
   if key.startsWith("std:") {
     noteStd()
-    const name = key.slice(4, key.length)
     if stdDir == "" {
-      answerCarried(name)
+      answerCarried(key.slice(4, key.length))
     } else {
-      answerText(stdDir.joinPath(name + ".vl"))
+      answerText(key)
     }
     return
   }
+  const root = rootOf(key)
+  if isReading() { noteRead(ROOT_OF + key, digestOf(root.bytes())) }
   for c in key { modRootKeyPush(c) }
-  for c in rootOf(key) { modRootDirPush(c) }
+  for c in root { modRootDirPush(c) }
   modRootCommit()
   answerText(key)
 }
 
-function answerText(path: string) {
+// The file of module `key`.
+function pathOf(key: string): string {
+  return if key.startsWith("std:") { stdDir.joinPath(key.slice(4, key.length) + ".vl") } else { key }
+}
+
+function answerText(key: string) {
+  const path = pathOf(key)
+  const isOnce = isReading() && !isPlain(path)
   const bytes = readFile(path)
+  if isReading() {
+    noteRead(key, if isOnce { UNSURE } else { digestOfText(bytes) })
+  }
   lastRead = bytes
   const text = if bytes is IoError { bytes } else { decodeUtf8(bytes) }
   if text is string {
@@ -234,27 +359,42 @@ export function osError(e: IoError): string {
   }
 }
 
-function answerList(path: string) {
+// What is in directory `path`, or null where it is none.
+function namesIn(path: string): { name: string, isDir: boolean }[] | null {
   const names = listDir(path)
-  if names is IoError {
-    cliListed(null)
-    return
-  }
-  cliListed(
-    names.map((name) => ({ name, isDir: pathKind(path.joinPath(name)) == "dir" })),
+  if names is IoError { return null }
+  return names.map(
+    (name) => ({ name, isDir: pathKind(path.joinPath(name)) == "dir" }),
+  )
+}
+
+function answerList(path: string) {
+  const names = namesIn(path)
+  if isReading() { noteRead(NAMES_IN + path, digestOfNames(names)) }
+  cliListed(names)
+}
+
+// The program that `tool` is.
+function exeOf(tool: string): string {
+  return envOr(
+    if tool == "wasm-opt" { "VL_WASM_OPT" } else { "VL_WASM_DIS" },
+    tool,
   )
 }
 
 function answerTool(tool: string, argv: string) {
   const args = split(argv, "\n")
   if args.length > 0 && args[args.length - 1] == "" { args.pop() }
-  const asked = if tool == "wasm-opt" { "VL_WASM_OPT" } else { "VL_WASM_DIS" }
-  const exe = envOr(asked, tool)
+  const exe = exeOf(tool)
+  if isReading() { noteRead(TOOL + tool, digestOfTool(tool)) }
   const ran = runProgram(exe, args)
   if ran is IoError {
+    lose()
     cliAnswer(false, ran.msg, [])
     return
   }
+  // What a tool says is not said again by a kept result.
+  if ran.code != 0 || ran.stdout.length > 0 || ran.stderr.length > 0 { lose() }
   stdout.writeBytes(ran.stdout)
   stderr.writeBytes(ran.stderr)
   cliAnswer(true, "\{ran.code} \{exe}", [])
@@ -270,6 +410,7 @@ export function scratchFile(): string {
 }
 
 function answerStdin() {
+  lose()
   const text = decodeUtf8(stdin.readAll().bytes())
   if text is string {
     cliAnswer(true, text, [])
@@ -303,7 +444,11 @@ function runFields(run: string): string[] {
 function answerCompiled(rc: string) {
   const run = cliRunFields()
   if programs != null && run != null && rc == "0" {
-    isServed = programs.run(runFields(run), ownArgs)
+    isServed = programs.run(
+      runFields(run),
+      ownArgs,
+      (program) => keepRun(program, run),
+    )
   }
   cliAnswer(true, "", [])
 }
@@ -328,6 +473,8 @@ function entryModule(path: string): u8[] {
 
 function runModule(ask: CliAsk) {
   const module = if ask.path == "" { ask.bytes } else { entryModule(ask.path) }
+  if ask.path != "" { lose() }
+  keepRun(module, cliRunFields() ?? "")
   if programs == null {
     stop(
       "`\{ask.path}` is a wasm module, and this build of the compiler has no engine",
@@ -344,15 +491,29 @@ function serve(cmd: i32) {
   match cmd {
     1 => answerList(ask.path)
     2 => answerFile(ask.path)
-    3 => must(writeFile(ask.path, ask.data.bytes()))
-    4 => stdout.write(ask.data)
-    5 => stderr.writeLine(ask.data)
+    3 => {
+      // A file that `vl check` changes is one that it read.
+      if !isBuild { lose() }
+      const bytes = ask.data.bytes()
+      must(writeFile(ask.path, bytes))
+      keepWrite(WRITES, ask.path, bytes)
+    }
+    4 => {
+      stdout.write(ask.data)
+      keepEvent(SAYS, [ask.data.bytes()])
+    }
+    5 => {
+      stderr.writeLine(ask.data)
+      keepEvent(WARNS, [ask.data.bytes()])
+    }
     6 => answerStdin()
     10 => answerVerdict(ask.data)
     7 | 8 | 9 | 11 | 12 | 13 | 14 | 15 | 19 | 28 => {
       if programs == null {
         stop("this build of the compiler runs no programs", 2)
       }
+      // `--extern`, and a batch, each of whose cases is kept by itself.
+      if cmd == 19 || cmd == 28 { lose() }
       programs.serve(cmd, ask)
     }
     25 => answerCompiled(ask.data)
@@ -360,6 +521,7 @@ function serve(cmd: i32) {
     27 => runModule(ask)
     16 => {
       const bytes = readFile(ask.path)
+      if bytes is IoError || !isScratch(ask.path) { lose() }
       if bytes is IoError {
         cliAnswer(false, "", [])
       } else {
@@ -368,6 +530,9 @@ function serve(cmd: i32) {
     }
     17 => {
       const path = realPath(ask.path)
+      if isReading() {
+        noteRead(REAL_OF + ask.path, askAgain(REAL_OF + ask.path))
+      }
       if path is string {
         cliAnswer(true, path, [])
       } else {
@@ -375,28 +540,43 @@ function serve(cmd: i32) {
       }
     }
     // As the native host prints text: a byte that is not UTF-8 is replaced.
-    18 => cliAnswer(true, "", decodeUtf8Lossy(stdin.readAll().bytes()).bytes())
-    // No cache: every look finds nothing.
-    20 | 21 => cliAnswer(false, "", [])
+    18 => {
+      lose()
+      cliAnswer(true, "", decodeUtf8Lossy(stdin.readAll().bytes()).bytes())
+    }
+    20 => lookUpStep(ask)
+    21 => keepStep(ask.bytes)
     22 => answerTool(ask.path, ask.data)
     23 => {
       if ask.path == "-" {
         stdout.writeBytes(ask.bytes)
+        keepEvent(SAYS, [ask.bytes])
+      } else if ask.data == "program" {
+        writeProgram(ask.path, ask.bytes)
+        keepWrite(WRITES_PROGRAM, ask.path, ask.bytes)
       } else {
-        let bad = writeFile(ask.path, ask.bytes)
-        // A program that runs can't be written over, but its name can go to a new file.
-        if bad != null && ask.data == "program" && bad.code == EBUSY {
-          must(removeFile(ask.path))
-          bad = writeFile(ask.path, ask.bytes)
-        }
-        must(bad)
-        if ask.data == "program" { letRun(ask.path) }
+        must(writeFile(ask.path, ask.bytes))
+        keepWrite(WRITES, ask.path, ask.bytes)
       }
     }
     24 => cliAnswer(true, scratchFile(), [])
-    29 => must(ensureDir(ask.path.dirname()))
+    29 => {
+      lose()
+      must(ensureDir(ask.path.dirname()))
+    }
     _ => stop("this build of the compiler runs no programs", 2)
   }
+}
+
+function writeProgram(path: string, bytes: u8[]) {
+  let bad = writeFile(path, bytes)
+  // A program that runs can't be written over, but its name can go to a new file.
+  if bad != null && bad.code == EBUSY {
+    must(removeFile(path))
+    bad = writeFile(path, bytes)
+  }
+  must(bad)
+  letRun(path)
 }
 
 // What `IoError.code` says of a program that runs, which can't be written over.
@@ -407,6 +587,144 @@ function letRun(path: string) {
   const line = "[ ! -f \"$0\" ] || [ -x \"$0\" ] || chmod +x -- \"$0\""
   const r = runProgram("sh", ["-c", line, path])
   if r is IoError || r.code != 0 { stop("cannot make `\{path}` a program") }
+}
+
+// ── what a command did, as the compile cache keeps it ────────────────────────
+
+// The commands whose whole run is kept: what each said and wrote, in order, its exit code, and the program of a `vl run`.
+const KEPT = ["check", "build", "run", "seed", "std", "args"]
+// What an event is; its fields stand behind it, each behind its length.
+const SAYS = 0
+const WARNS = 1
+const WRITES = 2
+const RUNS = 3
+const WRITES_PROGRAM = 4
+
+type Session = {
+  action: Action,
+  found: Found | null,
+  reads: Reads,
+  events: u8[],
+}
+let session: Session | null = null
+// Whether the command makes files.
+let isBuild = false
+
+function putLong(into: u8[], v: i64) {
+  for k in 0 until 8 { into.push((v >> (8 * k)) as% u8) }
+}
+function keepEvent(event: i32, fields: u8[][]) {
+  if session == null { return }
+  session.events.push(event as% u8)
+  for f in fields {
+    putLong(session.events, f.length as i64)
+    session.events.extend(f)
+  }
+}
+function isScratch(path: string): boolean {
+  return scratch != "" && path.startsWith(scratch + "/")
+}
+function keepWrite(event: i32, path: string, bytes: u8[]) {
+  if !isScratch(path) { keepEvent(event, [path.bytes(), bytes]) }
+}
+
+// What is known of a compile before it starts: its command line `argv`, and where it runs and finds `std`.
+export function partsOf(argv: string[]): string[] {
+  return [join(argv, "\0"), stdDir, cwd]
+}
+
+// What an earlier run of the command did, or null, where this run is kept if it can be.
+function beginSession(argv: string[]): Found | null {
+  const action = actionOf(argv[0], partsOf(argv))
+  if action == null { return null }
+  const found = lookUp(action, askAgain)
+  if found != null && !found.isChecked { return found }
+  session = { action, found, reads: beginReads(), events: [] }
+  return null
+}
+// The command did all that it does, but for running a program. Exit code 70 is a mistake of the compiler.
+function endSession(code: i32) {
+  const s = session
+  if s == null { return }
+  session = null
+  endReads(s.reads)
+  const did: u8[] = []
+  putLong(did, code as i64)
+  did.extend(s.events)
+  const bytes = if code == 70 { null } else { did }
+  if !settle(s.action, s.found, s.reads, bytes) { finish(EXIT_CACHE_MISMATCH) }
+}
+function keepRun(program: u8[], fields: string) {
+  keepEvent(RUNS, [program, fields.bytes()])
+  endSession(0)
+}
+
+// Does again what a kept run did, and gives its exit code.
+function again(did: u8[]): i32 {
+  let at = 8
+  const field = (): u8[] => {
+    const from = at + 8
+    at = from + did.i64le(at) as! i32
+    return did.slice(from, at)
+  }
+  const text = () => decodeUtf8Lossy(field())
+  while at < did.length {
+    const event = did[at] as i32
+    at += 1
+    match event {
+      SAYS => stdout.writeBytes(field())
+      WARNS => stderr.writeLine(text())
+      WRITES => {
+        const path = text()
+        must(writeFile(path, field()))
+      }
+      WRITES_PROGRAM => {
+        const path = text()
+        writeProgram(path, field())
+      }
+      _ => {
+        const program = field()
+        const fields = runFields(text())
+        if programs != null { programs.start(program, fields) }
+      }
+    }
+  }
+  return did.i64le(0) as! i32
+}
+
+// The step of a command that the compiler itself has kept, `-O`, between its question and its result.
+let step: { action: Action, found: Found | null, reads: Reads } | null = null
+function lookUpStep(ask: CliAsk) {
+  if step != null { endReads(step.reads) }
+  step = null
+  const action = actionOf(
+    ask.path,
+    [...partsOf([ask.data]), digestOf(ask.bytes)],
+  )
+  const found = if action == null { null } else { lookUp(action, askAgain) }
+  if found != null && !found.isChecked {
+    cliAnswer(true, "", found.bytes)
+    return
+  }
+  if action != null { step = { action, found, reads: beginReads() } }
+  cliAnswer(false, "", [])
+}
+function keepStep(bytes: u8[]) {
+  const s = step
+  if s == null { return }
+  step = null
+  endReads(s.reads)
+  if !settle(s.action, s.found, s.reads, bytes) { finish(EXIT_CACHE_MISMATCH) }
+}
+
+// What a copy read for the files it was given, for the one that started it, or null where that can't be kept.
+let copyReads: Reads | null = null
+export function takeReads(): string | null {
+  const r = copyReads
+  if r == null { return null }
+  copyReads = null
+  endReads(r)
+  return if r.isLost { null } else { readsText(r) }
 }
 
 // Whether colour codes may reach standard stream `fd`: a terminal, unless `$NO_COLOR` is set or
@@ -528,7 +846,17 @@ function serveLine(by: Programs | null, all: string[]): i32 {
   for a in ownArgs {
     if a.startsWith("--root=") { rootFlag = absolute(a.slice(7, a.length)) }
   }
-  cliBegin([...argvOf(all), colorFlag()])
+  const argv = argvOf(all)
+  isBuild = ["build", "run"].includes(argv[0])
+  if by != null && by.isCopy {
+    if keepsResults() { copyReads = beginReads() }
+  } else if KEPT.includes(argv[0]) {
+    // What stands behind `--` is for the program alone.
+    const own = argv.slice(0, argv.length - behindDash.length)
+    const found = beginSession([...own, colorFlag()])
+    if found != null { return again(found.bytes) }
+  }
+  cliBegin([...argv, colorFlag()])
   if by != null { by.begin(all) }
   if stdDir != "" {
     for c in stdDir.dirname() { vlRootPush(c) }
@@ -545,7 +873,10 @@ function serveLine(by: Programs | null, all: string[]): i32 {
       isRead = true
       by.compiles(runFields(run))
     }
-    if next == 0 { return cliExitCode() }
+    if next == 0 {
+      endSession(cliExitCode())
+      return cliExitCode()
+    }
     serve(next)
     if isServed { return 0 }
   }
