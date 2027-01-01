@@ -5,7 +5,7 @@
 import { every, includes, some } from "std:array"
 import { join as joinText } from "std:str"
 import { sortStable } from "../listutil"
-import { AskedFit } from "./asked"
+import { AskedGrant, Fault, typesOf } from "./asked"
 import { BarredTag, Instance, Tags } from "./record"
 import {
   allMembers,
@@ -15,13 +15,13 @@ import {
   structure,
   unionOf,
 } from "./shapes"
-import { TypeNode, Types, sortOf, typeAt } from "./table"
+import { TypeNode, Types, intText, sortOf, typeAt } from "./table"
 import { slotType } from "./types"
 import { Run, Value, Walk, bare, isGone } from "./values"
 
 // None, for the records of the module of key `home`. `barred` are those of the whole run.
 export function newTags(home: string, barred: Map<i32, BarredTag>): Tags {
-  return { home, on: Set(), asked: Map(), beside: [], off: Map(), barred }
+  return { home, on: Set(), base: Set(), literals: Map(), asked: Map(), beside: [], off: Map(), barred }
 }
 
 // What names field `name` of the records that have the fields `names`.
@@ -64,21 +64,26 @@ export function asksTag(w: Walk, of: i32, name: string, x: i32, node: i32) {
   if beside.length > 1 { w.run.tags.beside.push(beside) }
 }
 
-// Whether another round has other fields that count: one that got another value does no more, and one that a test asked for
-// does, in those of `all` with a mistake or in what calls one.
+// Whether another round has other fields that count, where `all` have what this one says is wrong. The first after one without
+// any has those that a test asked for, in those with a mistake or in what calls one. A field that a mistake is about which
+// that one did not have needs more than its literals, and counts no more.
 export function keepsTags(run: Run, all: Instance[]): boolean {
-  for i in all {
-    for f in i.faults {
-      if f.asked is AskedFit {
-        refusedTag(run, f.asked.from, f.asked.to, f.at.node)
-      }
+  const tags = run.tags
+  const faults: Fault[] = []
+  for i in all { faults.push(...i.faults) }
+  if tags.on.length == 0 && tags.off.length == 0 {
+    tags.base = Set()
+    for f in faults { tags.base.add(placeOf(f)) }
+  } else {
+    for f in faults {
+      if !tags.base.has(placeOf(f)) { turnsOff(run, f) }
     }
   }
   spreadOff(run)
-  const gone = run.tags.on.values().filter((key) => run.tags.off.has(key))
-  for key in gone { run.tags.on.delete(key) }
+  const gone = tags.on.values().filter((key) => tags.off.has(key))
+  for key in gone { tags.on.delete(key) }
   if gone.length > 0 { return true }
-  if run.tags.asked.length == 0 { return false }
+  if tags.asked.length == 0 { return false }
   const wrong: Set<string> = Set()
   for i in all {
     if i.faults.length > 0 { wrong.add(i.key) }
@@ -86,13 +91,55 @@ export function keepsTags(run: Run, all: Instance[]): boolean {
   let isNew = false
   for i in all {
     if !wrong.has(i.key) && !i.calls.some((c) => wrong.has(c.key)) { continue }
-    for key in run.tags.asked[i.key] ?? Set<string>() {
-      if run.tags.on.has(key) || run.tags.off.has(key) { continue }
-      run.tags.on.add(key)
+    for key in tags.asked[i.key] ?? Set<string>() {
+      if tags.on.has(key) || tags.off.has(key) { continue }
+      tags.on.add(key)
       isNew = true
     }
   }
   return isNew
+}
+
+// The node of mistake `f`, in the function that has it where a call caused it.
+function nodeOf(f: Fault): i32 { return if f.by == null || f.by.node < 0 { f.at.node } else { f.by.node } }
+
+// Where `f` is and what it asks, whatever the types.
+function placeOf(f: Fault): string {
+  return intText(nodeOf(f)) + " " + intText(f.at.node) + " " + f.asked.q
+}
+
+// Takes off the fields that `f` is about: a type that it names has their literals, or it names the field of a type parameter.
+function turnsOff(run: Run, f: Fault) {
+  const ts = run.ts
+  const asked = f.asked
+  const types = typesOf(asked).filter((t) => t >= 0 && !isGone(t))
+  for key in run.tags.on {
+    if run.tags.off.has(key) { continue }
+    const name = key.slice(0, key.indexOf(" "))
+    const lits = run.tags.literals[key] ?? Set<i32>()
+    const isOf = asked is AskedGrant && asked.name == name
+      || types.some((t) => holds(ts, t, (n, at) => lits.has(at)
+        || n.form == "record"
+          && n.names.includes(name)
+          && tagKey(n.names, name) == key
+          && isLiterals(ts, n.kids[n.names.indexOf(name)])))
+    if isOf { run.tags.off[key] = nodeOf(f) }
+  }
+}
+
+// Whether `t` has a part, at any depth, of which `is_` holds.
+function holds(ts: Types, t: i32, is_: (n: TypeNode, at: i32) => boolean): boolean {
+  const seen: Set<i32> = Set()
+  const todo = [t]
+  while todo.length > 0 {
+    const s = structure(ts, todo.pop())
+    if seen.has(s) { continue }
+    seen.add(s)
+    const n = typeAt(ts, s)
+    if is_(n, s) { return true }
+    for k in n.kids { todo.push(k) }
+  }
+  return false
 }
 
 // A field that got another value tells none of the records that a test has beside its own either.
@@ -115,89 +162,17 @@ function spreadOff(run: Run) {
 
 // The type of the literals that `v` is one of, as field `name` of a new record with the fields `names` keeps it, or -1.
 export function tagOf(w: Walk, v: Value, names: string[], name: string): i32 {
-  if w.run.tags.on.length == 0
-    || w.m.key != w.run.tags.home
-    || !w.run.tags.on.has(tagKey(names, name)) {
-    return -1
-  }
+  const tags = w.run.tags
+  if tags.on.length == 0 || w.m.key != tags.home { return -1 }
+  const key = tagKey(names, name)
   const t = if v.words >= 0 { v.words } else { w.run.literalOf(w.ts, v) }
-  return if isLiterals(w.ts, t) { t } else { -1 }
-}
-
-// Notes that `v`, which `node` is, goes to field `name` of a record of type `to`, if the literal that tells it from others
-// is another: the field tells nothing then.
-export function writesTag(w: Walk, v: Value, to: i32, name: string, node: i32) {
-  if w.run.tags.on.length == 0 || isGone(to) || isGone(v.ty) { return }
-  const lit = w.run.literalOf(w.ts, v)
-  const own = if lit >= 0 { lit } else if v.words >= 0 { v.words } else { slotType(w.ts, v.ty) }
-  for m in allMembers(w.ts, slotType(w.ts, to)) {
-    const n = typeAt(w.ts, structure(w.ts, m))
-    const at = if n.form == "record" { n.names.indexOf(name) } else { -1 }
-    if at >= 0 && !isWithin(w.ts, own, n.kids[at]) {
-      turnsOff(w.run, tagKey(n.names, name), node)
-    }
-  }
-}
-
-// Notes that a place of type `to` refuses a value of type `from`, which `node` is, where the one says a literal for
-// a field that tells records apart and the other may hold another value there.
-function refusedTag(run: Run, from: i32, to: i32, node: i32) {
-  const ts = run.ts
-  if run.tags.on.length == 0 || isGone(from) || isGone(to) { return }
-  const own = recordsIn(ts, from)
-  const others = recordsIn(ts, to)
-  for all, k in [own, others] {
-    for n in all {
-      for name, i in n.names {
-        const key = tagKey(n.names, name)
-        if !run.tags.on.has(key) || !isLiterals(ts, n.kids[i]) { continue }
-        // What the other side has there beside the literals of this one.
-        const mine = unionOf(ts, fieldsOf(all, name))
-        const isOther = fieldsOf(if k == 0 { others } else { own }, name).some(
-          (t) => !isWithin(ts, t, mine),
-        )
-        if isOther { turnsOff(run, key, node) }
-      }
-    }
-  }
-}
-
-function turnsOff(run: Run, key: string, node: i32) {
-  if run.tags.on.has(key) && !run.tags.off.has(key) { run.tags.off[key] = node }
+  if !tags.on.has(key) || !isLiterals(w.ts, t) { return -1 }
+  const all = tags.literals[key] ?? Set<i32>()
+  for m in membersOf(w.ts, t) { all.add(structure(w.ts, m)) }
+  tags.literals[key] = all
+  return t
 }
 
 function isLiterals(ts: Types, t: i32): boolean {
   return t >= 0 && membersOf(ts, t).every((m) => isLiteral(ts, m))
-}
-
-// Whether each member of `t` is one of `all`, or `all` has its base.
-function isWithin(ts: Types, t: i32, all: i32): boolean {
-  const has = membersOf(ts, all).map((m) => shapeOf(ts, m))
-  return membersOf(ts, t).every((m) => {
-    const s = shapeOf(ts, m)
-    return has.includes(s) || has.includes(literalBase(ts, s))
-  })
-}
-
-// The types of field `name` of those of `all` that have it.
-function fieldsOf(all: TypeNode[], name: string): i32[] {
-  return all
-    .filter((n) => n.names.includes(name))
-    .map((n) => n.kids[n.names.indexOf(name)])
-}
-
-// The records in type `t`, at any depth.
-function recordsIn(ts: Types, t: i32): TypeNode[] {
-  const out: TypeNode[] = []
-  const seen: Set<i32> = Set()
-  const todo = [t]
-  while todo.length > 0 {
-    const s = structure(ts, todo.pop())
-    if seen.has(s) { continue }
-    seen.add(s)
-    const n = typeAt(ts, s)
-    if n.form == "record" { out.push(n) }
-    for k in n.kids { todo.push(k) }
-  }
-  return out
 }

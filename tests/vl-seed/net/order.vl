@@ -1,0 +1,56 @@
+// When things are called, and that an error of any kind comes as a value.
+import { close, connect, end, listen, send } from "std:net"
+import { after, cancel, every } from "std:timer"
+import { decodeUtf8Lossy } from "std:utf8"
+
+function tick() {
+  let ticks = 0
+  const t = every(5, (t) => {
+    ticks += 1
+    print("tick \{ticks}")
+    if ticks == 3 { t.cancel(); t.cancel() }
+  })
+  after(1, (_) => { print("before \{ticks}") })
+  after(-3, (_) => { print("at once") }).cancel()
+  if ticks > 0 { t.cancel() }
+}
+const fail = (at: i32, host: string, next: () => void) => {
+  const c = connect({ port: at, host }, (c) => {
+    c.send([1])
+    return {
+      data: (_) => {},
+      close: (e) => { print(e?.msg ?? "none"); next() },
+    }
+  })
+  c.send([2])
+}
+const l = listen({ port: 0 }, (c, l) => {
+  let total = 0
+  l.close()
+  return {
+    data: (b) => { total += b.length; c.send(b) },
+    close: (e) => {
+      print("server had \{total} \{e == null}")
+      fail(1, "x.y", () => { fail(1, "127.0.0.1", tick) })
+    },
+  }
+})
+if l is { msg: string } {
+  print(l.msg)
+} else {
+  let got = ""
+  connect({ port: l.port }, (c) => {
+    c.send("hello ".bytes())
+    return {
+      open: () => { print("open"); c.send("you".bytes()) },
+      drained: () => { print("drained \{c.unsent}") },
+      data: (b) => {
+        got += decodeUtf8Lossy(b)
+        if got.length == 9 { print(got); c.end(); c.send([1]) }
+      },
+      close: (e) => { print("closed \{e == null} \{c.unsent}") },
+    }
+  })
+}
+after(0, (_) => { print("soon") })
+print("top level ends")
