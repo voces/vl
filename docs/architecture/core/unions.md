@@ -102,8 +102,8 @@ field of that name whose value does not pass the test there (`looked.vl:leaves`)
 type the value is stays known (`nulls.vl:standing`). A field that the value's own type doesn't name isn't seen written
 there, so a write of another type to it in any record that comes there is refused (`storage.vl:testedAs`, `brokenBy`).
 One that it names keeps its type where others may write more than the test found (`unions.vl:foundAs`), but not in a new
-list or record. Where a record of one type fails a test by one field alone, that field has none of it
-(`nulls.vl:onlyField`). One that asks to write a [`readonly`](readonly.md) field tells nothing.
+list or record. Where a record of one type fails a test by one field alone, that field has none of what it asked for
+(`nulls.vl:onlyField`). A test that asks to write a [`readonly`](readonly.md) field tells nothing.
 
 **A test with a nominal type inside** is answered by the types (`fits.vl:unionTest`): a part of a nominal type passes as
 what it is made of, and nothing else passes as a nominal type ([T10.2](../../spec/functions.md#t10-2)) but one with

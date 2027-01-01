@@ -242,9 +242,10 @@ it goes to is asked of the types, without the literals and nominal types that a 
 (`unions.vl:memberFor`), and it is delivered as that. `unit.vl:viewCall` calls it in place of the read. A record stored
 as none of the keys is may still equal one: `equals.vl:entryOf` tries each. Where the walk knows the set's own type,
 `compiler/core/maps.vl:hasEach` asks by each type that the key may have, and a type that the set can't hold gives false.
-A key is walked at the view's type, and a number is one of those (`maps.vl:typeOfKey`), and one that the stored set
-would take as another is refused (`isPastKeys`). A number of a wider type is in the set if it converts to the set's own
-exactly (`compiler/core/casts.vl:exactly`). Nothing writes through a `readonly` slot, so only reads need this.
+A key is walked at the view's type, and a number is one of those (`maps.vl:typeOfKey`), and where the stored set would
+take it as another (`isPastKeys`), `hasEach` answers or refuses it. A number of a wider type is in the set if it
+converts to the set's own exactly (`compiler/core/casts.vl:exactly`). Nothing writes through a `readonly` slot, so only
+reads need this.
 
 **Containers in a slot of a union.** A list, map or set put there is logged at the members of its own layout alone
 (`storage.vl:pairsFresh`), since a test keeps a container's own type (`types.vl:provedAs`). So where the slot's type has
