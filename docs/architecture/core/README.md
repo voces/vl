@@ -140,17 +140,15 @@ names `a`, where a test finds it. No type can promise what such an `a` is, so tw
 - `checked`: can the place read the value's layout? The code looks when it runs, and traps with a
   message where the fields are stored another way.
 
-What the walk owes: `putInto` for every value that goes into a slot, by a cast too, and `testedAs`
-for the view a test leaves. Every write then asks `brokenBy` at each type its receiver is read at,
-with the type of the value, delivered or not. A test's answer about the value ends at the next write
-that may reach it, so only a slot that is given the whole tested value says it for good. A part's
-type carries no sign of the test, so every part counts as given to such a slot, and a function
-inside counts as called with what its new type takes. `putInto` also keeps the place of a `guarded`
-delivery, unless one member of the slot takes whatever the value's own type may hold. Slots are
-known by type, so a write to another object of that type is refused too. A value of the very type
-that the part holds breaks nothing, whatever the slot says of it. A record is filed under a
-member that takes its own type unguarded where there is one, or a test looks at the value whatever
-member it is filed under.
+What the walk owes: `putInto` for every value that goes into a slot, by a cast too, and `testedAs` for the view a test
+leaves. Every write then asks `brokenBy` at each type its receiver is read at, with the type of the value, delivered or
+not. A test's answer about the value ends at the next write that may reach it, so only a slot that is given the whole
+tested value says it for good. A part's type carries no sign of the test, so every part counts as given to such a slot,
+and a function inside counts as called with what its new type takes. `putInto` also keeps the place of a `guarded`
+delivery, unless one member of the slot takes whatever the value's own type may hold. Slots are known by type, so a
+write to another object of that type is refused too. A value of the very type that the part holds breaks nothing,
+whatever the slot says of it. A record is filed under a member that takes its own type unguarded where there is one, or
+a test looks at the value whatever member it is filed under.
 
 **Function values.** Every function value is one object that holds the number of its declaration, so
 its layout never depends on a function type, and a call branches on the number. A slot that nobody
@@ -214,11 +212,10 @@ is read by the record's layout ([its own page](readonly.md)). A function in a ty
 ([its own page](bounds.md)).
 
 **Joins.** `join` keeps the members of its arms, merges records of one field set
-([T4.10](../../spec/records.md#t4-10)), and leaves number literals open until `settle` gives them a
-type ([T3.6](../../spec/types.md#t3-6)). A join on recursive records meets its own arms again, so
-each set of arms has a name before its type is built, and a queue builds each set once. Of two arms
-that could each be built as the other, the one that can be shared as the other gives way; if neither
-can, they meet part by part.
+([T4.10](../../spec/records.md#t4-10)), and leaves number literals open until `settle` gives them a type
+([T3.6](../../spec/types.md#t3-6)). A join on recursive records meets its own arms again, so each set of arms has a
+name before its type is built, and a queue builds each set once. Of two arms that could each be built as the other, the
+one that can be shared as the other gives way; if neither can, they meet part by part.
 
 **Written types.** A declaration's node exists before its body is read, so a body can name it. A
 step that needs a body not read yet waits, and a check that needs a finished type waits until no
