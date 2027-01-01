@@ -1,0 +1,78 @@
+// What a job, or the top level of a module, runs, where a call through a function type runs only what that code itself
+// made a value of (`routes.vl`).
+
+import { Code, isFunctionObject } from "./code"
+import { newEffects } from "./effects"
+import { holdsFunc } from "./fits"
+import { Instance } from "./record"
+import { close, open } from "./saved_code"
+import { Types } from "./table"
+import { Run } from "./values"
+
+// `order` has the numbers of the instances that run, the nearest first, and -1 for a start that isn't among the run's. `by`
+// has the one that leads to each, and -1 for the first. `runs` has those that each call through a function type may run, by
+// the key of the call.
+export type Reached = {
+  order: i32[],
+  by: Map<i32, i32>,
+  runs: Map<string, i32[]>,
+  // The variables of modules that they name, and whether one of them holds functions, which any module may have put there.
+  globals: Set<string>,
+  finds: boolean,
+}
+
+// What `from` runs. Instances `given` are left out, with all that they run.
+export function reachedBy(
+  run: Run,
+  from: Instance,
+  given: Instance[],
+): Reached {
+  const all = run.all
+  const first = all.byKey[from.key] ?? -1
+  const r: Reached = {
+    order: [],
+    by: Map(),
+    runs: Map(),
+    globals: Set(),
+    finds: false,
+  }
+  r.by[first] = -1
+  const todo = [first]
+  let next = 0
+  while next < todo.length {
+    const at = todo[next]
+    next += 1
+    const i = if at < 0 { from } else { all.list[at] }
+    const said = open(run.ts, i.code)
+    r.order.push(at)
+    noteIn(run.ts, i.code, r)
+    for c in i.code.calls {
+      if c.host || given.some((g) => g.key == c.key) { continue }
+      const to = all.byKey[c.key]
+      if to != null && !r.by.has(to) {
+        r.by[to] = at
+        todo.push(to)
+      }
+    }
+    close(run.ts, i.code, said)
+  }
+  r.runs = runsOf(run, r)
+  return r
+}
+
+// Notes the variables that the code names.
+function noteIn(ts: Types, code: Code, r: Reached) {
+  for g in code.globals {
+    r.globals.add(g.key)
+    if !isFunctionObject(ts, g) && holdsFunc(ts, g.ty) { r.finds = true }
+  }
+}
+
+// By the key of each call through a function type, those of `r` that it may run. Code that hands a function to a place of
+// a type has the instance that stands for it there among its calls, so what other code stores at the type isn't one.
+function runsOf(run: Run, r: Reached): Map<string, i32[]> {
+  const fx = newEffects(run.ts, run.all)
+  const out: Map<string, i32[]> = Map()
+  for key, all in fx.through { out[key] = all.filter((k) => r.by.has(k)) }
+  return out
+}

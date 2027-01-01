@@ -1,0 +1,569 @@
+// `std:websocket` — connections of `std:http` that stay open, over which both sides send messages at any time.
+//
+//     import { Request, serve } from "std:http"
+//     import { upgrade } from "std:websocket"
+//     const echo = (q: Request) => upgrade(q, (s) => ({ message: (m) => { s.send(m) } }))
+//     const server = serve({ port: 8080, request: echo })
+//
+// Pings are answered and split messages joined here. NOT here: connecting to another server, compressed messages, and
+// `wss:`, which a server such as nginx in front adds. It has to pass on `upgrade`, and `host` unless `origins` has the site.
+
+import { encodeBase64 } from "std:base64"
+import { i32be, i64be, u16be } from "std:bytes"
+import { RawConnection, RawHandlers, Request, Response, text } from "std:http"
+import { stderr, writeLine } from "std:io"
+import { isAsciiAlnum } from "std:str"
+import { Utf8Error, decodeUtf8, decodeUtf8Lossy, isUtf8 } from "std:utf8"
+
+// One open WebSocket. Its fields are private: do not read them, write them, or build a `Socket` from a literal. Keep many
+// in an `IdentitySet`.
+export type Socket = new {
+  give: (string | readonly u8[]) => void,
+  waiting: () => i64,
+  part: (i32, string) => void,
+}
+
+// How a socket ended. `code` and `reason` are the client's, with 1005 if it gave none, or those sent to a client that broke
+// a rule. The code is 1006 if the connection ended without a goodbye, and `reason` then says why as far as it is known.
+export type Closed = { code: i32, reason: string }
+
+// What is called for one socket: `message` with a text or with bytes, and `close` once, after which nothing is. Neither
+// is called inside a call of `send` or `close`.
+export type SocketHandlers = {
+  message: ((string | u8[]) => void) | null,
+  close: ((Closed) => void) | null,
+}
+
+// What a client may take, at most: bytes of one message (1048576), bytes that wait for it when another is sent (16777216),
+// and the seconds from one ping to the next (30), in which something has to come from it, or to leave if much waits. What is
+// left out has the value in brackets. `upgrade` stops the program if one is below 1.
+export type SocketLimits = {
+  messageBytes: i32 | null,
+  unsentBytes: i32 | null,
+  pingSeconds: i32 | null,
+}
+
+type Bounds = { messageBytes: i32, unsentBytes: i32, pingSeconds: i32 }
+
+const TEXT = 1
+const BYTES = 2
+const CLOSE = 8
+const PING = 9
+const PONG = 10
+
+const NO_CODE = 1005
+const BROKEN = 1006
+
+// How long the other side has for its goodbye, in seconds.
+const PARTING = 2
+
+// The server's side of one socket.
+type Peer = {
+  link: RawConnection,
+  bounds: Bounds,
+  handlers: SocketHandlers | null,
+  // The head of the frame that is coming, and how much of its content is still to come, or -1 while the head isn't whole.
+  head: u8[],
+  left: i32,
+  // How much of the content has come, which says where in the mask the next byte is.
+  done: i32,
+  // The message so far, and the kind of its first frame, or 0 between messages.
+  whole: u8[],
+  kind: i32,
+  control: u8[],
+  // The seconds until the next ping, and how many have passed since the goodbye left, or -1.
+  next: i32,
+  parting: i32,
+  // What the connection has taken in all, how much of it had left at the last ping, and whether some of it waited then.
+  given: i64,
+  gone: i64,
+  isLate: boolean,
+  // Whether something came since the last ping, and whether the time for it is over but for one more second.
+  isHeard: boolean,
+  isDoubted: boolean,
+  // Whether the goodbye is sent, and whether nothing more is read.
+  isClosing: boolean,
+  isOver: boolean,
+  closed: Closed,
+}
+
+// The response that turns the connection of `q` into a WebSocket. `start` is called for it once the response is sent.
+// A `q` that asks for none gets status 426 or 400. A browser lets every website connect, with its user's cookies, so a
+// page from another host or port than the request's gets 403, unless `origins` has its address, as `"https://example.com"`.
+// If the client offers protocols, put the one you choose into the response's header `sec-websocket-protocol`.
+export function upgrade(
+  q: Request,
+  start: (Socket) => SocketHandlers,
+  origins: readonly string[] | null = null,
+  limits: SocketLimits | null = null,
+): Response {
+  const bounds = boundsOf(limits)
+  const wanted = q.headers["upgrade"]
+  const version = q.headers["sec-websocket-version"]
+  if q.method != "GET"
+    || wanted == null
+    || !hasPart(wanted, "websocket")
+    || version != "13" {
+    const r = text("this address is for WebSockets, version 13", status: 426)
+    r.headers["upgrade"] = "websocket"
+    r.headers["sec-websocket-version"] = "13"
+    return r
+  }
+  const key = q.headers["sec-websocket-key"]
+  if key == null || !isKey(key) {
+    return text(
+      "a `sec-websocket-key` that isn't 16 bytes in Base64",
+      status: 400,
+    )
+  }
+  const origin = q.headers["origin"]
+  if origin != null && !isAllowed(origin, q.headers["host"], origins) {
+    // Any page can hide its address, so that isn't one to allow.
+    const why = if origin == "null" { "a page that hides its address may not open this WebSocket" } else { "a page of \{origin} may not open this WebSocket. If it may, pass `origins: [\"\{origin}\"]` to `upgrade`" }
+    if !hasWarned {
+      hasWarned = true
+      stderr.writeLine("std:websocket: \{why}")
+    }
+    return text(why, status: 403)
+  }
+  const headers = Map<string, string>()
+  headers["upgrade"] = "websocket"
+  headers["sec-websocket-accept"] = sha1(
+    (key
+      + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").bytes(),
+  ).encodeBase64()
+  return {
+    status: 101,
+    headers,
+    cookies: [],
+    body: [],
+    takeOver: (c) => begin(c, start, bounds),
+  }
+}
+
+// Sends a message. It never waits, and does nothing once the socket is closing. Bytes of a text that aren't UTF-8 become
+// U+FFFD. If more than `unsentBytes` wait already, the client is too slow, and the connection ends.
+export function send(self: Socket, message: string | readonly u8[]) {
+  const f = self.give
+  f(message)
+}
+
+// How many bytes still wait to be sent, as the client is slower than the program.
+export function unsent(self: Socket): i64 {
+  const f = self.waiting
+  return f()
+}
+
+// Says goodbye after what is sent already, and ends the connection when the client has answered, or 2 to 3 seconds after all
+// has left. No message comes any more. `code` is 1000 to 1003, 1007 to 1014 but not 1010, 3000 to 3999 for one that is
+// registered, or 4000 to 4999 for your own; another one stops the program. A `reason` is cut after 123 bytes.
+export function close(self: Socket, code: i32 = 1000, reason: string = "") {
+  // A server never sends 1010, by which a client says that it misses an extension.
+  if !isCode(code) || code == 1010 {
+    __trap__("std:websocket.close: \{code} is no code to send")
+  }
+  const f = self.part
+  f(code, reason)
+}
+
+// ── the handshake ────────────────────────────────────────────────────────────
+
+let hasWarned = false
+
+function boundsOf(l: SocketLimits | null): Bounds {
+  const b: Bounds = {
+    messageBytes: l?.messageBytes ?? 1048576,
+    unsentBytes: l?.unsentBytes ?? 16777216,
+    pingSeconds: l?.pingSeconds ?? 30,
+  }
+  if b.messageBytes < 1 || b.unsentBytes < 1 || b.pingSeconds < 1 {
+    __trap__("std:websocket.upgrade: a limit below 1")
+  }
+  return b
+}
+
+function hasPart(header: string, name: string): boolean {
+  for part in header.split(",") {
+    if part.trim().toLowerAscii() == name { return true }
+  }
+  return false
+}
+
+// Whether `key` is 16 bytes in Base64.
+function isKey(key: string): boolean {
+  if key.length != 24 || !key.endsWith("==") { return false }
+  for i in 0 until 22 {
+    if !key[i].isAsciiAlnum() && key[i] != '+' && key[i] != '/' { return false }
+  }
+  return true
+}
+
+function isAllowed(
+  origin: string,
+  host: string | null,
+  origins: readonly string[] | null,
+): boolean {
+  const o = origin.toLowerAscii()
+  if origins != null {
+    for other in origins {
+      if other.toLowerAscii() == o { return true }
+    }
+  }
+  if host == null { return false }
+  const h = host.toLowerAscii()
+  return o == "http://" + h
+    || o == "https://" + h
+    || o + ":80" == "http://" + h
+    || o + ":443" == "https://" + h
+}
+
+function turned(x: i32, n: i32): i32 { return x << n | x >>> (32 - n) }
+
+// SHA-1, which the handshake has as a checksum. It is no longer safe for anything else.
+function sha1(bytes: readonly u8[]): u8[] {
+  const m = bytes.slice(0, bytes.length)
+  m.push(0x80)
+  while m.length % 64 != 56 { m.push(0) }
+  pushBig(m, bytes.length as i64 * 8, 8)
+  const h: i32[] = [
+    0x67452301,
+    0xefcdab89 as% i32,
+    0x98badcfe as% i32,
+    0x10325476,
+    0xc3d2e1f0 as% i32,
+  ]
+  const w: i32[] = []
+  for at in 0 until m.length ~/ 64 {
+    w.clear()
+    for i in 0 until 16 { w.push(m.i32be(at * 64 + i * 4)) }
+    for i in 16 until 80 {
+      w.push(turned(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1))
+    }
+    let a = h[0]
+    let b = h[1]
+    let c = h[2]
+    let d = h[3]
+    let e = h[4]
+    for i in 0 until 80 {
+      const f = if i < 20 { b & c | ~b & d } else if i < 40 || i >= 60 { b ^ c ^ d } else { b & c | b & d | c & d }
+      const k = if i < 20 { 0x5a827999 } else if i < 40 { 0x6ed9eba1 } else if i < 60 { 0x8f1bbcdc as% i32 } else { 0xca62c1d6 as% i32 }
+      const t = turned(a, 5) + f + e + k + w[i]
+      e = d
+      d = c
+      c = turned(b, 30)
+      b = a
+      a = t
+    }
+    h[0] = h[0] + a
+    h[1] = h[1] + b
+    h[2] = h[2] + c
+    h[3] = h[3] + d
+    h[4] = h[4] + e
+  }
+  const out: u8[] = []
+  for x in h { pushBig(out, x, 4) }
+  return out
+}
+
+// Adds the last `n` bytes of `x`, the highest first.
+function pushBig(out: u8[], x: i64, n: i32) {
+  for i in 1 to n { out.push((x >> ((n - i) * 8)) as% u8) }
+}
+
+// ── sending ──────────────────────────────────────────────────────────────────
+
+// The bytes of `s` as UTF-8, which a part of a text may not be.
+function textBytes(s: string): u8[] {
+  const b = s.bytes()
+  return if b.isUtf8() { b } else { b.decodeUtf8Lossy().bytes() }
+}
+
+// Sends one frame. A client for which too much waits already gets no other message, and is dropped.
+function give(s: Peer, kind: i32, content: readonly u8[]) {
+  const waiting = s.link.unsent()
+  if waiting > s.bounds.unsentBytes && kind < CLOSE {
+    lose(s, "more than \{s.bounds.unsentBytes} bytes unread")
+    return
+  }
+  const n = content.length
+  const out: u8[] = [(0x80 | kind) as! u8]
+  if n < 126 {
+    out.push(n as! u8)
+  } else if n < 65536 {
+    out.push(126)
+    pushBig(out, n, 2)
+  } else {
+    out.push(127)
+    pushBig(out, n, 8)
+  }
+  out.push(...content)
+  s.link.send(out)
+  // A connection whose other side has finished takes nothing more, and doesn't say so.
+  if waiting == 0 || s.link.unsent() > waiting { s.given += out.length }
+}
+
+// Ends the connection at once.
+function lose(s: Peer, why: string) {
+  if !s.isOver { s.closed = { code: BROKEN, reason: why } }
+  s.isClosing = true
+  s.isOver = true
+  s.link.drop()
+}
+
+// Sends the goodbye, if it isn't sent.
+function part(s: Peer, code: i32, reason: string) {
+  if s.isClosing { return }
+  s.isClosing = true
+  const content: u8[] = []
+  if code != NO_CODE {
+    pushBig(content, code, 2)
+    content.push(...cut(reason))
+  }
+  give(s, CLOSE, content)
+}
+
+// The bytes of `s`, of a long one only whole characters up to 123 bytes.
+function cut(s: string): u8[] {
+  const b = textBytes(s)
+  if b.length <= 123 { return b }
+  let n = 123
+  while (b[n] & 0xc0) == 0x80 { n -= 1 }
+  return b.slice(0, n)
+}
+
+// ── one connection ───────────────────────────────────────────────────────────
+
+// Spreads the pings of clients that come at the same time.
+let turn = 0
+
+function begin(
+  link: RawConnection,
+  start: (Socket) => SocketHandlers,
+  bounds: Bounds,
+): RawHandlers {
+  turn = (turn + 1) % bounds.pingSeconds
+  const s: Peer = {
+    link,
+    bounds,
+    handlers: null,
+    head: [],
+    left: -1,
+    done: 0,
+    whole: [],
+    kind: 0,
+    control: [],
+    next: turn + 1,
+    parting: -1,
+    given: 0,
+    gone: 0,
+    isLate: false,
+    isHeard: true,
+    isDoubted: false,
+    isClosing: false,
+    isOver: false,
+    closed: { code: BROKEN, reason: "" },
+  }
+  s.handlers = start(
+    {
+      give: (m) => {
+        if s.isClosing { return }
+        if m is string {
+          give(s, TEXT, textBytes(m))
+        } else {
+          give(s, BYTES, m)
+        }
+      },
+      waiting: () => s.link.unsent(),
+      part: (code, reason) => { part(s, code, reason) },
+    },
+  )
+  return {
+    data: (bytes) => { take(s, bytes) },
+    everySecond: () => { pass(s) },
+    close: (why) => {
+      if why != null && s.closed.code == BROKEN && s.closed.reason == "" {
+        s.closed.reason = why.msg
+      }
+      s.isClosing = true
+      s.isOver = true
+      const f = s.handlers?.close
+      if f != null { f(s.closed) }
+    },
+  }
+}
+
+// What is due after another second.
+function pass(s: Peer) {
+  if s.isClosing && s.link.unsent() == 0 {
+    // `end` has its own time for the other side.
+    if s.isOver { return }
+    s.parting += 1
+    if s.parting == PARTING { lose(s, "no answer to the goodbye") }
+    return
+  }
+  s.next -= 1
+  if s.next > 0 { return }
+  const gone = s.given - s.link.unsent()
+  // A client for which something waits shows that it is there by taking some of it, whatever it sends.
+  if if s.isLate { gone == s.gone } else { !s.isHeard && !s.isClosing } {
+    if s.isDoubted {
+      lose(
+        s,
+        if s.isLate { "too little read in \{s.bounds.pingSeconds} seconds" } else { "no answer to a ping" },
+      )
+      return
+    }
+    // If the program was busy, what came of it isn't known yet.
+    s.isDoubted = true
+    s.next = 1
+    return
+  }
+  s.next = s.bounds.pingSeconds
+  s.isHeard = false
+  s.isDoubted = false
+  if !s.isClosing { give(s, PING, []) }
+  s.isLate = s.link.unsent() > 0
+  s.gone = s.given - s.link.unsent()
+}
+
+// Reads what came: each frame's head, and its content without the mask.
+function take(s: Peer, b: u8[]) {
+  s.isHeard = true
+  let i = 0
+  while i < b.length && !s.isOver {
+    if s.left < 0 {
+      while i < b.length && s.head.length < sizeOfHead(s.head) {
+        s.head.push(b[i])
+        i += 1
+      }
+      if s.head.length < sizeOfHead(s.head) || !readHead(s) { return }
+    }
+    const n = if s.left < b.length - i { s.left } else { b.length - i }
+    const some = b.slice(i, i + n)
+    const mask = s.head.length - 4
+    for k in 0 until n {
+      some[k] = (some[k] ^ s.head[mask + ((s.done + k) & 3)]) as! u8
+    }
+    if (s.head[0] & 8) != 0 { s.control.push(...some) }
+    else if s.whole.length == 0 { s.whole = some }
+    else { s.whole.push(...some) }
+    i += n
+    s.done += n
+    s.left -= n
+    if s.left == 0 {
+      const first = s.head[0]
+      s.left = -1
+      s.head.clear()
+      finish(s, first)
+    }
+  }
+}
+
+// How many bytes a frame's head has, as far as those that are there tell.
+function sizeOfHead(head: u8[]): i32 {
+  if head.length < 2 { return 2 }
+  const n = head[1] & 127
+  return 2
+    + (if n == 126 { 2 } else if n == 127 { 8 } else { 0 })
+    + (if head[1] >= 128 { 4 } else { 0 })
+}
+
+// Checks a whole head, and whether the content may come.
+function readHead(s: Peer): boolean {
+  const head = s.head
+  const kind = head[0] & 15
+  const isControl = kind >= 8
+  const short = head[1] & 127
+  const n: i64 = if short == 126 { head.u16be(2) } else if short == 127 { head.i64be(2) } else { short }
+  if (head[0] & 0x70) != 0 { return refuse(s, "a reserved bit is set") }
+  if head[1] < 128 { return refuse(s, "a frame without a mask") }
+  if n < 0 { return refuse(s, "a frame with an impossible length") }
+  if isControl {
+    if kind > PONG { return refuse(s, "a frame of unknown kind \{kind}") }
+    if head[0] < 128 || n > 125 {
+      return refuse(s, "a control frame that is split or too long")
+    }
+    s.control = []
+  } else {
+    if kind > BYTES { return refuse(s, "a frame of unknown kind \{kind}") }
+    if (kind == 0) != (s.kind != 0) {
+      return refuse(
+        s,
+        if kind == 0 { "a later part of no message" } else { "a message inside another" },
+      )
+    }
+    if n > s.bounds.messageBytes - s.whole.length {
+      fail(s, 1009, "a message of more than \{s.bounds.messageBytes} bytes")
+      return false
+    }
+    if kind != 0 { s.kind = kind }
+  }
+  s.left = n as! i32
+  s.done = 0
+  return true
+}
+
+function refuse(s: Peer, why: string): boolean {
+  fail(s, 1002, why)
+  return false
+}
+
+// Tells a client that broke a rule, and ends the connection. After a goodbye there is nothing more to tell.
+function fail(s: Peer, code: i32, why: string) {
+  s.closed = { code: if s.isClosing { BROKEN } else { code }, reason: why }
+  part(s, code, why)
+  s.isOver = true
+  s.link.end()
+}
+
+// What to do for a whole frame whose first byte is `first`.
+function finish(s: Peer, first: u8) {
+  const kind = first & 15
+  if kind == CLOSE {
+    goodbye(s)
+  } else if kind == PING {
+    // One who asks again and again while too much waits gets no answer, which would add to it.
+    if !s.isClosing && s.link.unsent() <= s.bounds.unsentBytes {
+      give(s, PONG, s.control)
+    }
+  } else if kind != PONG && first >= 128 {
+    const isText = s.kind == TEXT
+    const bytes = s.whole
+    s.whole = []
+    s.kind = 0
+    if s.isClosing { return }
+    const m: string | Utf8Error | u8[] = if isText { decodeUtf8(bytes) } else { bytes }
+    if m is Utf8Error {
+      fail(s, 1007, "a text that is not UTF-8")
+      return
+    }
+    const f = s.handlers?.message
+    if f != null { f(m) }
+  }
+}
+
+// The client's goodbye: answers it, and ends the connection.
+function goodbye(s: Peer) {
+  const b = s.control
+  if b.length == 1 || b.length > 1 && !isCode(b.u16be(0)) {
+    fail(s, 1002, "a goodbye with a wrong code")
+    return
+  }
+  const code = if b.length == 0 { NO_CODE } else { b.u16be(0) }
+  const reason = if b.length > 2 { decodeUtf8(b.slice(2, b.length)) } else { "" }
+  if reason is Utf8Error {
+    fail(s, 1007, "a goodbye that is not UTF-8")
+    return
+  }
+  s.closed = { code, reason }
+  part(s, code, "")
+  s.isOver = true
+  s.link.end()
+}
+
+// Whether a goodbye may have `code`.
+function isCode(code: i32): boolean {
+  return code >= 1000 && code <= 1003
+    || code >= 1007 && code <= 1014
+    || code >= 3000 && code <= 4999
+}
