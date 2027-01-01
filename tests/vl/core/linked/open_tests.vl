@@ -2,7 +2,7 @@
 
 import { expect, it } from "std:test"
 import { prints, wrong } from "../../support/core_programs"
-import { includes } from "std:str"
+import { includes, join, split } from "std:str"
 
 it("tells an empty list what a bound says that one type meets", () => {
   expect(
@@ -1209,7 +1209,7 @@ it(
           "  }",
           "  print(b is { v: string[][] })",
           "  const c = if q { { v: [{ w: [] }], n: 1 } } else { { z: \"z\" } }",
-          "  if c is { v: { w: i32[] }[] } { print(c.v[0].w.some((x) => true)) }",
+          "  if c is { v: { w: i32[] }[] } { print(c.v[0].w.map((x) => 1).length) }",
           "  print(c is { v: { w: string[] }[] })",
           "  const d = if q { { v: [[]], n: 1 } } else { { z: \"z\" } }",
           "  if d is { v: i32[][] } {",
@@ -1239,6 +1239,36 @@ it(
     )
   },
 )
+
+it("knows in a function what a test of a field alone showed", () => {
+  expect(
+    prints(
+      "open-tests-field",
+      [
+        "function keep(f: () => i32): i32 { return f() }",
+        "function see(s) {",
+        "  if s.v is i32[] {",
+        "    const g = () => s.v.length",
+        "    print(g())",
+        "    print(keep(() => s.v.get(0) ?? 7))",
+        "  }",
+        "  print(s.v is string[])",
+        "}",
+        "see({ v: [] })",
+        "function put(s) {",
+        "  if s.p.v is i32[] { s.p.v.push(1) }",
+        "  if s.p.v is i32[] { print(keep(() => { s.p.v.push(2)",
+        "    return s.p.v.length })) }",
+        "  print(s.p.v is string[])",
+        "  print(s.p.v[1])",
+        "}",
+        "put({ p: { v: [] }, n: 1 })",
+      ],
+    ),
+  ).toEqual(
+    "0 7 true 2 false 2",
+  )
+})
 
 it(
   "A named function that a built-in method takes uses what its body uses",
@@ -1323,6 +1353,40 @@ it(
       + ") } }\n"
       + name
       + "()\n"
+    const uses = (x: string) => [
+      x,
+      "const g = () => { " + x + " }\ng()",
+      "function g() { " + x + " }\ng()",
+      "[1].map((i) => { " + x + "\nreturn 1 })",
+      "keep(() => { " + x + "\nreturn 1 })",
+    ]
+    const held = (
+  par: boolean,
+  init: string,
+  subject: string,
+  ty: string,
+  part: string,
+) => {
+      const arm = (e: string, use: string) => "if " + subject + " is " + ty.split("E").join(e) + " { " + use + " }\n"
+      return uses(part + ".push(true)").every(
+        (a) => uses(part + ".push(1)").every((b) => {
+          const arms = arm("boolean", a) + arm("i32", b)
+          const src = if par { "function f(s) {\n" + arms + "}\nf(" + init + ")" } else { "function f() {\nconst s = " + init + "\n" + arms + "}\nf()" }
+          return apart(
+            "function keep(f: () => i32): i32 { return f() }\n" + src,
+          )
+        }),
+      )
+    }
+    expect(held(true, "{ v: [], n: 1 }", "s.v", "E[]", "s.v")).toEqual(true)
+    expect(held(false, "{ p: { v: [] } }", "s.p", "{ v: E[] }", "s.p.v")).toEqual(
+      true,
+    )
+    expect(held(true, "[]", "s", "E[]", "s")).toEqual(true)
+    expect(held(false, "[[]]", "s", "E[][]", "s[0]")).toEqual(true)
+    expect(held(true, "[{ v: [] }]", "s", "{ v: E[] }[]", "s[0].v")).toEqual(
+      true,
+    )
     const look = "function keep(f: () => i32): i32 { return f() }\nfunction go() {\nconst b = []\nif b is string[] { for y in b.slice(0) { print(y) }\nprint(keep(() => { b.push(\"s\")\nreturn 5 })) }\nif b is i32[] { b.push(7) }\n}\ngo()"
     expect(apart(look)).toEqual(true)
     expect(

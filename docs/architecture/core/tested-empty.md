@@ -71,7 +71,8 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
 2. **A use.** `exprs.vl:expr` calls `goesOn` for the value of every expression but one named in `Walk.looks` or
    `Walk.passed`. The default is a use, so a new kind of expression counts without being named anywhere. What a new
    function captures is no expression, and neither is what a call hands a local function: both are looks
-   (`functions.vl:lookedAlong`). The function gets the value with what the test showed of it, so the walk of its body
+   (`functions.vl:lookedAlong`). The function gets the value with what the test showed of it, and what a test of a field
+   alone showed as one of the whole record says it (`functions.vl:withParts`), so the walk of its body
    meets its uses as it meets any others, and where the call ends the parts of the variable hear of them (`apartIn`), in
    the arm of that test. A function that is kept as a value has the same in its type, and one that nothing calls is
    walked by itself (`uncalled.vl:walkAlone`). One that goes to a place with a written function type is asked there, where it
@@ -130,7 +131,10 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
    (`opens.vl:apartIn`). A function that is kept as a value may be called, or come into a variable, after the walk went
    past the arms. The arms are then walked again with the part open (`Opens.hearsMore`, `opens.vl:walksSkipped`). One made
    after another arm gave the part a type is walked by itself (`exprs.vl:lambda`), since the next round makes it at that
-   type. What arms said outlives the round that ends with them (`opens.vl:saidAs`).
+   type. What arms said outlives the round that ends with them (`opens.vl:saidAs`), and what
+   a function said in an arm outlives a round of its caller that is given up (`opens.vl:untell`). An element read in the
+   second arm is used at the type of that arm's test, though the first gave the container its type in the same round
+   (`exprs.vl:element`).
 9. **A generic nominal type.** `mk()` for `type N<T> = new { v: T[] }` and `mk<T>(): N<T>` gives an `N` whose argument
    nothing decided. Its tests ask what it is stored as, which has no names in it (`shapes.vl:nameless`): it passes one
    for an `N` with another argument there if some value of that does (`fits.vl:isUndecidedOf`), and in the arm it is of
@@ -200,7 +204,7 @@ in records, are compared with outputs worked out from the rule.
   field. The step that removes it: `listed_bounds.vl:staysAs` takes each as it takes an open list.
 - A function of std called on a list of lists that stands alone uses what it holds, also where it only looks: past `if c is
   i32[][] { c.some((x) => x.length == 0) }` or `c.filter((x) => true)[0].length` for `const c = [[]]`, `c is string[][]` is
-  false. So do `map`, `filter`,
+  false. So does a spread, `[...c]`, and so do `map`, `filter`,
   `slice`, `some` and `reduce` on a list of records with open lists in one of several records, which take a list of one
   layout, and a method on an element that the same code asks the type of: `for x in b.v { x.slice(0); x is i32[] }`. The step
   that removes it: `tested_fields.vl:twinOf` makes records too, and those that the code writes to stay the ones they are.
@@ -218,9 +222,13 @@ in records, are compared with outputs worked out from the rule.
   that nothing was put in, at another type". The step that removes it: the two join to one record with a field of both
   types, as `{ v: if q { [] } else { null } }` is. With another record or list in the other, `{ v: { w: [] } }` beside
   `{ v: { u: 1 } }`, a use in an arm gives the container no type, so a test for another one still passes after it.
-- A function that may run later knows nothing of a test of a field alone, or of one that the variable's own type hides in
-  it: past `if e.v is i32[]` for `const e = { v: [] }`, `keep(() => e.v.get(0) ?? "x")` makes `e.v` a `string[]`. The step
-  that removes it: a part that nothing gave a type keeps, in such a function, what the test showed of it.
+- A function that may run later knows nothing of a test of a field alone in a value of the module, in one of several
+  records of which one has no undecided container there, or where the variable's own type hides it: past
+  `if e.v is i32[]` for the module's `const e = { v: [] }`, `keep(() => e.v.get(0) ?? "x")` makes `e.v` a `string[]`. The
+  step that removes it: a part that nothing gave a type keeps, in such a function, what the test showed of it.
+- Two arms that disagree aren't refused where the test is of an element alone, `s[0] is i32[]`, and one of the uses is in a
+  function that is handed on, nor where a map of lists comes by a parameter and the first use is in a function: the second
+  arm isn't entered. The step that removes both: `functions.vl:withParts` takes an element as it takes a field.
 - Of two records in one field, `{ u: [], n: 1 }` or `{ u: [], s: "s" }`, a use after a test for the first gives the list of
   the second the same type, so a later test for `{ u: string[], s: string }` is refused. The step that removes it: what a
   test shows is told to the tested member alone.
