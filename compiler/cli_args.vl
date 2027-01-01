@@ -166,12 +166,31 @@ function argsSharedUsage(): string {
     + ", --shared-memory=<pages>, --initial-memory=<size>, --max-memory=<size>"
 }
 
+// What `--gc=` takes: how the collector of a native program works.
+const GC_USAGE = "`low-latency` (the default: short pauses) or `throughput` (for large trees that are built and dropped, with long pauses)"
+export const GC_THROUGHPUT = "throughput"
+
+// The refusal of flag `a`, which begins with `--gc`, or `""`.
+function argsGcErr(a: string): string {
+  if a == "--gc" { return "`--gc` takes its value after `=`: " + GC_USAGE }
+  const known = ["low-latency", GC_THROUGHPUT].includes(a.slice(5, a.length))
+  return if known { "" } else { "`" + a + "` — --gc takes " + GC_USAGE }
+}
+function argsIsGc(a: string): boolean {
+  return a == "--gc" || startsWith(a, "--gc=")
+}
+
+// Whether the `vl` that this compiler is in runs programs as machine code, and not as a module on an engine.
+let runsNative = false
+export function setRunsNative() { runsNative = true }
+
 // What every command that runs a program reads alike: the `--extern` specs and their names, then
-// the build flags.
+// the build flags, and the last `--gc=`.
 type ArgsProgram = {
   externs: string[],
   names: string[],
   builds: string[],
+  gc: string,
   mem: ArgsMem,
 }
 
@@ -180,6 +199,7 @@ function argsProgram(): ArgsProgram {
     externs: [],
     names: [],
     builds: [],
+    gc: "",
     mem: { shared: -1, initial: -1, max: -1 },
   }
 }
@@ -194,6 +214,16 @@ function argsProgramFlag(cl: CmdLine, i: i32, n: i32, p: ArgsProgram): i32 {
     return 1
   }
   if argsMemFlag(cl, a, p.mem) { return 1 }
+  if argsIsGc(a) {
+    p.gc = a
+    cl.msg = argsGcErr(a)
+    if cl.msg == "" && !runsNative {
+      cl.msg = "`"
+        + a
+        + "` is for native programs, and this command runs a WebAssembly module, whose collector `$VL_GC` picks — `vl build --target=linux-x64` takes it"
+    }
+    return 1
+  }
   const bare = a == "--extern"
   if !bare && !startsWith(a, "--extern=") { return 0 }
   if bare && i + 1 >= n {
@@ -284,6 +314,13 @@ function argsRunFlag(cl: CmdLine, i: i32, n: i32, f: ArgsRunFlags): i32 {
 function argsRunFlagsErr(f: ArgsRunFlags): string {
   if f.engine != "wasmtime" && f.program.mem.shared >= 0 {
     return "`--shared-memory` builds a module that runs on wasmtime only; drop `--engine`"
+  }
+  if f.engine != "wasmtime" && f.program.gc != "" {
+    return "`"
+      + f.program.gc
+      + "` is for native programs, and `--engine="
+      + f.engine
+      + "` runs a WebAssembly module with a collector of its own; drop one of them"
   }
   return argsSizesErr(f.program.mem, -1)
 }
@@ -432,13 +469,17 @@ function argsRun(cl: CmdLine): i32 {
       + file
       + "` is already built"
   } else if !hasInline && file != "" {
-    if m.shared < 0 && m.initial < 0 && m.max < 0 { return ARGS_DONE }
-    const flag = if m.shared >= 0 { "--shared-memory" } else if m.initial >= 0 { "--initial-memory" } else { "--max-memory" }
+    const gc = f.program.gc
+    if m.shared < 0 && m.initial < 0 && m.max < 0 && gc == "" {
+      return ARGS_DONE
+    }
+    const flag = if gc != "" { gc } else if m.shared >= 0 { "--shared-memory" } else if m.initial >= 0 { "--initial-memory" } else { "--max-memory" }
     cl.msg = "`"
       + flag
       + "` shapes the module `vl run` compiles, and `"
       + file
-      + "` is already built — its memory is whatever `vl build` declared"
+      + "` is already built — "
+      + (if gc != "" { "a WebAssembly module, with the collector of its engine" } else { "its memory is whatever `vl build` declared" })
   } else {
     return ARGS_DONE
   }
@@ -475,7 +516,7 @@ function argsRunErr(
   lines.push(
     "note: `vl run` itself takes -e <source>, --compiler <wasm>, --batch, --color=<when>, --concise, --engine=<name>, --extern NAME=VALUE, "
       + argsSharedUsage()
-      + ", --keep-invalid <path>, --profile[=<out>], --root=<dir>.",
+      + ", --keep-invalid <path>, --profile[=<out>], --gc=<setting>, --root=<dir>.",
   )
   lines.push("note: `vl help run` shows the full flag list.")
   return argsEnd(cl, lines)
@@ -597,7 +638,7 @@ const BUILD_FLAGS = [
   "--wat", "--source-map", "--low-memory-unused", "--concise",
 ]
 const BUILD_EQ_FLAGS = [
-  "--low-memory-unused=", "--root=", "--engine=", "--target=",
+  "--low-memory-unused=", "--root=", "--engine=", "--target=", "--gc=",
 ]
 // What `vl build --target=` takes, and the flags that go with it; the others are about a wasm module.
 const TARGETS = ["linux-x64", "linux-arm64"]
@@ -625,6 +666,7 @@ function argsBuild(cl: CmdLine): i32 {
   // What `--target=` names, and the first flag that is about a module.
   let target = ""
   let forHost = ""
+  let gc = ""
   let ofModule = ""
   let i = 0
   while i < cl.args.length {
@@ -645,6 +687,7 @@ function argsBuild(cl: CmdLine): i32 {
       && a != "--"
       && ofModule == ""
       && !TARGET_FLAGS.includes(a)
+      && !argsIsGc(a)
       && !startsWith(a, "--root=") {
       ofModule = a
     }
@@ -678,6 +721,11 @@ function argsBuild(cl: CmdLine): i32 {
           if startsWith(a, p) { known = true }
         }
         if a == "--engine" { return argsBuildErr(cl, ENGINE_BARE, a) }
+        if argsIsGc(a) {
+          const err = argsGcErr(a)
+          if err != "" { return argsUsage(cl, err) }
+          gc = a
+        }
         if a == "--target" {
           return argsBuildErr(
             cl,
@@ -719,6 +767,15 @@ function argsBuild(cl: CmdLine): i32 {
   let out = input
   if endsWith(out, ".vl") { out = out.slice(0, out.length - 3) }
   const o = argsIndex(cl.args, "-o")
+  if gc != "" && target == "" {
+    return argsUsage(
+      cl,
+      "`"
+        + gc
+        + "` is for native programs (`--target=linux-x64`), and a WebAssembly module uses the collector of its engine — add the target, or drop the flag",
+    )
+  }
+  if gc != "" { argsPut(cl, "gc", gc.slice(5, gc.length)) }
   if target != "" {
     if ofModule != "" {
       return argsUsage(
@@ -966,7 +1023,7 @@ function argsBuildErr(cl: CmdLine, msg: string, token: string = ""): i32 {
   lines.push(
     "note: `vl build` takes -o <file>, --compiler <wasm>, --dts <file.d.ts>, --concise, "
       + argsSharedUsage()
-      + ", --wat, --keep-invalid <path>, --source-map, --engine=<name>, --low-memory-unused[=<bytes>], --import-memory, --heap-base=<n>, --heap-limit=<n>, --target=<name> and --root=<dir>; `vl help build` shows each.",
+      + ", --wat, --keep-invalid <path>, --source-map, --engine=<name>, --low-memory-unused[=<bytes>], --import-memory, --heap-base=<n>, --heap-limit=<n>, --target=<name>, --gc=<setting> and --root=<dir>; `vl help build` shows each.",
   )
   return argsEnd(cl, lines)
 }
