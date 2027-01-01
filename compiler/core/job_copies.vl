@@ -48,7 +48,7 @@ import {
   SLet,
   irRhsOf,
 } from "../ir"
-import { Code, Global } from "./code"
+import { ALIKE, Code, Global } from "./code"
 import { Effects, ensure, givesOwn } from "./effects"
 import { knownAs, objectsIn } from "./fits"
 import { isPlain, isSilent } from "./job_constants"
@@ -109,7 +109,7 @@ export function readsAlike(
 ): boolean {
   const ts = run.ts
   if sharesWithConstant(run, input, job)
-    && (!givesNoPart(run, fx, job.result, job) || tellsWhichAreOne(run, job)) {
+    && (!givesNoPart(run, fx, job.result, job) || clonesObjects(run, job)) {
     return false
   }
   const isCut = canBeOther(ts, input, made)
@@ -194,7 +194,8 @@ function sharesWithConstant(run: Run, input: i32, job: Instance): boolean {
   const ts = run.ts
   const own = objectsIn(ts, input)
   for key, ty in reachedBy(run, job, []).globals {
-    if isSilent(key) { continue }
+    // A note of how a type is stored holds nothing.
+    if isSilent(key) || key.startsWith(ALIKE) { continue }
     for o in objectsIn(ts, slotType(ts, ty)) {
       if own.some((i) => mayBeOne(ts, i, o, Map())) { return true }
     }
@@ -204,13 +205,16 @@ function sharesWithConstant(run: Run, input: i32, job: Instance): boolean {
 
 // Whether `job` may ask which objects are one.
 function tellsWhichAreOne(run: Run, job: Instance): boolean {
-  // A mark finds what stands in two places, as `clone` does with lists.
+  return clonesObjects(run, job)
+    || doesAny(run, job, (_code, _h, a) => a.what == "identity")
+}
+
+// Whether `job` has a map or set that finds objects, or marks lists. `clone` does one or the other where a value may have an
+// object in two places, and so carries over which ones are one. By a `===` alone no job tells an object of its input from that of
+// a constant (`effects.vl:meetOf`).
+function clonesObjects(run: Run, job: Instance): boolean {
   return findsObjects(run, job)
-    || doesAny(
-    run,
-    job,
-    (_code, h, a) => h is RHidden || a.what == "identity",
-  )
+    || doesAny(run, job, (_code, h, _a) => h is RHidden)
 }
 
 // Whether `job`, or what it runs, has a map or set that finds objects.
