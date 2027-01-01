@@ -93,19 +93,18 @@ both is full, and a record's `true` or `false` field tells its member of a union
 **What a test shows.** A variable is known as `split`'s answer in the arm the test guards, by the facts that a test against `null`
 uses ([nulls](nulls.md)). A record known by a test as a type whose fields its place lacks is read at that type, or, where it may
 be several, by the fields that each is known to have (`unions.vl:viewOf`). A container keeps its own type beside what the test
-showed (`types.vl:provedAs`), and a `readonly` one stays so. Such a read asks nothing again, since a record is the same reference
-in every union (`unions.vl:isSameIn`). A part of a nominal type that passed as what it is made of reads as that
-(`joins.vl:passedPart`), unless the test is for a literal, and past the test as before it (`joins.vl:pastTest`,
-`paths.vl:pastFact`), but for a guard whose other arm leaves. A tested record goes to a place of the type the test found where its
-own type takes no more in the fields both name; else it is only read there, since who holds it by its own type may write to it
-(`deliver.vl:agrees`). What a test found in its fields or elements ends at a call and at a write to an element, or to a field of
-that name whose value does not pass the test there (`looked.vl:leaves`), whatever object the write went to; which member of its
-own type the value is stays known (`nulls.vl:standing`). A field that the value's own type doesn't name is one no write there is
-seen to reach, so a write of another type to such a field of any record that comes there is refused (`storage.vl:testedAs`,
-`brokenBy`). One that it names keeps its type where others may write more than the test found (`unions.vl:foundAs`). Where a
-record of one type fails a test by one field alone, that field is known to have none of what the test asked for
-(`nulls.vl:onlyField`). A test that asks to write a [`readonly`](readonly.md) field can fail by what the field stores, and says
-nothing of any field then.
+showed (`types.vl:provedAs`), and a `readonly` one stays so. Such a read asks nothing again (`unions.vl:isSameIn`). A part of a
+nominal type that passed as what it is made of reads as that (`joins.vl:passedPart`), unless the test is for a literal, and past
+the test as before it (`joins.vl:pastTest`, `paths.vl:pastFact`), but for a guard whose other arm leaves. A tested record goes to
+a place of the type the test found where its own type takes no more in the fields both name; else it is only read there, since who
+holds it by its own type may write to it (`deliver.vl:agrees`). What a test found in its fields or elements ends at a call and at
+a write to an element, or to a field of that name whose value does not pass the test there (`looked.vl:leaves`), whatever object
+the write went to; which member of its own type the value is stays known (`nulls.vl:standing`). A field that the value's own type
+doesn't name is one no write there is seen to reach, so a write of another type to such a field of any record that comes there is
+refused (`storage.vl:testedAs`, `brokenBy`). One that it names keeps its type where others may write more than the test found
+(`unions.vl:foundAs`). Where a record of one type fails a test by one field alone, that field has none of what it asked for
+(`nulls.vl:onlyField`). A test that asks to write a [`readonly`](readonly.md) field can fail by what that stores, and says nothing
+then.
 
 **A test with a nominal type inside** is answered by the types (`fits.vl:unionTest`): a part of a nominal type passes as
 what it is made of, and nothing else passes as a nominal type ([T10.2](../../spec/functions.md#t10-2)) but one with
@@ -230,6 +229,7 @@ lists, maps or sets in unions are compared only if some value is of both (`tests
   records keeps what passed by its base (`passedAs`). One read as its base past a test that guards nothing: `pastTest`. One
   read so after or in a test that names the type: `ownAgain` and `askedOf`, by `namedAgain`; else `inParts` refuses.
 - A literal taken for the `new` type beside it, or the reverse: all ask `fits.vl:isLiteralMember` or `literalsOf`.
+- A tested part read as less than others may write there: `foundAs` and a delivery ask one question, `deliver.vl:agrees`.
 - Two unions with different numbers for one member: the number comes from the layout alone.
 - A value that differs from itself: two parts of one member of both places are compared by content (`overlaps.vl:areOfOne`).
 - A `==` that is always false as a place knows one member as several types: `haveCommon` and `equals.vl:oneOf` ask each.

@@ -199,7 +199,8 @@ question is a name in its record's `q`, and `words.vl` doesn't compile until it 
 **Two types without values.** `NEVER` is the type of what gives no value, a faulty expression too, and
 nothing after it is reported. `UNKNOWN` is the type of a value that nothing is known of: it fits every
 place, every operation on it gives another, and no fault rests on it. An instance walked with it is
-there for its faults, and no program holds its code.
+there for its faults, and no program holds its code. An arm whose value is `NEVER` ends in a stop that nothing reaches
+(`exprs.vl:chosen`), so that the code after the choice knows that it gives no value.
 
 **Where a mistake is reported.** Each instance keeps its own faults and calls, and
 `compiler/core/place.vl:placeFaults` places them once every instance is settled:
