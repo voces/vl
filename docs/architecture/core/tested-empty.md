@@ -19,8 +19,9 @@ test whose arm has no use decides nothing.
 - `free_names.vl:lookedAtBy`: the expression that a node only looks at. The walk and `usesWhole` both ask it.
 - `opens.vl:usedIn`: notes a use, with the arm that it stands in or as one outside every arm.
 - `opens.vl:untold`: what a test on one of two paths leaves known where they meet.
-- `build_lists.vl:lookedAt`: another container, as empty, for code that only looks into one. `lookedField`
-  reads one in a field of a record, or of one of several records, and `asUsed` makes the record ready for any other read.
+- `build_lists.vl:lookedAt`: another container, as empty, for code that only looks into one.
+- `build_lists.vl:fieldRead`: every read of a field. `lookedField` reads one that is no use of the record, or of one of
+  several records, and `asUsed` makes the record ready for any other read.
 - `values.vl:isWriter`: whether a built-in method of a list, a map or a set writes. The methods themselves, `methodOf` and
   the checks of a write through a type parameter ask it.
 - `calls.vl:methodOf`: which function a method call means, and with it whether the receiver is used (`isReader`, `isWriter`).
@@ -50,9 +51,12 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
    decides. To stand beside null or a value made of another kind is no use (`values.vl:used`): they say no type. The
    object of a field that is itself only looked at is a look too, at any depth: `b.p.v.length` uses neither `b` nor
    `b.p`. The receiver of a method is walked as a look. Each way in which `methodOf` finds what the call means then says
-   whether that is one, and where it isn't the receiver is walked again as a use. A record is always used. A std method
-   is a look. Where the method's body only reads it (`bodies.vl:looksIn`), or takes it as a `readonly` list, map or set
-   (`calls.vl:onlyRead`), it gets another container. Else what the call's types meet decides.
+   whether that is one, and where it isn't the receiver is walked again as a use. A record is used by every method.
+   `x.f()` for a field `f` that holds a function is no method: it reads the field, as `(x.f)()` does
+   (`build_lists.vl:fieldRead`). Nor does a write to a field use the record, where nothing in the field is open and the
+   test showed nothing of it (`records.vl:isBeside`). A method of std is a use, unless `isReader` finds that it only
+   reads. Where the method's body only reads its receiver (`bodies.vl:looksIn`), or takes it as a `readonly` list, map
+   or set (`calls.vl:onlyRead`), it gets another container. Else what the call's types meet decides.
 4. **What a look gets.** Another container, as empty, of the tested type or else of what the code asks for (`lookedAt`),
    whose parts go by the parts they stand for (`opens.vl:apartFrom`). In a record that stands beside another with the
    field, `lookedField` asks the test again: what passes as the open one gives that other container, and the rest gives
@@ -183,4 +187,7 @@ in records, are compared with outputs worked out from the rule.
   takes elements of such a list as a use, as `lookedField` does.
 - `b!.v.length` and `b?.v?.length` use `b`. The step that removes it: `free_names.vl:lookedAtBy` goes through both.
 - For a std function that only reads, `xs.includes(3)` is a look and `includes(xs, 3)` a use.
-- A pattern counts as a use of the whole record, also where it takes other fields: `const { n } = r`.
+- A pattern counts as a use of the whole record, also where it takes other fields: `const { n } = r`. So does a write to
+  another field of one of several records, `b.n = 4` past `b is { v: i32[], n: i32 }` for a
+  `b: { v: T[], n: i32 } | { z: string }`. The step that removes the second: `isBeside` takes the members that pass the
+  test, as `lookedField` does.
