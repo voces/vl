@@ -82,8 +82,8 @@ many members at many places.
   others that are not equal, and how many of the three a set keeps depends on which comes first.
 - A set or a map doesn't know the names of `new` types. With `type M = new { readonly k: f64 }` beside `{ k: i32 }` it
   takes the two records that hold 3 for one, and `==` doesn't.
-- Literals in the elements of a list, a map or a set, or behind a field that leads to its own type, don't tell two members
-  apart, nor do two function types.
+- Literals in the elements of a list, a map or a set, or behind a field that leads to its own type, also by one that
+  only the record has, don't tell two members apart, nor do two function types.
 - The hash leaves out a field that some record stores in another way, if two members say different types for it. So a large
   set or map of records that differ only in such fields is slow: they all have one hash.
 - Where a record can't be told to fit any member, as the types behind a link may hold more than each of them, nothing
