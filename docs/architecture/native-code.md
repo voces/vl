@@ -148,7 +148,9 @@ of the statement being written.
   reader wants, a saved register or a stack pointer that isn't given back, a write outside the frame, and a reference
   read behind a call from a place that the collector isn't told of, or told of where none is; and an address into an
   object, or what is calculated from one or from a reference, that is read there or stored in an object. It follows an address within one function: one handed to a call or given back is not seen. It doesn't know what an operation calculates, which
-  constant a place holds, which register a result is in, or the flags. Every test and `grade` check each function.
+  constant a place holds, which register a result is in, or the flags. Every build checks each function. A state is a list
+  of numbers, one for each place, and code behind a label is read again only where a way back leaves less known there,
+  and all of it once more in order where there is a mistake, to name the first.
 - **Stack.** The program runs on 512 MiB of its own. Every function with a frame compares its stack pointer with the
   limit before it makes its frame, and counts the frame in where that is over 16 KiB; the 64 KiB below the limit are for
   the others.

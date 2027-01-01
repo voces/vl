@@ -4748,7 +4748,7 @@ fn unused_defines_error() -> Option<String> {
 /// is absent, malformed or of a generation this host does not read.
 fn extern_bool_names(bytes: &[u8]) -> Vec<String> {
     use wasmparser::{BinaryReader, Parser, Payload};
-    const ABI_GEN: u8 = 1;
+    const ABI_GENS: std::ops::RangeInclusive<u8> = 1..=2;
     const ABI_BOOL: u8 = 5;
     const ABI_SCALAR: u8 = 9;
     // A kind-9 byte is followed by its domain key, a ULEB.
@@ -4763,7 +4763,7 @@ fn extern_bool_names(bytes: &[u8]) -> Vec<String> {
     let names = |data: &[u8]| -> wasmparser::Result<Vec<String>> {
         let mut r = BinaryReader::new(data, 0);
         let mut out = Vec::new();
-        if r.read_u8()? != ABI_GEN {
+        if !ABI_GENS.contains(&r.read_u8()?) {
             return Ok(out);
         }
         for vector in 0..4 {

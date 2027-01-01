@@ -87,6 +87,8 @@ the parts, as `showAlike` doesn't foretell what those find.
 
 ## Prevents by construction
 
+- Sets whose elements hold empty lists that only their place links (`equals.vl:linkEmpty`) are compared element by element,
+  both ways where a lookup fails, so the time grows with the square of their size.
 - A compare or a hash that doesn't end, whose stack grows with the value, or that does shared parts again for each way.
 - Two equal keys with two hashes.
 - An object that is equal to itself where an equal copy isn't, functions aside: only a proof that both sides read each
@@ -114,9 +116,6 @@ compare goes through the list and every hash is cut.
 - In a linked ring, two equal rings of n and n + 1 values have about n² pairs, and each object that looks like others is
   searched for among them. With one link each, 10,000 and 10,001 take about 20 seconds. With two, 300 and 301 take a
   second, and 1,000 and 1,001 over a minute. Two rings of one length may have only as many pairs as values.
-- An element of a `Set` is looked up as it is stored where both sets store it alike. So two sets of records with empty
-  lists that only their place links (`equals.vl:linkEmpty`) are unequal, and a long compare of a ring with such sets
-  may take them as equal.
 - Keys that differ only past what a hash looks into are found one after another.
 - A function in a field that the type of a place doesn't name is unequal to itself. An object that holds one is equal to
   itself only where the compare gets to the object first, no float may be in it, and the types of the two sides are
