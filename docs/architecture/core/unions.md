@@ -103,8 +103,7 @@ the write went to; which member of its own type the value is stays known (`nulls
 doesn't name is one no write there is seen to reach, so a write of another type to such a field of any record that comes there is
 refused (`storage.vl:testedAs`, `brokenBy`). One that it names keeps its type where others may write more than the test found
 (`unions.vl:foundAs`). Where a record of one type fails a test by one field alone, that field has none of what it asked for
-(`nulls.vl:onlyField`). A test that asks to write a [`readonly`](readonly.md) field can fail by what that stores, and says nothing
-then.
+(`nulls.vl:onlyField`). A test that asks to write a [`readonly`](readonly.md) field can fail by what that stores: it tells nothing.
 
 **A test with a nominal type inside** is answered by the types (`fits.vl:unionTest`): a part of a nominal type passes as
 what it is made of, and nothing else passes as a nominal type ([T10.2](../../spec/functions.md#t10-2)) but one with
