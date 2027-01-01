@@ -489,7 +489,9 @@ export function expr(w: Walk, node: i32, want: i32): Value {
   const outer = w.cut
   const cut = cutAt(w, node)
   if cut != null { w.cut = cut }
-  const v = valued(w, node, want)
+  const { early } = w
+  const own = valued(w, node, want)
+  const v = if own.ty == NEVER && w.run.stirs != null { unsaid(w, node, own, early) } else { own }
   const c = w.cut
   if c != null { seesCut(w, node, c, v) }
   w.cut = outer
@@ -504,6 +506,14 @@ export function expr(w: Walk, node: i32, want: i32): Value {
     if v.ty == NEVER { hearRefused(w, h, node) }
   }
   return v
+}
+
+// What a walk for the findings of stored functions makes of `v`, which has no type: where code goes on, nothing is known of it.
+// It waits for a later round where it is a variable, or the walk has read one that does, past the first `early`.
+function unsaid(w: Walk, node: i32, v: Value, early: i32): Value {
+  if !w.live || !(w.run.stirs?.has(w.m.key) ?? false) { return v }
+  if nodeAt(node) is Ident { w.early += 1 }
+  return if w.early != early { v } else { goneBy([UNKNOWN]) }
 }
 
 // What `build` gives of literal `node` for a place of type `want`: a new list, record or function is made as one of the types that
@@ -883,7 +893,11 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
       raiseNumber(w, h, b.width, F64)
     } else if v.tree == null || !v.tree.float {
       if shapeOf(w.ts, v.ty) == I64 && b.ty != F64 && v.wide != b.width {
-        if mayTell(w, h) { h.narrow[b.width] = false }
+        if !mayTell(w, h) { return plain(v.ty, o) }
+        // A use needs the variable as an `i32`, and so what a literal made an `i64`.
+        const isNarrow = h.narrow[b.width] == true
+        if isNarrow && narrowed(w, v) { return plain(v.ty, o) }
+        if isNarrow || v.wide < 0 { h.narrow[b.width] = false }
         raiseNumber(w, h, b.width, I64)
       } else {
         widen(w, b, if v.beside === b { F32 } else { v.ty })
@@ -2053,6 +2067,13 @@ function mayMeet(w: Walk, a: i32, b: i32): boolean {
   return x == null && y == null && (mayFit(w.ts, a, b) || mayFit(w.ts, b, a))
 }
 
+// Whether `v` is an `i64`, and `other` may be an `i32` and no `i64`, as an `i32 | null` is.
+function isShortBeside(w: Walk, v: Value, other: Value): boolean {
+  if v.wide < 0 || shapeOf(w.ts, v.ty) != I64 { return false }
+  const ms = membersOf(w.ts, other.ty).map((m) => shapeOf(w.ts, m))
+  return ms.length > 1 && ms.includes(I32) && !ms.includes(I64)
+}
+
 function equal(
   w: Walk,
   op: string,
@@ -2077,6 +2098,10 @@ function equal(
   )
   if left.ty == NEVER && left_.ty != NEVER
     || right.ty == NEVER && right_.ty != NEVER {
+    return noValue()
+  }
+  if isShortBeside(w, left, right) && narrowed(w, left)
+    || isShortBeside(w, right, left) && narrowed(w, right) {
     return noValue()
   }
   if holdsAnyValue(w.ts, left.ty) || holdsAnyValue(w.ts, right.ty) {
@@ -2859,6 +2884,11 @@ function equality(
       && r.tree == null
       && a != b
       && machineOf(a) != machineOf(b) {
+    if !isUnsigned(a)
+      && !isUnsigned(b)
+      && (if a == I64 { narrowed(w, l) } else { b == I64 && narrowed(w, r) }) {
+      return noValue()
+    }
     fault(w, node, { q: "equality", left: l.ty, right: r.ty, op })
     return noValue()
   }

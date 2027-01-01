@@ -2975,13 +2975,14 @@ fn js_layout(neg: bool, sci: &str) -> String {
 
 /// A trap's text, rendered by the seed's `build` export (compiler/trap_report.vl) from raw facts:
 /// `facts` are the engine's text, the error's root cause, a JavaScript engine's name (empty for
-/// wasmtime) and the trap's own text; each of `frames` is a module offset, located against
-/// `module`'s `vl-src` rows. `None` when the seed does not load; a seed without the renderer is
+/// wasmtime), the trap's own text and the directory of the program's files, when they are to be named from
+/// here; each of `frames` is a module offset, located against the places `module` carries, or those of
+/// the source map of `MODULE_PATH`. `None` when the seed does not load; a seed without the renderer is
 /// named on stderr first.
 fn trap_render(
     build: &str,
     module: Option<&[u8]>,
-    facts: [&str; 4],
+    facts: &[&str],
     frames: &[u32],
 ) -> Option<String> {
     let mut g = load_compiler(&copying_seed_engine().ok()?, &report_seed()).ok()?.0;
@@ -2993,6 +2994,25 @@ fn trap_render(
         g.call("trapReset", ())?;
         let rows = module.is_some_and(|b| src_rows_load(&mut g, b).unwrap_or(false));
         g.call("trapRowsSet", i32::from(rows))?;
+        // A seed without the export reads no map.
+        let path = MODULE_PATH.lock().unwrap().clone().filter(|_| g.has("trapMapLen"));
+        if let Some(path) = path {
+            g.send("trapIn", &path)?;
+            g.call("trapInCommit", 5)?;
+            loop {
+                let file = g.text("trapMap")?;
+                if file.is_empty() {
+                    break;
+                }
+                match std::fs::read_to_string(&file) {
+                    Ok(map) => {
+                        g.send("trapIn", &map)?;
+                        g.call("trapInCommit", 6)?;
+                    }
+                    Err(_) => drop(g.call("trapMapSkip", ())?),
+                }
+            }
+        }
         for (field, text) in (0..).zip(facts) {
             g.send("trapIn", text)?;
             g.call("trapInCommit", field)?;
@@ -3006,7 +3026,7 @@ fn trap_render(
     render().ok()
 }
 
-/// Reads `bytes`' `vl-src` rows into the compiler's `src_rows.vl`; false when it has none.
+/// Reads the places `bytes` carries into the compiler's `src_rows.vl`; false when it has none.
 fn src_rows_load(g: &mut Guest, bytes: &[u8]) -> Result<bool> {
     g.stage("srcIn", bytes)?;
     Ok(g.call("srcRowsLoad", ())? == 1)
@@ -4929,12 +4949,12 @@ fn opt_pipe_options() -> Result<i32> {
 /// for a build or run (a run's `--root`, whether stdin is a terminal and `tests` too), the resolved seed's
 /// path for `seed` ("" when it is embedded), or [`std_facts`]. A bare `vl`, a help screen and an
 /// unknown command go to the seed's `args` entry, with no such facts. The commands that ask the
-/// host as they go (`fmt`, `check`, `test`, `type`, `addr2line`) take their argv as it is.
+/// host as they go (`fmt`, `check`, `test`, `addr2line`) take their argv as it is.
 fn host_argv(args: &[String], compiler: Option<String>, tests: bool) -> Result<Vec<String>> {
     use std::io::IsTerminal;
     let cmd = args.first().map_or("", String::as_str);
     let facts = match cmd {
-        "fmt" | "check" | "test" | "type" | "addr2line" => return Ok(args.to_vec()),
+        "fmt" | "check" | "test" | "addr2line" => return Ok(args.to_vec()),
         "build" | "run" => Some(build_facts(cmd == "run", tests)?),
         // Not the native form a compile may take: these bytes go to V8, which its inlining would
         // overflow (`native_seed_for`).
@@ -5203,7 +5223,11 @@ fn serve_batch(
                     run_compiled(&run_engine, &bytes, module, sink.clone(), Palette::OFF)
                 }),
             };
-            ran.map_err(|e| format!("{}\n", error_text(&e)))
+            ran.map_err(|e| {
+                let trapped = e.chain().any(|c| c.is::<Trap>());
+                let said = trapped.then(|| run_error_report(&e, Some(&bytes), &wasm_frames(&e)));
+                said.flatten().unwrap_or_else(|| format!("{}\n", error_text(&e)))
+            })
         });
         CASE_DEADLINE.with(|c| c.set(None));
         write_file(&format!("{out_dir}/{name}.out"), &captured.lock().unwrap())?;
@@ -5239,6 +5263,8 @@ type TestedFile = (TestRegistry, Vec<(usize, TestOutcome)>);
 #[derive(Default)]
 struct TestRegistry {
     path: String,
+    /// The module's bytes, which say where a trap stopped.
+    bytes: Vec<u8>,
     /// The module and its `boolean` extern globals (`extern_bool_names`); `None` with an `error`.
     module: Option<(Module, Vec<String>)>,
     /// Each test's name, and 1 when it is skipped.
@@ -5263,14 +5289,15 @@ impl TestRegistry {
         self.sink.open();
         self.sink.announce(&format!("{} ({what})", self.path));
         instantiate_program(engine, module, ext_bools, self.sink.writer(), Palette::OFF)
-            .map_err(|e| trap_text_with_reason(&e))
+            .map_err(|e| trap_text_with_reason(&e, self))
     }
 
     /// Loads `bytes`, runs its top level and reads the tests it registered. A module without the
     /// protocol's exports registered none.
     fn collect(&mut self, engine: &Engine, bytes: &[u8]) -> std::result::Result<(), String> {
+        self.bytes = bytes.to_vec();
         let module = user_module(engine, bytes).map_err(|e| {
-            format!("`{}` emitted a module the engine rejected: {}", self.path, trap_text(&e))
+            format!("`{}` emitted a module the engine rejected: {}", self.path, trap_text(&e, self))
         })?;
         self.module = Some((module, extern_bool_names(bytes)));
         let mut g = self.instantiate(engine, "top level")?;
@@ -5282,7 +5309,7 @@ impl TestRegistry {
             (0..n).map(|i| Ok((g.row("vltName", i)?, g.call("vltSkipped", i)?))).collect()
         };
         self.tests =
-            read().map_err(|e| format!("reading the test registry: {}", trap_text(&e)))?;
+            read().map_err(|e| format!("reading the test registry: {}", trap_text(&e, self)))?;
         self.live = Mutex::new(test_keep_instance().then_some(g));
         Ok(())
     }
@@ -5512,25 +5539,28 @@ impl Drop for TrapKeepGuard {
 }
 
 /// `trap_text`, after the reason the guest handed `__trap_flush__` (diagnostics.md D6.1), taken.
-fn trap_text_with_reason(e: &Error) -> String {
+fn trap_text_with_reason(e: &Error, reg: &TestRegistry) -> String {
     let reason = TRAP_REASON.with(|r| std::mem::take(&mut *r.borrow_mut()));
     if reason.is_empty() {
-        trap_text(e)
+        trap_text(e, reg)
     } else {
-        format!("{reason}\n{}", trap_text(e))
+        format!("{reason}\n{}", trap_text(e, reg))
     }
 }
 
-/// The one-line cause of an execution failure, for a test report, rendered by the seed
-/// (`trapCauseBuild`) from the error's facts: its text, its root cause's and a trap's kind.
-fn trap_text(e: &Error) -> String {
+/// The one-line cause of an execution failure in the file of `reg` and its places in source, for a test
+/// report, rendered by the seed (`trapCauseBuild`) from the error's facts: its text, its root
+/// cause's and a trap's kind.
+fn trap_text(e: &Error, reg: &TestRegistry) -> String {
+    let dir = std::path::Path::new(&reg.path).parent().map_or("".into(), |d| d.to_string_lossy());
     let trap = e.downcast_ref::<Trap>();
     let head = trap.map_or_else(
         || error_text(e).lines().next().unwrap_or_default().to_string(),
         Trap::to_string,
     );
     let root = e.chain().last().map_or_else(String::new, |c| c.to_string());
-    trap_render("trapCauseBuild", None, [&head, &root, "", ""], &[]).unwrap_or(head)
+    trap_render("trapCauseBuild", Some(&reg.bytes), &[&head, &root, "", "", &dir], &wasm_frames(e))
+        .unwrap_or(head)
 }
 
 /// The memory a kept collection instance must leave free: every file's stays live until its run,
@@ -5594,7 +5624,7 @@ fn run_test_file(
                 if let Some((name, _)) = reg.tests.get(local as usize) {
                     reg.sink.announce(&format!("{}: {name}", reg.path));
                 }
-                let (outcome, trapped) = run_one_test(g, &reg.sink, local);
+                let (outcome, trapped) = run_one_test(g, reg, local);
                 if trapped {
                     live = None;
                 }
@@ -5609,11 +5639,12 @@ fn run_test_file(
 
 /// Runs test `local` on `g`: its outcome, and whether it trapped. A trapped test's message is the
 /// one its matcher recorded, else the trap's.
-fn run_one_test(g: &mut Guest, sink: &TestSink, local: i32) -> (TestOutcome, bool) {
+fn run_one_test(g: &mut Guest, reg: &TestRegistry, local: i32) -> (TestOutcome, bool) {
+    let sink = &reg.sink;
     let run = match g.func::<i32>("vltRun") {
         Ok(f) => f,
         Err(e) => {
-            return (TestOutcome::failed(format!("no `vltRun` export: {}", trap_text(&e))), false)
+            return (TestOutcome::failed(format!("no `vltRun` export: {}", trap_text(&e, reg))), false)
         }
     };
     let result = run.call(&mut g.store, local);
@@ -5635,7 +5666,7 @@ fn run_one_test(g: &mut Guest, sink: &TestSink, local: i32) -> (TestOutcome, boo
             }
             let mut message = g.text("vltFail").unwrap_or_default();
             if message.is_empty() {
-                message = trap_text_with_reason(&e);
+                message = trap_text_with_reason(&e, reg);
             }
             TRAP_REASON.with(|r| r.borrow_mut().clear());
             TestOutcome { output, ..TestOutcome::failed(message) }
@@ -5999,11 +6030,10 @@ const CMD_READ_FILE_BYTES: i32 = 16;
 const CMD_REALPATH: i32 = 17;
 const CMD_READ_STDIN_BYTES: i32 = 18;
 const CMD_DEFINE: i32 = 19;
-// The guest's own cache lookup: `cliCmdPath` names the action kind and `cliCmdData` its key;
-// the reply is staged like a file read. On a miss the host records the module reads until
-// CMD_CACHE_PUT hands over `cliCmdData` to store under them. Kind `opt` (`vl build`'s `-O`
-// chain) also keys on the bytes in `optOut`, and its value is bytes: a hit is staged in
-// `cliBytesIn`, and the PUT stores `optOut`.
+// The guest's own cache lookup: `cliCmdPath` names the action kind (`opt`, `vl build`'s `-O`
+// chain), and `cliCmdData` with the bytes in `optOut` is its key. A hit is staged in `cliBytesIn`.
+// On a miss the host records the module reads until CMD_CACHE_PUT hands over `optOut` to store
+// under them.
 const CMD_CACHE_GET: i32 = 20;
 const CMD_CACHE_PUT: i32 = 21;
 // `vl build`'s requests. CMD_SPAWN runs tool `cliCmdPath` with the `\n`-separated argv
@@ -6367,7 +6397,9 @@ const WRITING_STDOUT: &str = "writing stdout";
 struct Scratch(Vec<String>);
 
 /// A fresh, empty file of this process's own, so no other process can name it first.
-fn scratch_file(n: usize) -> Result<String> {
+fn scratch_file() -> Result<String> {
+    static MADE: AtomicUsize = AtomicUsize::new(0);
+    let n = MADE.fetch_add(1, Ordering::Relaxed);
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.subsec_nanos();
     let path = std::env::temp_dir().join(format!("vl-build-{}-{n}-{nanos:x}", std::process::id()));
     std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
@@ -6761,18 +6793,12 @@ fn pump_session(
                 if let Some((_, before)) = guest_pending.take() {
                     sink.side_effect |= before;
                 }
-                let opt = kind == "opt";
-                let input = if opt { g.bytes("buildBytes")? } else { Vec::new() };
+                let input = g.bytes("buildBytes")?;
                 let action = compile_cache::Action::new(&kind, || {
                     action_key(compiler, vec![key.into_bytes(), sha256(&input).to_vec()])
                 });
                 match action.map(|a| a.guest_get(&read_module_key)) {
-                    Some(compile_cache::GuestGet::Hit(bytes)) if opt => {
-                        g.reply_bytes(Some(&bytes))?;
-                    }
-                    Some(compile_cache::GuestGet::Hit(bytes)) => {
-                        g.reply(Some(&String::from_utf8_lossy(&bytes)))?;
-                    }
+                    Some(compile_cache::GuestGet::Hit(bytes)) => g.reply_bytes(Some(&bytes))?,
                     miss => {
                         // The flag restarts so the entry sees only the effects after its lookup.
                         if let Some(compile_cache::GuestGet::Miss(p)) = miss {
@@ -6783,11 +6809,7 @@ fn pump_session(
                 }
             }
             CMD_CACHE_PUT => {
-                let data = if g.text("cliCmdPath")? == "opt" {
-                    g.bytes("buildBytes")?
-                } else {
-                    g.text("cliCmdData")?.into_bytes()
-                };
+                let data = g.bytes("buildBytes")?;
                 if let Some((p, before)) = guest_pending.take() {
                     if !sink.side_effect {
                         p.put(&data);
@@ -7046,7 +7068,7 @@ fn pump_session(
                 }
             }
             CMD_SCRATCH => {
-                let path = scratch_file(sink.scratch.0.len())?;
+                let path = scratch_file()?;
                 g.reply(Some(&path))?;
                 sink.scratch.0.push(path);
             }
@@ -7091,7 +7113,10 @@ fn pump_session(
                 let raw = run_entry.take().filter(|_| !path.is_empty());
                 let given = raw.is_some();
                 req.bytes = match raw {
-                    Some(raw) => prebuilt(&path, raw)?,
+                    Some(raw) => {
+                        *MODULE_PATH.lock().unwrap() = Some(path.clone());
+                        prebuilt(&path, raw)?
+                    }
                     None => g.bytes("buildBytes")?,
                 };
                 // The transcript holds no bytes that are not text.
@@ -7141,6 +7166,9 @@ fn engine_verdict(
 /// `vl-src` rows. Set where the module's bytes are in hand and cleared nowhere: a process runs
 /// one user program, and `vl test`'s many modules each overwrite it before their own call.
 static SRC_MODULE: Mutex<Option<Vec<u8>>> = Mutex::new(None);
+
+/// The file that a `vl run <file.wasm>` read its program from.
+static MODULE_PATH: Mutex<Option<String>> = Mutex::new(None);
 
 fn note_src_map(bytes: &[u8]) {
     if let Ok(mut slot) = SRC_MODULE.lock() {
@@ -7270,6 +7298,14 @@ fn attribute<T>(r: Result<T>, compiler: bool) -> Result<T> {
     r
 }
 
+/// What `vl run` says of `err` from the program `module`, whose `frames` are module offsets. `None`
+/// when the seed cannot render it.
+fn run_error_report(err: &Error, module: Option<&[u8]>, frames: &[u32]) -> Option<String> {
+    let trap = err.chain().find_map(|c| c.downcast_ref::<Trap>());
+    let message = trap.map(|t| t.to_string()).unwrap_or_default();
+    trap_render("trapReportBuild", module, &[&error_text(err), "", "", &message], frames)
+}
+
 /// Print a failed run as the seed renders it and exit. A trap in the compiler gets a banner and
 /// `EXIT_COMPILER_BUG`; the trap is required beside the attribution, which is only as fresh as the
 /// last wasm call.
@@ -7305,12 +7341,9 @@ fn report(err: Error) -> ! {
     // The compiler's own frames are no line of the program's.
     let frames = if compiler_bug { Vec::new() } else { wasm_frames(&err) };
     let module = SRC_MODULE.lock().ok().and_then(|m| m.clone());
-    let message = trap.map(|t| t.to_string()).unwrap_or_default();
-    let text = error_text(&err);
-    let facts = [text.as_str(), "", "", &message];
-    match trap_render("trapReportBuild", module.as_deref(), facts, &frames) {
+    match run_error_report(&err, module.as_deref(), &frames) {
         Some(text) => eprint!("{text}"),
-        None => eprintln!("Error: {text}"),
+        None => eprintln!("Error: {}", error_text(&err)),
     }
     // No automatic retry under copying: docs/internals/profiling-the-compiler.md says why.
     // The escape is named instead.

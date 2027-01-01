@@ -194,7 +194,7 @@ it(
 )
 
 it(
-  "the trap of an -O build says how to find its line, and that finds it",
+  "the trap of a built module says how to find its line, and that finds it",
   () => {
     const tmp = scratchDir("addr2line_note")
     const src = writeIn(
@@ -203,14 +203,15 @@ it(
       "function g(a: i32[], i: i32): i32 {\n  return a[i]\n}\nconst a = [1, 2]\nprint(g(a, a.length + 3))\n",
     )
     for flag in ["-O", "-O3"] {
-      const r = run(["run", src, "--compiler", env("VL_COMPILER_WASM"), flag])
+      const wasm = tmp + "/t.wasm"
+      build(src, wasm, [flag])
+      const r = run(["run", wasm, "--compiler", env("VL_COMPILER_WASM")])
       const cut = split(r.err, "vl addr2line <module.wasm> ")
       want(
         cut.length == 2,
         flag + ": the trap names no addr2line command: " + r.err,
       )
       const offset = split(cut[1], "`")[0]
-      const wasm = tmp + "/t.wasm"
       build(src, wasm, [flag, "--source-map"])
       const at = run(["addr2line", wasm, offset])
       want(
@@ -225,3 +226,19 @@ it(
     )
   },
 )
+
+it("a trap and vl addr2line take a module's map before its own rows", () => {
+  const tmp = scratchDir("addr2line_order")
+  const src = writeIn(tmp, "t.vl", "const a = [1, 2]\nprint(a[a.length])\n")
+  const wasm = tmp + "/t.wasm"
+  build(src, wasm, ["--names"])
+  const trap = () => run(["run", wasm, "--compiler", env("VL_COMPILER_WASM")]).err
+  const own = trap()
+  want(own.includes("at t.vl:2:"), "its own rows: " + own)
+  const offset = "0x" + split(split(own, "0x")[1], " ")[0]
+  writeIn(tmp, "t.wasm.map", "{\"sources\":[\"u.vl\"],\"mappings\":\"AAEA\"}")
+  const mapped = trap()
+  want(mapped.includes("/u.vl:3:1\n"), "the map beside it: " + mapped)
+  const at = run(["addr2line", wasm, offset]).out
+  want(at.includes("/u.vl:3:1"), "addr2line: " + at)
+})

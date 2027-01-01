@@ -75,7 +75,7 @@ import {
   startOf,
 } from "./record"
 import { callsBack, earlyIn, leftBelow } from "./early"
-import { newSolve, settle, unsettled } from "./solve"
+import { crowdedIn, newSolve, settle, unsettled } from "./solve"
 import {
   BOOL,
   F32,
@@ -93,7 +93,7 @@ import { armType, choose, expr, innerAt } from "./exprs"
 import { judgeGetters } from "./contract"
 import { idleOperators } from "./operators"
 import { isShown } from "./overloads"
-import { callAgain, callValue, isRight } from "./calls"
+import { callAgain, callValue, isBlamed, isRight } from "./calls"
 import { reachesMore } from "./reach"
 import { missed, statement, stmts, walkInstance } from "./stmts"
 import { isMethod } from "./functions"
@@ -121,6 +121,7 @@ import { pack } from "./saved_code"
 import { isGuest } from "./saved"
 import { checkShared } from "./overloads"
 import { answerOf, wrongDefaults } from "./tops"
+import { isUnsaid } from "./stored"
 import { walkStored } from "./uncalled"
 import { listOf } from "./types"
 import { Decl, fieldTree, newReading, typeOfDecl } from "./annotations"
@@ -180,6 +181,9 @@ export function newRun(
     lateIn: Map(),
     saidOften: Map(),
     freeIn: Map(),
+    asSelf: Set(),
+    stirs: null,
+    isUnsaid,
     methodsIn: Map(),
     saidIn: Map(),
     asked: Map(),
@@ -257,6 +261,8 @@ export function newRun(
     byCalls: false,
     roundKnew: 0,
     mayWait: false,
+    dropped: Set(),
+    drops: false,
     waited: false,
     takes: { on: false, wanted: false },
     endless: Set(),
@@ -289,6 +295,7 @@ export function newRun(
     }
     walkInstance(run, i)
   }
+  run.solve.isBlamed = (by, wide, own) => isBlamed(newWalk(run, by), wide, own, Set())
   run.remake = (i) => { walkInstance(run, remadeOf(i)) }
   const now = () => run.now ?? newWalk(run, asideOf(run.modules.values()[0]))
   const answered = (count: i32) => {
@@ -622,9 +629,14 @@ function settleModule(
       [start].concat(m.cells),
       before,
     )
+    if run.solve.crowded >= 0 {
+      start.faults.push(crowdedIn(run.solve, start))
+      run.solve.crowded = -1
+      break
+    }
     if !run.stale && isFilled && !tellsMore { break }
     if run.waited { waits += 1 } else { rounds += 1 }
-    if !isFilled || tellsMore {
+    if !isFilled || tellsMore || run.drops {
       // The start and the variables may know functions that filled a list of another type, or what a call gave before
       // its place said more.
       for i in [start]
@@ -635,7 +647,12 @@ function settleModule(
         i.opens = Map()
         if tellsMore { i.shorts = Set() }
       }
-      if !tellsMore { fills += 1 }
+      if tellsMore {
+        run.dropped = Set()
+        run.solve.firm = Map()
+      } else if !isFilled {
+        fills += 1
+      }
       rounds = 0
     }
     if rounds > most()
@@ -680,6 +697,7 @@ function beginRound(run: Run, mayWait: boolean) {
   run.mayWait = mayWait && knows > run.roundKnew
   run.roundKnew = knows
   run.waited = false
+  run.drops = false
   run.stale = false
   run.takes.wanted = false
   run.anew = Set()
