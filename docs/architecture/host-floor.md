@@ -26,8 +26,9 @@ unreached export ([STD2.7](../spec/std.md#std2-7)). `build.rs` reads the same ta
 `js_engine.rs` with its copy `denoAllows` in `tools/vl/engine.vl`. The host agreement test and the engine test refuse a name only one side holds; the shim's
 `withheld` set (the `__wasm_*` rows) counts as held, and the shim serves the loader every row but
 those and the ones marked `native` or `loader`, so the loader refuses a `std:wasm` module at load. The plain JS loader (`runtime/loader.js`)
-serves the `std:io` rows: `__io_write__` on its line sinks and `__io_read__` from its `stdin`
-option. It also serves `__timer_next__` (below). It refuses a module that imports any other row before it runs, naming the module the row's
+serves the rows marked `loader` or `everywhere`, to which the engine test holds it: `__timer_next__` (below) and
+those of `std:io`, `__io_write__` on its line sinks and `__io_read__` from its `stdin`
+option. It refuses a module that imports any other row before it runs, naming the module the row's
 prefix names through `FLOOR_MODULE` ([STD2.7](../spec/std.md#std2-7)), which reads the
 prefix convention; the engine test refuses an `FS_FLOOR` prefix `FLOOR_MODULE` lacks. A native program has no host:
 `compiler/native/linux.vl` exports a function for each row but those of `std:wasm` and those marked `loader`, which
@@ -54,6 +55,13 @@ or cancels the first timer. `runtime/loader.js` keeps one `setTimeout` for it an
 call it again. This keeps out a call into the program while its code runs, and an order of timers that differs by host,
 since `std/loop.vl` alone orders what is due.
 
+**A build for a host.** `vl build --target=browser` and `--target=node` refuse a program that needs a row which
+`runtime/loader.js` lacks: one marked neither `loader` nor `everywhere` (`compiler/host_demand.vl:hostLacks`). The build finds the
+rows as the import section does, by `compiler/core/hosts.vl:floorSlot` of what the instances that run call, so an `extern` of a row's
+name is none. `compiler/core/host_calls.vl:lackingCalls` goes from the functions of std that call such a row to the calls in the
+program's own code. It goes by what the program can reach before `-O`, so that a flag doesn't change which programs are refused;
+so it also refuses some whose `-O` module has lost the call and would load.
+
 **One errno, one capture.** `__fs_errno__` reads the last failure. A wasm import answers one
 value, so a call with several results answers one and leaves the rest in a per-instance cell read
 by a second row (`__proc_out__`, `__proc_err__`, `__proc_cpu__`), cleared at the start of each
@@ -77,6 +85,7 @@ The rows of one prefix are all marked `native` or none is, since the loader tell
 
 - **A host function that only some hosts know of**, or know at another signature: each reads the one table.
 - **A program that fails in the middle of its work for want of a host function:** it is refused at load, by the module's name.
+- **A build for a host that passes a program which the host refuses at load:** both go by the rows that the running code calls.
 - **A call into the program while its code runs, and an order of timers that differs by host:** the host only calls
   `turn`, and `std/loop.vl` alone orders what is due.
 
@@ -85,11 +94,13 @@ The rows of one prefix are all marked `native` or none is, since the loader tell
 - **Producers:** `compiler/check_intrinsics.vl:FS_FLOOR`, the rows with their marks; `compiler/core/module.vl:walkProgram`,
   the call behind the top-level code and `Walked.turn`; `std/loop.vl:tellHost`, when the host is to call next.
 - **Readers:** the checker and the emitter through `fsIntrinsic*`; `scripts/vl-host/build.rs` and
-  `main.rs:register_fs_imports`; `runtime/loader.js`; `engine_shim.mjs`; `compiler/core/program.vl`, which writes the export.
+  `main.rs:register_fs_imports`; `runtime/loader.js`; `engine_shim.mjs`; `compiler/core/program.vl`, which writes the export;
+  `compiler/core/unit.vl:importsOf` and `compiler/core/host_calls.vl:lackingCalls`, by `floorSlot`.
 
 ## How it is checked
 
 - `tests/vl/host_agreement.test.vl` and `tests/vl/engine.test.vl` hold each host's names to the table, by the marks.
+- `tests/vl/build_target.test.vl` builds programs for a page and for Node.
 - `tests/vl/core/linked/native_host.vl` holds `compiler/native/linux.vl` to it.
 - `tests/node/loader.ts` and `tests/vl/engine.test.vl` run timers under JavaScript, `tests/vl-seed/native_target.test.vl`
   in native programs.
