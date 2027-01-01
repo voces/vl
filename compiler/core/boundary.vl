@@ -6,30 +6,33 @@ import { Boundary, DtsCell, DtsFn, DtsKind, DtsValue } from "../emit_dts"
 import { mapIndexed } from "std:array"
 import { HostSide, numberIn } from "./abi"
 import { crossingOf, numberOfKind } from "./crossing"
-import { showType, unnamed } from "./shapes"
-import { I64, NEVER, Types, VOID } from "./table"
+import { Live, liveAt } from "./live"
+import { membersOf, showType, unnamed } from "./shapes"
+import { I64, NEVER, NULL, Types, VOID } from "./table"
 import { nodeAt } from "./tree"
 
 // How a value of type `t` crosses, its written values as TypeScript has them.
-function abiOf(ts: Types, t: i32): DtsKind {
+function abiOf(ts: Types, lives: Live[], t: i32): DtsKind {
   const c = crossingOf(ts, t)
+  const live = liveAt(ts, lives, t)
   return {
     kind: c.kind,
-    orNull: c.orNull,
+    live,
+    orNull: c.orNull || live >= 0 && membersOf(ts, t).includes(NULL),
     only: c.only.map(
       (m) => showType(ts, m) + (if c.kind == ABI_I64 { "n" } else { "" }),
     ),
   }
 }
 
-function crossing(ts: Types, name: string, t: i32): DtsValue {
+function crossing(ts: Types, lives: Live[], name: string, t: i32): DtsValue {
   const c = crossingOf(ts, t)
   const n = numberIn(
     ts,
     if c.only.length > 0 && !c.orNull { numberOfKind(c.kind) } else { t },
   )
   const raw = if t == VOID || t == NEVER { "void" } else if n < 0 { "unknown" } else if n == I64 { "bigint" } else { "number" }
-  return { name, raw, abi: abiOf(ts, t) }
+  return { name, raw, abi: abiOf(ts, lives, t) }
 }
 
 export function boundaryOf(ts: Types, s: HostSide): Boundary {
@@ -40,9 +43,11 @@ export function boundaryOf(ts: Types, s: HostSide): Boundary {
     const d = if f.decl < 0 { null } else { nodeAt(f.decl) }
     const params = f.params.mapIndexed((t, i) => {
       const p = if d is FuncDecl { nodeAt(d.fnParams[i]) } else { null }
-      return crossing(ts, if p is Param { p.parName } else { "" }, t)
+      return crossing(ts, s.lives, if p is Param { p.parName } else { "" }, t)
     })
-    fns.push({ name: x.name, params, result: crossing(ts, "", f.result) })
+    fns.push(
+      { name: x.name, params, result: crossing(ts, s.lives, "", f.result) },
+    )
   }
   const cells: DtsCell[] = []
   for h in s.hosts {
@@ -64,21 +69,36 @@ export function boundaryOf(ts: Types, s: HostSide): Boundary {
       .map(
         (h) => ({
           name: h.name,
-          params: h.params.mapIndexed((t, i) => crossing(ts, h.names[i], t)),
-          result: crossing(ts, "", h.result),
+          params: h.params.mapIndexed((t, i) => crossing(ts, s.lives, h.names[i], t)),
+          result: crossing(ts, s.lives, "", h.result),
         }),
       ),
     fns,
     vars: s.shown
       .filter((x) => x.code == null)
       .map(
-        (x) => ({ name: x.name, ty: showType(ts, unnamed(ts, x.ty)), abi: abiOf(ts, x.ty) }),
+        (x) => ({
+          name: x.name,
+          ty: showType(ts, unnamed(ts, x.ty)),
+          abi: abiOf(ts, s.lives, x.ty),
+        }),
       ),
+    lives: s.lives.map(
+      (x) => ({
+        name: showType(ts, x.named),
+        isList: x.isList,
+        parts: x.kids.mapIndexed(
+          (k, i) => crossing(ts, s.lives, if x.isList { "" } else { x.names[i] }, k),
+        ),
+      }),
+    ),
     own: s.own.map(
       (h) => ({
         name: h.name,
-        params: h.code.params.map((t) => crossing(ts, "value", t)),
-        result: crossing(ts, "", h.code.result),
+        params: h.code.params.mapIndexed(
+          (t, i) => crossing(ts, s.lives, if i == 0 { "value" } else { "index" }, t),
+        ),
+        result: crossing(ts, s.lives, "", h.code.result),
       }),
     ),
     bytes: s.helpers.includes("__vl_u8_new__"),
