@@ -66,7 +66,15 @@ import {
   hostMayCallBack,
   paramDefaultIsCallsite,
 } from "../ast"
-import { OWN_TEXT, WITHOUT_NEW } from "../check_intrinsics"
+import {
+  COPIES,
+  COPIES_OF,
+  FILL,
+  ROOM,
+  SET_ROOM,
+  STD_INTRINSICS,
+  WITHOUT_NEW,
+} from "../check_intrinsics"
 import { ovOf } from "../ir"
 import { Callee, LINE_END, call, end, let_, stmt, unwritten } from "./code"
 import { constAt, isFixed } from "./consts"
@@ -93,8 +101,18 @@ import { isBare, isListMethod, listMethod } from "./list_methods"
 import { nameTokOf } from "./hear"
 import { isAlikeLists, isKeyed, isSet, listNode } from "./lists"
 import { isMaps, mapMethod, newMap, severalMethod } from "./maps"
-import { inCopy } from "./walks"
-import { callSite, checkFields, recordNode } from "./records"
+import { filledField, inCopy } from "./walks"
+import {
+  callSite,
+  changesFor,
+  changesOf,
+  checkFields,
+  copiesOf,
+  noCopies,
+  readField,
+  recordNode,
+  saysType,
+} from "./records"
 import {
   hasPart,
   isBox,
@@ -258,6 +276,7 @@ import {
   isOfStd,
   isTemp,
   isWriter,
+  lesserOf,
   mayBeNull,
   meets,
   noValue,
@@ -328,7 +347,7 @@ export function callOf(w: Walk, n: Call, node: i32, want: i32): Value {
   const a = answerOf(w, w.m, name)
   if a.means == "absent" {
     if isPrint(w, name) { return print(w, n, node) }
-    if [OWN_TEXT, WITHOUT_NEW].includes(name) && isOfStd(w) {
+    if STD_INTRINSICS.includes(name) && isOfStd(w) {
       return toInspect(w, name, n, node)
     }
     if keyedNamed(name) != null { return newMap(w, name, n, node, want) }
@@ -399,13 +418,24 @@ function texted(
   return noValue()
 }
 
-// What the call `n` of `__own_text__` or `__without_new__` gives.
+// What the call `n` of one of the intrinsics about a value gives that `check_intrinsics.vl` has for std alone.
 function toInspect(w: Walk, name: string, n: Call, node: i32): Value {
   const arg = n.callArgs[0]
   w.looks = lookedAtBy(node)
+  if name == FILL { return filledField(w, arg, n.callArgs[1], node) }
   const v = w.run.expr(w, arg, -1)
   if isGone(v.ty) { return noValue() }
   if name == WITHOUT_NEW { return based(w, v) }
+  if name == COPIES { return noCopies(w, v.ty, node) }
+  if name == COPIES_OF {
+    return copiesOf(w, v, writtenAt(w, callTyArgsOf(node)[0]))
+  }
+  if name == ROOM { return plain(I32, let_(w.b, I32, { hnV: v.op, hnTo: [] })) }
+  if name == SET_ROOM {
+    const to = deliverTo(w, w.run.expr(w, n.callArgs[1], I32), I32, node)
+    stmt(w.b, { efRhs: { hnV: v.op, hnTo: [to] } })
+    return plain(VOID, v.op)
+  }
   // The value is a member of `T` in `__own_text__<T>(x)`, which may have a union with a `toString` in it.
   const around = callTyArgsOf(node).map((t) => writtenAt(w, t))
   const own = if around.length == 0 { null } else { rendererOf(w, around[0]) ?? rendererWithin(w, around[0], v.ty) }
@@ -1197,7 +1227,7 @@ function ran(
   for arg, i in own {
     const p = places[i]
     const to = s.params[p]
-    const v = if hasHole(w.ts, s, to) { besideHoles(
+    const v = if p == 1 && takesChanges(a) && saysType(w, vs[0].ty) { changesFor(w, arg, vs[0].ty, writesChanges(a)) } else if hasHole(w.ts, s, to) { besideHoles(
       w,
       [arg],
       said?.params[p] ?? to,
@@ -1208,6 +1238,13 @@ function ran(
     nodes[p] = arg
     vs[p] = if moved { inVariable(w, v) } else { v }
     marks[p] = w.b.at.length
+  }
+  // Changes that are written before the value say their own type first.
+  if moved && takesChanges(a) && saysType(w, vs[0].ty) && places[0] == 1 {
+    vs[1] = inVariable(
+      w,
+      changesOf(w, vs[1], nodes[1], vs[0].ty, "", writesChanges(a)),
+    )
   }
   if s.rest {
     const to = s.params[single]
@@ -2320,6 +2357,15 @@ function withMore(s: Signature, count: i32): Signature {
   }
 }
 
+// Whether the second argument of a call of `a` sets some of the fields of the first.
+function takesChanges(a: Answer): boolean {
+  return a.home.key == "std:copy"
+    && ["clone", "with", "assign"].includes(a.name)
+}
+
+// Whether that call of `a` sets them in the record that is there.
+function writesChanges(a: Answer): boolean { return a.name == "assign" }
+
 export function isLiteral(node: i32): boolean {
   const n = nodeAt(node)
   return n is ObjLit || n is ArrayLit || n is Paren && isLiteral(n.parInner)
@@ -2419,6 +2465,18 @@ function useOf(
     }
   }
   return null
+}
+
+// What `i`, and every function that it hands parameter `p` on to, needs that as: `Use.least` and `Use.wide` of them all, so
+// that their order has no say.
+function needOf(w: Walk, i: Instance, p: i32): { least: i32, wide: boolean } {
+  const need = { least: -1, wide: false }
+  const _ = useOf(w, i, p, Set(), (u) => {
+    need.least = lesserOf(w.ts, u.least, need.least)
+    if u.wide { need.wide = true }
+    return false
+  })
+  return need
 }
 
 // Runs `make` among the instances that are `near`. What it asks of a function says nothing of what the walk calls, and no
@@ -2547,14 +2605,17 @@ function nearest(
   for t, k in told {
     if !t { continue }
     const u = own.uses[k]
-    const ty = if u.first < 0 { -1 } else { builtAt(w, vs[k], types[k], u.first) }
+    const isSaid = isNumberSaid(vs[k])
+    const need = if isSaid { needOf(w, own, k) } else { { least: -1, wide: false } }
+    const least = if need.least < 0 { -1 } else { builtAt(w, vs[k], types[k], need.least) }
+    const ty = if least >= 0 || u.first < 0 { least } else { builtAt(w, vs[k], types[k], u.first) }
     if ty >= 0 {
       types[k] = ty
-    } else if isNumberSaid(vs[k])
+    } else if isSaid
       && types[k] == I32
       && !w.i.shorts.has(noteOf(k))
       && firmOf(k) != false
-      && (u.wide || useOf(w, own, k, Set(), (x) => x.wide) != null) {
+      && need.wide {
       wide.push(k)
     }
   }

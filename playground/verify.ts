@@ -414,8 +414,8 @@ useK(top)`,
       `OK: inlay hints -> ${hints.length}, definition -> line ${def!.start.line + 1}`,
     );
 
-    // Completion (D3): identifiers at a plain position, and after a `.` receiver its members with `debug`,
-    // `inspect` and `toJson`, the std functions that take any value.
+    // Completion (D3): identifiers at a plain position, and after a `.` receiver its fields, with std functions
+    // that take any value, such as `debug`, `inspect` and `toJson`.
     const idItems = await lsp.completion(src, { line: 2, character: 9 }); // inside print(x + |)
     if (!idItems.some((c) => c.label === "x")) {
       fail(`identifier completion missing in-scope \`x\`: ${JSON.stringify(idItems.map((c) => c.label))}`);
@@ -423,8 +423,9 @@ useK(top)`,
     const memberSrc = `let p = { x: 1, y: 2 }\nprint(p.)\n`;
     const memberItems = await lsp.completion(memberSrc, { line: 1, character: 8 }, ".");
     const memberLabels = memberItems.map((c) => c.label).sort();
-    if (memberLabels.join(",") !== "debug,inspect,toJson,x,y") {
-      fail(`member completion after \`p.\` did not list debug,inspect,toJson,x,y: ${JSON.stringify(memberLabels)}`);
+    const missing = ["debug", "inspect", "toJson", "x", "y"].filter((l) => !memberLabels.includes(l));
+    if (missing.length > 0) {
+      fail(`member completion after \`p.\` lacks ${missing.join(", ")}: ${JSON.stringify(memberLabels)}`);
     }
     console.error(
       `OK: completion -> ${idItems.length} identifiers, members after \`.\` -> [${memberLabels.join(", ")}]`,
