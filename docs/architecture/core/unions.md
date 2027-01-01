@@ -103,8 +103,7 @@ doesn't name isn't seen written, so a write of another type to it in a record th
 (`storage.vl:testedAs`, `brokenBy`). One that it names keeps its type where others may write more than the test found
 (`unions.vl:foundAs`), but not in a new list or record, nor beside a member with other values there: a box may hold one
 that fits both as either (`by_layout.vl:sharesLayout`). A record of one type that fails a test by one field alone has
-nothing it asked for there (`nulls.vl:onlyField`). A test that would write a [`readonly`](readonly.md) field tells
-nothing.
+nothing it asked for (`nulls.vl:onlyField`). A test that would write a [`readonly`](readonly.md) field tells nothing.
 
 **A test with a nominal type inside** is answered by the types (`fits.vl:unionTest`): a part of a nominal type passes as
 what it is made of, and nothing else passes as a nominal type ([T10.2](../../spec/functions.md#t10-2)) but one with
