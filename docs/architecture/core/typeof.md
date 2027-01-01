@@ -53,6 +53,10 @@ A variable or a field that holds a generic function has no one type, also with t
 
 - `rings.vl:ringOf` reads off the declarations whether a `typeof` closes a ring, whatever is asked first.
 - `tops.vl:typeOfValue` refuses one that the solver shows, where a variable gets no type.
+- One through what is put in a list, such as `function add(x: typeof r) { all().push(x) }` where `all` gives `r`, wraps the type of
+  `r` once more in each round of the module's walk. `growth.vl:holdsItself` ends those, and `module.vl:refuseRing`
+  reports it at a `typeof` of the variable (`Run.copied`). Any other round without an end stops at the limits of
+  `settleModule`.
 - One through what a function gives, such as `let a = (n: i32) => { return (m: typeof a) => 1 }`, is known once all is
   walked. Each instance keeps what `typeof` gave in it (`Instance.askings`), saved with it, and
   `result_rings.vl:refuseRings` judges the type: whether it has in it the function that the `typeof` is written at, or
