@@ -1242,7 +1242,12 @@ Neither writes `x`.
 ```vl
 import { clone } from "std:copy"
 
-type Unit = { hp: i32, pos: { x: f64, y: f64 }, tags: string[], target: string | null }
+type Unit = {
+  hp: i32,
+  pos: { x: f64, y: f64 },
+  tags: string[],
+  target: string | null,
+}
 const base: Unit = { hp: 10, pos: { x: 1, y: 2 }, tags: ["a"], target: "z" }
 const a = base.clone()
 a.pos.x = 9
