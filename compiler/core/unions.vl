@@ -7,21 +7,27 @@ import { eachProved } from "./overlaps"
 import { ObjLit } from "../ast"
 import { OImm, OStr, Opnd, ovOf, sIf } from "../ir"
 import {
+  BOX_ALONE,
   BOX_IS,
   BOX_LOOK,
   BOX_PUT,
+  BOX_SHARED,
   BOX_SLOT,
   BOX_TAKE,
+  BOX_TELLS,
   BOX_VIEW,
   assign,
+  binary,
   closeBody,
   end,
   imm,
   isNumbered,
   joinVar,
   let_,
+  local,
   openBody,
   stmt,
+  when,
 } from "./code"
 import { agrees, arrive, deliver } from "./deliver"
 import {
@@ -89,6 +95,7 @@ import {
   NEVER,
   NULL,
   STR,
+  TypeNode,
   Types,
   U32,
   U64,
@@ -1116,6 +1123,148 @@ export function anyWay(w: Walk, v: Value, build: (x: Value) => Opnd): Opnd {
   }
   outer.push(...rest.does)
   return rest.gives
+}
+
+// Whether `build` gives yes for what `v`, in a box, is as one of the members that it may be, each asked until one does.
+// `nameOf` gives a type with the names that the program knows it by.
+export function someWay(
+  w: Walk,
+  v: Value,
+  nameOf: (t: i32) => i32,
+  build: (x: Value) => Opnd,
+): Opnd {
+  const o = lasting(w, v.op)
+  const ways = waysIn(w.ts, v.ty)
+  const are = tellWays(w, o, v.ty, ways, ways.map((x) => nameOf(x.ty)))
+  const out = local(w.b, BOOL)
+  assign(w.b, out, imm(BOOL, 0))
+  for x, i in ways {
+    const no = binary(w.b, BOOL, "eq", ovOf(out), imm(BOOL, 0))
+    when(w.b, binary(w.b, BOOL, "and", are[i], no), () => {
+      assign(w.b, out, build(plain(x.ty, take(w, o, v.ty, x))))
+    })
+  }
+  return ovOf(out)
+}
+
+// Of each of `ways`, the members of union `t`, whether `o` in its box may be that one. `names` are their types by their
+// names. Only its name says that a record is of a nominal type, so it is taken for one where no other member fits it.
+function tellWays(w: Walk, o: Opnd, t: i32, ways: Way[], names: i32[]): Opnd[] {
+  const shared = sharedIn(w.ts, t)
+  const fits = local(w.b, BOOL)
+  assign(w.b, fits, imm(BOOL, 0))
+  const own: i32[] = []
+  for x in ways {
+    const is_ = local(w.b, BOOL)
+    own.push(is_)
+    if !shared.includes(x.from) {
+      assign(w.b, is_, step(w, BOOL, BOX_IS, o, x.from))
+      continue
+    }
+    assign(w.b, is_, isOfWay(w, o, x))
+    assign(w.b, fits, binary(w.b, BOOL, "or", ovOf(fits), ovOf(is_)))
+  }
+  // The types alone may not say that a record with a link can be read as any member. Then it is the first that holds its
+  // layout.
+  when(w.b, binary(w.b, BOOL, "eq", ovOf(fits), imm(BOOL, 0)), () => {
+    for x, i in ways {
+      if !shared.includes(x.from) { continue }
+      const has = step(w, BOOL, BOX_IS, o, x.from)
+      const none = binary(w.b, BOOL, "eq", ovOf(fits), imm(BOOL, 0))
+      assign(w.b, own[i], binary(w.b, BOOL, "and", has, none))
+      assign(w.b, fits, binary(w.b, BOOL, "or", ovOf(fits), ovOf(own[i])))
+    }
+  })
+  const other = local(w.b, BOOL)
+  assign(w.b, other, imm(BOOL, 0))
+  const named: boolean[] = []
+  for x, i in ways {
+    const isNamed = shared.includes(x.from)
+      && membersOf(w.ts, names[i]).some(
+      (m) => isNew(w.ts, slotType(w.ts, ownOf(w.ts, m))),
+    )
+    named.push(isNamed)
+    if !isNamed {
+      assign(w.b, other, binary(w.b, BOOL, "or", ovOf(other), ovOf(own[i])))
+    }
+  }
+  const none = lasting(w, binary(w.b, BOOL, "eq", ovOf(other), imm(BOOL, 0)))
+  const out: Opnd[] = []
+  for x, i in own {
+    out.push(
+      if named[i] { binary(w.b, BOOL, "and", ovOf(x), none) } else { ovOf(x) },
+    )
+  }
+  return out
+}
+
+// Whether a record in the box of a union `t` may have a layout that two members hold. Once the storage is known,
+// `by_layout.vl:sharesLayout` says it.
+export function mayShare(ts: Types, t: i32): boolean {
+  return isBox(ts, t) && sharedIn(ts, t).length > 0
+}
+
+// The places of union `t` whose records may have a layout that another member holds. The list is kept, so no caller may
+// change it.
+function sharedIn(ts: Types, t: i32): i32[] {
+  const had = keptAt(ts, ts.sharing, t)
+  if had != null { return had }
+  const around = begin(ts)
+  const ways = waysIn(ts, t).filter((x) => isOwnRecord(ts, x.from))
+  const mayMeet = (x: Way, y: Way) => membersOf(ts, x.ty).some(
+    (k) => membersOf(ts, y.ty).some((m) => mayBeStoredAlike(ts, k, m)),
+  )
+  const out = ways
+    .filter((x) => ways.some((y) => y != x && mayMeet(x, y)))
+    .map((x) => x.from)
+  return keep(ts, ts.sharing, t, out, around)
+}
+
+// The record that a place of type `m` holds.
+function recordIn(ts: Types, m: i32): TypeNode {
+  return typeAt(ts, structure(ts, nameless(ts, slotType(ts, ownOf(ts, m)))))
+}
+
+// Whether one layout may be that of an `a` and of a `b`, two records: no field of both has numbers, texts or booleans of
+// other kinds in them. Only a `readonly` field holds a number of another type than its own.
+function mayBeStoredAlike(ts: Types, a: i32, b: i32): boolean {
+  const x = recordIn(ts, a)
+  const y = recordIn(ts, b)
+  for name, i in x.names {
+    const k = y.names.indexOf(name)
+    if k < 0 || x.kids[i] == y.kids[k] { continue }
+    const p = onlyBase(ts, x.kids[i])
+    const q = onlyBase(ts, y.kids[k])
+    if p < 0 || q < 0 || p == q { continue }
+    if p == NEVER || q == NEVER || !isNum(p) || !isNum(q) { return false }
+    if !x.marks[i] && !y.marks[k] { return false }
+  }
+  return true
+}
+
+// What a field of type `t` holds: the one type of its numbers, texts or booleans, `NEVER` for other values alone, or -1
+// where it may be null or several of these.
+function onlyBase(ts: Types, t: i32): i32 {
+  let out = -1
+  for m in membersOf(ts, nameless(ts, t)) {
+    const s = literalBase(ts, shapeOf(ts, m))
+    if s == NULL { return -1 }
+    const own = if typeAt(ts, s).form == "prim" { s } else { NEVER }
+    if out != -1 && own != out { return -1 }
+    out = own
+  }
+  return out
+}
+
+// Whether `o`, in a box, can be read as `x`, one of the members that may share a layout. One with an `i32` is stored alike
+// where both have a `readonly` field of a wider number, and then what it stores says it.
+function isOfWay(w: Walk, o: Opnd, x: Way): Opnd {
+  const out = local(w.b, BOOL)
+  assign(w.b, out, step(w, BOOL, BOX_ALONE, o, x.from))
+  when(w.b, step(w, BOOL, BOX_SHARED, o, x.from), () => {
+    assign(w.b, out, step(w, BOOL, BOX_TELLS, o, x.ty))
+  })
+  return ovOf(out)
 }
 
 // What `build` gives, of type `ty`, where value `o` of type `from` is one of `ways`, and `other` where it is
