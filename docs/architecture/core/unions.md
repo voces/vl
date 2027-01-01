@@ -92,18 +92,19 @@ both is full, and a record's `true` or `false` field tells its member of a union
 
 **What a test shows.** A variable is known as `split`'s answer in the arm the test guards, by the facts of a test
 against `null` ([nulls](nulls.md)). A record known by a test as a type whose fields its place lacks is read at that, or
-as each that it may be (`unions.vl:viewOf`). A container keeps its own type beside what was shown (`types.vl:provedAs`),
-and a `readonly` one stays so. Such a read asks nothing again (`unions.vl:isSameIn`). A part of a nominal type that
-passed as what it is made of reads as that (`joins.vl:passedPart`), unless the test is for a literal, and past the test
-as before it (`joins.vl:pastTest`, `paths.vl:pastFact`), but for a guard whose other arm leaves. A tested record goes to
-a place of the type the test found where its own type takes no more in the fields both name; else it is only read there
+as each that it may be (`unions.vl:viewOf`). A container keeps its type beside what was shown (`types.vl:provedAs`), and
+a `readonly` one stays so. Such a read asks nothing again (`unions.vl:isSameIn`). A part of a nominal type that passed
+as what it is made of reads as that (`joins.vl:passedPart`), unless the test is for a literal, and past the test as
+before it (`joins.vl:pastTest`, `paths.vl:pastFact`), but for a guard whose other arm leaves. A tested record goes to a
+place of the type found where its own takes no more in the fields both name; else it is only read there
 (`deliver.vl:agrees`). What a test found in its fields or elements ends at a call and at a write to an element, or to a
-field of that name whose value does not pass the test there (`looked.vl:leaves`), of any object; which member of its own
-type the value is stays known (`nulls.vl:standing`). A field that the value's own type doesn't name isn't seen written
-there, so a write of another type to it in any record that comes there is refused (`storage.vl:testedAs`, `brokenBy`).
-One that it names keeps its type where others may write more than the test found (`unions.vl:foundAs`), but not in a new
-list or record. Where a record of one type fails a test by one field alone, that field has none of what it asked for
-(`nulls.vl:onlyField`). A test that asks to write a [`readonly`](readonly.md) field tells nothing.
+field of that name whose value does not pass there (`looked.vl:leaves`); which member of its type the value is stays
+known (`nulls.vl:standing`). A field that its own type doesn't name isn't seen written, so a write of another type to it
+in a record that comes there is refused (`storage.vl:testedAs`, `brokenBy`). One that it names keeps its type where
+others may write more than the test found (`unions.vl:foundAs`), but not in a new list or record, nor beside a member
+that takes other values there, as a box may hold a record that fits both as either (`by_layout.vl:sharesLayout`). Where
+a record of one type fails a test by one field alone, that field has none of what it asked for (`nulls.vl:onlyField`). A
+test that asks to write a [`readonly`](readonly.md) field tells nothing.
 
 **A test with a nominal type inside** is answered by the types (`fits.vl:unionTest`): a part of a nominal type passes as
 what it is made of, and nothing else passes as a nominal type ([T10.2](../../spec/functions.md#t10-2)) but one with
