@@ -73,8 +73,12 @@ made, or that a call of one of those made, is still open.
   a copy that the first code loads.
 - **Input.** `compiler/core/closed.vl:Closed`: the functions after every pass that both backends share, the types of
   their objects, what the module's variables hold first, and the host's functions by name. A build for `-O` makes it,
-  and only where `compiler/core_build.vl:keepClosed` was called, which has it leave the wasm file out. Small functions are
+  and only where `compiler/core_build.vl:keepClosed` was called, which has it leave the wasm file out. `Closed.externs` names
+  what the program declares `extern` and has no function for (`served.vl:unserved`), with the types of the wasm file. Small functions are
   copied into their callers before the generator sees them ([`ir-loops`](ir-loops.md), "Calls").
+- **In place of a host.** `nativeFile`'s `given` has the values of the host's variables, as bits and in the order of `Closed.externs`,
+  which `constants.vl:constantsOf` has the file begin with, and what the program says where it calls a function that is not there. What
+  it has neither for is refused. `tools/vl/externs.vl` makes both from a command line.
 - **Lists, texts and maps.** `compiler/native/raw.vl:rawClosed` rewrites every function first, so that the generator
   finds only records, arrays and calls: a list is a record of its array, its length and its room, a text a stretch of an
   array of bytes, and a map or set a record of its arrays, which only the shared helpers search and write. What both
@@ -143,7 +147,8 @@ made, or that a call of one of those made, is still open.
   an array. Nothing is aligned to 16, so only moves that allow this touch memory. Registers that calls keep are saved by
   8 bytes alone, so a vector that lives over a call has slots. The sign and the other bits of a NaN are the processor's.
 - **Atomic operations.** `compiler/native/memory.vl:atomic` asks for the alignment first and then for the end, as wasm's
-  engines do. Memory is not shared between threads, so a wait is a trap and a notify wakes nobody. Wasm asks for one order
+  engines do. A program has one thread, so a notify wakes nobody, and a wait is a trap, but in shared memory where the value
+  is not the awaited one. Wasm asks for one order
   of all atomic operations that every thread sees. What gives it, in `x64_atomics.vl` and `arm64_atomics.vl`:
 
   | Operation | x86-64 | ARM |
@@ -163,19 +168,26 @@ made, or that a call of one of those made, is still open.
   function saves the registers in slots of its own, so the usual way costs a compare and a branch.
 - **Collector.** `compiler/native/collect.vl` is Logical IR over addresses, which the generator writes like any other
   function. The heap is up to 32 GB. It begins with an area of 32 MiB for new objects, of which 4 MiB are used, or four
-  times what the stack takes, since each collection reads the whole stack, or eight times what the last one copied,
-  but never more than half of what old objects may still take. Then come the constants, and
+  times what the stack takes, since each collection reads the whole stack, or eight times what the last one copied.
+  Then come the constants, and
   then the old objects in blocks of 32 pages of 32 KiB. A collection of new objects copies all of them that are reachable
-  to the old ones, so the area is empty after each. It starts from the frames, the variables and the marks. One of all
-  objects runs when old ones take half as many pages again as the last such collection left, and 16 blocks at least,
-  but at just under half the heap at the latest, which leaves room for the copies. It copies to new blocks what the
-  frames, the variables and the constants reach, and frees the old ones. Arrays without references go to blocks that nothing
-  reads for references. An object of more than an eighth of a block, which only an array can be, has pages for itself,
-  counts as old and doesn't move: a collection of all marks it, and it wastes less than one page. So 7/16 of the heap can be
-  alive whatever the sizes of what moves, less some 60 blocks and the constants: almost 14 GB, and almost 16 GB of small
-  objects. Large arrays that lie scattered, dead or alive, can leave no place for a block before that, which ends the
-  program. Where the system has fewer addresses the heap is smaller, and 160 blocks at least.
-  It finds a frame's list by its return address, the frames by `FRAME`, and the variables by what the code reads or writes
+  to the old ones, so the area is empty after each. It starts from the frames, the variables and the marks, and follows
+  the first reference of a record first and then those of what it refers to, so what a program reads in that order lies in
+  it. What an array refers to is copied all at once and lies side by side.
+- **Old objects** never move. When those that came since the last time take half as many steps as it left, and 16 blocks at
+  least, `collect.vl:MARK` runs right behind a collection of new objects, while there are none. From the frames, the
+  variables and the constants it sets a live bit for each step (8 bytes) of what is reachable. Then it frees each block
+  without such a bit and lists the others that are an eighth empty or more. Objects that become old fill the holes of those
+  from 128 bytes on, and fresh blocks when there are none. One of more than 8 KiB takes the first block whose widest hole has
+  room for it, so that it doesn't pass by the small ones. An object of more than an eighth of a block, which only an array
+  can be, has pages for itself, counts as old at once, and wastes less than one page; its first live bit speaks for it. Live
+  bits are only read while nothing but the collector runs, so an object can't become reachable behind its back.
+- **The heap's end.** A collection can't stop halfway, so before the program goes on, as many blocks must be free as all that
+  the area holds may need (`FITS`, asked in `ROOM`). Where they aren't, the area shrinks to its smallest, then old objects are
+  marked, and only then is the heap full. A large array that would take those blocks has the same done first. So almost
+  all of the heap can be alive if it is full of small objects. Since old objects stay, one that lives in each block leaves no
+  place for a large array, which ends a program of which little is alive. Where the system has fewer addresses the heap is smaller, and 160 blocks at least.
+- **Roots.** The collector finds a frame's list by its return address, the frames by `FRAME`, and the variables by what the code reads or writes
   there as references.
 - **Marks.** A collection of new objects doesn't read the old ones, so it has to know which refer to new ones. `putRef`
   asks behind each write whether the reference is one to a new object and the object written to an old one or a constant:
@@ -183,7 +195,8 @@ made, or that a call of one of those made, is still open.
   of the array and then of each reference. Only then
   `arrays.vl:writeNote` sets a bit for that very place, and adds the bit's word to a list where it had none. So a place
   counts once however often it is written, the list can't overflow, and a large array costs what was written and not its
-  length. Bits and list lie behind the heap and take a sixteenth of its addresses, and memory only where they are used.
+  length. Bits and list lie behind the heap, as do the live bits and the list of what a marking still has to read. They take
+  memory only where they are used.
 - **Calls.** Arguments come in `A0` to `A4` and the float registers 2 to 7, vectors before floats, the rest on the stack, and
   results in `T0` or `F0`, or, for a record given back as its fields, in up to six and seven registers
   (`homes.vl:resultHomes`). `S0` to `S2` and the float registers 8 to 14 are kept over a call. A caller keeps the space for stack
@@ -274,8 +287,10 @@ made, or that a call of one of those made, is still open.
 - **Where it is.** `compiler/entry_tooling.vl`, `scripts/native.vl` and `tools/vl/native.vl` reach `compiler/native/`, and `compiler/entry.vl`
   doesn't, so the seed, the editor and the playground have none of it (`tests/vl-scripts/ci_needs.test.vl`). The released `vl`
   has it through `tools/vl/linux_target.vl`.
-- **Proof.** With `Shape.moves` a collection of new objects and one of all run whenever an object is made, the old ones are overwritten with what no
-  object begins with, which a collection stops at, and so are the registers that a call may change.
+- **Proof.** With `Shape.moves` every new object moves whenever another is made. Every sixteenth time they become old
+  and a marking follows. The places that objects left and those of dead ones are overwritten with what no object begins
+  with, which a collection stops at, and so are the registers that a call may change. A forgotten reference to an old
+  object shows only where nothing else refers to it.
   `layout.vl:layoutMistake` finds each part's place a second time, byte by byte. `tests/vl/native/x64.test.vl` reads
   every instruction back with GNU objdump, over all registers and forms of address. `tests/vl/native/program.test.vl`
   and `numbers.test.vl` run programs of IR built by hand, `objects.test.vl` and `arrays.test.vl` do the same with objects
@@ -303,7 +318,7 @@ It compiles numbers, vectors, booleans, control flow, calls between known functi
 several types, function values, lists, texts, maps, sets, raw memory, atomic operations, prints, and what std asks of a host. A program has one thread. It
 refuses a function with more than six parameters of 16 bytes, a record of more than 128 KiB, one given back of more numbers than there are registers for
 results (`homes.vl:resultHomes`), `std:wasm` and what a program declares
-`extern` itself, but for the clocks and random bytes that std has too. Raw memory ends at 2 GiB, and what it takes is not counted
+`extern` itself, but for the clocks and random bytes that std has too and what `given` has. Raw memory ends at 2 GiB, and what it takes is not counted
 into the heap's limit. Prints wait for the end or for 64 KiB on a terminal too, and the
 reason of output that can't be written is the system's number. A trap's
 report comes also where stdout is full. A frame's line and column are those of the call, where wasm's are those of the statement

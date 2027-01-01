@@ -153,7 +153,7 @@ import {
   memLimits,
   memMinPages,
 } from "../host_memory"
-import { ABI_STR, ABI_U8S } from "../abi_kinds"
+import { ABI_BOOL, ABI_STR, ABI_U8S } from "../abi_kinds"
 import { HostSide, abiOf, shownOf } from "./abi"
 import { crossingOf } from "./crossing"
 import { Export } from "./exports"
@@ -233,7 +233,7 @@ import {
 } from "../gen_state"
 import { TRAP_FLUSH } from "../trap_flush"
 import { tailHelpFnCode } from "../gen_helpers"
-import { Closed, Source } from "./closed"
+import { Closed, Extern, Source } from "./closed"
 import { Host, Instance } from "./record"
 import {
   Glance,
@@ -949,6 +949,7 @@ export function buildProgram(
     helpers,
     memory: if g.memory || io { memory } else { null },
   }
+  const externs = if optimized { w.unserved.map((h) => externOf(p, h)) } else { [] }
   const named = w.exports.some((e) => e.code != null && e.name == "memory")
   if named && x.memory != null {
     p.missing = "an exported function named `memory` beside the program's own memory"
@@ -973,7 +974,7 @@ export function buildProgram(
       fns: waiting.map((u) => u.puFn),
       numbers,
       imports: names.slice(0, imports.length),
-      externs: w.unserved,
+      externs,
       starts: x.start.psStarts,
       globals: [
         ...kept.slice(0, taken).map((_v): Variable | null => null),
@@ -982,7 +983,11 @@ export function buildProgram(
       ],
       helperAt: (kind) => helpFn(gen, kind),
       helper: (kind) => tailHelpFnCode(gen, [], kind),
-      memory: if x.memory == null { null } else { { first: memMinPages(memory), most: memory.mfMax } },
+      memory: if x.memory == null { null } else { {
+        first: memMinPages(memory),
+        most: if memory.mfShared > 0 { memory.mfShared } else { memory.mfMax },
+        isShared: memory.mfShared > 0,
+      } },
       window: globals[WINDOW],
       strings: { text: sTy(gen), bytes: sBackTy(gen) },
       sources: sourcesOf(owns, numbers),
@@ -2619,6 +2624,27 @@ function variableOf(p: Build, w: Walked, g: Global): Variable {
 function sigOf(p: Build, l: UnitLink, params: i32[], result: i32): u8[] {
   const results = if result == VOID || result == NEVER { [] } else { [repOf(p, result)] }
   return sigText(p, l, params.map((t) => repOf(p, t)), results)
+}
+
+// What the program declares as `h`, with the types that `sigOf` writes.
+function externOf(p: Build, h: Host): Extern {
+  const number = (t: i32): string => {
+    const bytes = repValtype(p.gen.reps, repOf(p, t))
+    return match if bytes.length == 1 { bytes[0] as i32 } else { 0 } {
+      0x7f => "i32"
+      0x7e => "i64"
+      0x7d => "f32"
+      0x7c => "f64"
+      _ => "<non-scalar>"
+    }
+  }
+  const isFunction = h.kind == "function"
+  const result = if h.result == VOID || h.result == NEVER { "" } else { number(h.result) }
+  const isBoolean = !isFunction
+    && result == "i32"
+    && crossingOf(p.ts, h.result).kind == ABI_BOOL
+  const type_ = if isFunction { "(" + h.params.map(number).joinText(", ") + ") -> (" + result + ")" } else if isBoolean { "boolean" } else { result }
+  return { name: h.name, isFunction, type: type_ }
 }
 
 // The function type that takes and gives values of these reps.
