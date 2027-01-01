@@ -326,20 +326,26 @@ function sendTo(pid, signal) {
     // It has ended, or isn't this user's.
   }
 }
-function endBeside() {
-  for (const p of beside.values()) if (!p.isOver) sendTo(p.child.pid, 9);
+// Whether the system still keeps the process id of `p`, a program of `beside`, for it. Once the engine has asked for its end, another
+// process can have that id, while something else may still hold the program's output.
+const isOurs = (p) => p.child.exitCode === null && p.child.signalCode === null;
+// They end with this program. Code of its own can't see to that when a signal or a full memory ends the engine, or while
+// the program runs on, so each has a shell that waits until this process is gone.
+function tie(p) {
+  if (onWindows) return;
+  const guard = child.spawn("/bin/sh", ["-c", 'read -r _; kill -9 "$1"', "sh", String(p.pid)], {
+    stdio: ["pipe", "ignore", "ignore"],
+    detached: true,
+  });
+  guard.on("error", () => {});
+  guard.stdin?.on("error", () => {});
+  guard.unref();
+  guard.stdin?.unref?.();
+  p.on("exit", () => guard.kill("SIGKILL"));
 }
-// They end with this program: when it ends by itself, and by a signal that it gets while it has any.
-process.on("exit", endBeside);
-const ENDINGS = ["SIGINT", "SIGTERM", "SIGHUP"];
-const onEnding = (signal) => {
-  endBeside();
-  watchEndings(false);
-  process.kill(process.pid, signal);
-};
-const watchEndings = (on) => {
-  for (const s of ENDINGS) on ? process.on(s, onEnding) : process.off(s, onEnding);
-};
+process.on("exit", () => {
+  for (const p of beside.values()) if (isOurs(p)) sendTo(p.child.pid, 9);
+});
 
 const onWindows = process.platform === "win32";
 const nativeReal = (p) => fs.realpathSync.native(p, { encoding: "buffer" });
@@ -589,10 +595,10 @@ const floor = {
     errno = 0;
     const id = madeBeside++;
     const held = { child: p, out: [[], []], code: 0, isOver: false };
-    if (beside.size === 0) watchEndings(true);
+    tie(p);
     beside.set(id, held);
-    const arrived = vlh.waitFor(() => sendTo(p.pid, 9));
-    for (const [k, from] of [p.stdout, p.stderr].entries()) from.on("data", (c) => held.out[k].push(c));
+    const arrived = vlh.waitFor(() => isOurs(held) && sendTo(p.pid, 9));
+    for (const [k, from] of [p.stdout, p.stderr].entries()) from.on("data", (c) => held.out?.[k].push(c));
     // A child that exits without reading closes the pipe; that is its answer.
     p.stdin.on("error", () => {});
     p.stdin.end(bytesOf(i));
@@ -609,8 +615,7 @@ const floor = {
     if (!p) return -WASI.EBADF;
     if (!p.isOver) return 0;
     beside.delete(id);
-    if (beside.size === 0) watchEndings(false);
-    procIo = p.out.map((c) => Buffer.concat(c));
+    procIo = (p.out ?? [[], []]).map((c) => Buffer.concat(c));
     procCode = p.code;
     return 1;
   },
@@ -618,8 +623,14 @@ const floor = {
   __proc_end__: (id, signal) => {
     const p = beside.get(id);
     if (!p || p.isOver) return 0;
-    for (const pid of withAllBelow(p.child.pid)) sendTo(pid, signal);
-    for (const s of [p.child.stdin, p.child.stdout, p.child.stderr]) s.destroy();
+    // Its output is still read, so that it can write while it ends, and its own end is the end of it all.
+    const drop = () => [p.child.stdout, p.child.stderr].forEach((s) => s.destroy());
+    if (p.out) {
+      p.out = null;
+      p.child.stdin.destroy();
+      isOurs(p) ? p.child.on("exit", drop) : drop();
+    }
+    if (isOurs(p)) for (const pid of withAllBelow(p.child.pid)) sendTo(pid, signal);
     return 0;
   },
   __proc_apart__: (d, b, e, o) => {

@@ -1082,7 +1082,8 @@ function pipe(): i64[] | i64 {
 }
 
 // A program that runs beside this one. `poll` is a file that can be read once something is to do for it: one of its pipes is
-// ready, or it has ended, which `ended` tells. In `open` are this program's ends of its pipes, or -1.
+// ready, or it has ended, which `ended` tells. In `open` are this program's ends of its pipes, or -1. Where `isDropped`, nobody
+// wants its output: it is read, so that the program can go on writing while it ends, and its own end is the end of it all.
 type Beside = {
   poll: i64,
   pid: i64,
@@ -1091,6 +1092,7 @@ type Beside = {
   input: u8[],
   sent: i32,
   got: u8[][],
+  isDropped: boolean,
 }
 // By `poll`.
 const beside: Map<i32, Beside> = Map()
@@ -1131,9 +1133,10 @@ function begin(
     close(open[0])
     open[0] = -1
   }
-  // An older system has none. Then the end is waited for once the pipes are closed.
+  // An older system has none. Then the end is waited for once the pipes are closed. `step` watches it when only that is left,
+  // since it can be read for as long as something else holds the pipes.
   const ended = sys(PIDFD_OPEN, pid)
-  for fd, i in [...open, ended] {
+  for fd, i in open {
     if fd >= 0 { watchIn(poll, 1, fd, if i == 0 { 4 } else { 1 }, 0) }
   }
   beside[poll as% i32] = {
@@ -1144,6 +1147,7 @@ function begin(
     input,
     sent: 0,
     got: [[], []],
+    isDropped: false,
   }
   return poll
 }
@@ -1157,7 +1161,9 @@ function step(b: Beside): boolean | i64 {
     if i > 0 {
       r = readOnce(fd, chunk, 0)
       const to = b.got[i - 1]
-      for k in 0 until (if r > 0 { r as% i32 } else { 0 }) { to.push(chunk[k]) }
+      for k in 0 until (if r > 0 && !b.isDropped { r as% i32 } else { 0 }) {
+        to.push(chunk[k])
+      }
     } else {
       r = sys(
         WRITE,
@@ -1173,7 +1179,10 @@ function step(b: Beside): boolean | i64 {
     close(fd)
     b.open[i] = -1
   }
-  if b.open[1] >= 0 || b.open[2] >= 0 { return false }
+  const isOpen = b.open[1] >= 0 || b.open[2] >= 0
+  if isOpen && !(b.isDropped && b.ended >= 0) { return false }
+  // Once is enough, and the system refuses a second time.
+  if b.ended >= 0 { watchIn(b.poll, 1, b.ended, 1, 0) }
   const status = zeros(4)
   const used = zeros(USED_BYTES)
   const r = sys(
@@ -1184,7 +1193,7 @@ function step(b: Beside): boolean | i64 {
     __bytes_address__(used),
   )
   if r == 0 { return false }
-  for fd in [b.open[0], b.ended, b.poll] {
+  for fd in [...b.open, b.ended, b.poll] {
     if fd >= 0 { close(fd) }
   }
   beside.delete(b.poll as% i32)
@@ -1247,10 +1256,11 @@ export function proc_end(n: i32, signal: i32): i32 {
   const b = beside[n]
   if b == null { return 0 }
   for pid in withAllBelow(b.pid) { sys(KILL, pid, signal as i64) }
-  for fd, i in b.open {
-    if fd >= 0 { close(fd) }
-    b.open[i] = -1
-  }
+  b.isDropped = true
+  b.got = [[], []]
+  if b.open[0] >= 0 { close(b.open[0]) }
+  b.open[0] = -1
+  if b.ended >= 0 { watchIn(b.poll, 1, b.ended, 1, 0) }
   return 0
 }
 

@@ -2,10 +2,9 @@
 //
 //     import { runProgram, startProgram, startDetached, exit, IoError } from "std:process"
 //
-//     const r = runProgram("git", ["status"])         // waits for it
-//     const t = startProgram("git", ["fetch"])        // runs beside this program, which goes on: a `Task`
-//     const id = startDetached("bin/worker", [])      // outlives this program: a process id
-//
+//     const r = runProgram("git", ["status"])      // waits for it
+//     const t = startProgram("git", ["fetch"])     // runs beside this program: a `Task`; not under plain `vl run`
+//     const id = startDetached("bin/worker", [])   // outlives this program: a process id
 // There is no shell, so nothing expands a glob or splits on a space. A non-zero exit is an answer, not an error: only a
 // program that could not be started is one. A `cmd` with a `/` in it starts from `cwd`, a bare one is found on `PATH`. What
 // a program prints can be read once it has ended, not before, and there are no pipelines.
@@ -265,17 +264,17 @@ export function runProgram(
 //
 // What becomes of a program of `startProgram`:
 // - `cancel()` of the task ends it. It and all that it started are asked to end (`SIGTERM`), and if it is still there after 5
-//   seconds, it is ended by force (`SIGKILL`), with what it still has. The task ends at once, and this program stays until the other has ended.
+//   seconds, it is ended by force (`SIGKILL`), with what it still has. That doesn't reach what has lost its starter, as where a shell
+//   has ended and left something running. The task ends at once, and this program stays until the other has ended.
 // - It ends with this program, also when this one calls `exit` or crashes. That is by force, and reaches only the program
 //   itself, not what it started. `.detach()` of the task doesn't change that: it only says that nobody wants the answer.
-//   Under Node, Bun and Deno it stays if this program is killed by `SIGKILL`.
 // - Until it ends, this program doesn't end by itself.
 // - The task has its answer once the program has ended and its output is closed. Something that it started and left running
 //   can hold the output open.
 
 // Starts `cmd` with `args` and goes on: the task gives what `runProgram` gives, and the parameters are the same. `cancel()` of
 // the task ends the program and what it started. It also ends when this program does; see above, and `startDetached` for
-// one that is to outlive it.
+// one that is to outlive it. A program that can't be started is a task that has ended already, with the `IoError`.
 export function startProgram(
   cmd: string,
   args: readonly string[],
@@ -323,7 +322,10 @@ function whenOver(n: i32, f: (i32) => void) {
       s.release()
       f(r)
     })
-    if s is i32 { f(s) }
+    if s is i32 {
+      __proc_end__(n, SIGKILL)
+      f(s)
+    }
     return
   }
   waiting[n] = f
@@ -340,9 +342,10 @@ function whenOver(n: i32, f: (i32) => void) {
   })
 }
 
-// Starts `cmd` with `args` as a program that outlives this one, and gives its process id, for `isRunning` and `sendSignal`. It
-// reads nothing. What it prints, on both streams, is added to the file `output`, which is made if there is none, or is
-// dropped without one. `cwd` and `env` are as for `runProgram`, and `output` starts from this program's directory.
+// Starts `cmd` with `args` as a program that outlives this one, and gives its process id. It reads nothing, and `cwd` and `env` are
+// as for `runProgram`. What it prints, on both streams, is added to the file `output`, from this program's directory, which is made
+// if there is none, also where the start then fails. Without one it is dropped. An `IoError` means it never ran, for a reason of
+// `runProgram`'s or since `output` can't be opened; an empty `output` is `EINVAL`.
 export function startDetached(
   cmd: string,
   args: readonly string[],
@@ -372,7 +375,7 @@ export function startDetached(
 //
 // The system gives the id of a process that has ended to another one, sooner or later. So an id that was saved long ago may name
 // a program that has nothing to do with yours. Delete a saved id when its program has ended, and after a restart of the
-// machine.
+// machine. On Windows both functions stop a program of `vl run` with an error.
 
 // What `sendSignal` can send. `SIGTERM` asks a program to end, `SIGINT` does so as Ctrl-C does, and `SIGKILL` ends it by force.
 // What the others mean is up to the program; many read their settings again at `SIGHUP`.
@@ -398,7 +401,7 @@ function numberOf(s: Signal): i32 {
   }
 }
 
-// Whether a process with this `id` runs, whoever started it.
+// Whether a process with this `id` runs, whoever started it. A saved id may by now be that of another program.
 export function isRunning(id: i32): boolean {
   // 0 and the numbers below name groups of processes.
   if id <= 0 { return false }
