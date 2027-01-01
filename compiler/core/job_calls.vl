@@ -32,7 +32,16 @@ import {
 } from "./job_copies"
 import { Makings, isThere, makersOf, newMakings } from "./job_makes"
 import { reachedBy } from "./job_reach"
-import { Finding, Jobs, findingsOf, jobDoes, jobWords, newJobs } from "./jobs"
+import {
+  Finding,
+  Jobs,
+  calledJob,
+  findingsOf,
+  jobWords,
+  makesInside,
+  newJobs,
+  viaWords,
+} from "./jobs"
 import { Instance, isStd } from "./record"
 import { close, open } from "./saved_code"
 import { structure } from "./shapes"
@@ -40,6 +49,8 @@ import { I32, Types, typeAt } from "./table"
 import { placeOf } from "./functions"
 import { nodeAt } from "./tree"
 import { Run, bare } from "./values"
+import { shownName } from "./early"
+import { lineOf } from "./words"
 
 // The module whose functions ask.
 const THREAD = "std:thread"
@@ -110,7 +121,7 @@ export function jobAnswers(
     inJobs: Set(),
     entries: [],
     reads: Set(),
-    makings: newMakings(jobs),
+    makings: newMakings(jobs, seen),
   }
   if isHelped {
     for by in seen { noteJobs(a, by) }
@@ -183,6 +194,9 @@ function settle(a: Asked, by: Instance) {
   // Who may send the job gives the number.
   if asks == JOB_ENTRY { return }
   let isSame = true
+  // Code that stops for want of a type must not run, so the job stays on the caller's thread.
+  const isUntold = sender != null
+    && reachedBy(run, sender, []).globals.has(UNTOLD)
   for c in askedAt(a.seen, by) {
     const job = named ?? handedAt(run, c)
     if job != null {
@@ -217,15 +231,16 @@ function settle(a: Asked, by: Instance) {
       isSame = false
       continue
     }
-    if sender?.name == ALONE && !a.stays.some((s) => s.node == c.node) {
-      a.stays.push({ node: c.node, text: stayWords(a.jobs, job, stay) })
+    // A function that nothing calls has no job yet.
+    if sender?.name == ALONE && !isUntold {
+      const why = stayWords(a.jobs, job, stay, c.node)
+      const had = a.stays.find((s) => s.node == c.node)
+      // A place has one warning of a code, and a call in a function that hands on jobs may have several.
+      if had == null { a.stays.push({ node: c.node, text: STAYS + why }) }
+      else if !had.text.includes(why) { had.text += ". Also, " + why }
     }
   }
-  // Code that stops for want of a type must not run, so the job stays on the caller's thread.
-  if sender != null
-    && (!a.isHelped || reachedBy(run, sender, []).globals.has(UNTOLD)) {
-    isSame = true
-  }
+  if sender != null && (!a.isHelped || isUntold) { isSame = true }
   answer(run.ts, by.code, !isSame)
   if isSame || named == null || sender == null { return }
   const code = calledBy(run, sender).find((i) => i.name.startsWith("serve"))
@@ -236,15 +251,20 @@ function settle(a: Asked, by: Instance) {
 }
 
 const NOT_TOLD: Stay = {
-  why: "comes here as a value of a function type",
+  why: "has types that each call chooses, and can't go to another thread by its name",
   at: -1,
-  instead: "leave out the type of the parameter that hands it on",
+  instead: "write a lambda that calls it, with the type of its parameter",
 }
 
-// The warning for a call whose job no helper can run.
-function stayWords(j: Jobs, job: Instance, s: Stay): string {
-  return "this job runs on the thread that calls `background`, so a web page stands still meanwhile: "
-    + jobDoes(j, job, s.at)
+const STAYS = "this job runs on the thread that calls `background`, so the program, such as a web page, stands still meanwhile: "
+
+// Why no helper can run `job`, for the warning at call `node`.
+function stayWords(j: Jobs, job: Instance, s: Stay, node: i32): string {
+  // A function that hands on a job has the call, and the lambda is elsewhere.
+  const isElsewhere = shownName(job) == "" && !makesInside(node, job.decl)
+  return (if isElsewhere { "the lambda" + lineOf(job.decl) } else { calledJob(job) })
+    + " "
+    + viaWords(j, job, s.at)
     + s.why
     + (if s.instead == "" { "" } else { "; " + s.instead })
 }

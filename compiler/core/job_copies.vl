@@ -173,15 +173,17 @@ export function whyNotSent(
   })
   if !isFlat { return itself("gives objects with others in them", "") }
   const taken = whyNoBytes(ts, input, [])
-  if taken != "" { return itself("takes " + taken, "") }
+  if taken != "" { return itself("takes " + taken, inList(taken)) }
   const given = whyNoBytes(ts, to, [])
-  if given != "" { return itself("gives " + given, "") }
+  if given != "" { return itself("gives " + given, inList(given)) }
   const r = reachedBy(run, job, [])
   for key, ty in r.globals {
     if isThere({ key, ty }) { continue }
     const home = key.slice(0, key.indexOf("#"))
-    return if home.startsWith("std:") { itself("uses a variable of `" + home + "`", "") } else { itself(
-      "reads `" + bareName(key) + "`, which another thread can't make for itself",
+    return if home.startsWith("std:") { itself("uses what `" + home + "` keeps while the program runs", "") } else { itself(
+      "reads `"
+        + bareName(key)
+        + "`, which isn't only calculated from other constants",
       "pass it in the input",
     ) }
   }
@@ -189,16 +191,16 @@ export function whyNotSent(
   for k in r.order {
     const code = run.all.list[k].code
     const said = open(ts, code)
-    let why = if code.vars.some((v) => isKeyedByObject(ts, v.ty)) { BY_IDENTITY } else { "" }
+    let why = if !code.vars.some((v) => isKeyedByObject(ts, v.ty)) { "" } else if run.all.list[k].home.key == "std:copy" { CLONES } else { BY_IDENTITY }
     for n in code.stmts {
       const h = irRhsOf(n)
       if h == null || why != "" { continue }
       const a = askedBy(run, code, h)
       // A mark finds what stands in two places, as `clone` does with lists.
       if h is RHidden {
-        why = "calls `clone`"
+        why = CLONES
       } else if a.what == "identity" {
-        why = BY_IDENTITY
+        why = if run.all.list[k].home.key == "std:copy" { CLONES } else { BY_IDENTITY }
       } else if a.what == "any" {
         why = "does something that has no rule for other threads"
       }
@@ -208,17 +210,23 @@ export function whyNotSent(
       return {
         why,
         at: k,
-        instead: if why == BY_IDENTITY && !isStd(run.all.list[k].home) { "compare what is in them, such as an id" } else { "" },
+        instead: if why == CLONES { "clone what is in it one by one, as `q.map((x) => clone(x))` does" } else if why == BY_IDENTITY && !isStd(run.all.list[k].home) { "compare what is in them, such as an id" } else { "" },
       }
     }
   }
   return if isSame { null } else { itself(
-    "tests or compares what may be stored otherwise than its type says, as a record with more fields is",
-    "",
+    "tests or compares records that may have more fields than their type names",
+    "test and compare the fields that you mean",
   ) }
 }
 
 const BY_IDENTITY = "compares objects by identity"
+const CLONES = "can't copy a list with objects in it on another thread"
+const HOLDS_ITSELF = "a record of a type that holds itself, like a tree"
+
+function inList(why: string): string {
+  return if why == HOLDS_ITSELF { "keep such records in a list, and have them name each other by index" } else { "" }
+}
 
 function itself(why: string, instead: string): Stay {
   return { why, at: -1, instead }
@@ -231,9 +239,7 @@ function whyNoBytes(ts: Types, t: i32, around: i32[]): string {
   for m in shapeMembers(ts, shapeOf(ts, knownAs(ts, t))) {
     const own = rootOf(ts, m)
     if isPlain(ts, own) { continue }
-    if around.includes(own) {
-      return "a record of a type that holds itself, like a tree"
-    }
+    if around.includes(own) { return HOLDS_ITSELF }
     const n = typeAt(ts, structure(ts, own))
     const isPart = ["list", "map", "set", "record"].includes(n.form)
     if !isPart || isByIdentity(n) {
@@ -316,7 +322,7 @@ function hasTwoTypes(ts: Types, t: i32, made: Made): boolean {
 }
 
 // Whether a record made at type `made` may be one of type `at`: it has those fields, and what each can hold.
-function standsAt(ts: Types, made: i32, at: i32): boolean {
+export function standsAt(ts: Types, made: i32, at: i32): boolean {
   const has = typeAt(ts, made)
   const named = typeAt(ts, structure(ts, at))
   return named.names.every((n) => has.names.includes(n))

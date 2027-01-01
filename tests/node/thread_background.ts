@@ -308,6 +308,17 @@ background((q: string) => "\\{NAMES[q] ?? 0}" + WORDS[1], "a").onDone((r) => { p
 
 test("std:thread: which jobs in the background may go to a helper", { skip: SKIP }, async () => {
   const P = "type P = { x: f64 }\nconst p: P = { x: 1.0 }";
+  const WRITTEN = `type Seen = { readonly tags: readonly string[], readonly id: i32 }
+type Own = { readonly tags: string[], readonly id: i32 }
+type Item = { readonly id: i32 }
+function load(): readonly Item[] {
+  const a: Seen = { tags: ["a"], id: 1 }
+  return [a]
+}
+const ITEMS = load()
+function tag(x: Item | Own) { if x is Own { x.tags.push("b") } }
+function tags(x: Item | Seen): i32 { return if x is Seen { x.tags.length } else { -1 } }
+`;
   for (const [isSent, top, input, body] of [
     [true, P, "p", "({ a: { x: q.x }, b: [q, q] })"],
     [true, P, "[p, p]", "q.map((r) => ({ at: r, by: 1 }))"],
@@ -319,6 +330,9 @@ test("std:thread: which jobs in the background may go to a helper", { skip: SKIP
     [true, P, "[p, p]", "q[0]"],
     [true, "const T: readonly i32[] = [1, 2]", "1", "T[q]"],
     [false, "let n = 1\nconst T: readonly i32[] = [n]\nn = 2", "0", "T[q]"],
+    // A test at the type `Own` lets `tag` write into the constant.
+    [false, WRITTEN + "tag(ITEMS[0])", "0", "tags(ITEMS[q])"],
+    [true, WRITTEN.replace("x is Own", "x is Seen").replace("x.tags.push(\"b\")", "print(x.id)").replace("| Own)", "| Seen)"), "0", "tags(ITEMS[q])"],
   ] as [boolean, string, string, string][]) {
     const text = `import { background } from "std:thread"\n${top}\nexport function run() { background((q) => ${body}, ${input}).detach() }\n`;
     const module = new WebAssembly.Module(await build(text) as BufferSource);
