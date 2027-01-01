@@ -275,8 +275,8 @@ Some std modules need something from the host, such as files.
 | host | provides |
 | --- | --- |
 | `vl run`, `vl test` | every std module but `std:net` ([STD3.12](#std3-12)), `std:timer` ([STD3.11](#std3-11)) and `serve` of `std:http` ([STD3.13](#std3-13)) |
-| `vl run --engine=node`, `bun`, `deno` or `js` | those of `vl run` but `std:wasm` ([STD3.8](#std3-8)) |
-| the JavaScript loader | `std:io`, `std:time` and `std:random`, but not `std:fs`, `std:process`, `std:env`, `std:args`, `std:wasm`, `std:net`, `std:timer` or `serve` of `std:http` |
+| `vl run --engine=node`, `bun`, `deno` or `js` | those of `vl run` and `std:timer`, but not `std:wasm` ([STD3.8](#std3-8)) |
+| the JavaScript loader | `std:io`, `std:time`, `std:random` and `std:timer`, but not `std:fs`, `std:process`, `std:env`, `std:args`, `std:wasm`, `std:net` or `serve` of `std:http` |
 | a program from `vl build --target=linux-x64` | every one but `std:wasm` |
 
 Every other std module works on any host.
@@ -293,17 +293,30 @@ leave out code that it can prove never runs. A later compiler never leaves out l
 is a native one, and the error names the module. So the JavaScript loader refuses a program that
 calls `readTextFile`, and names `std:fs`.
 
-**No std host function calls back into your program.** It returns without running any of the
-program's exports, on every host, also on one that you write. What `std:timer` and `std:net` call
-later is called by std, after the top-level code has ended ([STD3.11](#std3-11)).
+**To find this out while you build**, use `vl build --target=browser` or `--target=node`. They build for the JavaScript
+loader, in a web page or in Node, and refuse such a program where your code uses the std module:
+
+```text
+[ERROR]: `readTextFile` needs `std:fs`, which a web page doesn't have: declare an `extern function` and have the page provide it
+```
+
+A program that only takes `errnoName` from `std:fs` builds, since that needs no host. Both targets refuse the same calls,
+because the loader gives a program no more in Node than in a page; `vl run --engine=node` gives it more. What the program can
+reach is decided before `-O` removes code. A program that is not refused becomes the same WebAssembly module as without a target.
+
+**No std host function calls back into your program** before it returns. It runs none of the
+program's exports, on every host, also on one that you write. What `std:timer` and `std:net` call later,
+std calls once the top-level code has ended, one call at a time ([STD3.11](#std3-11)).
 
 > Why: A program that needs files can do nothing without them, so it is best to know before it starts, by the
 > name of the module that you imported. A program that loads on a host today still loads there later, because
-> what it can reach only gets smaller. Since host functions never call back, you can call them while the
-> program starts, before every variable has its value ([statements.md §S3.2a](statements.md#s3-2a)).
+> what it can reach only gets smaller. Since no host function calls back before it returns,
+> and std calls nothing until the top-level code has ended, you can call them while the program starts, before every
+> variable has its value ([statements.md §S3.2a](statements.md#s3-2a)).
 
 > Status: partial: `std:time` and `std:random` need their host functions as soon as anything is imported from them,
-> also if it is not used, in a build without `-O`.
+> also if it is not used, in a build without `-O`. A build for a target names the start of the file, not the `export`,
+> where a program only exports a function of std again.
 
 ## <a id="std3"></a>STD3. The modules
 
@@ -318,6 +331,7 @@ later is called by std, after the top-level code has ended ([STD3.11](#std3-11))
 | `std:buffer` | byte buffers ([STD3.3](#std3-3)) |
 | `std:bytes` | a `u8[]` of zeros, reading integers from one, hex text, and bytes as text |
 | `std:compress` | compressing bytes and back: gzip, zlib and bare DEFLATE |
+| `std:copy` | copies of a value, as it is or with changes, and changes written into a record ([STD3.15](#std3-15) to [STD3.15c](#std3-15c)) |
 | `std:date` | points in time, durations and calendar dates, conversion to and from UTC, and ISO 8601 text |
 | `std:debug` | any value as text, for whoever writes the program ([STD3.6c](#std3-6c)) |
 | `std:env` | the environment that the program started with |
@@ -340,6 +354,7 @@ later is called by std, after the top-level code has ended ([STD3.11](#std3-11))
 | `std:stats` | median, percentiles and the like for a list of `f64` |
 | `std:str` | string operations that are not built in |
 | `std:test` | writing tests in VL, run by `vl test` |
+| `std:thread` | loops whose calls may run on several threads at once ([STD3.16](#std3-16) to [STD3.16b](#std3-16b)) |
 | `std:time` | the host's clock, and one that never goes back |
 | `std:timer` | functions that are called later ([STD3.11](#std3-11)) |
 | `std:utf16` | strings as UTF-16 code units, and back |
@@ -1278,6 +1293,8 @@ ended, std makes the calls, of `std:timer` and `std:net` alike:
   connection that was ended counts as open until the other side has closed too, but, once everything is
   sent, for 2 seconds at most ([STD3.12b](#std3-12b)).
 
+In a program that JavaScript loaded, the page can still call the exports after that ([STD3.11a](#std3-11a)).
+
 `exit` and an error that stops the program end it at once.
 
 **`t.cancel()`** ends the calls of a timer, also inside its own `f`. After the last call it does nothing.
@@ -1301,6 +1318,34 @@ const t = every(50, (_) => { t.cancel() }) // refused: `t` may be read before it
 
 > Why: Top-level code often makes several things that belong together, and a call before all of them are there
 > would find some missing. `f` receives the timer, since it can't read the variable that `every` is to fill.
+
+### <a id="std3-11a"></a>**STD3.11a** Timers under JavaScript
+
+In a web page, and under Node, Bun or Deno, std makes the calls of [STD3.11](#std3-11) from the host's own event loop, in
+the same order.
+
+```vl
+import { Timer, every } from "std:timer"
+
+let t: Timer | null = null
+let n = 0
+export function start() {
+  t?.cancel()
+  t = every(1000, (_) => { n += 1; print("\{n}") })
+}
+export function stop() { t?.cancel() }
+```
+
+- **The first call** comes after the JavaScript loader's `load` has returned.
+- **Exports** that the page calls by itself run between the calls, and may make and cancel timers. Timers that are due
+  together may be called without a pause.
+- **When no timer is left**, the page can still call the program's exports, and these may make new timers.
+  `vl run --engine=node` ends then, as a native program does.
+- **An error in a call** is reported like one in the top-level code, and std makes no more calls, also none of timers that
+  an export makes later. The page can still call the exports.
+- **An error in an export** goes to the page that called it, and the timers go on.
+- **A browser may call later than asked:** timers that follow each other come at most about every 4 milliseconds, and in a
+  tab that is hidden they may be late by a minute or more.
 
 ### <a id="std3-12"></a>**STD3.12** Connections to other programs
 
@@ -1729,3 +1774,348 @@ print(upgrade(q, (_) => ({})).status) // prints 403
 > Why: A browser lets each page open a WebSocket to each server and sends the user's cookies along, so a server that
 > took every page would let other websites act for its users. Functions for `message` and `close`, and not a loop that waits,
 > are what `std:net` and `std:timer` have too.
+
+### <a id="std3-15"></a>**STD3.15** Copying a value, with changes
+
+`x.clone()` from `std:copy` is a copy of `x` all the way down. `x.clone(changes)` is a copy with some fields changed.
+Neither writes `x`.
+
+```vl
+import { clone } from "std:copy"
+
+type Unit = {
+  hp: i32,
+  pos: { x: f64, y: f64 },
+  tags: string[],
+  target: string | null,
+}
+const base: Unit = { hp: 10, pos: { x: 1, y: 2 }, tags: ["a"], target: "z" }
+const a = base.clone()
+a.pos.x = 9
+print(base.pos.x) // prints 1
+const b = base.clone({ hp: 0, pos: { x: 5 }, target: null })
+print("\{b.hp} \{b.pos.x} \{b.pos.y} \{b.target == null}") // prints 0 5 2 true
+```
+
+**Changes.** In a record, the changes give some of its fields:
+- A record that leaves out a field of the one that is there is merged into it: what it leaves out keeps its value,
+  also a field that can be `null`. The same goes for one whose inner record leaves out a field.
+- Any other value replaces the old one and goes in as it is. So `world.clone({ player: world.units[1] })` has that very
+  unit as its player.
+- A whole record that exists already has to fit its field as anywhere. It is refused if it stores a field differently, as an
+  `i32` for an `f64`, unless that field is `readonly` ([records.md §T4.5](records.md#t4-5)).
+- A record of a `new` type is never merged into one of another type, and replaces one only with `as`
+  ([functions.md §T10.2](functions.md#t10-2)).
+- A list, a map, a set, a union and a record that may be `null` are never merged, so the changes give them whole. If `x` itself is
+  no record, the changes are its new value.
+
+The result itself is always a new record. Each value has to fit its field, and an error is at the field, or at the
+argument where the changes are a variable. Changes cannot name a field that the record does not have, also not in a
+variable. Only a whole record that replaces a field may have more fields ([records.md §T4.6](records.md#t4-6)).
+
+```vl
+import { clone } from "std:copy"
+
+type Unit = { hp: i32, pos: { x: f64, y: f64 } | null }
+const base: Unit = { hp: 10, pos: null }
+const a = base.clone({ hq: 0 }) // refused: this object literal sets `hq`, which Unit does not declare
+const b = base.clone({ hp: "x" }) // refused: field `hp`: expected i32, got "x"
+const c = base.clone({ pos: { x: 5 } }) // refused: this object literal leaves out `y`
+```
+
+```vl
+import { clone } from "std:copy"
+
+const base: { pos: { x: f64, y: f64 } } = { pos: { x: 1, y: 2 } }
+const v: { x: i32, y: i32 } = { x: 7, y: 8 }
+const b = base.clone({ pos: v }) // refused: they store field `x` differently
+```
+
+The changes can also be a variable or a parameter without a type, for a function that makes test values:
+
+```vl
+import { clone } from "std:copy"
+
+const base = { hp: 10, name: "n" }
+function unit(changes) { return base.clone(changes) }
+print(unit({ hp: 3 }).hp) // prints 3
+```
+
+**What `clone` copies.** Every record, list, map and set that `x` holds, and the keys of maps, however far away: a unit
+that refers to another is copied with that one. A value in the changes is not copied, so they can say where the copy ends.
+A function is shared, with the variables that it uses, and a `Buf` is an address, so its bytes are shared. A record has the
+fields that its type names: one that only the value has is left out, as in `toJson` ([STD3.10a](#std3-10a)), and then the
+copy is not `==` to `x`.
+
+```vl
+import { clone } from "std:copy"
+
+type Unit = { name: string, target: Unit | null }
+const enemy: Unit = { name: "e", target: null }
+const unit: Unit = { name: "u", target: enemy }
+print(unit.clone().target === enemy) // prints false
+print(unit.clone({ target: unit.target }).target === enemy) // prints true
+```
+
+> Why: Records are shared and can be written, so a copy of one level would still share what is inside it. Merging stops at a
+> union and at `null`, because there may be no record to merge into. No type says "any of these fields", so only
+> `clone`, `with` and `assign` ([STD3.15c](#std3-15c)) check changes like this. A function of yours takes them as a parameter without a type.
+
+> Status: partial: a call with the changes first, as `clone(changes: c, self: x)`, is refused for some changes that fit, and so
+> may be changes in a variable that hold a function. In changes that are a variable or a parameter, and in a record that an
+> `if` or a `match` gives, if it has some of the fields or holds one of a `new` type, what you write out has the type that it
+> would have alone. So it may be refused where its field has another: `"b"` for `"a" | "b"`, `1` for a `u8`, `[1]` for an
+> `f64[]`, a record for a `new` type, or a whole record with `1` for an `f64` or an `i32 | null`. Write it in the call of
+> `clone`, `with` or `assign` itself, or give it its type first.
+> A value with a field whose type is a union of a list and a `readonly` list of the same elements cannot be copied.
+
+### <a id="std3-15a"></a>**STD3.15a** What a value holds in two places, copied
+
+A record, list, map or set that `x` holds in two places is one value in the copy by `clone` ([STD3.15](#std3-15)) too, and a
+value may contain itself. So in a copied world, a unit's target is still one of its units:
+
+```vl
+import { clone } from "std:copy"
+
+type Unit = { name: string, target: Unit | null }
+const a: Unit = { name: "a", target: null }
+const b: Unit = { name: "b", target: a }
+a.target = b
+const world = { units: [a, b] }
+const copy = world.clone()
+print(copy.units[0].target === copy.units[1]) // prints true
+print(copy.units[1] === b) // prints false
+```
+
+A change that is merged into such a record shows in both places. A whole record replaces it only in the place that the
+changes name:
+
+```vl
+import { clone } from "std:copy"
+
+const p = { x: 1, y: 2 }
+const t = { a: p, b: p }
+print(t.clone({ a: { x: 5 } }).b.x) // prints 5
+print(t.clone({ a: { x: 5, y: 2 } }).b.x) // prints 1
+```
+
+- If the changes merge two values into one field of such a record, either may count.
+- An `IdentityMap` or `IdentitySet` finds the copies of its keys, and not the keys of the original.
+- A chain of many thousand records, each in the one before, stops the program, as other functions that call themselves do.
+
+> Status: partial: a value that two places give different types is copied once for each type, such as a list that one place
+> has as `i32[]` and another as `readonly i32[]`, or a record that one place has with fewer fields. A record that is two members of a union of records, neither of which has
+> all fields of the other, is copied as the first.
+
+### <a id="std3-15b"></a>**STD3.15b** A value with changes, sharing the rest
+
+`x.with(changes)` from `std:copy` gives `x` with the changes, merged as by `clone` ([STD3.15](#std3-15)). Only `x` and the
+records on the way to a change are new. Everything else is shared with `x`, which is not written:
+
+```vl
+import { with } from "std:copy"
+
+const state = { pos: { x: 1, y: 2 }, tags: ["a"] }
+const next = state.with({ pos: { x: 5 } })
+print("\{next.pos.x} \{next.pos.y} \{state.pos.x}") // prints 5 2 1
+print(next.pos === state.pos) // prints false
+print(next.tags === state.tags) // prints true
+```
+
+- If `x` has one record type, the result is a new record, also if no field gets another value.
+- Each new record has only the fields that its type names, as with `clone`. A shared one keeps all of its own.
+- A record that `x` holds in two places changes only in the place that the changes name.
+
+> Why: `with` is for state that is replaced and never written, where `===` then finds what may have changed.
+
+### <a id="std3-15c"></a>**STD3.15c** Changes written into a record
+
+`x.assign(changes)` from `std:copy` writes the changes into `x` itself, and returns nothing. Use it to set several fields at
+once, also further in, or to apply changes that a function gets as a parameter. For one field, write `x.hp = 0`.
+
+The changes are read as by `clone` ([STD3.15](#std3-15)): a record that leaves out a field is merged into the one that is
+there, so everything that holds that record sees the change:
+
+```vl
+import { assign } from "std:copy"
+
+const unit = { hp: 10, pos: { x: 1, y: 2 } }
+const pos = unit.pos
+unit.assign({ hp: 0, pos: { x: 5 } })
+print("\{unit.hp} \{pos.x} \{pos.y}") // prints 0 5 2
+```
+
+- The fields of `x` are always written, also if the changes name all of them. Further in, a record that gives every field, also
+  in the records inside it, replaces the one that is there, which isn't written. So other names for the old record don't see the
+  change, as when its only field is given. To write a record further in whatever the changes give, call `assign` on it:
+  `unit.pos.assign({ x: 5, y: 6 })`.
+- All changes are worked out before the first is written: `t.assign({ a: t.b, b: t.a })` swaps two fields.
+- If `x` holds one record in two places and changes reach it through both, they are written one after the other, in an order
+  that may change. Where both name a field, either may count. Where one replaces a record and the other is merged there, the
+  merge may go into the old record or into the new one, which is the one that you gave.
+- `x` needs one record type: a list, a union or a value that may be `null` is refused.
+- After a test that narrows what the fields of `x` hold, as `x is { n: i32 }` for an `{ n: i32 | string }`, `x` can't be passed on
+  ([narrowing.md §N1.2](narrowing.md#n1-2)), so `x.assign(…)` is refused. Don't copy `x`, as the error proposes, because the
+  copy would get the changes. Test the field instead: `x.n is i32`. A test for `null` or for a member of a union is fine.
+
+A change can't replace a `readonly` field. It can be merged into a record that such a field holds, if the fields that it
+names there aren't `readonly`, as `t.at.x = 5` can be written. A record given whole may replace one that has `readonly`
+fields, because the old one isn't written:
+
+```vl
+import { assign } from "std:copy"
+
+const t: { readonly id: i32, readonly at: { x: i32, y: i32 } } = {
+  id: 1,
+  at: { x: 1, y: 2 },
+}
+t.assign({ at: { x: 5 } })
+print(t.at.x) // prints 5
+t.assign({ id: 2 }) // refused: `id` is read-only
+t.assign({ at: { x: 5, y: 6 } }) // refused: `at` is read-only
+```
+
+> Why: `clone` and `with` may set a `readonly` field, because the record that they set it in is new. `assign` writes a
+> record that others may hold, so it may do what an assignment may ([functions.md §T9.12b](functions.md#t9-12b)).
+
+### <a id="std3-16"></a>**STD3.16** A loop over several threads
+
+`parallel(n, input, job)` from `std:thread` gives the list of `job(input, i)` for each `i` from 0 until `n`, in that order.
+Several threads may share the calls. The result doesn't depend on how many did:
+
+```vl
+import { parallel } from "std:thread"
+
+type Unit = { x: f64, y: f64 }
+type World = { units: readonly Unit[], reach: f64 }
+
+function nearby(w: World, i: i32): i32 {
+  const me = w.units[i]
+  let n = 0
+  for u in w.units {
+    if (u.x - me.x).abs() + (u.y - me.y).abs() <= w.reach { n += 1 }
+  }
+  return n
+}
+const units: Unit[] = [{ x: 0, y: 0 }, { x: 1, y: 1 }, { x: 9, y: 9 }]
+const counts = parallel(units.length, { units, reach: 3 }, nearby)
+print("\{counts[0]} \{counts[1]} \{counts[2]}") // prints 2 2 1
+```
+
+- `job` is a function that only calculates ([STD3.16a](#std3-16a)).
+- The jobs read a copy of `input` as `clone` makes it ([STD3.15](#std3-15)), from the time of the call. So a record in it
+  has only the fields that its type names.
+- Each result is a copy too, made on its own. Two results share no record, list, map or set, also where both jobs gave the
+  same part of the input. What one result holds in two places is one value in it ([STD3.15a](#std3-15a)).
+- `parallel` returns when all results are there. No other code of the program runs in the meantime.
+- If a job stops the program, the program stops as in a loop: on the first such `i`, with the same message, once all jobs
+  before it have ended.
+- With an `n` of 0 or less, `job` isn't called, and the list is empty.
+- When the program runs out of stack or memory isn't fixed ([diagnostics.md §D6.6](diagnostics.md#d6-6)). Copies and more
+  threads can make that happen sooner.
+
+> Why: How many threads there are differs from one computer to the next. A program that is right on one has to be right on
+> all.
+
+> Status: partial: all calls run on the thread of the caller. An input or a result that `clone` can't copy is refused with
+> an error that points into `std`, and so is a job that gives no value.
+
+### <a id="std3-16a"></a>**STD3.16a** What a job may do
+
+The result of a job rests only on its input, its number and constants. So neither it nor a function that it calls may:
+
+- write to the input, or to a variable outside the job;
+- read a `let` of a module, or a `const` with a list, map, set or record that other code could write to;
+- print, read a clock or a file, or call the host in any other way;
+- ask whether an object of the input is one that a constant holds, by `===` or in an identity map, as it never is in a copy.
+
+The input and the result hold no function, and a job that is a lambda uses no variable of the function around it. Otherwise a
+job is a function as any other: it changes what it made, passes lambdas that use its variables to other functions, calls
+itself, and calls `parallel`:
+
+```vl
+import { parallel } from "std:thread"
+
+const LIMIT = 10
+const scores = [[3, 12], [7, 8, 20]]
+const tops = parallel(scores.length, scores, (all, i) => {
+  const low = all[i].filter((x) => x < LIMIT + i)
+  low.push(i)
+  return low
+})
+print("\{tops[0].length} \{tops[1].length}") // prints 2 3
+```
+
+A call with any other function is refused, and the message says what the job does:
+
+```vl
+import { parallel } from "std:thread"
+
+let bonus = 0
+bonus += 1
+function score(points: readonly i32[], i: i32): i32 { return points[i] + bonus }
+print(parallel(2, [3, 4], score)[0]) // refused: `score` can't be a job: it reads `bonus`, which can change
+```
+
+The call has to name the function or hold a lambda. A value of a written function type is refused, since it may be any
+function:
+
+```vl
+import { parallel } from "std:thread"
+
+function total(job: (i32, i32) => i32): i32 {
+  let sum = 0
+  for x in parallel(3, 1, job) { sum += x } // refused: a job has to be a function that the call names
+  return sum
+}
+print(total((q, i) => q + i))
+```
+
+A function of yours can pass a job on if its parameter for the job has no type, or one with type parameters. Each call of it
+is then checked by itself.
+
+> Status: partial: some functions that only calculate are refused, among them those that use `std:regex`.
+
+### <a id="std3-16b"></a>**STD3.16b** Writing results to the items of a list
+
+`list.parallelInto(input, job)` from `std:thread` writes the result of `job(input, i)` to item `i` of `list`, for each item:
+
+```vl
+import { parallelInto } from "std:thread"
+
+type Unit = { name: string, x: f64, vx: f64 }
+const units: Unit[] = [{ name: "a", x: 1, vx: 2 }, { name: "b", x: 5, vx: -1 }]
+units.parallelInto({ units, dt: 0.5 }, (w, i) => {
+  const u = w.units[i]
+  return { x: u.x + u.vx * w.dt }
+})
+print("\{units[0].name} \{units[0].x} \{units[1].x}") // prints a 2 4.5
+```
+
+- If the job's result type is a record, each item has to be one too. The result sets the fields that this type names, and the
+  item keeps the others and stays the same record. A field that the item's type lacks or has as `readonly` is an error.
+- With any other result type, also a union or `Unit | null`, the result takes the item's place in the list.
+- Nothing is written until all results are there. So `input` may hold the list, and each job sees every item as it was.
+- The writes go in the order of the list. A record that is in the list twice keeps the later result.
+
+```vl
+import { parallelInto } from "std:thread"
+
+type Unit = { name: string, hp: i32 }
+const units: Unit[] = [{ name: "a", hp: 3 }]
+units.parallelInto(2, (q, _i) => ({ mana: q })) // refused: no field 'mana' on Unit
+```
+
+A result is a copy ([STD3.16](#std3-16)), with all that it holds. So an item can't get a reference to another item this way.
+Give its place in the list or its id instead:
+
+```vl
+import { parallelInto } from "std:thread"
+
+type Unit = { hp: i32, target: Unit | null }
+const units: Unit[] = [{ hp: 5, target: null }, { hp: 5, target: null }]
+units.parallelInto(units, (us, i) => ({ target: us[1 - i] }))
+print(units[0].target === units[1]) // prints false
+```
+
+> Why: Every job sees the same input and the caller alone writes, so the order in which the jobs ran never shows.

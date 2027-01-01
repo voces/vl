@@ -33,21 +33,22 @@ import { namesOf, nodeAt, nodeChildren } from "./tree"
 import { slotType } from "./types"
 import { Run, bare } from "./values"
 
-// `alone` has what `keptAlone` gave for the top level of each module, and `why` each answer.
+// `made` has what `keptAlone` gave for the top level of each module, and `why` each answer.
 export type Constants = {
   run: Run,
-  alone: Map<string, string[]>,
+  made: Map<string, Map<string, i32[]>>,
   why: Map<string, string>,
 }
 
 export function newConstants(run: Run): Constants {
-  return { run, alone: Map(), why: Map() }
+  return { run, made: Map(), why: Map() }
 }
 
 // The std modules whose variables nobody outside can tell the state of: each keeps a buffer, a table or the second part
 // of a result there, and no export tells of it. Those of any other module are judged as a program's are.
 const SILENT = [
   "std:compress#",
+  "std:copy#",
   "std:fmt#",
   "std:hash#",
   "std:json#",
@@ -83,6 +84,50 @@ function isFixed(ts: Types, t: i32, open: Set<i32>): boolean {
   return n.kids.every((k) => isFixed(ts, k, open))
 }
 
+// Whether no code can write a value of type `t`, nor anything in it, where its records have the types `records` from the start. A
+// record shows all that it has to code that tests for that type, also in fields that `t` doesn't name.
+function isSettled(ts: Types, t: i32, records: i32[]): boolean {
+  // The type, and those of the records known to be in such a value, whose own fields are places too.
+  const places = [t]
+  let next = 0
+  while next < places.length {
+    const at = places[next]
+    next += 1
+    if !isFixed(ts, at, Set()) { return false }
+    for m in records {
+      if !places.includes(m) && canHold(ts, at, m, Set()) { places.push(m) }
+    }
+  }
+  return true
+}
+
+// Whether a value of type `t` can hold a record made as an `m`, or be one: the type of its place names some of
+// the fields of `m` and no other. `open` has the types asked about around this one.
+function canHold(ts: Types, t: i32, m: i32, open: Set<i32>): boolean {
+  const s = shapeOf(ts, t)
+  if open.has(s) { return false }
+  open.add(s)
+  const n = typeAt(ts, structure(ts, s))
+  if n.form == "new" { return canHold(ts, baseOf(ts, s), m, open) }
+  const names = typeAt(ts, structure(ts, shapeOf(ts, m))).names
+  return n.form == "record" && n.names.every((x) => names.includes(x))
+    || n.kids.some((k) => canHold(ts, k, m, open))
+}
+
+// Of variables `all` with their types, the constants that hold an object which no code can write.
+export function fixedOf(c: Constants, all: Map<string, i32>): Set<string> {
+  const out: Set<string> = Set()
+  for key, ty in all {
+    if isSilent(key) || whyNotRead(c, key, ty) != "" { continue }
+    const m = c.run.modules[key.slice(0, key.indexOf("#"))]
+    const records = if m == null { null } else { madeIn(c, m)[key] }
+    if records != null && isSettled(c.run.ts, slotType(c.run.ts, ty), records) {
+      out.add(key)
+    }
+  }
+  return out
+}
+
 // Why a job can't read variable `key`, which holds a `ty`, or "" where it can.
 export function whyNotRead(c: Constants, key: string, ty: i32): string {
   const had = c.why[key]
@@ -105,8 +150,9 @@ function ask(c: Constants, key: string, ty: i32): string {
   if d.letKw != "const" { return "which can change" }
   const ts = c.run.ts
   if isPlain(ts, ty) { return "" }
-  if !aloneIn(c, m).includes(key) { return "which other code may hold too" }
-  if isFixed(ts, ty, Set()) { return "" }
+  const records = madeIn(c, m)[key]
+  if records == null { return "which other code may hold too" }
+  if isSettled(ts, ty, records) { return "" }
   if isExported(m, name, at) {
     return "which is exported, so that another module could change it"
   }
@@ -116,45 +162,73 @@ function ask(c: Constants, key: string, ty: i32): string {
   ) { "" } else { "which its module may change or hand on" }
 }
 
+function isConst(m: Module, key: string): boolean {
+  const d = nodeAt(m.tops[key.slice(key.indexOf("#") + 1, key.length)] ?? -1)
+  return d is LetDecl && d.letKw == "const"
+}
+
 function isExported(m: Module, name: string, decl: i32): boolean {
   return getDeclExported(decl)
     || m.exports.values().some((x) => x.key == m.key && x.name == name)
 }
 
-function aloneIn(c: Constants, m: Module): string[] {
-  const had = c.alone[m.key]
+function madeIn(c: Constants, m: Module): Map<string, i32[]> {
+  const had = c.made[m.key]
   if had != null { return had }
   const k = c.run.all.byKey[startOf(m).key]
   const start = if k == null { m.start } else { c.run.all.list[k] }
-  const out = if start == null { [] } else { madeIn(c.run, start) }
-  c.alone[m.key] = out
+  const out = if start == null { Map<string, i32[]>() } else { madeBy(c, m, start) }
+  c.made[m.key] = out
   return out
 }
 
-function madeIn(run: Run, start: Instance): string[] {
+// What `start`, the top level of `m`, makes. An object that it shares with a constant whose type lets nobody write it is as
+// good as its own, so the code is read again with each such constant that it gives.
+function madeBy(c: Constants, m: Module, start: Instance): Map<string, i32[]> {
+  const run = c.run
   const fx = newEffects(run.ts, run.all)
   const code = start.code
   const r = reachedBy(run, start, [])
+  fx.byField = true
   fx.through = r.runs
-  if r.finds {
-    // A function that another module left in a variable may run too, and keep what it gets.
-    for at in r.order {
-      const i = if at < 0 { start } else { run.all.list[at] }
-      for f in i.code.calls {
-        if f.key.startsWith(THROUGH) { leaksAll(fx, f.key, f.params.length) }
+  // What std keeps for itself is not made here either.
+  const others: Map<string, i32> = Map()
+  for key, ty in r.globals {
+    if isOwnOfStd(key) { fx.asked.add(key) }
+    if !key.startsWith(m.key + "#") { others[key] = ty }
+  }
+  fx.fixed = fixedOf(c, others)
+  const said = open(run.ts, code)
+  const keys = code.calls.filter((f) => !f.host).map((f) => f.key)
+  let alone: Map<string, i32[]> = Map()
+  let more = true
+  while more {
+    fx.of = Map()
+    if r.finds {
+      // A function that another module left in a variable may run too, and keep what it gets.
+      for at in r.order {
+        const i = if at < 0 { start } else { run.all.list[at] }
+        for f in i.code.calls {
+          if f.key.startsWith(THROUGH) { leaksAll(fx, f.key, f.params.length) }
+        }
+      }
+    }
+    ensure(fx, keys)
+    alone = keptAlone(fx, code)
+    more = false
+    for g in code.globals {
+      const records = alone[g.key]
+      if records != null
+        && !fx.fixed.has(g.key)
+        && isConst(m, g.key)
+        && isSettled(run.ts, slotType(run.ts, g.ty), records) {
+        fx.fixed.add(g.key)
+        more = true
       }
     }
   }
-  // What std keeps for itself is not made here either.
-  for key in r.globals {
-    if isOwnOfStd(key) { fx.asked.add(key) }
-  }
-  const said = open(run.ts, code)
-  const keys = code.calls.filter((f) => !f.host).map((f) => f.key)
-  ensure(fx, keys)
-  const out = keptAlone(fx, code)
   close(run.ts, code, said)
-  return out
+  return alone
 }
 
 // ── mentions ────────────────────────────────────────────────────────────────

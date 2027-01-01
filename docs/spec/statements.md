@@ -275,8 +275,7 @@ variable of its own, and assign it after the loop.
 **At the top level**, a function may read such a record if it runs only after every field is assigned
 ([S3.2](#s3-2)). A function that assigns a field of one is refused for now.
 
-**A field that holds a function** is not allowed for now, as in a record that a walk builds
-([functions.md §T9.12](functions.md#t9-12)):
+**A field that holds a function** is not allowed for now:
 
 ```vl
 type J = { run: () => i32 }
@@ -569,7 +568,7 @@ For [S3.2](#s3-2), the top level runs a function at each of these points:
 - **The end of the top level.** From then on the host can call everything that the entry module exports.
 - **A call that can reach an `extern` function.** The host may call back, so this runs everything
   that the entry module exports. It does not count if the function's host contract says that it
-  never calls back, as is so for every host function of std ([std.md STD2.7](std.md#std2-7)). So
+  calls nothing back before it returns, as is so for every host function of std ([std.md STD2.7](std.md#std2-7)). So
   `const t0 = nowMillis()` is fine. An `extern` for a host function that a std module declares is
   that std function, whoever declares it. Any other `extern` counts.
 

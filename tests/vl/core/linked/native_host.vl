@@ -10,6 +10,7 @@ import {
   SYSTEM_MODULE,
   fsIntrinsicCount,
   fsIntrinsicNameAt,
+  fsIsLoaders,
   systemName,
 } from "../../../../compiler/check_intrinsics"
 import { compileCore } from "../../../../compiler/core/program"
@@ -17,9 +18,10 @@ import { Import } from "../../../../compiler/core/record"
 import { FLOATS_MODULE } from "../../../../compiler/core/served"
 import { PLAIN, shapeOf } from "../../../../compiler/native/collect"
 import { nativeFile } from "../../../../compiler/native/program"
+import { forProcessor } from "../../../../compiler/native/system"
 import { Text, forgetTexts, sourcesOf, use } from "../../support/core_program"
 import { hostLines } from "../../support/host_use"
-import { ranNative } from "../../support/native_ir"
+import { HERE, ranNative } from "../../support/native_ir"
 
 function read(path: string): string {
   const text = readTextFile(path)
@@ -42,7 +44,7 @@ function systemAs(key: string): Text[] {
     { key: "std:utf8", src: UTF8, uses: [] },
     {
       key,
-      src: read(FILE),
+      src: forProcessor(HERE, read(FILE)),
       uses: [
         use("reversed", "std:array"),
         use("Utf8Error", "std:utf8"),
@@ -114,13 +116,18 @@ function result(src: string, moves: boolean, args: string[]): ProcessOutput {
     false,
     true,
     true,
-    native: true,
+    host: "native",
   )
   const closed = r.closed
   if closed == null {
     fail("does not compile: " + r.wrong.map((w) => w.text).join("\n"))
   }
-  const n = nativeFile(closed(), true, shapeOf(PLAIN.sizes, moves))
+  const n = nativeFile(
+    closed(),
+    true,
+    shapeOf(PLAIN.sizes, moves),
+    machine: HERE,
+  )
   if n.file.length == 0 {
     fail("has no native code for " + n.refused.join(", "))
   }
@@ -136,19 +143,21 @@ it("the system's module has no error, which a build of std doesn't say", () => {
     false,
     true,
     true,
-    native: true,
+    host: "native",
   )
   expect(r.wrong.map((w) => w.text).join("\n")).toEqual("")
 })
 
 it(
-  "the system's module has each function of the host's but those of `std:wasm`",
+  "the system's module has each function of the host's but those of `std:wasm` and of the loader",
   () => {
     const has = sourcesOf(systemAs(FILE))[2].exports.map((x) => x.name)
     const none: string[] = []
     for k in 0 until fsIntrinsicCount() {
       const name = fsIntrinsicNameAt(k)
-      if !name.startsWith("__wasm_") && !has.includes(systemName(name)) {
+      if !name.startsWith("__wasm_")
+        && !fsIsLoaders(k)
+        && !has.includes(systemName(name)) {
         none.push(name)
       }
     }
@@ -205,7 +214,7 @@ it(
         false,
         true,
         true,
-        native: true,
+        host: "native",
       )
       const n = nativeFile((r.closed ?? __trap__())(), true)
       expect(n.file.length).toEqual(0)

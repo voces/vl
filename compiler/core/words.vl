@@ -217,7 +217,7 @@ function ofName(a: AskedName): string {
       + ") => "
       + a.name
       + ")`" })
-    "annotation" | "twins" | "cast" | "refuse" | "host" | "exported" => a.name
+    "annotation" | "twins" | "cast" | "refuse" | "job" | "host" | "exported" => a.name
     "unsettled" => "compiler bug: the types of '" + a.name + "' do not settle"
     "crowded" => (if a.name == "" { "functions that call one another" } else { "'" + a.name + "' and functions that call one another with it" })
       + " pass too many whole numbers to find which of them can be an `i64` — write the types of their number parameters"
@@ -421,9 +421,6 @@ function ofPart(ts: Types, a: AskedPart, on: string, json: string): string {
       + "` has none — use `"
       + a.name
       + "`"
-    "walked function" => "field `"
-      + a.name
-      + "` holds a function, which a record built by a walk cannot have yet; write the record out as `{ … }`"
     "entry" => if isLength(a.name) { noLength(a.name, on) } else { "no field '"
       + a.name
       + "' on map "
@@ -472,6 +469,10 @@ function ofPart(ts: Types, a: AskedPart, on: string, json: string): string {
       + a.name
       + " a member of the operand's type" })
     "never matches" => "match pattern `" + a.name + "` is not a member of " + on + json
+    "rest type" => "a rest parameter packs its arguments into a list, so its type must be one, `..."
+      + a.name
+      + ": T[]` — got "
+      + on
     "callsite type" => "parameter `"
       + a.name
       + "` is `__callsite__`, so its type must be `{ file: string, line: i32, col: i32 }` — got "
@@ -814,19 +815,25 @@ function mixed(ts: Types, a: AskedPair, left: string, right: string): string {
         + "; narrow with `is` or convert with `as` first"
     }
   }
-  return "operator '" + a.op + "' mixes " + left + " and " + right + signNote(a)
+  return "operator '"
+    + a.op
+    + "' mixes "
+    + left
+    + " and "
+    + right
+    + signNote(ts, a)
 }
 
 // How a number with a sign and one without come to one type, for operands that are one of each.
-function signNote(a: AskedPair): string {
-  const isOne = isInteger(a.left)
-    && isInteger(a.right)
-    && isUnsigned(a.left) != isUnsigned(a.right)
+function signNote(ts: Types, a: AskedPair): string {
+  const both = [shapeOf(ts, a.left), shapeOf(ts, a.right)]
+  const isOne = both.every((t) => isInteger(t))
+    && isUnsigned(both[0]) != isUnsigned(both[1])
   if !isOne { return "" }
-  if bitsOf(a.left) == 32 && bitsOf(a.right) == 32 {
+  if both.every((t) => bitsOf(t) == 32) {
     return " — both fit an `i64`: convert one side with `as i64`"
   }
-  if [a.left, a.right].includes(U32) && [a.left, a.right].includes(I64) {
+  if both.includes(U32) && both.includes(I64) {
     return " — convert the `u32` with `as i64`"
   }
   return " — convert one side with `as!`, which stops the program where the number does not fit, or with `as%`, which keeps its bits"
@@ -844,6 +851,7 @@ export function wholeQuotient(l: string, r: string): string {
 function ofPair(ts: Types, a: AskedPair, left: string, right: string): string {
   return match a.q {
     "mixed" => mixed(ts, a, left, right)
+    "left fits" | "right fits" => if a.op == "==" || a.op == "!=" { numbersApart(a.op, left, right) } else { "operator '" + a.op + "' mixes " + left + " and " + right }
     "operator" => if a.op == "/" && isWhole(ts, a.left) && isWhole(ts, a.right) { wholeQuotient("a as f64", "b as f64") } else if a.op == "~" { "operator '~' operand: expected an integer, got " + left } else { "operator '"
       + a.op
       + (if isIntegerOp(a.op) && isNumber(a.left) && isNumber(a.right) { "' is integer-only, got " } else { "' is not defined for " })
@@ -851,8 +859,8 @@ function ofPair(ts: Types, a: AskedPair, left: string, right: string): string {
       + (if a.op == "+"
       && (a.left == STR && isNumber(a.right) || a.right == STR && isNumber(a.left)) { " — write the number as a string, `\"\\{…}\"`" } else if a.op == "~/" && isNumber(a.left) && isNumber(a.right) { ": `/` divides floats, and `trunc(a / b)` drops the fraction" } else { operatorNote(ts, a.left, [a.op]) }) }
     "equality" => numbersApart(a.op, left, right)
-      + (if signNote(a) != "" { signNote(a) } else { " — convert one side with `as` (`x as "
-      + (if [a.left, a.right].some((t) => t == F32 || t == F64) { "f64" } else { "i64" })
+      + (if signNote(ts, a) != "" { signNote(ts, a) } else { " — convert one side with `as` (`x as "
+      + (if [a.left, a.right].some((t) => t == F32 || t == F64) { "f64" } else if isUnsigned(shapeOf(ts, a.left)) { "u64" } else { "i64" })
       + "`)" })
     "part equality" => numbersApart(a.op, left, right)
     "functions" => "`"

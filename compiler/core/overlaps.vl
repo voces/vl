@@ -47,6 +47,7 @@ import {
   Types,
   UNKNOWN,
   V128,
+  intText,
   isContainer,
   isObjectKey,
   isOneForm,
@@ -83,6 +84,37 @@ export function overlap(
   byValue: boolean = false,
 ): Overlap {
   return overlapIn(ts, a, b, Map(), byValue)
+}
+
+// Why no `a` equals a `b`, two that are made at type `t` to be compared, or null where one may (E3.1a). `overlap` says it of
+// each part, but where both have numbers that `t` holds as its one number type. `seen` is the parts looked at.
+export function apartAt(
+  ts: Types,
+  a: i32,
+  b: i32,
+  t: i32,
+  seen: Set<string>,
+): Overlap | null {
+  if mayBeNull(ts, a) && mayBeNull(ts, b) { return null }
+  const key = intText(a) + " " + intText(b) + " " + intText(t)
+  if seen.has(key) { return null }
+  seen.add(key)
+  const o = overlap(ts, a, b, true)
+  if o.how != "numbers" && o.how != "apart" { return null }
+  const numbers = (k: i32) => shapeMembers(ts, shapeOf(ts, k)).filter((m) => isNum(literalBase(ts, m))).length
+  if numbers(t) == 1 && numbers(a) > 0 && numbers(b) > 0 { return null }
+  const one = (k: i32) => kindOf(ts, if mayBeNull(ts, k) { split(ts, k, NULL).no } else { k })
+  const z = one(t)
+  const sides = [one(a), one(b)]
+  const isOne = (z.form == "record" || z.form == "list")
+    && sides.every((x) => isOneForm(x, z) && !otherNames(x, z))
+  if !isOne { return o }
+  for k, i in z.kids {
+    const of_ = (x: TypeNode) => x.kids[if z.form == "record" { x.names.indexOf(z.names[i]) } else { i }]
+    const no = apartAt(ts, of_(sides[0]), of_(sides[1]), k, seen)
+    if no != null { return no }
+  }
+  return null
 }
 
 // The forms of the types whose values the core compares, or refuses to by name.
@@ -209,7 +241,7 @@ function overlapIn(
 
 // Whether one object, or null, may be both an `a` and a `b`, the key types of two maps that find keys with `===`: a record
 // may have the fields of both, and a list may be read at two number types. `known` is as for `equalIn`, of such questions.
-function mayBeOne(
+export function mayBeOne(
   ts: Types,
   a: i32,
   b: i32,

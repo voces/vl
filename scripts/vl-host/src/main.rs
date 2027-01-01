@@ -1751,7 +1751,10 @@ fn read_module_key(key: &str) -> Option<String> {
     } else if let Some(tool) = key.strip_prefix(SPAWN_QUERY) {
         tool_identity(tool)
     } else if let Some(name) = key.strip_prefix(EMBEDDED_STD_QUERY) {
-        embedded_std(name).map(str::to_string)
+        match name {
+            LANGUAGE_PAGE => Some(std_embedded::LANGUAGE.to_string()),
+            _ => embedded_std(name).map(str::to_string),
+        }
     } else if let Some(name) = key.strip_prefix("std:") {
         read_std_module(name)
     } else {
@@ -1770,8 +1773,10 @@ const DIR_QUERY: &str = "\0dir:";
 const REAL_QUERY: &str = "\0real:";
 /// The identity of a tool `CMD_SPAWN` runs (`tool_identity`):
 const SPAWN_QUERY: &str = "\0spawn:";
-/// A module of this binary's own std copy, whatever std the `std:` keys resolve to:
+/// A module of this binary's own std copy, whatever std the `std:` keys resolve to, or the page
+/// about the language that `--dump` writes beside them:
 const EMBEDDED_STD_QUERY: &str = "\0embedded-std:";
+const LANGUAGE_PAGE: &str = "language.md";
 
 /// The entries of directory `path` as `CMD_LIST_DIR` commits them, in `read_dir` order: per
 /// entry a `1` (a directory) or `0`, its name, and a NUL. `None` when `path` is not a directory.
@@ -3605,9 +3610,15 @@ fn register_fs_imports(
         .filter_map(|i| Some((i.name().to_string(), i.ty().func()?.clone())))
         .collect();
     for (name, _) in &declared {
-        let row = FLOOR_SIGS.iter().any(|(n, _)| n == name);
-        if row && !HOST_FLOOR.iter().any(|(n, _)| n == name) {
+        let Some((_, _, mark)) = FLOOR_SIGS.iter().find(|(n, _, _)| n == name) else { continue };
+        if !HOST_FLOOR.iter().any(|(n, _)| n == name) {
             let module = name.trim_start_matches('_').split('_').next().unwrap_or_default();
+            if *mark == "loader" {
+                bail!(
+                    "the program uses `std:{module}`, which this engine does not provide: run it with \
+                     `vl run --engine=node`, or build it with `vl build --target=linux-x64`"
+                );
+            }
             bail!(
                 "the program uses `std:{module}`, which only a native program has: build it with \
                  `vl build --target=linux-x64`"
@@ -3616,7 +3627,7 @@ fn register_fs_imports(
     }
     for &(name, handler) in HOST_FLOOR {
         let Some((_, ft)) = declared.iter().find(|(n, _)| n == name) else { continue };
-        let Some((_, sig)) = FLOOR_SIGS.iter().find(|(n, _)| *n == name) else {
+        let Some((_, sig, _)) = FLOOR_SIGS.iter().find(|(n, _, _)| *n == name) else {
             bail!("host import `{name}` has no row in FS_FLOOR");
         };
         if sig.ends_with("=> u8[]") && floor.list.is_none() {

@@ -1,0 +1,80 @@
+// The atomic operations of `asm.vl:Machine`, as x86-64 code. A change is one loop for every kind and width: read the old
+// value, work out the new one, and write that where the old one still stands (`lock cmpxchg`).
+import {
+  Asm,
+  RegKind,
+  Source,
+  bind,
+  memAt,
+  mov,
+  newLabel,
+  regFrom,
+} from "./asm"
+import { Mem, Place } from "./machine"
+import {
+  ADD,
+  AND,
+  CC_NE,
+  LEA,
+  MOV,
+  MOV16_TO,
+  MOV8_TO,
+  MOVZX16,
+  MOVZX8,
+  MOV_TO,
+  OR,
+  R11,
+  RAX,
+  RCX,
+  RDX,
+  SUB,
+  XOR,
+  casLocked,
+  ins,
+  jcc,
+  mfence,
+} from "./x64"
+
+export function fence(a: Asm) { mfence(a) }
+
+export function atomic(
+  a: Asm,
+  op: i32,
+  bytes: i32,
+  place: Mem,
+  x: Source[],
+  kind: RegKind,
+  to: Place | null,
+) {
+  const wide = bytes == 3
+  const read = if bytes == 0 { MOVZX8 } else if bytes == 1 { MOVZX16 } else { MOV }
+  if op < 0x17 {
+    ins(a, read, wide, RAX, place)
+  } else if op < 0x1e {
+    const v = regFrom(a, x[0], kind, RDX)
+    const write = if bytes == 0 { MOV8_TO } else if bytes == 1 { MOV16_TO } else { MOV_TO }
+    ins(a, write, wide, v, place)
+    return mfence(a)
+  } else {
+    const way = (op - 0x1e) ~/ 7
+    ins(a, LEA, true, RCX, place)
+    if way == 6 {
+      ins(a, read, wide, RAX, regFrom(a, x[0], kind, RAX))
+      casLocked(a, bytes, memAt(RCX, 0), regFrom(a, x[1], kind, RDX))
+    } else {
+      const v = regFrom(a, x[0], kind, RDX)
+      const again = newLabel(a)
+      ins(a, read, wide, RAX, memAt(RCX, 0))
+      bind(a, again)
+      if way == 5 {
+        mov(a, R11, v)
+      } else {
+        mov(a, R11, RAX)
+        ins(a, [ADD, SUB, AND, OR, XOR][way], wide, R11, v)
+      }
+      casLocked(a, bytes, memAt(RCX, 0), R11)
+      jcc(a, CC_NE, again)
+    }
+  }
+  if to != null { mov(a, to, RAX) }
+}

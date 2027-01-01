@@ -25,12 +25,13 @@ unreached export ([STD2.7](../spec/std.md#std2-7)). `build.rs` reads the same ta
 `floor` object and `NEEDS` in `scripts/vl-host/src/engine_shim.mjs`, and `deno_permissions` in
 `js_engine.rs` with its copy `denoAllows` in `tools/vl/engine.vl`. The host agreement test and the engine test refuse a name only one side holds; the shim's
 `withheld` set (the `__wasm_*` rows) counts as held, and the shim serves the loader every row but
-those, so the loader refuses a `std:wasm` module at load. The plain JS loader (`runtime/loader.js`)
-serves the two `std:io` rows: `__io_write__` on its line sinks and `__io_read__` from its `stdin`
+those and the ones marked `native` or `loader`, so the loader refuses a `std:wasm` module at load. The plain JS loader (`runtime/loader.js`)
+serves the rows marked `loader` or `everywhere`, to which the engine test holds it: `__timer_next__` (below) and
+those of `std:io`, `__io_write__` on its line sinks and `__io_read__` from its `stdin`
 option. It refuses a module that imports any other row before it runs, naming the module the row's
 prefix names through `FLOOR_MODULE` ([STD2.7](../spec/std.md#std2-7)), which reads the
 prefix convention; the engine test refuses an `FS_FLOOR` prefix `FLOOR_MODULE` lacks. A native program has no host:
-`compiler/native/linux.vl` exports a function for each row but those of `std:wasm`, which
+`compiler/native/linux.vl` exports a function for each row but those of `std:wasm` and those marked `loader`, which
 `tests/vl/core/linked/native_host.vl` checks, and one at other types than its row's is never called
 ([native-code](native-code.md)).
 
@@ -38,13 +39,28 @@ prefix convention; the engine test refuses an `FS_FLOOR` prefix `FLOOR_MODULE` l
 binary refuses a program that imports one and names `vl build --target=linux-x64`, with the module's name cut
 from the row's (`main.rs:register_fs_imports`); the loader, and so the shim, does too, by `FLOOR_NATIVE`, which
 the engine test holds to the mark. The checks of the other hosts' tables leave these rows out by that mark. `std/loop.vl` is the
-code above them: it keeps the sockets and timers, and `run` calls the program until none is left. A socket is
+code above them: it keeps the sockets and timers, and in a native program `run` calls the program until none is left. A socket is
 known by a number that is never given twice, so what the system tells of one that is closed reaches no other.
 The compiler calls `run` after the last top-level statement of a program that reaches a function of that module
 (`compiler/core/module.vl:walkProgram`), so no other program changes. Only std may import it:
 a module `std:…`, or a file of the checkout's `std/` (`driver.vl:modVisit`). This keeps out an event of a closed
 socket that reaches the one that got its number, a program with timers that ends without running them, and a
 call of the program's while its top-level code runs.
+
+**Later calls on the host's event loop.** A JavaScript host can't be made to wait. So in a program that reaches
+`std/loop.vl` and doesn't hold `compiler/native/linux.vl`, the compiler calls `begin` in place of `run`, and the wasm module exports `turn` of that module as `__vl_turn__` (`compiler/core/host_entries.vl:turnHelper`). `turn` calls
+what is due, by the same function as `run`, and returns. By the row `__timer_next__`, marked `loader`, std says in how many milliseconds
+`turn` is to be called next: behind the top-level code, at the end of each `turn`, and when code that an export runs makes
+or cancels the first timer. `runtime/loader.js` keeps one `setTimeout` for it and calls `turn` from nowhere else. After an error in `turn` it doesn't
+call it again. This keeps out a call into the program while its code runs, and an order of timers that differs by host,
+since `std/loop.vl` alone orders what is due.
+
+**A build for a host.** `vl build --target=browser` and `--target=node` refuse a program that needs a row which
+`runtime/loader.js` lacks: one marked neither `loader` nor `everywhere` (`compiler/core/host_calls.vl:lackingCalls`). The build finds the
+rows as the import section does, by `compiler/core/hosts.vl:floorSlot` of what the instances that run call, so an `extern` of a row's
+name is none. `compiler/core/host_calls.vl:lackingCalls` goes from the functions of std that call such a row to the calls in the
+program's own code. It goes by what the program can reach before `-O`, so that a flag doesn't change which programs are refused;
+so it also refuses some whose `-O` module has lost the call and would load.
 
 **One errno, one capture.** `__fs_errno__` reads the last failure. A wasm import answers one
 value, so a call with several results answers one and leaves the rest in a per-instance cell read
@@ -63,8 +79,39 @@ would read from the working directory. Going the other way the shim answers `EIL
 that are not UTF-8, never another name; Node and Bun open such a path as its bytes, except in
 `__fs_mkdirs__` and `__fs_rmtree__`. Every decoder keeps a leading byte order mark.
 
+The rows of one prefix are all marked `native` or none is, since the loader tells them by prefix.
+
+## Prevents by construction
+
+- **A host function that only some hosts know of**, or know at another signature: each reads the one table.
+- **A program that fails in the middle of its work for want of a host function:** it is refused at load, by the module's name.
+- **A build for a host that passes a program which the host refuses at load:** both go by the rows that the running code calls.
+- **A call into the program while its code runs, and an order of timers that differs by host:** the host only calls
+  `turn`, and `std/loop.vl` alone orders what is due.
+
+## Interface
+
+- **Producers:** `compiler/check_intrinsics.vl:FS_FLOOR`, the rows with their marks; `compiler/core/module.vl:walkProgram`,
+  the call behind the top-level code and `Walked.turn`; `std/loop.vl:tellHost`, when the host is to call next.
+- **Readers:** the checker and the emitter through `fsIntrinsic*`; `scripts/vl-host/build.rs` and
+  `main.rs:register_fs_imports`; `runtime/loader.js`; `engine_shim.mjs`; `compiler/core/program.vl`, which writes the export;
+  `compiler/core/unit.vl:importsOf` and `compiler/core/host_calls.vl:lackingCalls`, by `floorSlot`.
+
+## How it is checked
+
+- `tests/vl/host_agreement.test.vl` and `tests/vl/engine.test.vl` hold each host's names to the table, by the marks.
+- `tests/vl/build_target.test.vl` builds programs for a page and for Node.
+- `tests/vl/core/linked/native_host.vl` holds `compiler/native/linux.vl` to it.
+- `tests/node/loader.ts` and `tests/vl/engine.test.vl` run timers under JavaScript, `tests/vl-seed/native_target.test.vl`
+  in native programs.
+
 ## Gaps
 
+- The `vl` binary's wasmtime host serves no `__timer_next__`, so it refuses a program with timers, and names `--engine=node`
+  and the native build. A loop in the host that calls `__vl_turn__` would close it. Until then no host runs a program with both `std:timer` and `std:wasm`, and each names
+  another one. `vl test` names `--engine=node` too, which it doesn't take.
+- `std/loop.vl:patience` gives -1 for a program that has open sockets and no timer, which the loader takes for its end. No
+  JavaScript host serves sockets; one that does has to count them.
 - `std/http.vl:admit` has the loop pause a listener by the private `source` of `std:net`, as `net.vl:rest` does. Exports
   of `std:net` that pause and resume a listener would give this one place.
 - The host agreement test checks names only; a row's permission entry in `NEEDS`, `deno_permissions` and `denoAllows` is

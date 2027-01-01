@@ -14,7 +14,6 @@ Those of hexadecimal numbers and of literals in a join are in the last table of 
 | a wrong number in a `let` begun by a literal that stays an `i32`, not an `i64` ([T2.5](../spec/types.md#t2-5)), where only a function inside its own function gives it to such a place and nothing writes it later, or where only a read below a test of its number does | in a function, `let x = 2147483647`, `const h = (): i64 => x`: `x * 2` is -2. `if x == 2147483647 { to64(x) }` for a `to64(v: i64)`, then `x += 1`: `x` is -2147483648 | `let x: i64 = 2147483647` |
 | a whole number stays an `i32`, and may wrap, where the function stores it in an unannotated list, map or field that holds an `i32`, or where the result of the call goes to an unannotated one, though the function puts it in an `i64` ([T9.5a](../spec/functions.md#t9-5a)): `known/D21179` | `const ys = []`, `ys.push(next(2147483647))` for `function next(x) { const b: i64 = x; return x + 1 }` gives -2147483648 | `const ys: i64[] = []` |
 | a whole number for a type parameter that also types a lambda in the call stays an `i32`, though the function puts it in an `i64` ([T9.5a](../spec/functions.md#t9-5a)) | `ap(2147483647, (v) => v)` for `function ap<T>(x: T, f: (t: T) => T): i64 { const y: i64 = x; return x * 2 }` gives -2 | `ap<i64>(…)` |
-| a call of a function that came into an exported function in a list or a record, or through a `const` or `??`, doesn't end what a test showed of a field, where nothing in the program hands in one that writes it ([N5.1a](../spec/narrowing.md#n5-1a)) | `if o.v != null { h.f(); return o.v }` for an exported `run(o: Rec, h: { f: () => void }): i32`. So with `const g = f`, `g()`, and `(f ?? idle)()` | a parameter `f: () => void`, called by its name |
 | `==` beside a new list or record with a choice of new records in it takes a constant by its name at its base, not as the `new` type beside it, where another record of the choice has other fields, also fewer ([E3.1](../spec/expressions.md#e3-1)). | `[if c { { v: one } } else { { id: 9 } }] == [r]` is false for `const one = 1`, `r: { v: Id }` that holds 1, `type Id = new i32` | the choice without the list, or `1` for `one` |
 | in `==` of new lists or records, a literal beside a value, or in a choice with it, lets that value take the `new` type of the other side too ([E3.1a](../spec/expressions.md#e3-1a)) | `type Ot = new i32`, `type Rc = new { a: i32 }`: `[w ?? { a: 2 }] == [r]` is true for `w: { a: i32 } \| null` and `r: Rc \| null` that hold `{ a: 1 }`. So is `[x, 3] == [y, 3]` for `x: Ot \| string` and `y` of another `new i32` | compare the values, as in `x == y` |
 | `==` of a list made from one that a test took at the base of a `new` type is false by the base ([E3.1a](../spec/expressions.md#e3-1a)) | `[...xs] == ks`, and `xs + xs`, `xs.slice(0, 1)`, `xs.filter(f)` and `xs.map(f)`, past `xs is (i32 \| string)[]` for `xs` and `ks` of `(Id \| string)[]` that hold 1 | `xs == ks`, or make the list before the test |
@@ -275,7 +274,10 @@ With another message:
   `const c = { g: () => later }`, `const later = [1].length`, `print(c.g())` is refused there.
 - A module's function that calls one from another module is judged by what that one does in the program (N5.1a, M7.1): after a
   test of a `let` that an exported function writes, `run(g)` keeps the test if the program's `g` is harmless. So does a direct `g()` after an `is` test of a record. A `let` that only a
-  function no other module can call writes loses its test, though it could keep it.
+  function no other module can call writes loses its test, though it could keep it. So does a test of a field at a call of a function that the module
+  keeps in a list or a record that it passes on, of a type that an export takes too: `for f in kept { f() }` for `const kept: F[]` beside an exported `each(f: F)`. So does a test of a record
+  that the function made itself. The other way round, a call keeps the test, and the program's function decides, for `f()` in
+  `a<F>(o: Rec, f: F)`, and for the parameter of a lambda that is handed to an imported function.
 - Accepted, not refused: functions that give each other, where one gives only a part of the value (`return z.l`).
 - A fault in the IR of a program names a type by its shape and not by its name.
 - The hint on a redundant annotation is wrong for a list that a generic call fills and one that a `readonly` list of unions
@@ -321,6 +323,8 @@ compiler does better. None of these changes what a program prints.
   `strings/json-render` and `unions/arm-read-wide` are the benchmarks that show it most.
 - *Loops.* A loop over a range with a written end, `0 to n`, keeps the check of the index
   (`list_walk_hoist`, `release_bce:range-proven`).
+- A program that compares records with a `readonly` map that holds the record itself compares literal texts by content,
+  and so does one that compares two recursive records with `readonly` fields, one of literal texts and one of `string`.
 
 ## Code that nothing needs
 
