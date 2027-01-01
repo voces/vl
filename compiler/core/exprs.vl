@@ -174,7 +174,15 @@ import { findsDeep, findsZero, plainly, walksList } from "./costs"
 import { LOGIC, cutAt, findsCut, seesCut } from "./cuts"
 import { answersNull, findsApart, findsArms } from "./dead_tests"
 import { atWritten, throughAt } from "./generics"
-import { alsoSays, noteOperator, parameterOf, saidOf, wideAt } from "./says"
+import {
+  alsoSays,
+  noteArm,
+  noteDead,
+  noteOperator,
+  parameterOf,
+  saidOf,
+  wideAt,
+} from "./says"
 import { grantOf, isUnwritable } from "./grants"
 import { OImm, OStr, Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
 import {
@@ -455,6 +463,7 @@ import {
   PartKnown,
   backAt,
   factsIn,
+  falling,
   fallsOut,
   forked,
   knowBeside,
@@ -617,7 +626,13 @@ function valued(w: Walk, node: i32, want: i32): Value {
     ArrayLit => madeInside(w, want, node, (t) => listLiteral(w, n, node, t, armType))
     Spread => unbuilt(w, node, "a spread")
     IsExpr => isTest(w, n, node)
-    MatchExpr => matchValue(w, n, node, want, { of: armOf, given: armWith, choice })
+    MatchExpr => matchValue(
+      w,
+      n,
+      node,
+      want,
+      { of: armOf, given: armWith, choice, dead: noteDead },
+    )
     AsExpr => castOf(w, n, node)
     FuncDecl => madeInside(w, want, node, (t) => lambda(w, node, t))
     WhileStmt | ForRange | ForIn => w.run.loopValue(w, node, want)
@@ -1737,7 +1752,7 @@ function shortcut(w: Walk, n: BinExpr, node: i32): Value {
       true,
     ),
   )
-  knowPast(w, fork, skip, rulesOut(skip), ran, over)
+  knowPast(w, fork, skip, rulesOut(skip), ran, over, true)
   return plain(BOOL, ovOf(out))
 }
 
@@ -3401,9 +3416,11 @@ function armOf(w: Walk, node: i32, want: i32): Arm {
     w.run.block(w, list, (s) => {
       if leaves(s) {
         w.run.statement(w, s)
+        noteArm(w, node, s, NEVER)
       } else {
         arm.node = s
         arm.value = armValue(w, s, want)
+        noteArm(w, node, s, arm.value.ty)
       }
     })
   })
@@ -3445,6 +3462,7 @@ function ifValue(w: Walk, n: IfStmt, node: i32, want: i32): Value {
   if rulesOut(yes) {
     hearDead(w, n.ifThen, yes)
     ruledOut(w, yes, () => { armOf(w, n.ifThen, want) })
+    noteDead(w, [n.ifThen], n.ifCond, true, () => {})
   }
   const a = if rulesOut(yes) { noArm(w, n.ifThen) } else { armOf(w, n.ifThen, want) }
   const thenKnown = knownSince(w, fork)
@@ -3456,6 +3474,7 @@ function ifValue(w: Walk, n: IfStmt, node: i32, want: i32): Value {
   if rulesOut(no) && n.ifElse >= 0 {
     hearDead(w, n.ifElse, no)
     ruledOut(w, no, () => { armOf(w, n.ifElse, want) })
+    noteDead(w, [n.ifElse], n.ifCond, true, () => {})
   }
   // With no `else` the value is null (E13.2).
   const b = if rulesOut(no) { noArm(w, node) } else if n.ifElse < 0 { armWith(w, node, () => nullValue()) } else { armOf(w, n.ifElse, want) }
@@ -3472,7 +3491,7 @@ function ifValue(w: Walk, n: IfStmt, node: i32, want: i32): Value {
       fork,
       thenKnown,
       elseKnown,
-      () => rulesOut(no) && fallsOut(n.ifElse),
+      () => if rulesOut(no) { falling(n.ifElse) } else { [] },
     )
   } else if elseEnds {
     knowBeside(
@@ -3480,7 +3499,7 @@ function ifValue(w: Walk, n: IfStmt, node: i32, want: i32): Value {
       fork,
       elseKnown,
       thenKnown,
-      () => rulesOut(yes) && fallsOut(n.ifThen),
+      () => if rulesOut(yes) { falling(n.ifThen) } else { [] },
     )
   }
   if rulesOut(yes) != rulesOut(no) {
@@ -3633,7 +3652,7 @@ function firstOf(
   }
   const out = choice(w, has, a, b, node, want, outer)
   // Past it, the first way gave something or the others ran.
-  knowPast(w, fork, some, rulesOut(some), ran, !b.live)
+  knowPast(w, fork, some, rulesOut(some), ran, !b.live, fallsOut(ways[0]))
   return out
 }
 
