@@ -643,7 +643,7 @@ print(area(3, 4)) // prints 12
 
 **Each call of `debug` writes one line**, always in the form `file:line: source text = value`. So `debug(1)` writes
 `1 = 1`. Of a value with a text of more than 4,000 bytes it writes the start, `…` and the rest's size, as in
-`… (8210 more bytes)`. `inspect` gives the whole text.
+`… (8210 more bytes)`. `inspect` gives much more of it ([STD3.6d](#std3-6d)).
 
 ```vl
 import { debug } from "std:debug"
@@ -687,17 +687,18 @@ function toString(self: Password): string { return "***" }
 print(inspect({ user: "ann", pw: "secret" as Password })) // prints { pw: ***, user: "ann" }
 ```
 
-- That of a declared union also writes its members in a wider union, as a `Secret` in a `Secret | null`. Inside the wider
-  one, `inspect` knows a union by its members, whatever name it was written with. If the `toString`s of two unions fit
-  there, which one writes the value is not promised.
+- That of a declared union also writes its members in a wider union, as a `Secret` in a `Secret | null`.
+- A union that has no `toString` of its own is written by that of another union with the same members, or of one inside
+  it, if there is one. So `inspect` can use a `toString` that `\{x}` does not. If two fit, which one is not promised.
 - A `toString(self: T)` that calls `inspect(self)` calls itself without end. Call `inspect` on the fields there.
 
 **The type of `x` decides.** Fields that it does not name are not shown, and a value that you pass on as another type is
-written as that type. If a test leaves only some members of a union, the union's `toString` no longer writes the value.
-Only `null` can be ruled out without that, if the union has two or more other members.
+written as that type. If a test rules out some of a union's own members, its `toString` no longer writes the value, and
+what it hides is shown. Ruling out a type beside the union changes nothing, nor does ruling out `null`, unless one member
+is all that is left.
 
 **The text is one line.** A line end or another control character that a `toString` gives is written as an escape, such
-as `\n`.
+as `\n`. A `\` in it stays as it is.
 
 **A long value is cut off with `…`:** a record inside itself, whatever is more than 100 levels deep, and the rest after
 about a million bytes, counted before escapes.
@@ -981,7 +982,7 @@ it back.
 ```vl
 import { JsonError, at, fromJson, fromJsonValue, parseJson } from "std:json"
 
-type Config = { port: i32, mode: "dark" | "light", host: string | null }
+type Config = { port: u16, mode: "dark" | "light", host: string | null }
 const c = fromJson<Config>(
   "{\"port\": 8080.0, \"mode\": \"dark\", \"extra\": 1}",
 )
@@ -990,6 +991,9 @@ const d = fromJson<Config>("{\"port\": 1, \"mode\": \"dim\"}")
 if d is JsonError { print("\{d.kind} \{d.path}") } // prints mismatch /mode
 const e = fromJson<Config>("{\"prot\": 1}", strict: true)
 if e is JsonError { print("\{e.kind} \{e.path}") } // prints unknown /prot
+const f = fromJson<Config>("{\"port\": 65536, \"mode\": \"dark\"}")
+if f is JsonError { print("\{f.path}: \{f.msg}") }
+// prints /port: expected a whole number that fits `u16`, found 65536
 const j = parseJson("{\"ports\": [80, null]}")
 if j is JsonError { print(j.msg) } // `at` would make it `null`
 const p = j.at("ports").fromJsonValue<i32[]>()
@@ -998,20 +1002,21 @@ if p is JsonError { print("\{p.path}: \{p.msg}") }
 ```
 
 **What `T` can be:**
-- `string`, `boolean`, `i32`, `i64`, `f64`, `f32`, `null`, a literal, `Json`, and
-  lists, maps with `string` keys and records of these;
+- `string`, `boolean`, `i32`, `i64`, `f64`, `f32`, a small integer such as `u8` ([types.md §T1.3](types.md#t1-3)),
+  `null`, a literal, `Json`, and lists, maps with `string` keys and records of these;
 - a union of these, such as `string[] | "auto" | null`, if JSON can tell its members apart.
 
-Any other `T` is refused at the call: a `new` type, a small integer, a `u32`, a `u64`, a `Set` or a function, also as a part of `T`.
+Any other `T` is refused at the call: a `new` type, a `u32`, a `u64`, a `Set` or a function, also as a part of `T`.
 
 **Unions.** The text decides which member it is. So a union can have only one number type, one list type, and
-either one map type or any number of record types. A literal counts as its type: `1` is an `i32`, so `1 | f64` has
-two number types. `Json` counts as an `f64`, a `Json[]` and a `Map<string, Json>`, and the same type twice counts once.
+either one map type or any number of record types. A literal counts as its type, and a small integer as an `i32`: so
+`1 | f64` and `u8 | f64` have two number types. `Json` counts as an `f64`, a `Json[]` and a `Map<string, Json>`.
+The same type twice counts once, so `u8 | i32` is fine, but `u8[] | i32[]` has two list types.
 
 For any two records, one of these must hold, or the union is refused at the call:
 - **A literal tells them apart.** Both have a field of the same name whose type is a literal or a union of
-  literals, without `null`; `boolean` does not count as one. The two have no value in common, and at least one of
-  them is a single literal.
+  literals, without `null`; `boolean` does not count as one. The two have no value in common, and at least one
+  of them is a single literal.
 - **Each has a field of its own**, which the other lacks and which can't be `null`.
 
 ```vl
@@ -1051,7 +1056,7 @@ if r is JsonError { print(r.msg) } // prints the value fits more than one record
 **Numbers:**
 - **For an integer type or an integer literal**, the value counts and not how it is written:
   `8080.0` and `1e3` can be `i32`s, and `2.0` is read as the literal `2`. A fraction or a value out
-  of range is an error.
+  of range is an error, such as `256` for a `u8`.
 - **An `f32`** is rounded from the `f64`. A number past its range is an error.
 - **An `i64`** is read exactly by `fromJson`, since it looks at the text. `fromJsonValue` looks at
   the `f64` that a `Json` holds, which is already rounded, and gives an error for an `i64` past
@@ -1120,8 +1125,7 @@ if ring is JsonError { print(ring.kind) } // prints depth
 
 **What it takes:**
 - every type that `fromJson` reads ([STD3.10](#std3-10));
-- a union with several number types;
-- a `flat` record that also has small integers.
+- a union with several number types.
 
 Any other type is refused at the call:
 
@@ -1195,15 +1199,16 @@ print("\{b.hp} \{b.pos.x} \{b.pos.y} \{b.target == null}") // prints 0 5 2 true
 ```
 
 **Changes.** In a record, the changes give some of its fields:
-- A record that leaves out a field of the one that is there is merged into it: what it leaves out keeps its value. The
-  same goes for one whose inner record leaves out a field.
+- A record that leaves out a field of the one that is there is merged into it: what it leaves out keeps its value,
+  also a field that can be `null`. The same goes for one whose inner record leaves out a field.
 - Any other value replaces the old one and goes in as it is. So `world.clone({ player: world.units[1] })` has that very
   unit as its player.
-- A list, a map, a union and a record that may be `null` are never merged, so the changes give them whole. If `x` itself is
+- A list, a map, a set, a union and a record that may be `null` are never merged, so the changes give them whole. If `x` itself is
   no record, the changes are its new value.
 
 The result itself is always a new record. Each value has to fit its field, and an error is at the field, or at the
-argument where the changes are a variable:
+argument where the changes are a variable. Changes cannot name a field that the record does not have, also not in a
+variable. Only a whole record that replaces a field may have more fields ([records.md §T4.6](records.md#t4-6)).
 
 ```vl
 import { clone } from "std:copy"
@@ -1242,13 +1247,14 @@ print(unit.clone({ target: unit.target }).target === enemy) // prints true
 ```
 
 > Why: Records are shared and can be written, so a copy of one level would still share what is inside it. Merging stops at a
-> union and at `null`, because there may be no record to merge into. No type says "any of these fields", so the compiler
-> looks at which fields a call names.
+> union and at `null`, because there may be no record to merge into. No type says "any of these fields", so only
+> `clone` and `with` check changes like this. A function of yours takes them as a parameter without a type.
 
-> Status: partial: `clone(changes: c, self: x)`, with the changes first, is refused for some changes that fit. So is a field
-> whose type is a union of a list and a `readonly` list of the same elements.
+> Status: partial: `clone(changes: c, self: x)`, with the changes first, is refused for some changes that fit, and so
+> may be changes in a variable that hold a function. A value with a field whose type is a union of a list and a `readonly`
+> list of the same elements cannot be copied.
 
-### <a id="std3-11b"></a>**STD3.11b** What a value holds in two places, copied
+### <a id="std3-11a"></a>**STD3.11a** What a value holds in two places, copied
 
 A record, list, map or set that `x` holds in two places is one value in the copy by `clone` ([STD3.11](#std3-11)) too, and a
 value may contain itself. So in a copied world, a unit's target is still one of its units:
@@ -1283,10 +1289,10 @@ print(t.clone({ a: { x: 5, y: 2 } }).b.x) // prints 1
 - A chain of many thousand records, each in the one before, stops the program, as other functions that call themselves do.
 
 > Status: partial: a value that two places give different types is copied once for each type, such as a list that one place
-> has as `i32[]` and another as `readonly i32[]`. A record that is two members of a union of records, neither of which has
+> has as `i32[]` and another as `readonly i32[]`, or a record that one place has with fewer fields. A record that is two members of a union of records, neither of which has
 > all fields of the other, is copied as the first.
 
-### <a id="std3-11a"></a>**STD3.11a** A value with changes, sharing the rest
+### <a id="std3-11b"></a>**STD3.11b** A value with changes, sharing the rest
 
 `x.with(changes)` from `std:copy` gives `x` with the changes, merged as by `clone` ([STD3.11](#std3-11)). Only `x` and the
 records on the way to a change are new. Everything else is shared with `x`, which is not written:
@@ -1302,6 +1308,7 @@ print(next.tags === state.tags) // prints true
 ```
 
 - If `x` has one record type, the result is a new record, also if no field gets another value.
+- Each new record has only the fields that its type names, as with `clone`. A shared one keeps all of its own.
 - A record that `x` holds in two places changes only in the place that the changes name.
 
 > Why: `with` is for state that is replaced and never written, where `===` then finds what may have changed.

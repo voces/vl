@@ -14,10 +14,15 @@ per execution of its definition.
 **Representation.** Every `string` value is one header struct over a shared byte array: the
 backing `(array (mut i8))` holding UTF-8 bytes, a byte offset `start`, a byte length `len`, and one
 mutable `hash` field where 0 means "not yet computed". The emitter mints the header, the backing
-and the raw `i32` array together on first ask (`sTy`, `sBackTy`), so a module with no string
-value carries none of them. `s.slice`, re-slicing and `.length` read or allocate a header only;
+and the raw `i32` array together on first ask (`sTy`, `sBackTy`). A `u8[]` has the same backing type, so a
+module with neither carries none of them. `s.slice`, re-slicing and `.length` read or allocate a header only;
 no operation writes into a backing that a visible view already covers. `s[i]` and lengths are
 byte-indexed; code points come from iteration, as the strings design fixes.
+
+**A string over a list's bytes.** `__str_take_bytes__(list, count)` (`compiler/ir_helper.vl:irStrTakeBytesFnCode`)
+makes a string over the array of a `u8[]`, without a copy. Its caller promises that nothing uses the list
+afterwards. Only std calls it, for a list that it made or that the host gave to it alone (`readTextFile`, `readAll`, a
+long `toJson`). The string keeps the whole array alive, so where more than a fifth of it would be room, the helper copies.
 
 **Split views.** A view nobody holds as a value is not built. `irStrViewSplit` marks a string
 local defined once by a `.slice`, every use after that definition, at least one of them a read the
@@ -91,7 +96,7 @@ which one fired. Only the allocation differs.
   views are held in locals, admitting a view any of whose reads `strViewReads` names.
 - **Readers** (consume it): `compiler/ir_lower_ref.vl:lowerJoin`, `sliceInto` and `equalsLiteral`, by the helpers of
   `compiler/ir_text_help.vl`,
-  and the shared helpers in `compiler/ir_helper.vl` (`irStrHashFnCode`, `irStrEqFnCode`, `irStrEqViewFnCode`,
+  and the shared helpers in `compiler/ir_helper.vl` (`irStrTakeBytesFnCode`, `irStrHashFnCode`, `irStrEqFnCode`, `irStrEqViewFnCode`,
   `irStrIndexOfFnCode`, `irStrBytesFnCode`, `irPrintTextFnCode`). `compiler/ir_lower.vl:irLViewOf` is the one reader of
   a header in locals. Any other read of a split view takes its header cache
   (`compiler/ir_str_view_bytes.vl:strViewLazy`).
@@ -116,6 +121,8 @@ or on another chain's rendering. A split view that allocates more than its slice
 value read takes the one header its definition's first such read builds.
 
 ## Gaps
+
+Nothing checks the promise of `__str_take_bytes__`: a write to the list afterwards changes the string.
 
 A read `strViewReads` does not name takes a split view's header, built once a definition; a
 view no read takes as fields keeps its header. That costs an allocation, never a wrong value.
