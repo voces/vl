@@ -50,8 +50,12 @@ made, or that a call of one of those made, is still open.
   the first code loads.
 - **Input.** `compiler/core/closed.vl:Closed`: the functions after every pass that both backends share, the types of
   their objects, what the module's variables hold first, and the host's functions by name. A build for `-O` makes it,
-  and only where `compiler/core_build.vl:keepClosed` was called, which has it leave the wasm file out. Small functions are
+  and only where `compiler/core_build.vl:keepClosed` was called, which has it leave the wasm file out. `Closed.externs` names
+  what the program declares `extern` and has no function for (`served.vl:unserved`), with the types of the wasm file. Small functions are
   copied into their callers before the generator sees them ([`ir-loops`](ir-loops.md), "Calls").
+- **In place of a host.** `nativeFile`'s `given` has the values of the host's variables, as bits and in the order of `Closed.externs`,
+  which `constants.vl:constantsOf` has the file begin with, and what the program says where it calls a function that is not there. What
+  it has neither for is refused. `tools/vl/externs.vl` makes both from a command line.
 - **Lists, texts and maps.** `compiler/native/raw.vl:rawClosed` rewrites every function first, so that the generator
   finds only records, arrays and calls: a list is a record of its array, its length and its room, a text a stretch of an
   array of bytes, and a map or set a record of its arrays, which only the shared helpers search and write. What both
@@ -111,8 +115,8 @@ made, or that a call of one of those made, is still open.
   8 bytes alone, so a vector that lives over a call has slots. A NaN comes out with the bits that the wasm build gives
   it.
 - **Atomic operations.** `compiler/native/atomics.vl` asks for the alignment first and then for the end, as wasm's
-  engines do. Every change of memory is one loop around `lock cmpxchg`. Memory is not shared between threads, so a wait
-  is a trap and a notify wakes nobody.
+  engines do. Every change of memory is one loop around `lock cmpxchg`. A program has one thread, so a notify wakes nobody, and a
+  wait is a trap, but in shared memory where the value is not the awaited one.
 - **Constants.** The objects that the module's variables begin with and the literal texts (`compiler/native/constants.vl`) are copied
   from the file to the heap, behind the area for new objects, where they stay. Those with a reference that the program can change come first,
   and a collection reads only them.
@@ -255,7 +259,7 @@ It compiles numbers, vectors, booleans, control flow, calls between known functi
 several types, function values, lists, texts, maps, sets, raw memory, atomic operations, prints, and what std asks of a host. A program has one thread. It
 refuses a function with more than six parameters of 16 bytes, a record of more than 128 KiB, one given back of more numbers than there are registers for
 results (`homes.vl:resultHomes`), `std:wasm` and what a program declares
-`extern` itself, but for the clocks and random bytes that std has too. Raw memory ends at 2 GiB, and what it takes is not counted
+`extern` itself, but for the clocks and random bytes that std has too and what `given` has. Raw memory ends at 2 GiB, and what it takes is not counted
 into the heap's limit. Prints wait for the end or for 64 KiB on a terminal too, and the
 reason of output that can't be written is the system's number. A trap's
 report comes also where stdout is full. A frame's line and column are those of the call, where wasm's are those of the statement

@@ -16,7 +16,8 @@ none: `--compiler`, `--root`, and a `vl run`'s `--`, after which every argument 
 
 A command compiled by a host path that differs from the seed's; a flag one side accepts and the
 other ignores; a build flag that one command that runs a program takes and another drops; `vl run`, a `--batch` case and `vl build` compiling one file differently; a root that traps the
-compiler in a worker losing another root's record; a wasm module that a command calls good and no rule has judged;
+compiler in a worker losing another root's record; a wasm module that a command calls good and no rule has judged; a program that gets another value, or another refusal, for an `extern` by whether it runs as machine
+code, as a module on an engine, in a batch or as a test;
 under `tools/vl/native.vl`, a kept result that outlives a change of any file, folder, tool or other kept result that its
 compile was told of.
 

@@ -319,6 +319,7 @@ driver runs all of those files but the one of `std:wasm`, with the same results.
 |---|---|
 | `vl run`, `vl test` | `std:wasm` |
 | `vl run` | `--profile=perf`, `=jitdump` and `=lines`, `--profile` of a module |
+| `vl --version` | the host's ABI and hash and the seed, of which it has none |
 | all | `--compiler`, `vl seed --precompile` and the two like it, the counters (`$VL_FUEL`, `$VL_GC_STATS`) and `$VL_CHECK_KEEP_MODULES` |
 
 A trap's report begins with its reason and has no trace of an engine's. `-O` and `-O3` change nothing for a program that
