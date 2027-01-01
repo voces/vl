@@ -656,30 +656,45 @@ function readFieldIn(w: Walk, from: Value, name: string, node: i32): Value {
   return f
 }
 
+// Whether fields of types `f` and `g`, `NEVER` for one that isn't there, have numbers that are read as two types.
+function isOther(ts: Types, f: i32, g: i32): boolean {
+  return f >= 0 && g >= 0 && !same(ts, f, g) && readTwoWays(ts, f, g)
+}
+
+// Whether two of records `ms` have such a field `name`. Mostly the field has one type in all.
+function haveOthers(ts: Types, ms: i32[], name: string): boolean {
+  const first = fieldOf(ts, ms[0], name)
+  let at = 1
+  while at < ms.length && same(ts, fieldOf(ts, ms[at], name), first) { at += 1 }
+  if at == ms.length { return false }
+  const fs = ms.map((m) => fieldOf(ts, m, name))
+  return fs.some((f) => fs.some((g) => isOther(ts, f, g)))
+}
+
 // A record that a `t` may be and another may not, where they are or may be stored alike and field `name` has types that a
 // union tells apart by a number that no field holds, as those of functions, or one of them is `readonly` and they have
 // numbers of two types to read; `UNTOLD` where no test tells two such numbers, or NEVER. Only a test of the record then
 // says which it is.
 function memberAsked(ts: Types, t: i32, name: string): i32 {
   const ms = membersOf(ts, t)
-  const isOther = (f: i32, g: i32) => f >= 0 && g >= 0 && !same(ts, f, g) && readTwoWays(ts, f, g)
-  if ms.length < 2 {
-    // One record that is known as several is stored in one way.
-    const places = if ms.length == 0 { [] } else { readAt(ts, ms[0]) }
-    if places.length < 2 { return NEVER }
-    const ks = places.map((k) => fieldOf(ts, k, name))
-    return if ks.some((f) => ks.some((g) => isOther(f, g))) { UNTOLD } else { NEVER }
-  }
+  if ms.length > 1 { return oneAsked(ts, t, ms, name) }
+  // One record that is known as several is stored in one way.
+  const form = if ms.length == 0 { "none" } else { typeAt(ts, ms[0]).form }
+  if form != "seen" && form != "proved" { return NEVER }
+  const places = readAt(ts, ms[0])
+  return if places.length > 1 && haveOthers(ts, places, name) { UNTOLD } else { NEVER }
+}
+
+// The same for a `t` of several members `ms`. Apart from it, since its lambdas cost every read of a field an object.
+function oneAsked(ts: Types, t: i32, ms: i32[], name: string): i32 {
   const own = ms.map((m) => fieldOf(ts, ownOf(ts, m), name))
   if own.some((f) => f < 0) { return NEVER }
   const all = unionOf(ts, own)
   const isHeld = !isBox(ts, t)
     && isBox(ts, all)
     && own.some((f) => erased(ts, f) != erased(ts, all))
+  if !isHeld && !haveOthers(ts, ms, name) { return NEVER }
   const reads = ms.map((m) => fieldOf(ts, m, name))
-  if !isHeld && !reads.some((f) => reads.some((g) => isOther(f, g))) {
-    return NEVER
-  }
   const isMarked = (k: i32) => {
     const n = madeKind(ts, k)
     const at = n.names.indexOf(name)
@@ -695,7 +710,7 @@ function memberAsked(ts: Types, t: i32, name: string): i32 {
         const isMixed = marked[i]
           || marked[j]
           || placed[i] && same(ts, ownOf(ts, m), ownOf(ts, ms[j]))
-        if isMixed && isOther(reads[i], f) { isRead = true }
+        if isMixed && isOther(ts, reads[i], f) { isRead = true }
       }
     }
   }

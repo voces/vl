@@ -356,18 +356,20 @@ function logPuts(
 // The puts of a value of type `value` into a slot written at `slot`.
 function putsOf(ts: Types, value: i32, slot: i32, trace: Trace): Put[] {
   return pairsOf(ts, value, slot).map(
-    (p) => ({
-      slot: p.slot,
-      own: p.own,
-      trace: {
-        place: trace.place,
-        kept: if p.byTest { trace.place } else { trace.kept },
-        parts: trace.parts,
-        came: if p.aside { null } else { trace.came },
-        found: trace.found,
-      },
-    }),
+    (p) => ({ slot: p.slot, own: p.own, trace: traceOf(p, trace) }),
   )
+}
+
+// The trace of `p`, a part of a put with trace `t`.
+function traceOf(p: Pair, t: Trace): Trace {
+  if !p.byTest && !p.aside { return t }
+  return {
+    place: t.place,
+    kept: if p.byTest { t.place } else { t.kept },
+    parts: t.parts,
+    came: if p.aside { null } else { t.came },
+    found: t.found,
+  }
 }
 
 // The slots that a value of type `value` is in once it is in one written at `slot`. A record is every member of
@@ -418,10 +420,10 @@ function pairsFresh(ts: Types, value: i32, slot: i32): Pair[] {
     const n = typeAt(ts, own)
     const base = if n.form == "held" { n.kids[0] } else { own }
     const homes = if isContainer(inside(ts, base)) && !holdsName(ts, slot) { slots.filter((s) => ownLayout(ts, s.k) == ownLayout(ts, base)) } else { [] }
-    const isOne = slots.map((s) => isMember(ts, m, s.k))
+    const isOne = if homes.length > 0 || slots.length < 2 { [] } else { slots.map((s) => isMember(ts, m, s.k)) }
     for s, i in if homes.length > 0 { homes } else { slots } {
       if own == s.k || own == s.held { continue }
-      const aside = homes.length == 0 && !isOne[i] && isOne.includes(true)
+      const aside = isOne.includes(true) && !isOne[i]
       for x in s.opened {
         for o in owns {
           if o != x.x && o != x.held && canHold(ts, x.x, o) {
@@ -664,18 +666,20 @@ function closed(
       if had == null { addTo(feeds, from, pair) }
       for v in has[from] ?? [] {
         const value = puts[v]
-        if value != null { todo.push(onward(now, value.own, value.trace)) }
+        if value != null {
+          goOn(puts, never, todo, now, value.own, value.trace)
+        }
       }
     }
     if held {
-      todo.push(onward(now, shapeOf(ts, n.kids[0]), trace))
+      goOn(puts, never, todo, now, shapeOf(ts, n.kids[0]), trace)
       continue
     }
     const at = key(p.slot)
     if had == null { addTo(has, at, pair) }
     for f in feeds[at] ?? [] {
       const to = puts[f]
-      if to != null { todo.push(onward(to, p.own, trace)) }
+      if to != null { goOn(puts, never, todo, to, p.own, trace) }
     }
     partPuts(ts, now, todo)
   }
@@ -730,20 +734,41 @@ function isFirst(a: Place | null, b: Place | null): boolean {
   return a != null && (b == null || before(a, b))
 }
 
-// A value of type `own`, which `from` has put in a slot, where slot values go on by `to`.
-function onward(to: Put, own: i32, from: Trace): Put {
+// Adds to `todo` that a value of type `own`, which `from` has put in a slot, goes on by `to`. One that is in `puts` already,
+// from no later a place, or that its slot can `never` hold is left out before it is made.
+function goOn(
+  puts: Map<i64, Put>,
+  never: Map<i64, boolean>,
+  todo: Put[],
+  to: Put,
+  own: i32,
+  from: Trace,
+) {
   const place = from.place
-  return {
-    slot: to.slot,
-    own,
-    trace: {
-      place,
-      kept: to.trace.kept,
-      parts: to.trace.parts,
-      came: if to.trace.came == null { null } else { place },
-      found: to.trace.found || from.found,
-    },
+  const by = to.trace
+  const found = by.found || from.found
+  const pair = pairKey(to.slot, own)
+  const had = puts[pair]
+  if had == null {
+    if never.has(pair) { return }
+  } else {
+    const t = had.trace
+    if !before(place, t.place)
+      && !isFirst(by.kept, t.kept)
+      && !isFirst(by.parts, t.parts)
+      && (by.came == null || !isFirst(place, t.came))
+      && (found || !t.found) {
+      return
+    }
   }
+  const came = if by.came == null { null } else { place }
+  todo.push(
+    {
+      slot: to.slot,
+      own,
+      trace: { place, kept: by.kept, parts: by.parts, came, found },
+    },
+  )
 }
 
 // The slots of value `p.own`, read through slot `p.slot`. A function takes the arguments that its
