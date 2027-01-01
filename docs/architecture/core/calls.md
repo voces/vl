@@ -159,6 +159,8 @@ What a call hands over for a function further inside has no name in the function
   `calls.vl:run`, `solve.vl:rounds` and `reuse.vl:resultText`.
 - Says what a function inside another is handed of what stands around it: `handed_facts.vl:handedFacts`, read by `calls.vl:run`,
   `closures.vl:newFunction` and `uncalled.vl:walkAlone`.
+- Says what the walk of a module's shared variable begins with: `handed_facts.vl:handToCell` and `handsOver`, taken by
+  `stmts.vl:cellBody` with `knowHanded` ([core-walk](walk.md)).
 
 ## Prevents by construction
 

@@ -203,8 +203,6 @@ With another message:
   says "expected i32 | f64, got i64" and not which number. `4294967295.0`, or a `match` with the three arms, works.
 - A list that a test narrowed, after a write that fits: `lists/record-list-into-a-union-of-a-nullable-list-and-a-readonly-view.vl`.
 - A write counts for elements it can't be: a `pop` of a list of another type (`soundness/callback-and-unrelated-container-keep-narrowing.vl`).
-- A `const` with no written type that copies a module's variable which an assignment or a test showed not to be null, in a
-  function (the last part of `globals/narrowed-read-initialiser.vl`). `const kept: string = s` works.
 - A list out of a list literal that a `readonly` list of unions views, in a program where a function reads one of the two:
   `x[0].push(9)` for `const x = [[1, 2]]`, `const v: readonly (readonly f64[] | string)[] = x` and `() => x.length` is "no
   method '.push'". With `x: i32[][]` it works.
