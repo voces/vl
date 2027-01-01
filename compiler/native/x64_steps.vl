@@ -1,0 +1,325 @@
+// The operations of `asm.vl:Machine` that move values, calls and frames, as x86-64 code. `asm.vl` has the registers by
+// what they are for, with the numbers that they have here.
+import { some } from "std:array"
+import {
+  Asm,
+  Bits,
+  ChangeOp,
+  F1,
+  FrameSize,
+  RegKind,
+  Source,
+  T1,
+  TakeAsk,
+  Width,
+  does,
+  isReg,
+  isSame,
+  isSse,
+  memAt,
+  regFrom,
+} from "./asm"
+import { Mem, NONE, Place } from "./machine"
+import {
+  ADD,
+  AND,
+  CC_B,
+  CC_E,
+  CC_G,
+  CC_L,
+  CC_NE,
+  CMP,
+  DIV,
+  IMUL,
+  LEA,
+  MOV,
+  MOV16_TO,
+  MOV8_TO,
+  MOVAPS,
+  MOVD,
+  MOVD_TO,
+  MOVSD,
+  MOVSD_TO,
+  MOVSS,
+  MOVSS_TO,
+  MOVSX16,
+  MOVSX8,
+  MOVSXD,
+  MOVUPS,
+  MOVUPS_TO,
+  MOVZX16,
+  MOVZX8,
+  MOV_TO,
+  NEG,
+  OR,
+  R11,
+  RAX,
+  RBP,
+  RBX,
+  RCX,
+  RDX,
+  RSP,
+  SAR,
+  SHL,
+  SHR,
+  SUB,
+  TEST,
+  XOR,
+  XORPS,
+  cmov,
+  cpuid,
+  imulImm,
+  ins,
+  insImm,
+  jcc,
+  movImm,
+  pop,
+  push,
+  shift,
+  shiftCl,
+  storeImm,
+  storeImm8,
+  unary,
+} from "./x64"
+
+// ── values ───────────────────────────────────────────────────────────────────
+
+// The upper half of place `p` in the frame, for a vector.
+function upper(p: Mem): Mem {
+  return { base: p.base, index: p.index, scale: p.scale, disp: p.disp + 8 }
+}
+
+export function move(a: Asm, to: Place, from: Source, kind: RegKind) {
+  if from is Bits { return bits(a, to, kind, from.bits) }
+  if kind != "v128" || to is i32 && from is i32 { return copy(a, to, from) }
+  // By way of xmm1 from memory to memory.
+  if !(to is i32) && !(from is i32) && isSame(to, from) {
+    does(a, "copy", to, from, 0)
+    return does(a, "copy", upper(to), upper(from), 0)
+  }
+  const r = if to is i32 { to } else if from is i32 { from } else { F1 }
+  if !(from is i32) {
+    does(a, "ask", NONE, upper(from), 0)
+    ins(a, MOVUPS, false, r, from)
+  }
+  if !(to is i32) {
+    ins(a, MOVUPS_TO, false, r, to)
+    does(a, "copy", upper(to), r, 0)
+  }
+}
+
+// Copies all of a value of up to eight bytes.
+function copy(a: Asm, to: Place, from: Place) {
+  // Nothing to write, but the value has its place.
+  if isSame(to, from) { return does(a, "copy", to, from, 0) }
+  if to is i32 {
+    if isReg(to) {
+      if from is i32 && isSse(from) { return ins(a, MOVD_TO, true, from, to) }
+      return ins(a, MOV, true, to, from)
+    }
+    if from is i32 {
+      const general = isReg(from)
+      return ins(a, if general { MOVD } else { MOVAPS }, general, to, from)
+    }
+    return ins(a, MOVSD, false, to, from)
+  }
+  if from is i32 {
+    const general = isReg(from)
+    return ins(a, if general { MOV_TO } else { MOVSD_TO }, general, from, to)
+  }
+  ins(a, MOV, true, R11, from)
+  ins(a, MOV_TO, true, R11, to)
+}
+
+function bits(a: Asm, to: Place, kind: RegKind, v: i64) {
+  if kind == "v128" {
+    // The only constant of the kind.
+    if v != 0 { __trap__() }
+    const r = if to is i32 { to } else { F1 }
+    ins(a, XORPS, false, r, r)
+    return move(a, to, r, kind)
+  }
+  const all = if kind == "i32" || kind == "f32" { v & 0xffffffff } else { v }
+  if !(to is i32) {
+    if all >= -2147483648 && all <= 2147483647 {
+      return storeImm(a, true, to, all as% i32)
+    }
+    movImm(a, RAX, all)
+    return copy(a, to, RAX)
+  }
+  if isReg(to) { return movImm(a, to, all) }
+  if all == 0 { return ins(a, XORPS, false, to, to) }
+  movImm(a, RAX, all)
+  copy(a, to, RAX)
+}
+
+export function read(a: Asm, as_: Width, from: Place, sign: i32, to: Place) {
+  const isFloat = as_ == "f32" || as_ == "f64" || as_ == "v128"
+  const fits = if isFloat { isSse(to) } else { isReg(to) }
+  const t = if fits && to is i32 { to } else if isFloat { F1 } else { RAX }
+  // Four bytes clear the other half of the register.
+  const code = match as_ {
+    "i8" => if sign > 0 { MOVSX8 } else { MOVZX8 }
+    "i16" => if sign > 0 { MOVSX16 } else { MOVZX16 }
+    "i32" => if sign == 64 { MOVSXD } else { MOV }
+    "i64" => MOV
+    "f32" => MOVSS
+    "f64" => MOVSD
+    "v128" => MOVUPS
+  }
+  ins(a, code, as_ == "i64" || sign == 64, t, from)
+  if as_ == "v128" { move(a, to, t, "v128") } else if !fits { copy(a, to, t) }
+}
+
+export function write(a: Asm, as_: Width, x: Source, to: Mem, t: i32) {
+  if x is Bits {
+    const low = x.bits as% i32
+    const v = if as_ == "i64" || as_ == "f64" { x.bits } else { low as i64 }
+    if as_ == "i8" { return storeImm8(a, to, low & 255) }
+    if as_ != "i16" && as_ != "v128" && v >= -2147483648 && v <= 2147483647 {
+      return storeImm(a, as_ == "i64" || as_ == "f64", to, v as% i32)
+    }
+    if as_ != "v128" {
+      const wide = as_ == "i64" || as_ == "f64"
+      movImm(a, t, if as_ == "i16" { v & 65535 } else { v })
+      return ins(a, if as_ == "i16" { MOV16_TO } else { MOV_TO }, wide, t, to)
+    }
+  }
+  const r = match as_ {
+    "i8" | "i16" | "i32" | "i64" => regFrom(a, x, "i64", t)
+    "f32" | "f64" | "v128" => regFrom(a, x, as_, F1)
+  }
+  const code = match as_ {
+    "i8" => MOV8_TO
+    "i16" => MOV16_TO
+    "i32" | "i64" => MOV_TO
+    "f32" => MOVSS_TO
+    "f64" => MOVSD_TO
+    "v128" => MOVUPS_TO
+  }
+  ins(a, code, as_ == "i64", r, to)
+}
+
+// ── steps ────────────────────────────────────────────────────────────────────
+
+export function change(
+  a: Asm,
+  op: ChangeOp,
+  r: Place,
+  by: Source,
+  wide: boolean,
+) {
+  const code = match op {
+    "add" => ADD
+    "sub" => SUB
+    "and" => AND
+    "or" => OR
+    "xor" => XOR
+    "mul" => IMUL
+    "shl" => SHL
+    "shr" => SAR
+    "shru" => SHR
+    "min" => CC_G
+    "max" => CC_L
+  }
+  const isShift = op == "shl" || op == "shr" || op == "shru"
+  if by is Bits {
+    const k = by.bits as! i32
+    if isShift { return shift(a, code, wide, r, k) }
+    if op == "mul" && r is i32 { return imulImm(a, wide, r, r, k) }
+    return insImm(a, code, wide, r, k)
+  }
+  if isShift {
+    if !(by is i32) || by != T1 { __trap__() }
+    return shiftCl(a, code, wide, r)
+  }
+  if !(r is i32) { __trap__() }
+  if op == "min" || op == "max" {
+    ins(a, CMP, wide, r, by)
+    return cmov(a, code, wide, r, by)
+  }
+  ins(a, code, wide, r, by)
+}
+
+export function negate(a: Asm, r: i32) { unary(a, NEG, true, r) }
+
+export function take(a: Asm, r: i32, by: i32, asks: TakeAsk, to: i32) {
+  insImm(a, SUB, true, r, by)
+  const cc = match asks {
+    "ltu" => CC_B
+    "lt" => CC_L
+    "eq" => CC_E
+  }
+  jcc(a, cc, to)
+}
+
+export function goBySign(a: Asm, r: i32, above: i32, below: i32) {
+  ins(a, TEST, true, r, r)
+  jcc(a, CC_G, above)
+  jcc(a, CC_NE, below)
+}
+
+export function goUnlessMultiple(a: Asm, r: i32, bytes: i32, to: i32) {
+  insImm(a, AND, false, r, (1 << bytes) - 1)
+  jcc(a, CC_NE, to)
+}
+
+export function divideOut(a: Asm) {
+  ins(a, XOR, false, RDX, RDX)
+  unary(a, DIV, true, RCX)
+}
+
+export function address(a: Asm, r: i32, at: Mem) { ins(a, LEA, true, r, at) }
+
+// ── frames ───────────────────────────────────────────────────────────────────
+
+// Whether the saved registers are pushed and popped.
+function isPushed(x: FrameSize): boolean {
+  return x.isPlain && !x.saved.some((r) => isSse(r))
+}
+
+function savedAt(i: i32): Mem { return memAt(RBP, -8 * (i + 1)) }
+
+export function openFrame(a: Asm, x: FrameSize) {
+  push(a, RBP)
+  copy(a, RBP, RSP)
+  if isPushed(x) {
+    for r in x.saved { push(a, r) }
+    if x.room > 0 { insImm(a, SUB, true, RSP, x.room) }
+    return
+  }
+  insImm(a, SUB, true, RSP, x.bytes)
+  for r, i in x.saved { copy(a, savedAt(i), r) }
+}
+
+export function closeFrame(a: Asm, x: FrameSize) {
+  if isPushed(x) {
+    if x.room > 0 { insImm(a, ADD, true, RSP, x.room) }
+    const n = x.saved.length
+    for k in 1 to n { pop(a, x.saved[n - k]) }
+  } else {
+    for r, i in x.saved { copy(a, r, savedAt(i)) }
+    copy(a, RSP, RBP)
+  }
+  pop(a, RBP)
+}
+
+// ── the processor ────────────────────────────────────────────────────────────
+
+export const NEEDED = "SSE4.2, POPCNT, BMI1 and LZCNT"
+
+// One without LZCNT and TZCNT would run them as other instructions, with wrong results.
+export function checkProcessor(a: Asm, bad: i32) {
+  const needs = (leaf: i64, reg: i32, flags: i32) => {
+    movImm(a, RAX, leaf)
+    movImm(a, RCX, 0)
+    cpuid(a)
+    insImm(a, AND, false, reg, flags)
+    insImm(a, CMP, false, reg, flags)
+    jcc(a, CC_NE, bad)
+  }
+  // SSE4.1, SSE4.2 and POPCNT, then BMI1, then LZCNT.
+  needs(1, RCX, 1 << 19 | 1 << 20 | 1 << 23)
+  needs(7, RBX, 1 << 3)
+  needs(0x80000001, RCX, 1 << 5)
+}

@@ -1,6 +1,11 @@
-// The operations on numbers and booleans, as x86-64 code. Each reads its operands before it writes its target `to`.
+// The operations on numbers and booleans: which of the processor's operations (`asm.vl:Machine`) each is.
+import { Ask, F0, F1, FloatOp, RegKind, Test, WholeOp, inSse, mov } from "./asm"
+import { Fn, Gen, inReg, kindIn, load, refuse, sourceOf } from "./gen"
+import { FLOAT_ARGS } from "./homes"
+import { callFn } from "./chains"
+import { Place } from "./machine"
+import { refTest } from "./objects"
 import {
-  OImm,
   Opnd,
   PrimOp,
   RDeliver,
@@ -13,179 +18,18 @@ import {
 import { REP_I32, REP_I64 } from "../rep_table"
 import { i32ToStr } from "../ast"
 import { HELP_F64_REM } from "../gen_state"
-import {
-  Fn,
-  Gen,
-  RegKind,
-  Test,
-  XMM1,
-  inPlace,
-  inReg,
-  inSse,
-  isReg,
-  isSame,
-  isSse,
-  kindIn,
-  load,
-  mov,
-  movBits,
-  refuse,
-  trapTo,
-} from "./gen"
-import { FLOAT_ARGS } from "./homes"
-import {
-  ADD,
-  ADDSD,
-  ADDSS,
-  AND,
-  ANDPS,
-  CC_A,
-  CC_AE,
-  CC_B,
-  CC_BE,
-  CC_E,
-  CC_G,
-  CC_GE,
-  CC_L,
-  CC_LE,
-  CC_NE,
-  CC_NP,
-  CC_NS,
-  CC_O,
-  CC_P,
-  CC_S,
-  CMP,
-  CVTSD2SS,
-  CVTSI2SD,
-  CVTSI2SS,
-  CVTSS2SD,
-  CVTTSD2SI,
-  CVTTSS2SI,
-  DIV,
-  DIVSD,
-  DIVSS,
-  DOWN,
-  IDIV,
-  IMUL,
-  IMUL_WIDE,
-  LEA,
-  LZCNT,
-  MAXSD,
-  MAXSS,
-  MINSD,
-  MINSS,
-  MOV,
-  MOVSX16,
-  MOVSX8,
-  MOVSXD,
-  MOVZX8,
-  MULSD,
-  MULSS,
-  NEAREST,
-  NEG,
-  OR,
-  ORPS,
-  POPCNT,
-  R11,
-  RAX,
-  RCX,
-  RDX,
-  ROL,
-  ROR,
-  ROUNDSD,
-  ROUNDSS,
-  SAR,
-  SHL,
-  SHR,
-  SQRTSD,
-  SQRTSS,
-  SUB,
-  SUBSD,
-  SUBSS,
-  TEST,
-  TO_ZERO,
-  TZCNT,
-  UCOMISD,
-  UCOMISS,
-  UP,
-  XMM0,
-  XOR,
-  XORPS,
-  bind,
-  cmov,
-  imulImm,
-  ins,
-  insImm,
-  insRound,
-  jcc,
-  jmp,
-  memAt,
-  movImm,
-  newLabel,
-  setcc,
-  shift,
-  shiftCl,
-  signToRdx,
-  unary,
-} from "./x64"
-import { callFn } from "./chains"
-import { Place } from "./machine"
-import { refTest } from "./objects"
-
-const DIV_ZERO = "integer divide by zero"
-const OVERFLOW = "integer overflow"
-const BAD_INT = "invalid conversion to integer"
-// The greatest constant that `divideByConst` takes.
-const MOST_BY = 1073741824
-const LEAST_I64: i64 = (1 as i64) << 63
-
-// The f64 or the f32 form of an instruction.
-function form(k: RegKind, double: i32, single: i32): i32 {
-  return if k == "f64" { double } else { single }
-}
 
 // ── tests ────────────────────────────────────────────────────────────────────
 
-// The condition of a compare of whole numbers, or null for another operation.
-function conditionOf(op: PrimOp): i32 | null {
+// What a compare asks, or null for another operation.
+function askOf(op: PrimOp): Ask | null {
   return match op {
-    "eq" => CC_E
-    "ne" => CC_NE
-    "lt" => CC_L
-    "ltu" => CC_B
-    "le" => CC_LE
-    "leu" => CC_BE
-    "gt" => CC_G
-    "gtu" => CC_A
-    "ge" => CC_GE
-    "geu" => CC_AE
+    "eq" | "ne" | "lt" | "ltu" | "le" | "leu" | "gt" | "gtu" | "ge" | "geu" => op
     "add" | "sub" | "mul" | "div" | "divu" | "rem" | "remu" | "and" | "or" | "xor" | "shl" | "shr" | "shru" | "neg" | "not" => null
   }
 }
 
-// The condition that says of `y` and `x` what `cc` says of `x` and `y`.
-function turned(cc: i32): i32 {
-  return match cc {
-    CC_L => CC_G
-    CC_G => CC_L
-    CC_LE => CC_GE
-    CC_GE => CC_LE
-    CC_B => CC_A
-    CC_A => CC_B
-    CC_BE => CC_AE
-    CC_AE => CC_BE
-    _ => cc
-  }
-}
-
-// Operand `o` where it is a constant that an instruction can hold, or null.
-function small(o: Opnd, wide: boolean): i32 | null {
-  if !(o is OImm) { return null }
-  if !wide { return o.oiBits as% i32 }
-  return if o.oiBits >= -2147483648 && o.oiBits <= 2147483647 { o.oiBits as i32 } else { null }
-}
-
-// Whether the processor's flags can say the boolean that `r` gives.
+// Whether `testOf` has a test for the boolean that `r` gives.
 export function isTest(r: Rhs): boolean {
   if r is RRawOp {
     return ["test", "ref.test", "ref.eq", "ref.is_null"].includes(r.rwOp)
@@ -194,10 +38,10 @@ export function isTest(r: Rhs): boolean {
     const same = plainOf(r)
     return same != null && isTest(same)
   }
-  return r is RPrimOp && (r.poOp == "not" || conditionOf(r.poOp) != null)
+  return r is RPrimOp && (r.poOp == "not" || askOf(r.poOp) != null)
 }
 
-// Sets the flags for the boolean that `r` gives, or answers null, with nothing written, where `isTest` says no.
+// The test for the boolean that `r` gives, or null where it is none.
 export function testOf(g: Gen, fn: Fn, r: Rhs): Test | null {
   if !isTest(r) { return null }
   if r is RRawOp && r.rwOp == "test" { return testNonZero(g, fn, r.rwArgs[0]) }
@@ -207,425 +51,73 @@ export function testOf(g: Gen, fn: Fn, r: Rhs): Test | null {
     return if same == null { null } else { testOf(g, fn, same) }
   }
   if !(r is RPrimOp) { return null }
-  if r.poOp == "not" {
-    testNonZero(g, fn, r.poArgs[0])
-    return { cc: CC_E, nan: null }
+  if r.poOp == "not" { return againstZero(g, fn, "eq", r.poArgs[0]) }
+  const asks = askOf(r.poOp)
+  if asks == null { return null }
+  const kind = kindIn(g, fn, r.poArgs[0], "a compare")
+  return {
+    asks,
+    x: sourceOf(g, fn, r.poArgs[0]),
+    y: sourceOf(g, fn, r.poArgs[1]),
+    ofKind: kind,
   }
-  const cc = conditionOf(r.poOp)
-  if cc == null { return null }
-  const x = r.poArgs[0]
-  const y = r.poArgs[1]
-  const kind = kindIn(g, fn, x, "a compare")
-  return if inSse(kind) { floatTest(g, fn, cc, x, y, kind) } else { intTest(g, fn, cc, x, y, kind != "i32") }
 }
 
 export function testNonZero(g: Gen, fn: Fn, o: Opnd): Test {
-  if kindIn(g, fn, o, "a test") != "i32" {
-    refuse(g, "a test of no boolean")
-  } else {
-    const at = inPlace(g, fn, o, RAX)
-    if at is i32 {
-      ins(g.a, TEST, false, at, at)
-    } else {
-      insImm(g.a, CMP, false, at, 0)
-    }
-  }
-  return { cc: CC_NE, nan: null }
+  return againstZero(g, fn, "ne", o)
 }
 
-function intTest(
-  g: Gen,
-  fn: Fn,
-  cc: i32,
-  x: Opnd,
-  y: Opnd,
-  wide: boolean,
-): Test {
-  const a = g.a
-  const k = small(y, wide)
-  if k != null {
-    const at = inPlace(g, fn, x, RAX)
-    if k == 0 && at is i32 {
-      ins(a, TEST, wide, at, at)
-    } else {
-      insImm(a, CMP, wide, at, k)
-    }
-    return { cc, nan: null }
-  }
-  const j = small(x, wide)
-  if j != null {
-    insImm(a, CMP, wide, inPlace(g, fn, y, RAX), j)
-    return { cc: turned(cc), nan: null }
-  }
-  ins(a, CMP, wide, inReg(g, fn, x, RAX), inPlace(g, fn, y, RCX))
-  return { cc, nan: null }
-}
-
-function floatTest(
-  g: Gen,
-  fn: Fn,
-  cc: i32,
-  x: Opnd,
-  y: Opnd,
-  kind: RegKind,
-): Test {
-  // With a NaN the flags say below and equal, so less is asked the other way around, as above.
-  const isLess = cc == CC_L || cc == CC_LE
-  const l = inReg(g, fn, if isLess { y } else { x }, XMM0)
-  const r = inReg(g, fn, if isLess { x } else { y }, XMM1)
-  ins(g.a, form(kind, UCOMISD, UCOMISS), false, l, r)
-  return match cc {
-    CC_L | CC_G => ({ cc: CC_A, nan: null })
-    CC_LE | CC_GE => ({ cc: CC_AE, nan: null })
-    CC_E => ({ cc: CC_E, nan: false })
-    _ => ({ cc: CC_NE, nan: true })
-  }
-}
-
-// Goes to label `to` where `t` answers `want`.
-export function branch(g: Gen, t: Test, want: boolean, to: i32) {
-  const a = g.a
-  const cc = if want { t.cc } else { t.cc ^ 1 }
-  if t.nan == null { return jcc(a, cc, to) }
-  if t.nan == want {
-    jcc(a, CC_P, to)
-    return jcc(a, cc, to)
-  }
-  const past = newLabel(a)
-  jcc(a, CC_P, past)
-  jcc(a, cc, to)
-  bind(a, past)
-}
-
-// Puts the answer of `t` at `to`, 0 or 1.
-export function setTest(g: Gen, t: Test, to: Place) {
-  const a = g.a
-  setcc(a, t.cc, RAX)
-  if t.nan != null {
-    setcc(a, if t.nan { CC_P } else { CC_NP }, RCX)
-    ins(a, if t.nan { OR } else { AND }, false, RAX, RCX)
-  }
-  ins(a, MOVZX8, false, RAX, RAX)
-  mov(a, to, RAX)
+function againstZero(g: Gen, fn: Fn, asks: Ask, o: Opnd): Test {
+  if kindIn(g, fn, o, "a test") != "i32" { refuse(g, "a test of no boolean") }
+  return { asks, x: sourceOf(g, fn, o), y: { bits: 0 }, ofKind: "i32" }
 }
 
 // ── whole numbers ────────────────────────────────────────────────────────────
 
 export function prim(g: Gen, fn: Fn, r: RPrimOp, to: Place) {
   const t = testOf(g, fn, r)
-  if t != null { return setTest(g, t, to) }
-  const x = r.poArgs[0]
-  const kind = kindIn(g, fn, x, r.poOp)
+  if t != null { return g.a.m.setIf(g.a, t, to) }
+  const kind = kindIn(g, fn, r.poArgs[0], r.poOp)
   if kind == "none" { return }
   if inSse(kind) { return floatPrim(g, fn, r, kind, to) }
-  const wide = kind == "i64"
-  if r.poOp == "neg" {
-    load(g, fn, RAX, x)
-    unary(g.a, NEG, wide, RAX)
-    return mov(g.a, to, RAX)
-  }
-  const y = r.poArgs[1]
+  const x = sourceOf(g, fn, r.poArgs[0])
   match r.poOp {
-    "add" => arith(g, fn, ADD, x, y, wide, to)
-    "sub" => arith(g, fn, SUB, x, y, wide, to)
-    "and" => arith(g, fn, AND, x, y, wide, to)
-    "or" => arith(g, fn, OR, x, y, wide, to)
-    "xor" => arith(g, fn, XOR, x, y, wide, to)
-    "mul" => multiply(g, fn, x, y, wide, to)
-    "shl" => shiftBy(g, fn, SHL, x, y, wide, to)
-    "shr" => shiftBy(g, fn, SAR, x, y, wide, to)
-    "shru" => shiftBy(g, fn, SHR, x, y, wide, to)
-    "div" => divide(g, fn, true, false, x, y, wide, to)
-    "divu" => divide(g, fn, false, false, x, y, wide, to)
-    "rem" => divide(g, fn, true, true, x, y, wide, to)
-    "remu" => divide(g, fn, false, true, x, y, wide, to)
+    "neg" => g.a.m.wholeOne(g.a, "neg", x, kind, to)
+    "add" | "sub" | "mul" | "div" | "divu" | "rem" | "remu" | "and" | "or" | "xor" | "shl" | "shr" | "shru" => g.a.m.whole(g.a, r.poOp, x, sourceOf(g, fn, r.poArgs[1]), kind, to)
     _ => refuse(g, "whole number operation " + r.poOp)
   }
-}
-
-// The register to work in towards `to`: `to` itself where that is one that holds none of the `others` still to be read.
-function workIn(to: Place, others: Place[]): i32 {
-  return if to is i32 && isReg(to) && !others.some((p) => isSame(p, to)) { to } else { RAX }
-}
-
-// `x op y` for `ADD` to `XOR`.
-function arith(
-  g: Gen,
-  fn: Fn,
-  op: i32,
-  x_: Opnd,
-  y_: Opnd,
-  wide: boolean,
-  to: Place,
-) {
-  const a = g.a
-  // A constant goes second where the order is free.
-  const swaps = op != SUB && x_ is OImm
-  const x = if swaps { y_ } else { x_ }
-  const y = if swaps { x_ } else { y_ }
-  const k = small(y, wide)
-  if k != null {
-    const from = inPlace(g, fn, x, RAX)
-    // In place, in memory too.
-    if isSame(from, to) {
-      mov(a, to, from)
-      return insImm(a, op, wide, to, k)
-    }
-    const r = workIn(to, [])
-    const isSum = op == ADD || op == SUB && k != -2147483648
-    if isSum && from is i32 {
-      ins(a, LEA, wide, r, memAt(from, if op == ADD { k } else { -k }))
-    } else {
-      mov(a, r, from)
-      insImm(a, op, wide, r, k)
-    }
-    return mov(a, to, r)
-  }
-  const from = inPlace(g, fn, x, RAX)
-  const by = inPlace(g, fn, y, RCX)
-  if op == ADD
-    && from is i32
-    && by is i32
-    && to is i32
-    && isReg(to)
-    && !isSame(from, to) {
-    return ins(a, LEA, wide, to, { base: from, index: by, scale: 0, disp: 0 })
-  }
-  // The target may hold the second operand, which goes first where the order is free.
-  if op != SUB && isSame(by, to) && to is i32 {
-    mov(a, to, by)
-    return ins(a, op, wide, to, from)
-  }
-  const r = workIn(to, [by])
-  mov(a, r, from)
-  ins(a, op, wide, r, by)
-  mov(a, to, r)
-}
-
-function multiply(
-  g: Gen,
-  fn: Fn,
-  x_: Opnd,
-  y_: Opnd,
-  wide: boolean,
-  to: Place,
-) {
-  const a = g.a
-  const x = if x_ is OImm { y_ } else { x_ }
-  const y = if x_ is OImm { x_ } else { y_ }
-  const k = small(y, wide)
-  if k != null {
-    const from = inPlace(g, fn, x, RAX)
-    const r = workIn(to, [])
-    const bit = powerOf(k)
-    if bit >= 0 {
-      mov(a, r, from)
-      shift(a, SHL, wide, r, bit)
-    } else {
-      imulImm(a, wide, r, from, k)
-    }
-    return mov(a, to, r)
-  }
-  const by = inPlace(g, fn, y, RCX)
-  const r = workIn(to, [by])
-  load(g, fn, r, x)
-  ins(a, IMUL, wide, r, by)
-  mov(a, to, r)
-}
-
-// The bit that `k` is, or -1 where it is no power of 2.
-function powerOf(k: i32): i32 {
-  if k <= 0 || (k & (k - 1)) != 0 { return -1 }
-  let bit = 0
-  while (1 << bit) != k { bit += 1 }
-  return bit
-}
-
-function shiftBy(
-  g: Gen,
-  fn: Fn,
-  op: i32,
-  x: Opnd,
-  y: Opnd,
-  wide: boolean,
-  to: Place,
-) {
-  const a = g.a
-  if y is OImm {
-    const r = workIn(to, [])
-    load(g, fn, r, x)
-    const by = y.oiBits as% i32 & (if wide { 63 } else { 31 })
-    if by != 0 { shift(a, op, wide, r, by) }
-    return mov(a, to, r)
-  }
-  load(g, fn, RCX, y)
-  load(g, fn, RAX, x)
-  shiftCl(a, op, wide, RAX)
-  mov(a, to, RAX)
-}
-
-// A division, or with `rem` its remainder. By zero it traps, and so does the least number by -1, whose remainder is 0.
-function divide(
-  g: Gen,
-  fn: Fn,
-  signed: boolean,
-  rem: boolean,
-  x: Opnd,
-  y: Opnd,
-  wide: boolean,
-  to: Place,
-) {
-  const a = g.a
-  const k = small(y, wide)
-  if k != null && k > 1 && k <= MOST_BY && signed {
-    if wide { return divideWide(g, fn, x, k, rem, to) }
-    return divideByConst(g, fn, x, k, rem, to)
-  }
-  const bit = powerOf(k ?? 0)
-  if k != null && bit >= 0 && !signed {
-    load(g, fn, RAX, x)
-    if rem { insImm(a, AND, wide, RAX, k - 1) }
-    else if bit > 0 { shift(a, SHR, wide, RAX, bit) }
-    return mov(a, to, RAX)
-  }
-  load(g, fn, R11, y)
-  load(g, fn, RAX, x)
-  if k == null || k == 0 {
-    ins(a, TEST, wide, R11, R11)
-    jcc(a, CC_E, trapTo(g, DIV_ZERO))
-  }
-  const done = newLabel(a)
-  if !signed {
-    ins(a, XOR, false, RDX, RDX)
-    unary(a, DIV, wide, R11)
-  } else {
-    // The instruction itself would stop the program with a signal for the least number by -1.
-    if k == null || k == -1 {
-      const plain = newLabel(a)
-      insImm(a, CMP, wide, R11, -1)
-      jcc(a, CC_NE, plain)
-      if rem {
-        ins(a, XOR, false, RDX, RDX)
-      } else {
-        unary(a, NEG, wide, RAX)
-        jcc(a, CC_O, trapTo(g, OVERFLOW))
-      }
-      jmp(a, done)
-      bind(a, plain)
-    }
-    signToRdx(a, wide)
-    unary(a, IDIV, wide, R11)
-  }
-  bind(a, done)
-  mov(a, to, if rem { RDX } else { RAX })
-}
-
-// An `i32` by the constant `k`, from 2 up to 2^30, as a multiplication by the reciprocal `m / 2^s`. With the least `s`
-// where `2^(s - 31) >= k`, the product cut down is exact for every `x`, and one too low for one below 0 (Hacker's
-// Delight, 10-1). `m` is below 2^32, so the product fits in 64 bits.
-function divideByConst(
-  g: Gen,
-  fn: Fn,
-  x: Opnd,
-  k: i32,
-  rem: boolean,
-  to: Place,
-) {
-  const a = g.a
-  let s = 32
-  while (1 << (s - 31)) < k { s += 1 }
-  const m = ((1 as i64) << s as i64) ~/ k as i64 + 1
-  load(g, fn, RCX, x)
-  ins(a, MOVSXD, true, RAX, RCX)
-  if m <= 2147483647 {
-    imulImm(a, true, RAX, RAX, m as% i32)
-  } else {
-    movImm(a, RDX, m)
-    ins(a, IMUL, true, RAX, RDX)
-  }
-  shift(a, SAR, true, RAX, s)
-  mov(a, RDX, RCX)
-  shift(a, SAR, false, RDX, 31)
-  ins(a, SUB, false, RAX, RDX)
-  if !rem { return mov(a, to, RAX) }
-  imulImm(a, false, RAX, RAX, k)
-  ins(a, SUB, false, RCX, RAX)
-  mov(a, to, RCX)
-}
-
-// An `i64` by the constant `k`, as `divideByConst`: `m` is `2^(64 + s) / k` cut down plus 1, with the least `s` where
-// `2^(s + 1) >= k`. It has 64 bits with the highest set, which the signed product reads as 2^64 less, so `x` is added.
-function divideWide(g: Gen, fn: Fn, x: Opnd, k: i32, rem: boolean, to: Place) {
-  const a = g.a
-  let s = 0
-  while (1 << (s + 1)) < k { s += 1 }
-  let m: i64 = 1
-  let left = ((1 << (s + 1)) - k) as i64
-  for _i in 0 until 63 {
-    left = left * 2
-    m = m << 1
-    if left >= k as i64 {
-      left -= k as i64
-      m = m | 1
-    }
-  }
-  load(g, fn, RCX, x)
-  movImm(a, RAX, m + 1)
-  unary(a, IMUL_WIDE, true, RCX)
-  ins(a, ADD, true, RDX, RCX)
-  if s > 0 { shift(a, SAR, true, RDX, s) }
-  mov(a, RAX, RCX)
-  shift(a, SAR, true, RAX, 63)
-  ins(a, SUB, true, RDX, RAX)
-  if !rem { return mov(a, to, RDX) }
-  imulImm(a, true, RAX, RDX, k)
-  ins(a, SUB, true, RCX, RAX)
-  mov(a, to, RCX)
 }
 
 // ── floats ───────────────────────────────────────────────────────────────────
 
 function floatPrim(g: Gen, fn: Fn, r: RPrimOp, kind: RegKind, to: Place) {
-  const a = g.a
-  if r.poOp == "neg" {
-    load(g, fn, XMM0, r.poArgs[0])
-    signBit(g, kind)
-    ins(a, XORPS, false, XMM0, XMM1)
-    return mov(a, to, XMM0)
+  match r.poOp {
+    "neg" => g.a.m.floatOne(g.a, "neg", sourceOf(g, fn, r.poArgs[0]), kind, to)
+    "rem" => floatRem(g, fn, r.poArgs, kind, to)
+    "add" | "sub" | "mul" | "div" => g.a.m.float(
+      g.a,
+      r.poOp,
+      sourceOf(g, fn, r.poArgs[0]),
+      sourceOf(g, fn, r.poArgs[1]),
+      kind,
+      to,
+    )
+    _ => refuse(g, "float operation " + r.poOp)
   }
-  if r.poOp == "rem" { return floatRem(g, fn, r.poArgs, kind, to) }
-  const op = match r.poOp {
-    "add" => form(kind, ADDSD, ADDSS)
-    "sub" => form(kind, SUBSD, SUBSS)
-    "mul" => form(kind, MULSD, MULSS)
-    "div" => form(kind, DIVSD, DIVSS)
-    _ => 0
-  }
-  if op == 0 { return refuse(g, "float operation " + r.poOp) }
-  const y = inReg(g, fn, r.poArgs[1], XMM1)
-  const t = if to is i32 && isSse(to) && !isSame(to, y) { to } else { XMM0 }
-  load(g, fn, t, r.poArgs[0])
-  ins(a, op, false, t, y)
-  mov(a, to, t)
-}
-
-// The sign bit of `kind` in xmm1.
-function signBit(g: Gen, kind: RegKind) {
-  movBits(g.a, XMM1, kind, if kind == "f64" { LEAST_I64 } else { 0x80000000 })
 }
 
 // `%` of floats is a call of the shared helper, which takes f64s (`frames.vl:helperOf`).
 function floatRem(g: Gen, fn: Fn, args: Opnd[], kind: RegKind, to: Place) {
   const a = g.a
-  load(g, fn, XMM0, args[0])
-  load(g, fn, XMM1, args[1])
-  for from, i in [XMM0, XMM1] {
-    if kind == "f32" { ins(a, CVTSS2SD, false, from, from) }
+  load(g, fn, F0, args[0])
+  load(g, fn, F1, args[1])
+  for from, i in [F0, F1] {
+    if kind == "f32" { g.a.m.resize(g.a, from, from, "f32") }
     mov(a, FLOAT_ARGS[i], from)
   }
   callFn(g, fn, g.p.helperAt(HELP_F64_REM))
-  if kind == "f32" { ins(a, CVTSD2SS, false, XMM0, XMM0) }
-  mov(a, to, XMM0)
+  if kind == "f32" { g.a.m.resize(g.a, F0, F0, "f64") }
+  mov(a, to, F0)
 }
 
 // ── conversions ──────────────────────────────────────────────────────────────
@@ -647,264 +139,114 @@ export function deliver(g: Gen, fn: Fn, r: RDeliver, to: Place) {
 
 // Number `v` as one of kind `dst`: its low bits, itself, the nearest float, or cut to a whole number.
 function convert(g: Gen, fn: Fn, v: Opnd, dst: RegKind, to: Place) {
-  const a = g.a
   const src = kindIn(g, fn, v, "a conversion")
+  if src == "none" { return }
   // Low bits are the same register.
   if src == dst || src == "i64" && dst == "i32" { return load(g, fn, to, v) }
+  const x = sourceOf(g, fn, v)
   if inSse(src) && !inSse(dst) {
-    cut(g, inReg(g, fn, v, XMM0), src, dst == "i64")
-    return mov(a, to, RAX)
+    return g.a.m.toWhole(g.a, x, src, true, dst == "i64", to)
   }
   if inSse(src) {
-    ins(a, form(src, CVTSD2SS, CVTSS2SD), false, XMM0, inReg(g, fn, v, XMM0))
-    return mov(a, to, XMM0)
+    g.a.m.resize(g.a, F0, inReg(g, fn, v, F0), src)
+    return mov(g.a, to, F0)
   }
-  const from = inPlace(g, fn, v, RAX)
-  if dst == "i64" {
-    const r = workIn(to, [])
-    ins(a, MOVSXD, true, r, from)
-    return mov(a, to, r)
-  }
-  // The instruction keeps the register's upper bits, which would make it wait for them.
-  ins(a, XORPS, false, XMM0, XMM0)
-  ins(a, form(dst, CVTSI2SD, CVTSI2SS), src == "i64", XMM0, from)
-  mov(a, to, XMM0)
+  if dst == "i64" { return g.a.m.widen(g.a, x, true, to) }
+  g.a.m.toFloat(g.a, x, src, true, dst, to)
 }
 
-// Cuts float `from` to 64 bits in rax, and goes to `fits` where the result has room for it. What has no room for 64 bits
-// gives the least `i64`, which that number itself gives too.
-function cutOr(g: Gen, from: i32, src: RegKind, wide: boolean, fits: i32) {
-  const a = g.a
-  ins(a, form(src, CVTTSD2SI, CVTTSS2SI), true, RAX, from)
-  if wide {
-    movImm(a, RCX, LEAST_I64)
-    ins(a, CMP, true, RAX, RCX)
-    jcc(a, CC_NE, fits)
-  } else {
-    ins(a, MOVSXD, true, RCX, RAX)
-    ins(a, CMP, true, RAX, RCX)
-    jcc(a, CC_E, fits)
-  }
-}
-
-// `from` cut to a whole number in rax; one that does not fit stops the program.
-function cut(g: Gen, from: i32, src: RegKind, wide: boolean) {
-  const a = g.a
-  const compare = form(src, UCOMISD, UCOMISS)
-  const fits = newLabel(a)
-  cutOr(g, from, src, wide, fits)
-  ins(a, compare, false, from, from)
-  jcc(a, CC_P, trapTo(g, BAD_INT))
-  if wide {
-    ins(a, XORPS, false, XMM1, XMM1)
-    ins(a, form(src, CVTSI2SD, CVTSI2SS), true, XMM1, RAX)
-    ins(a, compare, false, from, XMM1)
-    jcc(a, CC_NE, trapTo(g, OVERFLOW))
-  } else {
-    jmp(a, trapTo(g, OVERFLOW))
-  }
-  bind(a, fits)
-}
-
-// Whole number `x` without a sign as a number of kind `dst`: an i32 as an i64, or either as the nearest float.
-function fromUnsigned(g: Gen, fn: Fn, x: Opnd, dst: RegKind, to: Place) {
-  const a = g.a
-  const isLong = kindIn(g, fn, x, "a conversion") == "i64"
-  ins(a, MOV, isLong, RAX, inPlace(g, fn, x, RAX))
-  if dst == "i64" { return mov(a, to, RAX) }
-  const cvt = form(dst, CVTSI2SD, CVTSI2SS)
-  const done = newLabel(a)
-  ins(a, XORPS, false, XMM0, XMM0)
-  if isLong {
-    const low = newLabel(a)
-    ins(a, TEST, true, RAX, RAX)
-    jcc(a, CC_NS, low)
-    // Half of it, with the bit that this drops kept for the rounding, and then twice that.
-    mov(a, RCX, RAX)
-    shift(a, SHR, true, RAX, 1)
-    insImm(a, AND, true, RCX, 1)
-    ins(a, OR, true, RAX, RCX)
-    ins(a, cvt, true, XMM0, RAX)
-    ins(a, form(dst, ADDSD, ADDSS), false, XMM0, XMM0)
-    jmp(a, done)
-    bind(a, low)
-  }
-  ins(a, cvt, true, XMM0, RAX)
-  bind(a, done)
-  mov(a, to, XMM0)
-}
-
-// Float `x` cut to a whole number without a sign in 32 bits; one that does not fit stops the program.
-function cutShort(g: Gen, fn: Fn, x: Opnd, src: RegKind, to: Place) {
-  const a = g.a
-  const from = inReg(g, fn, x, XMM0)
-  ins(a, form(src, UCOMISD, UCOMISS), false, from, from)
-  jcc(a, CC_P, trapTo(g, BAD_INT))
-  ins(a, form(src, CVTTSD2SI, CVTTSS2SI), true, RAX, from)
-  ins(a, MOV, false, RCX, RAX)
-  ins(a, CMP, true, RAX, RCX)
-  jcc(a, CC_NE, trapTo(g, OVERFLOW))
-  mov(a, to, RAX)
-}
-
-// The bits of 2 to the power 63 as a float of kind `src`.
-function twoTo63(src: RegKind): i64 {
-  return if src == "f64" { 0x43e0000000000000 } else { 0x5f000000 }
-}
-
-// Float `x` cut to a whole number without a sign in 64 bits.
-function cutUnsigned(g: Gen, fn: Fn, x: Opnd, src: RegKind, to: Place) {
-  const a = g.a
-  const high = newLabel(a)
-  const done = newLabel(a)
-  load(g, fn, XMM0, x)
-  // From there on, the rest is cut and the top bit set.
-  movBits(a, XMM1, src, twoTo63(src))
-  ins(a, form(src, UCOMISD, UCOMISS), false, XMM0, XMM1)
-  jcc(a, CC_P, trapTo(g, BAD_INT))
-  jcc(a, CC_AE, high)
-  ins(a, form(src, CVTTSD2SI, CVTTSS2SI), true, RAX, XMM0)
-  ins(a, TEST, true, RAX, RAX)
-  jcc(a, CC_S, trapTo(g, OVERFLOW))
-  jmp(a, done)
-  bind(a, high)
-  ins(a, form(src, SUBSD, SUBSS), false, XMM0, XMM1)
-  ins(a, form(src, CVTTSD2SI, CVTTSS2SI), true, RAX, XMM0)
-  ins(a, TEST, true, RAX, RAX)
-  jcc(a, CC_S, trapTo(g, OVERFLOW))
-  movImm(a, RCX, LEAST_I64)
-  ins(a, OR, true, RAX, RCX)
-  bind(a, done)
-  mov(a, to, RAX)
-}
-
-// The same as `cut`, but the nearest whole number where it does not fit, and 0 for a NaN.
-function saturate(g: Gen, fn: Fn, x: Opnd, wide: boolean, to: Place) {
-  const a = g.a
-  const src = kindIn(g, fn, x, "a conversion")
-  const from = inReg(g, fn, x, XMM0)
-  const done = newLabel(a)
-  cutOr(g, from, src, wide, done)
-  movImm(a, RAX, 0)
-  ins(a, XORPS, false, XMM1, XMM1)
-  ins(a, form(src, UCOMISD, UCOMISS), false, from, XMM1)
-  jcc(a, CC_P, done)
-  const least: i64 = if wide { LEAST_I64 } else { 0x80000000 }
-  movImm(a, RAX, least)
-  jcc(a, CC_B, done)
-  movImm(a, RAX, if wide { 9223372036854775807 } else { 2147483647 })
-  bind(a, done)
-  mov(a, to, RAX)
-}
-
-// The same for a whole number without a sign.
-function saturateUnsigned(
-  g: Gen,
-  fn: Fn,
-  x: Opnd,
-  src: RegKind,
-  wide: boolean,
-  to: Place,
-) {
-  const a = g.a
-  const compare = form(src, UCOMISD, UCOMISS)
-  const cutNow = form(src, CVTTSD2SI, CVTTSS2SI)
-  const done = newLabel(a)
-  load(g, fn, XMM0, x)
-  movImm(a, RAX, 0)
-  ins(a, XORPS, false, XMM1, XMM1)
-  ins(a, compare, false, XMM0, XMM1)
-  // Below 0, 0 and a NaN.
-  jcc(a, CC_BE, done)
-  if wide {
-    movBits(a, XMM1, src, twoTo63(src))
-    ins(a, compare, false, XMM0, XMM1)
-    ins(a, cutNow, true, RAX, XMM0)
-    jcc(a, CC_B, done)
-    ins(a, form(src, SUBSD, SUBSS), false, XMM0, XMM1)
-    ins(a, cutNow, true, RCX, XMM0)
-    ins(a, OR, true, RAX, RCX)
-    ins(a, TEST, true, RCX, RCX)
-    movImm(a, RCX, -1)
-    cmov(a, CC_S, true, RAX, RCX)
-  } else {
-    // What has no room for 64 bits gives the least `i64`, which is large without a sign.
-    ins(a, cutNow, true, RAX, XMM0)
-    movImm(a, RCX, 0xffffffff)
-    ins(a, CMP, true, RAX, RCX)
-    cmov(a, CC_A, true, RAX, RCX)
-  }
-  bind(a, done)
-  mov(a, to, RAX)
+// Whole number `v` without a sign as a number of kind `dst`: an i32 as an i64, or either as the nearest float.
+function fromUnsigned(g: Gen, fn: Fn, v: Opnd, dst: RegKind, to: Place) {
+  const src = kindIn(g, fn, v, "a conversion")
+  const x = sourceOf(g, fn, v)
+  if dst == "i64" { return g.a.m.widen(g.a, x, false, to) }
+  g.a.m.toFloat(g.a, x, src, false, dst, to)
 }
 
 // ── numeric functions ────────────────────────────────────────────────────────
 
 // The numeric function `r`, which the IR names by its instruction in wasm.
 export function intrinsic(g: Gen, fn: Fn, r: RNumIntr, to: Place) {
-  const a = g.a
-  const x = r.nxArgs[0]
-  const kind = kindIn(g, fn, x, "a numeric function")
+  const v = r.nxArgs[0]
+  const kind = kindIn(g, fn, v, "a numeric function")
   if kind == "none" { return }
-  const wide = kind == "i64"
-  if r.nxSel != "op" { return select(g, fn, r, wide, to) }
+  const a = g.a
+  const m = a.m
+  if r.nxSel == "abs" {
+    return m.wholeOne(a, "abs", sourceOf(g, fn, v), kind, to)
+  }
+  if r.nxSel != "op" {
+    return two(g, fn, if r.nxSel == "min" { "min" } else { "max" }, r, kind, to)
+  }
   const same = plainOf(r)
   if same != null { return prim(g, fn, same, to) }
+  const x = sourceOf(g, fn, v)
   match r.nxOp {
     // clz, ctz, popcnt
-    0x67 | 0x79 => single(g, fn, LZCNT, x, wide, to)
-    0x68 | 0x7a => single(g, fn, TZCNT, x, wide, to)
-    0x69 | 0x7b => single(g, fn, POPCNT, x, wide, to)
+    0x67 | 0x79 => m.wholeOne(a, "clz", x, kind, to)
+    0x68 | 0x7a => m.wholeOne(a, "ctz", x, kind, to)
+    0x69 | 0x7b => m.wholeOne(a, "popcnt", x, kind, to)
     // rotl, rotr
-    0x77 | 0x89 => shiftBy(g, fn, ROL, x, r.nxArgs[1], wide, to)
-    0x78 | 0x8a => shiftBy(g, fn, ROR, x, r.nxArgs[1], wide, to)
+    0x77 | 0x89 => two(g, fn, "rotl", r, kind, to)
+    0x78 | 0x8a => two(g, fn, "rotr", r, kind, to)
     // abs, ceil, floor, trunc, nearest, sqrt
-    0x99 | 0x8b => {
-      load(g, fn, XMM0, x)
-      movBits(
-        a,
-        XMM1,
-        kind,
-        if kind == "f64" { 9223372036854775807 } else { 2147483647 },
-      )
-      ins(a, ANDPS, false, XMM0, XMM1)
-      mov(a, to, XMM0)
-    }
-    0x9b | 0x8d => round(g, fn, x, kind, UP, to)
-    0x9c | 0x8e => round(g, fn, x, kind, DOWN, to)
-    0x9d | 0x8f => round(g, fn, x, kind, TO_ZERO, to)
-    0x9e | 0x90 => round(g, fn, x, kind, NEAREST, to)
-    0x9f | 0x91 => {
-      ins(a, form(kind, SQRTSD, SQRTSS), false, XMM0, inReg(g, fn, x, XMM0))
-      mov(a, to, XMM0)
-    }
+    0x99 | 0x8b => m.floatOne(a, "abs", x, kind, to)
+    0x9b | 0x8d => m.floatOne(a, "ceil", x, kind, to)
+    0x9c | 0x8e => m.floatOne(a, "floor", x, kind, to)
+    0x9d | 0x8f => m.floatOne(a, "trunc", x, kind, to)
+    0x9e | 0x90 => m.floatOne(a, "nearest", x, kind, to)
+    0x9f | 0x91 => m.floatOne(a, "sqrt", x, kind, to)
     // min, max, copysign
-    0xa4 | 0x96 => extreme(g, fn, r.nxArgs, kind, true, to)
-    0xa5 | 0x97 => extreme(g, fn, r.nxArgs, kind, false, to)
-    0xa6 | 0x98 => withSign(g, fn, r.nxArgs, kind, to)
+    0xa4 | 0x96 => twoFloats(g, fn, "min", r, kind, to)
+    0xa5 | 0x97 => twoFloats(g, fn, "max", r, kind, to)
+    0xa6 | 0x98 => twoFloats(g, fn, "copysign", r, kind, to)
     // Between kinds: wrap, signed cuts, sign extension, signed numbers as floats, demote, promote.
-    0xa7 | 0xa8 | 0xaa => convert(g, fn, x, "i32", to)
-    0xac | 0xae | 0xb0 => convert(g, fn, x, "i64", to)
-    0xb2 | 0xb4 | 0xb6 => convert(g, fn, x, "f32", to)
-    0xb7 | 0xb9 | 0xbb => convert(g, fn, x, "f64", to)
-    0xaf | 0xb1 => cutUnsigned(g, fn, x, kind, to)
+    0xa7 | 0xa8 | 0xaa => convert(g, fn, v, "i32", to)
+    0xac | 0xae | 0xb0 => convert(g, fn, v, "i64", to)
+    0xb2 | 0xb4 | 0xb6 => convert(g, fn, v, "f32", to)
+    0xb7 | 0xb9 | 0xbb => convert(g, fn, v, "f64", to)
+    0xaf | 0xb1 => m.toWhole(a, x, kind, false, true, to)
     // A whole number without a sign as an i64 or a float, and a float cut to one of 32 bits.
-    0xad => fromUnsigned(g, fn, x, "i64", to)
-    0xb3 | 0xb5 => fromUnsigned(g, fn, x, "f32", to)
-    0xb8 | 0xba => fromUnsigned(g, fn, x, "f64", to)
-    0xa9 | 0xab => cutShort(g, fn, x, kind, to)
+    0xad => fromUnsigned(g, fn, v, "i64", to)
+    0xb3 | 0xb5 => fromUnsigned(g, fn, v, "f32", to)
+    0xb8 | 0xba => fromUnsigned(g, fn, v, "f64", to)
+    0xa9 | 0xab => m.toWhole(a, x, kind, false, false, to)
     // The same bits as another kind.
-    0xbc | 0xbd | 0xbe | 0xbf => load(g, fn, to, x)
+    0xbc | 0xbd | 0xbe | 0xbf => load(g, fn, to, v)
     // The low 8, 16 or 32 bits as a signed number.
-    0xc0 | 0xc2 => single(g, fn, MOVSX8, x, wide, to)
-    0xc1 | 0xc3 => single(g, fn, MOVSX16, x, wide, to)
-    0xc4 => single(g, fn, MOVSXD, x, wide, to)
-    0xfc00 | 0xfc02 => saturate(g, fn, x, false, to)
-    0xfc04 | 0xfc06 => saturate(g, fn, x, true, to)
-    0xfc01 | 0xfc03 => saturateUnsigned(g, fn, x, kind, false, to)
-    0xfc05 | 0xfc07 => saturateUnsigned(g, fn, x, kind, true, to)
+    0xc0 | 0xc2 => m.wholeOne(a, "low8", x, kind, to)
+    0xc1 | 0xc3 => m.wholeOne(a, "low16", x, kind, to)
+    0xc4 => m.wholeOne(a, "low32", x, kind, to)
+    0xfc00 | 0xfc02 => m.toNearest(a, x, kind, true, false, to)
+    0xfc04 | 0xfc06 => m.toNearest(a, x, kind, true, true, to)
+    0xfc01 | 0xfc03 => m.toNearest(a, x, kind, false, false, to)
+    0xfc05 | 0xfc07 => m.toNearest(a, x, kind, false, true, to)
     _ => refuse(g, "wasm instruction " + i32ToStr(r.nxOp))
   }
+}
+
+function two(
+  g: Gen,
+  fn: Fn,
+  op: WholeOp,
+  r: RNumIntr,
+  kind: RegKind,
+  to: Place,
+) {
+  const x = sourceOf(g, fn, r.nxArgs[0])
+  g.a.m.whole(g.a, op, x, sourceOf(g, fn, r.nxArgs[1]), kind, to)
+}
+
+function twoFloats(
+  g: Gen,
+  fn: Fn,
+  op: FloatOp,
+  r: RNumIntr,
+  kind: RegKind,
+  to: Place,
+) {
+  const x = sourceOf(g, fn, r.nxArgs[0])
+  g.a.m.float(g.a, op, x, sourceOf(g, fn, r.nxArgs[1]), kind, to)
 }
 
 // The plain operation that `r` is, or null.
@@ -944,79 +286,4 @@ function primOf(op: i32): PrimOp | null {
     0x8c | 0x9a => "neg"
     _ => null
   }
-}
-
-// Instruction `op` alone, from `x` to a general register.
-function single(g: Gen, fn: Fn, op: i32, x: Opnd, wide: boolean, to: Place) {
-  ins(g.a, op, wide, RAX, inPlace(g, fn, x, RAX))
-  mov(g.a, to, RAX)
-}
-
-function round(g: Gen, fn: Fn, x: Opnd, kind: RegKind, how: i32, to: Place) {
-  insRound(g.a, form(kind, ROUNDSD, ROUNDSS), XMM0, inReg(g, fn, x, XMM0), how)
-  mov(g.a, to, XMM0)
-}
-
-// abs, min and max of whole numbers.
-function select(g: Gen, fn: Fn, r: RNumIntr, wide: boolean, to: Place) {
-  const a = g.a
-  load(g, fn, RAX, r.nxArgs[0])
-  if r.nxSel == "abs" {
-    mov(a, RCX, RAX)
-    unary(a, NEG, wide, RCX)
-    ins(a, TEST, wide, RAX, RAX)
-    cmov(a, CC_S, wide, RAX, RCX)
-  } else {
-    const y = inPlace(g, fn, r.nxArgs[1], RCX)
-    ins(a, CMP, wide, RAX, y)
-    cmov(a, if r.nxSel == "min" { CC_G } else { CC_L }, wide, RAX, y)
-  }
-  mov(a, to, RAX)
-}
-
-// The lesser or the greater of two floats: a NaN where one is, and -0 below 0. The instruction for it gives its second
-// operand in both cases.
-function extreme(
-  g: Gen,
-  fn: Fn,
-  args: Opnd[],
-  kind: RegKind,
-  least: boolean,
-  to: Place,
-) {
-  const a = g.a
-  const same = newLabel(a)
-  const nan = newLabel(a)
-  const done = newLabel(a)
-  load(g, fn, XMM0, args[0])
-  load(g, fn, XMM1, args[1])
-  ins(a, form(kind, UCOMISD, UCOMISS), false, XMM0, XMM1)
-  jcc(a, CC_P, nan)
-  jcc(a, CC_E, same)
-  const op = if least { form(kind, MINSD, MINSS) } else { form(kind, MAXSD, MAXSS) }
-  ins(a, op, false, XMM0, XMM1)
-  jmp(a, done)
-  bind(a, same)
-  ins(a, if least { ORPS } else { ANDPS }, false, XMM0, XMM1)
-  jmp(a, done)
-  bind(a, nan)
-  ins(a, form(kind, ADDSD, ADDSS), false, XMM0, XMM1)
-  bind(a, done)
-  mov(a, to, XMM0)
-}
-
-// The first float with the sign of the second.
-function withSign(g: Gen, fn: Fn, args: Opnd[], kind: RegKind, to: Place) {
-  const a = g.a
-  const wide = kind == "f64"
-  const rest = if wide { 63 } else { 31 }
-  // Shifted out and in again, each half leaves the other's bits 0.
-  load(g, fn, RAX, args[0])
-  load(g, fn, RCX, args[1])
-  shift(a, SHL, wide, RAX, 1)
-  shift(a, SHR, wide, RAX, 1)
-  shift(a, SHR, wide, RCX, rest)
-  shift(a, SHL, wide, RCX, rest)
-  ins(a, OR, wide, RAX, RCX)
-  mov(a, to, RAX)
 }

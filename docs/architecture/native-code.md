@@ -20,23 +20,32 @@ neither makes marks nor says that the object is new is a mistake (`putPart`). A 
 holds only an object whose every use it knows and that is made above each. An element at an index or address worked out
 for another value of its variable: `indexes.vl` forgets a variable wherever a loop, an arm or a `tee` may write it, and
 `arrays.vl:isNear` answers for every kind of step in one exhaustive `match`. Code tied to one address: a `Mem` always has a base register, and a label is a distance. A program that
-runs with a part left out: whatever has no code adds its name to `Gen.refused`, and a file is made only where that is
+runs with a part left out: whatever has no code adds its name to `Asm.refused`, and a file is made only where that is
 empty. A call without the place
 of the statement being written. A byte of code whose function has two ways back to its caller, by where the code came
-from: `x64.vl:follow` works the way out from the same steps that the checker reads, over every branch, and a program with
-a place that has two is not made (`Asm.torn`). A way on behind a construct whose arms
-all end, as only the assembler is asked for one (`x64.vl:isOver`), and an arm written later goes to no label around it
+from: `asm.vl:follow` works the way out from the same steps that the checker reads, over every branch, and a program with
+a place that has two is not made (`Asm.torn`). An operation that depends on the flags another one left, or shared code
+that knows the processor: flags are no part of `Machine`, and only the files of x86-64 import `x64.vl`, which
+`tests/vl/native/x64.test.vl` checks. A way on behind a construct whose arms
+all end, as only the assembler is asked for one (`asm.vl:isOver`), and an arm written later goes to no label around it
 (`code.vl:branchesOut`). A native test reported as passed while a timer or socket that its body
 made, or that a call of one of those made, is still open.
 
 ## Interface
 
-- **Instructions.** An instruction is a constant that holds its opcode, its fixed prefix and which operand is one byte
+- **The processor.** `compiler/native/asm.vl:Machine` is a processor: a record with one function for each operation, named
+  by what it means, and the numbers of the system's calls. `Asm.m` is the one that the program is for, and the rest of
+  the generator says what to do and where the operands are. It names registers by their use, `T0` or `HEAP_START`, and the
+  runtime's own routines are written in the same operations, so each processor has all of them. Where a
+  processor needs to know more, the shared code says it by an operation of its own, and never asks which processor it is.
+  `compiler/native/x64_machine.vl:X64` is x86-64, whose operations are in the files `x64_*.vl`.
+- **Instructions of x86-64.** An instruction is a constant that holds its opcode, its fixed prefix and which operand is one byte
   wide. `compiler/native/x64.vl:ins` alone turns it, a register and a place into bytes, so that REX, ModRM, SIB and
   displacement have one writer. The shapes with a constant, a digit or a label are functions beside it.
 - **Labels.** A branch, a call, a jump table and the address of a constant (`leaLabel`) name labels.
-  `compiler/native/x64.vl:link` fills in each as a distance at the end and refuses a label with no place.
-  `x64.vl:follow` alone knows whether code goes on and which labels something written so far goes to. `code.vl` asks it by
+  `compiler/native/asm.vl:link` has the processor fill in each as a distance at the end (`Machine.aim`) and refuses a
+  label with no place.
+  `asm.vl:follow` alone knows whether code goes on and which labels something written so far goes to. `code.vl` asks it by
   `isOver`: before each statement, behind each arm and construct, and at the function's end.
 - **ARM.** `compiler/native/arm64.vl` has the instructions of 64-bit ARM as numbers, each operand held to its bits.
   No program is made of them. `tests/vl/native/arm64.test.vl` compares them with GNU's assembler.
@@ -44,12 +53,12 @@ made, or that a call of one of those made, is still open.
   static file that Linux loads at any address. It knows no instruction. A program has one part, which nothing writes to:
   the code, then what the module's variables begin with, then the texts. Those could run as code, which nothing jumps
   to; one part keeps every distance known here.
-- **The thread's block.** r15 points to it from the moment the first code has made it, right above the stack in one
+- **The thread's block.** `THREAD` (r15) points to it from the moment the first code has made it, right above the stack in one
   mapping; before that only `Runtime.send` may be called. It holds the state of the prints, the stack's limit, the
   heap's words, the module's variables, the bytes that wait to be printed and an entry for each of the heap's blocks,
   laid out beside `OUT_LEN` in `compiler/native/gen.vl`. They are reached through a register, and not by their distance
-  from the code, so that each thread can have its own. The word for the heap's start is the source, and r14 a copy that
-  the first code loads.
+  from the code, so that each thread can have its own. The word for the heap's start is the source, and `HEAP_START` (r14)
+  a copy that the first code loads.
 - **Input.** `compiler/core/closed.vl:Closed`: the functions after every pass that both backends share, the types of
   their objects, what the module's variables hold first, and the host's functions by name. A build for `-O` makes it,
   and only where `compiler/core_build.vl:keepClosed` was called, which has it leave the wasm file out. Small functions are
@@ -90,13 +99,14 @@ made, or that a call of one of those made, is still open.
   `compiler/native/code.vl` asks it before each function and before the place where a loop's branch back goes, so that the
   speed of both depends little on the code before them. The runtime's routines, the loops inside one operation and a
   function that goes on in itself at its end stand where they fall.
-- **Operations.** Those of `compiler/native/numbers.vl` read their operands wherever they are, work in registers that
-  hold no variable (rax, rcx, rdx, r11, xmm0, xmm1, xmm15), and write their target last. A signed
-  division or remainder by a constant from 2 to 2^30 is a multiplication by its reciprocal, 32 and 64 bits wide.
+- **Operations.** They read their operands wherever they are, work in registers that hold no variable (`T0` to `T3`, `F0`,
+  `F1`, `F15`: rax, rcx, rdx, r11, xmm0, xmm1, xmm15), and write their target last. `compiler/native/numbers.vl` says which
+  one an operation of the IR is, and `x64_numbers.vl` how x86-64 does it. A question is a value (`asm.vl:Test`) until
+  `goIf` or `setIf` writes it, so no operation relies on the flags that another left. A signed division or remainder by a constant from 2 to 2^30 is a multiplication by its reciprocal, 32 and 64 bits wide.
 - **Objects.** `compiler/native/layout.vl` alone knows how wide a header and a reference are, 4 bytes each or 8, and
   where each part of an object stands: at the lowest free place that fits, so that a type agrees with the one it
   extends. A reference is the object's distance from the heap's start in steps of 8 bytes, with 0 for null, and fills
-  its register, so a part is at `r14 + 8 * reference + distance`. An address into an object is good until the next call
+  its register, so a part is at `HEAP_START + 8 * reference + distance`. An address into an object is good until the next call
   or new object. The numbers of a type and of all that extend it are neighbours, so a type test is one compare of the
   header, and null fails it because the heap begins with a 0. `compiler/native/objects.vl:putRef` makes every write of a
   reference into an object that the program had before, and is told that object ("Marks"). An object's parts are read when there
@@ -111,18 +121,18 @@ made, or that a call of one of those made, is still open.
   reaches 4 GB, or 2^31 elements, so what is written one by one never passes a length that wrapped. The new array and the copy are routines of
   their own that change scratch registers alone, so neither ends what a function has in its registers.
 - **Raw memory.** `compiler/native/memory.vl` keeps the bytes of `std:buffer` in 2 GiB of addresses right below the
-  heap, so position `p` is at `r14 - 2^31 + p` and no instruction loads a base. For accesses of 1, 2, 4, 8 and 16 bytes
+  heap, so position `p` is at `HEAP_START - 2^31 + p` and no instruction loads a base. For accesses of 1, 2, 4, 8 and 16 bytes
   the thread's block holds the last position where one may begin. A read or write compares its position with that word,
   signed, and stops the program behind it, so a wrong position reaches other buffers but never an object. A constant
   position inside what the program begins with is not compared. A program without raw memory has none of this.
-- **Vectors.** `compiler/native/vectors.vl` writes every operation on a `v128` with SSE4.2, which the first code asks
+- **Vectors.** `compiler/native/x64_vectors.vl` writes every operation on a `v128` with SSE4.2, which the first code asks
   the processor for. A vector lives in one SSE register, or in two slots of the frame, of which its place names the
   lower. One of the module's variables has two cells behind those of all others, and 16 bytes hold one in an object or
   an array. Nothing is aligned to 16, so only moves that allow this touch memory. Registers that calls keep are saved by
   8 bytes alone, so a vector that lives over a call has slots. A NaN comes out with the bits that the wasm build gives
   it.
-- **Atomic operations.** `compiler/native/atomics.vl` asks for the alignment first and then for the end, as wasm's
-  engines do. Every change of memory is one loop around `lock cmpxchg`. Memory is not shared between threads, so a wait
+- **Atomic operations.** `compiler/native/memory.vl:atomic` asks for the alignment first and then for the end, as wasm's
+  engines do. On x86-64 every change of memory is one loop around `lock cmpxchg` (`x64_atomics.vl`). Memory is not shared between threads, so a wait
   is a trap and a notify wakes nobody.
 - **Constants.** The objects that the module's variables begin with and the literal texts (`compiler/native/constants.vl`) are copied
   from the file to the heap, behind the area for new objects, where they stay. Those with a reference that the program can change come first,
@@ -188,8 +198,8 @@ made, or that a call of one of those made, is still open.
   type is not named (`compiler/source_places.vl`, `compiler/native/lines.vl`). The IR's spans say which syntax node each statement comes from,
   and the inliner notes a span of kind `IR_COPIED` around a copy, with the callee's own spans inside
   (`ir_copy.vl:noteCopied`). `compiler/source_places.vl:placesIn` turns them into a place for each statement before `raw.vl` spells it
-  out. `x64.vl:Asm.place` is where the code being written stands, and every call adds a row to `Asm.rows` where that
-  changed. A check that fails jumps to a call of its own behind the function (`gen.vl:trapTo`), so what stopped the
+  out. `asm.vl:Asm.place` is where the code being written stands, and every call adds a row to `Asm.rows` where that
+  changed. A check that fails jumps to a call of its own behind the function (`asm.vl:trapTo`), so what stopped the
   program always stands behind a call too. `start.vl:writeStopped` goes over the frames by rbp. The last bit of a row
   says that rbp is not that function's frame, and then the caller's address is at the stack's top. It makes no object, since
   the heap or the stack may be full. The tables are a third of the size of the code, and are read only by a trap.
@@ -197,8 +207,8 @@ made, or that a call of one of those made, is still open.
   an ELF symbol, and in version 4 of DWARF its lines, the functions copied into it, and how to find its caller at every
   byte. Variables have no values there. None of it is loaded when the program runs, `strip` removes it, and it adds a
   quarter to a third to the file. A program that `vl run` starts has none. Two tables come with the code: `Asm.runs`, the place of
-  every byte (`x64.vl:stand`), and `Asm.rules`, how each byte's function is left. `Asm.pieces` names the functions, of the
-  runtime too, each by the text given where its code is made (`x64.vl:enter`, `ir_build.vl:begin`).
+  every byte (`asm.vl:stand`), and `Asm.rules`, how each byte's function is left. `Asm.pieces` names the functions, of the
+  runtime too, each by the text given where its code is made (`asm.vl:enter`, `ir_build.vl:begin`).
   `map.vl:mapOf` joins them with the names, for `dwarf.vl` and for `--profile`. The code stands one page into memory
   (`program.vl:CODE_PAGE`) behind the file's headers, since gdb compares those with the file to learn where the system
   put the program. A stop on a line whose whole code is a copied function lands in that function under gdb, and on the
@@ -262,6 +272,10 @@ made, or that a call of one of those made, is still open.
   compares every program of `tests/cases` that has native code with wasmtime: output, exit code and trap reason.
 
 ## Status and gaps
+
+Programs are made for x86-64 alone. Beside its own files these know it: `linux.vl` has the numbers of its system calls, `elf.vl`
+and `dwarf.vl` say its name and registers to tools, `tools/vl/profile.vl` reads those, and `asm.vl:follow` and `machine.vl`
+count on a call that leaves the return address on the stack.
 
 It compiles numbers, vectors, booleans, control flow, calls between known functions, module variables, records, boxes, values of
 several types, function values, lists, texts, maps, sets, raw memory, atomic operations, prints, and what std asks of a host. A program has one thread. It
