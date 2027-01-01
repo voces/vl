@@ -14,7 +14,7 @@ what they can (`joins.vl:split`), and one look at the value answers the rest (`l
 |---|---|---|
 | what a test leaves of a type on either side | `compiler/core/joins.vl:split` | `is`, `match`, `==`, `??` and the facts of `nulls.vl` |
 | what a part of a nominal type is for a test that doesn't name it | `compiler/core/joins.vl:passedPart` | a read past the test (`shownPart`), what stays of it past the test (`pastTest`, `ownAgain`), a second test (`askedOf`), two records that meet (`passedAs`) |
-| what a part that a test took at a base is by its name, which a read, a choice, `!`, `??` and a new list or record of it carry | `compiler/core/overlaps.vl`, in `Value.named`, or in `Value.also` where the records differ: `partsBehind` of a field, an element or an entry, `passNames` of what a test, `!` or `??` leaves | deliveries (`nameFor`), `namesMeeting`, new lists and records (`Part.also`), `==` (`byName`, `equalByName`, `clashOf`) |
+| what a part that a test took at a base is by its name, which a read, a choice, `!`, `??` and a new list or record of it carry | `compiler/core/overlaps.vl`, in `Value.named`, or in `Value.also` where the records differ: `partsBehind` of a field, an element or an entry, `passNames` of what a test, `!` or `??` leaves | deliveries (`nameFor`), `namesMeeting`, new lists and records (`Part.also`), `==` (`byName`, `equalPair`, `clashOf`) |
 | what to look at in the value | `compiler/core/looks.vl:lookOf`, by what each arm of a box may hold, asked once a type (`compiler/core/looks.vl:boxedAt`) | `unit.vl`, which has `boxes.vl` write it |
 | whether a test can be written at all | `compiler/core/tests.vl:mayPass` | `is` and `match` |
 | whether a literal is a member beside a `new` type | `compiler/core/fits.vl:isLiteralMember`, `literalsOf` | `split`, looks, `==`, casts |
@@ -233,9 +233,9 @@ lists, maps or sets in unions are compared only if some value is of both (`tests
 - Two unions with different numbers for one member: the number comes from the layout alone.
 - A value that differs from itself: two parts of one member of both places are compared by content (`overlaps.vl:areOfOne`).
 - A `==` that is always false as a place knows one member as several types: `haveCommon` and `equals.vl:oneOf` ask each.
-- A `==` that is false only as a test took a part at its base, for the part alone or in a new list or record: it keeps its name,
-  and where the records or arms it may come from differ, `==` with one that may have it is refused. Chosen: it may equal one of
-  its base too, and what takes its type from it (a variable, parameter, result, new list or record read again) has the base.
+- A `==` that is false only as a test took a part at its base, alone or in a new list or record, or that differs from the one with
+  its sides swapped: `equalPair` asks which name each side has, then one rule (`asks`) says of both what is compared. Chosen: it may
+  equal one of its base too, and what takes its type from it (a variable, parameter, result, new list or record) has the base.
 - A test that takes a value for one of another nominal type: `fits.vl:namesTest` says where a look can't tell.
 - A variable for each link of a chain of numbers: one has the way taken, and `values.vl:pickOperand` alone reads it.
 

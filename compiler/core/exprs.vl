@@ -2107,12 +2107,55 @@ function equal(
 // The sides of an `==`.
 type Pair = { l: Value, r: Value }
 
-// `equal`, where a side may have several names.
+// A way that a side may be: known as a `seen`, and by its name a `ty`, where it was read of an `of` (`Behind`).
+type Name = { of: i32, seen: i32, ty: i32 }
+
+// `equal`, where a side may have several names: which one each side has is asked first, and then one rule, `asks`, says
+// of the two together what is compared. So `a == b` and `b == a` agree.
 function equalPair(w: Walk, op: string, p: Pair, node: i32, n: BinExpr): Value {
-  const met = equalByName(w, p, false, node, n)
-    ?? equalByName(w, { l: p.r, r: p.l }, true, node, n)
-  if met == null { return equalSides(w, op, p, node, n) }
-  return if op == "==" || met.ty != BOOL { met } else { plain(BOOL, let_(w.b, BOOL, { poOp: "not", poArgs: [met.op] })) }
+  const ls = namesIn(w, p.l)
+  const rs = namesIn(w, p.r)
+  if ls.length + rs.length < 3 || p.l.tree != null || p.r.tree != null {
+    return equalSides(w, op, p, node, n)
+  }
+  const isAskedL = ls.length > 1
+    && ls.some((a) => rs.some((b) => asks(w, a, b)))
+  const isAskedR = rs.length > 1
+    && rs.some((b) => ls.some((a) => asks(w, b, a)))
+  if !isAskedL && !isAskedR {
+    return equalSides(
+      w,
+      op,
+      { l: unnamed(w, p.l, ls, p.r), r: unnamed(w, p.r, rs, p.l) },
+      node,
+      n,
+    )
+  }
+  // One that is written out is made at one type.
+  const isMade = isMadeHere(p.l) || isMadeHere(p.r)
+  let count = 0
+  for a in ls { count += rs.filter((b) => mayBeOne(w, a, b)).length }
+  const isLost = isAskedL && p.l.also?.of == null
+    || isAskedR && p.r.also?.of == null
+  if isLost || isMade && count > 1 {
+    return unbuilt(w, node, "an equality of these types")
+  }
+  const l = sideOf(w, p.l, ls, isAskedL)
+  const r = sideOf(w, p.r, rs, isAskedR)
+  const met = askWays(
+    w,
+    l,
+    0,
+    (a) => askWays(w, r, 0, (b) => {
+      if !mayBeOne(w, a, b) { return imm(BOOL, 0) }
+      const pair = { l: atWay(w, l, a, b), r: atWay(w, r, b, a) }
+      return equalSides(w, "==", pair, node, n).op
+    }),
+  )
+  return plain(
+    BOOL,
+    if op == "==" { met } else { let_(w.b, BOOL, { poOp: "not", poArgs: [met] }) },
+  )
 }
 
 // `equal` of two sides that have one name each.
@@ -2199,26 +2242,19 @@ function equalSides(
 
 // `v` as what it is by its name too (`Value.named`), where `other` asks for that.
 function byName(w: Walk, v: Value, other: Value): Value {
-  return if isBased(w, v) && asksName(w, v.ty, v.named, other) { namedAs(w, v, v.named) } else { v }
+  if !isBased(w, v) || other.tree != null { return v }
+  const a = { of: -1, seen: v.ty, ty: v.named }
+  const b = {
+    of: -1,
+    seen: other.ty,
+    ty: if isBased(w, other) { other.named } else { other.ty },
+  }
+  return if asks(w, a, b) { namedAs(w, v, v.named) } else { v }
 }
 
 // Whether a test took `v` at the base of a nominal type over one type.
 function isBased(w: Walk, v: Value): boolean {
   return v.named >= 0 && !isOfSeveral(w.ts, v)
-}
-
-// Whether `other` asks what a value known as a `seen` is by its name, a `ty`: it may be one of a type that only `ty` has, or
-// a test took it at the base of another one. So such a value is equal to one of its base and to one of its name, but never to
-// one of another nominal type.
-function asksName(w: Walk, seen: i32, ty: i32, other: Value): boolean {
-  if other.tree != null { return false }
-  const own = membersOf(w.ts, seen)
-  const isNamed = other.also != null || isBased(w, other)
-  const all = if isNamed { byNames(w, other) } else { other.ty }
-  return membersOf(w.ts, ty).some(
-    (m) => !own.includes(m)
-      && (haveCommon(w.ts, m, other.ty) || isNamed && hasOther(w, m, all)),
-  )
 }
 
 // Whether `t` has another nominal type over what `m`, one too, is made of.
@@ -2231,87 +2267,99 @@ function hasOther(w: Walk, m: i32, t: i32): boolean {
   )
 }
 
-// The type of `v` with all that it may be by its name.
-function byNames(w: Walk, v: Value): i32 {
+// What `v` may be: one way, or one for each of the records or arms that it may come from, where its type doesn't say which.
+function namesIn(w: Walk, v: Value): Name[] {
   const also = v.also
-  if also != null { return unionOf(w.ts, also.each.map((x) => x.ty)) }
-  return if isBased(w, v) { v.named } else { v.ty }
-}
-
-// Whether `p.l` equals `p.r`, by the name that it has in each of the records that it may have been read of, or null where
-// no name is asked for. `isRight` says that it is the right side.
-function equalByName(
-  w: Walk,
-  p: Pair,
-  isRight: boolean,
-  node: i32,
-  n: BinExpr,
-): Value | null {
-  const v = p.l
-  const other = p.r
-  const equals = (a: Value, b: Value) => equalPair(
-    w,
-    "==",
-    if isRight { { l: b, r: a } } else { { l: a, r: b } },
-    node,
-    n,
-  )
-  const also = v.also
-  if also == null || other.tree != null { return null }
-  const of = also.of
-  // Where the type of `v` still has each of them, the value itself says which one it is.
+  const one = [
+    {
+      of: -1,
+      seen: v.ty,
+      ty: if isBased(w, v) { v.named } else { v.ty },
+    },
+  ]
+  if also == null { return one }
   const ms = membersOf(w.ts, v.ty)
-  const keeps = (x: { of: i32, seen: i32, ty: i32 }) => x.ty == x.seen
+  const keeps = (x: Name) => x.ty == x.seen
     || membersOf(w.ts, x.seen).every(
     (m) => sortOf(w.ts, m) == "proved" && ms.includes(m),
   )
-  if also.each.every(keeps) { return null }
-  if !also.each.some((x) => asksName(w, x.seen, x.ty, other)) {
-    // What is written out without a name is equal to what has one (T10.2).
-    const t = nameless(w.ts, byNames(w, v))
-    return if isMadeHere(other) && other.ty != NULL { equals(plain(t, let_(w.b, t, { dvV: lasting(w, v.op), dvOp: "retag" })), other) } else { null }
-  }
-  const each = also.each.map(
-    (x) => if asksName(w, x.seen, x.ty, other) { x } else { { of: x.of, seen: x.seen, ty: x.seen } },
-  )
-  const all = unionOf(w.ts, [byNames(w, other), other.ty])
-  const mayBe = (x: { of: i32, seen: i32, ty: i32 }) => haveCommon(w.ts, x.ty, all)
-  // One that is written out is made at one type.
-  if of == null || isMadeHere(other) && each.filter(mayBe).length > 1 {
-    return unbuilt(w, node, "an equality of these types")
-  }
+  if also.each.every(keeps) { return one }
   // A test can't ask for a part that only the tests before showed the record to have, so such a record comes last. One
   // with no nominal type in it is told from all others.
-  const isBare = (x: { of: i32, seen: i32, ty: i32 }) => sortOf(w.ts, x.of) != "proved" && !holdsName(w.ts, x.of)
-  const order = each
+  const isBare = (x: Name) => x.of >= 0 && sortOf(w.ts, x.of) != "proved" && !holdsName(w.ts, x.of)
+  const rest = also.each.filter((x) => !isBare(x))
+  return also.each
     .filter(isBare)
-    .concat(each.filter((x) => !isBare(x) && x.ty != x.seen))
-    .concat(each.filter((x) => !isBare(x) && x.ty == x.seen))
-  const o = lasting(w, v.op)
-  const r = inVariable(w, other)
+    .concat(rest.filter((x) => x.ty != x.seen))
+    .concat(rest.filter((x) => x.ty == x.seen))
+}
+
+// Whether `b` asks what `a` is by its name: it may be one of a type that only `a.ty` has, or a test took it at the base of
+// another one. So such a value is equal to one of its base and to one of its name, but never to one of another nominal type.
+function asks(w: Walk, a: Name, b: Name): boolean {
+  if a.ty == a.seen { return false }
+  const own = membersOf(w.ts, a.seen)
+  return membersOf(w.ts, a.ty).some(
+    (m) => !own.includes(m)
+      && (haveCommon(w.ts, m, b.seen) || b.ty != b.seen && hasOther(w, m, b.ty)),
+  )
+}
+
+// The type that `a` is compared with `b` as.
+function typeBeside(w: Walk, a: Name, b: Name): i32 {
+  return if asks(w, a, b) { a.ty } else { a.seen }
+}
+
+// Whether an `a` and a `b` may be equal.
+function mayBeOne(w: Walk, a: Name, b: Name): boolean {
+  return haveCommon(w.ts, typeBeside(w, a, b), typeBeside(w, b, a))
+}
+
+// `v`, whose names nothing asks for, beside `other`: what is written out without a name is equal to what has one (T10.2).
+function unnamed(w: Walk, v: Value, ways: Name[], other: Value): Value {
+  if ways.length < 2 || !isMadeHere(other) || other.ty == NULL { return v }
+  const t = nameless(w.ts, unionOf(w.ts, ways.map((x) => x.ty)))
+  return plain(t, let_(w.b, t, { dvV: lasting(w, v.op), dvOp: "retag" }))
+}
+
+// A side whose way a test of `whole`, the record that it was read of, finds; or one of all its `ways` at once.
+type Side = { v: Value, ways: Name[], whole: Value | null }
+
+function sideOf(w: Walk, v: Value, ways: Name[], isAsked: boolean): Side {
+  const of = v.also?.of
+  if !isAsked || of == null {
+    const all = if ways.length == 1 { ways } else { [{ of: -1, seen: v.ty, ty: v.ty }] }
+    return { v: inVariable(w, v), ways: all, whole: null }
+  }
+  const part_ = plain(v.ty, lasting(w, v.op))
   // What the tests showed of the record would hide from another test which one it is.
   const own = ownOf(w.ts, of.ty)
-  const whole = lasting(w, let_(w.b, own, { dvV: of.op, dvOp: "retag" }))
-  const from = (at: i32): Opnd => {
-    const x = order[at]
-    const give = () => {
-      if !mayBe(x) { return imm(BOOL, 0) }
-      const part = plain(x.seen, narrowedTo(w, o, v.ty, x.seen))
-      return equals(
-        if x.ty == x.seen { part } else { namedAs(w, part, x.ty) },
-        r,
-      ).op
-    }
-    if at == order.length - 1 { return give() }
-    return pick(
-      w,
-      BOOL,
-      testOf(w, whole, own, slotType(w.ts, ownOf(w.ts, x.of))),
-      give,
-      () => from(at + 1),
-    )
-  }
-  return plain(BOOL, from(0))
+  const whole = plain(
+    own,
+    lasting(w, let_(w.b, own, { dvV: of.op, dvOp: "retag" })),
+  )
+  return { v: part_, ways, whole }
+}
+
+// What `give` makes of the way from `at` on that `s` has when the program runs.
+function askWays(w: Walk, s: Side, at: i32, give: (x: Name) => Opnd): Opnd {
+  const x = s.ways[at]
+  const whole = s.whole
+  if whole == null || at == s.ways.length - 1 { return give(x) }
+  return pick(
+    w,
+    BOOL,
+    testOf(w, whole.op, whole.ty, slotType(w.ts, ownOf(w.ts, x.of))),
+    () => give(x),
+    () => askWays(w, s, at + 1, give),
+  )
+}
+
+// Side `s` where it is an `a`, beside a `b`.
+function atWay(w: Walk, s: Side, a: Name, b: Name): Value {
+  if s.whole == null { return s.v }
+  const part = plain(a.seen, narrowedTo(w, s.v.op, s.v.ty, a.seen))
+  return if asks(w, a, b) { namedAs(w, part, a.ty) } else { part }
 }
 
 // Whether `l` and `r`, sides of `n` that are not written out there, have no value in common as lists, maps, sets or
