@@ -163,13 +163,15 @@ the caller's for a value of its own, and a function value that does what another
 - A function with `self` that the calling function declares inside itself doesn't meet a bound.
 - Refused: a part of a list, a map or a set without a written type after a call of a method of the language for which a
   module below has a public name, whatever that takes.
-- A plain `as` in a function with type parameters, or with a parameter without a type, is refused where the tests aren't
-  known and the types of the call leave more than one answer (`handsBack`): after an assignment of the value, or a write
-  to a field of its name that the tests still hold for by the types of the call (`nulls.vl:stillTold`), for a field
-  tested itself that a lambda reads, in a function read as a value by an inner one that is called below the test, for a new name of a tested value that is assigned, a named new list or record that holds
-  one, or the result of a call that takes a type argument from one, and past a test of the record that has it, if the value can no longer be what the call gave a type parameter, or if two types of the text
-  are one in the call; and, where a type argument is a union, if nothing is said of the value. So is one of a value of
-  which nothing is said in a lambda inside a function or lambda that has a parameter without a type.
+- A plain `as` in a function with type parameters, or with a parameter without a type, is refused where the tests
+  aren't known and the types of the call leave more than one answer (`handsBack`): after an assignment of the value,
+  or a write to a field of its name that the tests still hold for by the types of the call (`nulls.vl:stillTold`), for
+  a field tested itself that a lambda reads, in a function read as a value by an inner one that is called below the
+  test, for a new name of a tested value that is assigned, a named new list or record that holds one, or the result of
+  a call that takes a type argument from one, and past a test of the record that has it, if the value can no longer be
+  what the call gave a type parameter, or if two types of the text are one in the call; and, where a type argument is
+  a union, if nothing is said of the value. So is one of a value of which nothing is said in a lambda inside a
+  function or lambda that has a parameter without a type.
 - A failed plain `as` of a field of a `new` type with type arguments, or of a variable without a type that holds a
   call's result, asks the types of the call, as the text says nothing there: one call gives null where another gives the
   value.

@@ -117,6 +117,8 @@ export type LintSites = {
   strIdx: Map<i32, i32>,
   // The reads under a discarded operator statement: 1 when the read is an unbranded scalar.
   scalar: Map<i32, i32>,
+  // The variables that hold a task, and the reads of one that only add to `onEnd`: 1.
+  task: Map<i32, i32>,
 }
 
 // What one `lint` knows and has found.
@@ -3571,8 +3573,10 @@ function unusedBindings(run: LintRun) {
       continue
     }
     const name = declNameOf(ix, kind)
-    // A binding some occurrence resolved to (read OR written) is used — not dead.
-    if run.declUsed[i] == 0 && !declMinted(ix, kind) {
+    const isTask = kind == 0 && isTaskAt(run, ix)
+    // A binding some occurrence resolved to (read OR written) is used — not dead. A task has to be read.
+    if (run.declUsed[i] == 0 || isTask && run.declRead[i] == 0)
+      && !declMinted(ix, kind) {
       // An exported top-level binding is public surface (the native parser drops
       // the `export` keyword; recovered from the token stream). An `extern let` is an
       // import declaration, which is no more dead unused than an `extern function` is.
@@ -3586,11 +3590,9 @@ function unusedBindings(run: LintRun) {
           lintEmitAtTok(
             run,
             "unused-variable",
-            "Unused "
-              + noun
-              + " `"
+            if isTask { "`"
               + name
-              + "` (prefix with `_` to suppress, or remove it)",
+              + "` is a task that nobody waits for: use its answer, or write `.detach()` (prefix with `_` to suppress)" } else { "Unused " + noun + " `" + name + "` (prefix with `_` to suppress, or remove it)" },
             "warning",
             nameTok,
           )
@@ -3915,10 +3917,16 @@ function nuNoteEquality(run: LintRun, n: BinExpr) {
   if !nuIsLiteral(n.binLeft) && !nuIsLiteral(n.binRight) { run.nuEqSeen = true }
 }
 
+// Whether the core noted a task at node `ix`. A node that the parser made has no token.
+function isTaskAt(run: LintRun, ix: i32): boolean {
+  const tk = nodeTokOf(ix)
+  return tk >= 0 && run.sites?.task[tokStart(tk)] == 1
+}
+
 // An `Ident` occurrence of declaration `id` at node `ix`.
 function nuNoteIdent(run: LintRun, ix: i32, id: i32) {
   if id < 0 { return 0 }
-  if !run.nuSink.has(ix) { run.declRead[id] = 1 }
+  if !run.nuSink.has(ix) && !isTaskAt(run, ix) { run.declRead[id] = 1 }
   if !run.nuMemObj.has(ix) { run.declEscaped[id] = 1 }
   return 0
 }

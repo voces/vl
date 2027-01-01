@@ -21,7 +21,9 @@ import {
   Spread,
   WhileStmt,
 } from "../ast"
+import { isInnerName } from "./bytes_io"
 import { param } from "./code"
+import { declaredName } from "./lent"
 import {
   byName,
   commonSelf,
@@ -77,6 +79,7 @@ import {
 import {
   Binding,
   Local,
+  Run,
   Value,
   Walk,
   bare,
@@ -1041,4 +1044,43 @@ export function bringAround(w: Walk, i: Instance, first: i32): Binding[] {
     bringIn(w, c)
   }
   return own
+}
+
+// Where the function of type `name` is declared, or -1. It walks nothing, so it does for a question after the walks.
+export function placeOf(run: Run, name: string): i32 {
+  const f = run.funcs[name]
+  return if f == null { declaredBy(run, name) } else { f.node }
+}
+
+// The function that a type of the build before calls `name`, or -1: its module, and its name there or, for one inside
+// another, its place (`functions.vl:localFunction`).
+function declaredBy(run: Run, name: string): i32 {
+  const to = name.indexOf("#")
+  const m = if to < 0 { null } else { run.modules[name.slice(0, to)] }
+  if m == null { return -1 }
+  const own = name.slice(to + 1, name.length)
+  if !isInnerName(name) {
+    const top = m.tops[declaredName(own)] ?? -1
+    const d = if top < 0 { null } else { nodeAt(top) }
+    // A lambda goes by the `const` that holds it.
+    return if d is LetDecl { d.letInit } else { top }
+  }
+  // Its place is after the last "/name@", before the types it is made with.
+  let rest = own.slice(own.indexOf("/"), own.length)
+  let at = -1
+  while rest.length > 0 && rest[0] == '/' && rest.includes("@") {
+    rest = rest.slice(rest.indexOf("@") + 1, rest.length)
+    let k = 0
+    at = 0
+    while k < rest.length && rest[k] >= '0' && rest[k] <= '9' {
+      at = at * 10 + (rest[k] - '0')
+      k += 1
+    }
+    if rest.slice(k, k + 1) == PLACED { k += 1 }
+    rest = rest.slice(k, rest.length)
+  }
+  // One of another module has the module's name behind the place.
+  if at < 0 || rest.length > 0 && rest[0] == '@' { return -1 }
+  const ix = m.span.node + at
+  return if ix > m.root || !(nodeAt(ix) is FuncDecl) { -1 } else { ix }
 }

@@ -1,13 +1,14 @@
 // The core's door: the modules of a program in, its file or what is wrong with it out.
 
-import { asksForJobs, jobFaults } from "./job_calls"
+import { asksForJobs, jobAnswers } from "./job_calls"
 import { withHanded } from "./comes_in"
-import { isInnerName } from "./bytes_io"
 import { savedWalks, tookWrongly } from "./reuse"
 import { lostAt } from "./lost"
 import { Closed } from "./closed"
+import { objectOf } from "./free_names"
+import { nodeOf, readsIn } from "./tags"
 import { nameOf } from "./solve"
-import { Run } from "./values"
+import { Run, placeText } from "./values"
 import { Walked, declOfKey, newRun, walkProgram } from "./module"
 import {
   Instance,
@@ -25,13 +26,14 @@ import { NEVER, NULL, Types, UNKNOWN, intText, newTypes, typeAt } from "./table"
 import { aroundAll } from "./around"
 import { sentence, writtenFunc } from "./place_words"
 import { declName, showType } from "./shapes"
-import { ofFinding } from "./words"
+import { ofFinding, taskExportWords } from "./words"
 import { reached } from "./place"
 import { buildProgram } from "./unit"
 import { lackingCalls, lackingWords } from "./host_calls"
 import { HostNeed, fromHost, glanceAt } from "./glance"
 import {
   boxedNullHelpers,
+  jobHelpers,
   makeEntries,
   nullHelpers,
   turnHelper,
@@ -39,7 +41,7 @@ import {
 import { liveReads, livesOf } from "./live"
 import { codeOf, firstOfChains, operatorOf } from "./findings"
 import { readUnits, savedUnits } from "./kept"
-import { declaredName } from "./lent"
+import { placeOf } from "./functions"
 import { HostSide } from "./abi"
 import { CodeEntry } from "./places"
 import { layoutsOf } from "./storage"
@@ -66,13 +68,13 @@ import {
 } from "./name_words"
 import { importIn, repairOf } from "./repairs"
 import { isOpen } from "./dead_tests"
+import { mayBeTask } from "./fits"
 import { admitsImport, exportersOf } from "./overloads"
 import { mimpModule } from "../missing_import"
 import { srcmapModOfTok, srcmapPathOf } from "../srcmap"
 import { byOrigin } from "./quotients"
 import { miswritten } from "./syntax"
 import { fieldOrders } from "./field_orders"
-import { PLACED } from "./functions"
 import { brokenTrusts, brokenWrites, judged } from "./writes"
 import {
   Foreknown,
@@ -165,39 +167,6 @@ function noFile(
   }
 }
 
-// The function that a type of the build before calls `name`, or -1: its module, and its name there or, for one inside
-// another, its place (`functions.vl:localFunction`).
-function declaredBy(run: Run, name: string): i32 {
-  const to = name.indexOf("#")
-  const m = if to < 0 { null } else { run.modules[name.slice(0, to)] }
-  if m == null { return -1 }
-  const own = name.slice(to + 1, name.length)
-  if !isInnerName(name) {
-    const top = m.tops[declaredName(own)] ?? -1
-    const d = if top < 0 { null } else { nodeAt(top) }
-    // A lambda goes by the `const` that holds it.
-    return if d is LetDecl { d.letInit } else { top }
-  }
-  // Its place is after the last "/name@", before the types it is made with.
-  let rest = own.slice(own.indexOf("/"), own.length)
-  let at = -1
-  while rest.length > 0 && rest[0] == '/' && rest.includes("@") {
-    rest = rest.slice(rest.indexOf("@") + 1, rest.length)
-    let k = 0
-    at = 0
-    while k < rest.length && rest[k] >= '0' && rest[k] <= '9' {
-      at = at * 10 + (rest[k] - '0')
-      k += 1
-    }
-    if rest.slice(k, k + 1) == PLACED { k += 1 }
-    rest = rest.slice(k, rest.length)
-  }
-  // One of another module has the module's name behind the place.
-  if at < 0 || rest.length > 0 && rest[0] == '@' { return -1 }
-  const ix = m.span.node + at
-  return if ix > m.root || !(nodeAt(ix) is FuncDecl) { -1 } else { ix }
-}
-
 function said(run: Run, sources: Source[], faults: Fault[]): Wrong[] {
   if faults.length == 0 { return [] }
   const ts = run.ts
@@ -224,8 +193,7 @@ function said(run: Run, sources: Source[], faults: Fault[]): Wrong[] {
   }
   ts.knownText = (t) => {
     const name = typeAt(ts, t).name
-    const f = run.funcs[name]
-    const at = if f == null { declaredBy(run, name) } else { f.node }
+    const at = placeOf(run, name)
     if at < 0 { return "function" }
     const all = gives[at] ?? []
     const text = writtenFunc(
@@ -282,7 +250,10 @@ function said(run: Run, sources: Source[], faults: Fault[]): Wrong[] {
       node: f.at.node,
       tok: f.at.tok,
       text,
-      fix: withPlace(fix, declaredFields(run, f.asked, text)),
+      fix: withPlace(
+        fix,
+        declaredFields(run, f.asked, text).concat(barredNote(run, f)),
+      ),
     }
   })
   ts.wordedAt = -1
@@ -302,18 +273,75 @@ function declaredFields(run: Run, asked: Asked, text: string): string[][] {
   const d = declOfKey(run, key)
   const t = if d == null { -1 } else { declNameTokOf(d.declAt) }
   if t < 0 { return [] }
+  const at = shownPlace(run, t)
+  return [
+    ["note", declName(key) + " is defined at " + at.text],
+    ["defPath", at.path],
+    ["defLine", at.line],
+    ["defCol", at.col],
+  ]
+}
+
+// Where token `t` is, and as a message says it.
+function shownPlace(
+  run: Run,
+  t: i32,
+): { path: string, line: string, col: string, text: string } {
   const file = srcmapModOfTok(t)
   // The file that is checked needs no name.
   const path = if file <= 0 { "" } else { srcmapPathOf(run.keys, file) }
   const line = intText(tokLine(t))
   const col = intText(tokCol(t) + 1)
-  const at = if path == "" { "line " + line + ", column " + col } else { path + ":" + line + ":" + col }
+  const text = if path == "" { "line " + line + ", column " + col } else { path + ":" + line + ":" + col }
+  return { path, line, col, text }
+}
+
+// What says which write keeps a field that a test before `f`, or in it, reads from telling the types of its record apart
+// (T4.10), where `f` reads that record too.
+function barredNote(run: Run, f: Fault): string[][] {
+  if run.tags.barred.length == 0 { return [] }
+  // The place of the mistake itself, where a call caused it.
+  const ix = nodeOf(f)
+  const from = moduleStart(run, ix)
+  const reads: string[] = []
+  readsIn(ix, reads)
+  let last = -1
+  for at in run.tags.barred.keys() {
+    if at >= from
+      && at <= ix
+      && at > last
+      && readsPartOf(reads, placeText(objectOf(at))) {
+      last = at
+    }
+  }
+  const by = run.tags.barred[last]
+  if by == null { return [] }
+  const at = shownPlace(run, nodeTokOf(by.by.node))
+  // The lines of std are no help.
+  const where = if startsWith(at.path, "std:") { "through `" + at.path + "`" } else { "at " + at.text }
   return [
-    ["note", declName(key) + " is defined at " + at],
-    ["defPath", path],
-    ["defLine", line],
-    ["defCol", col],
+    [
+      "note",
+      "`"
+        + by.name
+        + "` doesn't tell the records apart, since "
+        + (if by.by.isBeside { "that wouldn't allow what is " } else { "another value may come in " })
+        + where,
+    ],
   ]
+}
+
+// Whether one of `places` is a part of `record`.
+function readsPartOf(places: string[], record: string): boolean {
+  return record != "" && places.some((p) => startsWith(p, record + "."))
+}
+
+// The first node of the module that has node `at`.
+function moduleStart(run: Run, at: i32): i32 {
+  const m = run.modules
+    .values()
+    .find((m) => at >= m.span.node && at < m.span.nodeEnd)
+  return if m == null { 0 } else { m.span.node }
 }
 
 // The key of the declaration that type `t` is named by, also under a `| null` or in a list, or "".
@@ -542,7 +570,7 @@ function isForHost(f: Fault): boolean {
 // Compiles the program of `sources`, or only checks it without `emit`. What `before` walked and still stands is kept;
 // with `keep`, `saved` has what the next build may take, but for an `optimized` file. Where an editor `asks`, what only
 // a host needs is no fault. `outside` files may import this one, and only an export whose uses disagree is wrong. `readers`
-// parse the bodies left out of `sources`. `host` is "", "browser", "node", or "native", which gives only `closed`.
+// parse bodies that `sources` lack. `host`: "" for a run, "module" for any, "browser", "node", or "native" (only `closed`).
 export function compileCore(
   sources: Source[],
   before: Saved | null,
@@ -757,13 +785,26 @@ function compiled(
     )
   }
   const native = host == "native"
-  const lacking = if emit && !native && host != "" { lackingCalls(walked) } else { [] }
-  if lacking.length > 0 {
+  const lacking = if emit && ["browser", "node", "native"].includes(host) { lackingCalls(walked, host) } else { [] }
+  const handed = if emit && !native && host != "" { done.exports.filter((x) => x.code != null && mayBeTask(ts, x.code.result)) } else { [] }
+  if lacking.length + handed.length > 0 {
     const wrong = lacking.map((x): Wrong => {
       return { node: x.node, tok: -1, text: lackingWords(x, host), fix: null }
     })
+    for x in handed {
+      wrong.push(
+        {
+          node: x.code?.decl ?? -1,
+          tok: -1,
+          text: taskExportWords(x.name),
+          fix: null,
+        },
+      )
+    }
     return noFile(wrong, findings, sites, saved, run, done)
   }
+  const jobs = jobAnswers(run, seen, emit && !native)
+  const live = if emit && asksForJobs(run) { reached(run, done.starts.concat(shown)) } else { walked }
   const last = if sources.length == 0 { null } else { run.modules[sources[sources.length - 1].key] }
   if emit && !native && last != null {
     done.lives = livesOf(ts, done.exports)
@@ -778,14 +819,14 @@ function compiled(
       ...boxedNullHelpers(ts, last, done.exports, done.lives),
       ...liveReads(last, done.lives),
       ...turnHelper(last, done.turn),
+      ...jobHelpers(
+        ts,
+        last,
+        jobs.entries.filter((e) => live.some((i) => i === e.code)),
+      ),
     ]
   }
-  const unfit = jobFaults(run, seen)
-  const all = if emit { [
-    ...(if asksForJobs(run) { reached(run, done.starts.concat(shown)) } else { walked }),
-    ...makeEntries(ts, done.exports),
-    ...done.helpers.map((h) => h.code),
-  ] } else { walked }
+  const all = if emit { [...live, ...makeEntries(ts, done.exports), ...done.helpers.map((h) => h.code)] } else { walked }
   const g = if emit { glanceAt(ts, all, optimized) } else { null }
   if g != null {
     const met = Set<i32>()
@@ -796,7 +837,7 @@ function compiled(
   const layouts = if g == null { null } else { layoutsOf(ts, all.map((i) => i.puts), g.fields) }
   const broken = brokenWrites(run, shown, all, seen, layouts)
     .concat(trusts)
-    .concat(unfit)
+    .concat(jobs.faults)
   if broken.length > 0 {
     return noFile(said(run, sources, broken), findings, sites, saved, run, done)
   }

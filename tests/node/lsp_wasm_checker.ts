@@ -2342,3 +2342,26 @@ test("wasm-symbols: a record field declaration hovers as its declared type", { s
     throw new Error(`want i32 and string at the field declarations, got ${x} and ${s}`);
   }
 });
+
+test("wasm-symbols: a new record with a tag hovers with one type at every read", { skip: ignore }, async () => {
+  // T4.10: with its literals where a test needs them, and with their bases where another value is written.
+  const src = (write: string) =>
+    `const r = if [1].length > 0 { { k: "a", v: 7 } } else { { k: "b", e: "no" } }
+const q = r
+${write}
+if r.k == "a" { print(1) }
+const f = () => if r.k == "a" { r.v } else { 0 }
+print(f())
+`;
+  const places = [[0, 6], [1, 6], [1, 10], [3, 3], [4, 19]];
+  for (const [write, want] of [
+    ["", '{k: "b", e: string} | {k: "a", v: i32}'],
+    ['q.k = "c"', "{k: string, e: string} | {k: string, v: i32}"],
+  ]) {
+    const checker = loadWasmChecker(SEED, log)!;
+    for (const [line, col] of places) {
+      const got = await checker.hoverTypeAt(src(write), "/tmp/x.vl", noSiblings, line, col);
+      if (got !== want) throw new Error(`${line}:${col}: want ${want}, got ${got}`);
+    }
+  }
+});

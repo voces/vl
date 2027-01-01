@@ -33,7 +33,7 @@ module does. Unless a program is loose, a text at a fixed type is the program's 
 | `fits.vl` | does one type stand in for another, which test may pass, what a slot is to the machine | `compiler/core/fits.vl:heldAlike`, `compiler/core/fits.vl:tests`, `compiler/core/fits.vl:slotKind` |
 | `deliver.vl` | how a value gets to a place | `compiler/core/deliver.vl:deliver` |
 | `joins.vl` | values that meet, tests, parts, which operator works at which number type | `compiler/core/joins.vl:join`, `compiler/core/joins.vl:works`, `compiler/core/joins.vl:settle`, `compiler/core/joins.vl:split`, `compiler/core/joins.vl:fieldOf` |
-| `alike.vl` | types that share a value once a `new` type is what it is made of | `compiler/core/alike.vl:sharesPastName` |
+| `alike.vl`, `tags.vl` | types that share a value once a `new` type is what it is made of, and which literals tell new records apart ([new-record-tags.md](new-record-tags.md)) | `compiler/core/alike.vl:sharesPastName`, `compiler/core/tags.vl:keepsTags` |
 | `consts.vl` | calculations over numbers written in the source ([numbers.md](numbers.md)) | `compiler/core/consts.vl:computedTree`, `compiler/core/consts.vl:readingOf` |
 | `reach.vl` | what the place of a call says of its arguments ([reached-arguments.md](reached-arguments.md)) | `compiler/core/reach.vl:reached`, `compiler/core/reach.vl:reachesMore` |
 | `self_made.vl` | a place whose functions are made from what it held ([self-made.md](self-made.md)) | `compiler/core/self_made.vl:rise`, `compiler/core/self_made.vl:closedOver` |
@@ -50,7 +50,8 @@ module does. Unless a program is loose, a text at a fixed type is the program's 
 | `use_advice.vl` | the same for how a value is used: a name that hides a function, a branch or call that gives nothing, a method that gives nothing used as a value | `compiler/core/use_advice.vl:hidesNote`, `compiler/core/use_advice.vl:nameFirst` |
 | `around.vl` | what holds a node, and how a value is written | `compiler/core/around.vl:aroundAll` |
 | `literal_flow.vl` | whether texts are compared by reference | `compiler/core/literal_flow.vl:settleFlows`, `compiler/core/literal_flow.vl:isFixedType` |
-| `jobs.vl`, `job_constants.vl`, `job_reach.vl`, `job_calls.vl`, `job_copies.vl` | whether a function can run on another thread, and why not, and the calls of `std:thread` that ask ([jobs.md](jobs.md)) | `compiler/core/jobs.vl:findingsOf`, `compiler/core/job_calls.vl:jobFaults`, `compiler/core/job_constants.vl:whyNotRead` |
+| `tasks.vl` | a task that nothing keeps, and why ([findings.md](findings.md)) | `compiler/core/tasks.vl:refuseDropped`, `compiler/core/fits.vl:dropsTask` |
+| `jobs.vl`, `job_constants.vl`, `job_reach.vl`, `job_calls.vl`, `job_copies.vl` | whether a function can run on another thread, and why not, and the calls of `std:thread` that ask ([jobs.md](jobs.md)) | `compiler/core/jobs.vl:findingsOf`, `compiler/core/job_calls.vl:jobAnswers`, `compiler/core/job_constants.vl:whyNotRead` |
 | `storage.vl` | how a type is stored, and what its slots hold | `compiler/core/storage.vl:putInto`, `compiler/core/storage.vl:layoutsOf`, `compiler/core/storage.vl:storageOf`, `compiler/core/storage.vl:armAt`, `compiler/core/storage.vl:brokenBy` |
 
 One function answers each question. A caller that combines two of them to decide a third is asking

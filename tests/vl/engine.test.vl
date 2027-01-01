@@ -223,7 +223,7 @@ it(
 // The names the FS_FLOOR table holds: each row starts a line with `<indent>"__name__",`. Those with one of `marks` are
 // left out, by default the marks of the rows that the shim doesn't serve.
 function floorRows(block: string, marks: string[] | null = null): string[] {
-  const without = marks ?? ["native", "loader"]
+  const without = marks ?? ["native", "loader", "loader alone"]
   const out: string[] = []
   for l in split(block, "\n") {
     const t = trim(l)
@@ -474,6 +474,24 @@ it("vl run --engine: timers are called once the top level has ended", () => {
   })
 })
 
+// Tasks end, are cancelled and are listened to in any order, and do what the model beside them says.
+it("vl run --engine: random programs with tasks do as their model", () => {
+  eachEngine("std:task", (engine: string, bin: string) => {
+    const r = run(
+      [
+        "run",
+        "--engine=" + engine,
+        "tests/vl/support/task_model.vl",
+        "--compiler",
+        env("VL_COMPILER_WASM"),
+      ],
+      [set(engineVar(engine), bin)],
+    )
+    expectEq("\{engine} exit code (stderr: \{r.err})", r.code, 0)
+    expectEq(engine + " stdout", r.out, "600 seeds, 10065 lines\n")
+  })
+})
+
 // STD2.7: each engine has a WebSocket of its own, and may use the network. Nothing listens on port 1.
 it("vl run --engine: a WebSocket that can't connect tells its end", () => {
   const dir = scratchDir("engine-websocket")
@@ -496,6 +514,30 @@ it("vl run --engine: a WebSocket that can't connect tells its end", () => {
     )
     expectEq("\{engine} exit code (stderr: \{r.err})", r.code, 0)
     expectEq(engine + " stdout", r.out, "top 2\nclosed 1006\n")
+  })
+})
+
+// STD2.7: each engine has a `fetch` of its own. Nothing listens on port 9, and each says so in its own words.
+it("vl run --engine: a request without a server gives an error", () => {
+  const dir = scratchDir("engine-fetch")
+  writeOrFail(
+    dir + "/p.vl",
+    "import { IoError, fetch } from \"std:http\"\nconst t = fetch(\"http://127.0.0.1:9/\")\n"
+      + "t.onDone((r) => { print(if r is IoError { \"\\{r.code} \\{r.msg != \"\"}\" } else { \"an answer\" }) })\nprint(\"top\")\n",
+  )
+  eachEngine("std:http", (engine: string, bin: string) => {
+    const r = run(
+      [
+        "run",
+        "--engine=" + engine,
+        dir + "/p.vl",
+        "--compiler",
+        env("VL_COMPILER_WASM"),
+      ],
+      [set(engineVar(engine), bin)],
+    )
+    expectEq("\{engine} exit code (stderr: \{r.err})", r.code, 0)
+    expectEq(engine + " stdout", r.out, "top\n29 true\n")
   })
 })
 

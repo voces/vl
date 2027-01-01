@@ -984,6 +984,8 @@ print((0x1FF >>> 1) as% u8) // prints 255
 **`>>>` has no exact value**, so it works at a fixed size: 64 bits for a cast to `i64` or `u64`, and 32 bits
 for the other types. The calculation then goes on exactly with its result.
 
+**The count of a shift** is worked out by itself, as where no type is asked for ([types.md §T2.3](types.md#t2-3)).
+
 **`~` is exact** too: it gives `-1 - x`, whatever the cast names. So `~0` is -1 within the calculation, also for a cast
 to `u32` or `u64`, where `as` flips the bits of that type ([E8.1a](#e8-1a)):
 
@@ -2002,7 +2004,8 @@ print(count(7)) // prints null
 **If the function returns no value**, a pure expression at the end only warns
 (`discarded-tail-value`), with the same fix. If the function is declared to return nothing, as with
 `: void`, the warning offers no `return`. A call there warns only if it does nothing else
-(`unused-pure-expression`, [diagnostics.md §D3.1a](diagnostics.md#d3-1a)).
+(`unused-pure-expression`, [diagnostics.md §D3.1a](diagnostics.md#d3-1a)), and one that gives a task is refused
+([statements.md §S1.2a](statements.md#s1-2a)).
 
 ```vl
 function f(x: i32) {

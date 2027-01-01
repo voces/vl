@@ -24,11 +24,61 @@ print("end")
 ### <a id="s1-2"></a>**S1.2** Separating statements
 
 A new line or a `;` separates statements ([lexical.md §L4.1](lexical.md#l4-1)). Any expression can
-be a statement. Its value is then dropped.
+be a statement. Its value is then dropped, which a task cannot be ([S1.2a](#s1-2a)).
 
 ```vl
 const a = 1; const b = 2; print(a + b) // prints 3
 ```
+
+### <a id="s1-2a"></a>**S1.2a** A task that nobody waits for
+
+A `Task` is work that runs already and gives an answer later ([std.md](std.md#std3)). A value that is or may be a
+task cannot be dropped. Keep it, use it, or end the line with `.detach()` to let the work run on.
+
+```vl
+import { Task } from "std:task"
+
+export function f(load: (string) => Task<i32>) {
+  load("/a") // refused: nobody waits for this task
+  load("/b").onEnd(() => { print("end") }) // refused: nobody waits for this task
+}
+```
+
+```vl
+import { Task } from "std:task"
+
+export function f(load: (string) => Task<i32>) {
+  load("/a").onDone((n) => { print(n) })
+  load("/b").detach()
+  const t = load("/c")
+  t.cancel()
+}
+```
+
+**What drops a task:**
+- A statement whose value it is, also in a branch of an `if` or a `match`, and one that only may be a task, as `user?.load()`.
+- `const _ = load("/a")` ([S2.7](#s2-7)).
+- `load("/a").onEnd(f)`: `f` hears that the work has ended, but nobody hears its answer.
+- A function that gives a task, at a place for a function with no result ([types.md §T1.4](types.md#t1-4)).
+- A call of a variable that holds a function with no result and one that gives a task ([functions.md §T9.14](functions.md#t9-14),
+  [§T9.15](functions.md#t9-15)).
+- A list or a record with a task in it that is dropped, `tasks.pop()` as a statement, and a task given to `_` anywhere else.
+
+**What doesn't:** reading one from a variable, a field, a list or a map, as in `const _ = t`, since it is still there. So
+`t.onEnd(f)` and `all.get(id)?.onEnd(f)` are fine. For `onEnd`, a call that takes a task, or a list or a record with one, counts
+as such a read, since it may give back one that is still held. What any other call gives counts as new, and so does a part of
+it: `const _ = state().cur` is refused.
+
+**Giving a variable another task** is not checked: cancel or detach the old one first.
+
+**A variable that holds a task and is never read** gives the warning `unused-variable` ([diagnostics.md §D3.1](diagnostics.md#d3-1)),
+also if it is only used for `onEnd`. A name that starts with `_` silences it ([D3.2](diagnostics.md#d3-2)).
+
+`std:task` describes what a program can call on a task (`vl std --dump` writes its text out).
+
+> Why: Work whose end nobody hears of fails in silence.
+
+> Status: partial: the last of what drops a task, lists and records, `tasks.pop()` and another `_`, is no error yet.
 
 ### <a id="s1-3"></a>**S1.3** `return` only in a function
 
@@ -388,8 +438,8 @@ const _ = fib(20)
 print("done") // prints done
 ```
 
-Dropping a value like this is never reported ([diagnostics.md §D3.1a](diagnostics.md#d3-1a)). `e`
-must have a value:
+Dropping a value like this is never reported ([diagnostics.md §D3.1a](diagnostics.md#d3-1a)), but `_` cannot
+drop a task ([S1.2a](#s1-2a)). `e` must have a value:
 
 ```vl
 function f() {}

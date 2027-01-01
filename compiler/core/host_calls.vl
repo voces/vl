@@ -1,10 +1,11 @@
 // Which code of the program needs a function that the host lacks: `runtime/loader.js`, which loads the module in a page and in
-// Node.
+// Node, or a native program.
 
 import { Instance, isStd } from "./record"
 import { floorSlot } from "./hosts"
 import {
   fsIntrinsicNameAt,
+  fsIsLoaders,
   fsIsNative,
   fsLoaderServes,
 } from "../check_intrinsics"
@@ -22,10 +23,11 @@ export type HostCall = {
 
 type Lead = { by: string, slot: i32 }
 
-// The calls of std in the program's own code that need one, by the order of `all`, the instances that run, and of the text
-// in each; if there are none, the first code that needs one. Of several functions needed, one that only a native program has
-// is named: nobody can provide it, so advice on another wouldn't help.
-export function lackingCalls(all: Instance[]): HostCall[] {
+// The calls of std in the program's own code that need a function that `host`, `browser`, `node` or `native`, lacks, by the
+// order of `all`, the instances that run, and of the text in each; if there are none, the first code that needs one. Of
+// several functions needed, one that only a native program has is named: nobody can provide it, so advice on another wouldn't
+// help.
+export function lackingCalls(all: Instance[], host: string): HostCall[] {
   // By key, what an instance leads to.
   const leads: Map<string, Lead> = Map()
   const callers: Map<string, Instance[]> = Map()
@@ -38,8 +40,19 @@ export function lackingCalls(all: Instance[]): HostCall[] {
       if had == null { callers[f.key] = [i] } else { had.push(i) }
     }
   }
-  const native = leadFrom(all, true, callers, leads)
-  const other = leadFrom(all, false, callers, leads)
+  const asNative = host == "native"
+  const native = leadFrom(
+    all,
+    (slot) => !asNative && fsIsNative(slot),
+    callers,
+    leads,
+  )
+  const other = leadFrom(
+    all,
+    (slot) => if asNative { fsIsLoaders(slot) } else { !fsLoaderServes(slot) },
+    callers,
+    leads,
+  )
   const first = native ?? other
   if first == null { return [] }
   const out: HostCall[] = []
@@ -64,11 +77,11 @@ export function lackingCalls(all: Instance[]): HostCall[] {
   return [{ name: "", from: "", by: first.by, slot: first.slot, node: -1 }]
 }
 
-// Notes in `leads` what leads to a function that the host lacks, where nothing is noted yet: one that only a native program
-// has, or any other. Gives what the first code noted leads to.
+// Notes in `leads` what leads to a function that is `missing`, where nothing is noted yet. Gives what the first code noted
+// leads to.
 function leadFrom(
   all: Instance[],
-  native: boolean,
+  missing: (i32) => boolean,
   callers: Map<string, Instance[]>,
   leads: Map<string, Lead>,
 ): Lead | null {
@@ -76,10 +89,7 @@ function leadFrom(
   for i in all {
     for f in i.code.calls {
       const slot = floorSlot(f)
-      if slot >= 0
-        && !fsLoaderServes(slot)
-        && fsIsNative(slot) == native
-        && !leads.has(i.key) {
+      if slot >= 0 && missing(slot) && !leads.has(i.key) {
         leads[i.key] = { by: if isStd(i.home) { i.home.key } else { "" }, slot }
         found.push(i)
       }
@@ -100,11 +110,16 @@ function leadFrom(
   return first
 }
 
-// Why a build for host `host`, `browser` or `node`, stops at `c`.
+// Why a build for host `host`, as above, stops at `c`.
 export function lackingWords(c: HostCall, host: string): string {
   const { name, from, by, slot } = c
   const what = if name == "" { "the program" } else if from == by { "`" + name + "`" } else { "`" + name + "` of `" + from + "`" }
   const needs = if by == "" { fsIntrinsicNameAt(slot) } else { by }
+  if host == "native" {
+    const whole = if from == "" { what } else { "`" + name + "` of `" + from + "`" }
+    return whole
+      + " isn't there in a native program yet: run it with `vl run --engine=node`, or build it for a page or Node"
+  }
   const isPage = host == "browser"
   const where = if isPage { "a web page doesn't have" } else { "the JavaScript loader doesn't have in Node" }
   const instead = if fsIsNative(slot) { "only a native program has it (`vl build --target=linux-x64`)" } else if isPage { "declare an `extern function` and have the page provide it" } else { "`vl run` provides it, or declare an `extern function` and pass it in `externs`" }
