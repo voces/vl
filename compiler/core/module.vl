@@ -299,10 +299,12 @@ export function newRun(
     dropped: Set(),
     drops: false,
     grown: false,
+    widened: false,
     forgot: 0,
     clears: false,
     wideArgs: Map(),
     shortArgs: Set(),
+    asIfWide: false,
     doubted: Map(),
     doubting: Set(),
     shrank: false,
@@ -869,7 +871,7 @@ type Trial = {
   ones: Map<i32, i32>,
   zeros: Map<i32, i32>,
   bit: i32,
-  at: "before" | "all" | "ones" | "zeros" | "groups" | "last" | "over",
+  at: "before" | "all" | "ones" | "zeros" | "groups" | "last" | "final" | "over",
   // Those that a use took back while the search tried them, and whether it tries them once more.
   back: Sized[],
   again: boolean,
@@ -877,6 +879,8 @@ type Trial = {
   goes: boolean,
   // How many rounds had the places that outlive one forget what they took, before the search.
   cleans: i32,
+  // How often calls said anew which of their numbers stay `i32`s.
+  recalls: i32,
 }
 
 function newTrial(): Trial {
@@ -897,6 +901,7 @@ function newTrial(): Trial {
     at: "before",
     goes: false,
     cleans: 0,
+    recalls: 0,
   }
 }
 
@@ -919,6 +924,16 @@ function asksOwn(
   }
   const wrong = faults.length
   if t.at == "before" {
+    // A number may stay an `i32` in a call only for another one that hadn't grown yet, so the calls say it anew.
+    if run.widened
+      && t.recalls < MOST_DOUBTS
+      && own.some((i) => i.shorts.length > 0) {
+      t.recalls += 1
+      run.widened = false
+      for i in own { i.shorts = Set() }
+      run.solve.firm = Map()
+      return true
+    }
     // What a place took from a number that grew since is no reason to have it short.
     if wrong > 0 && run.grown && t.cleans < MOST_DOUBTS {
       t.cleans += 1
@@ -969,7 +984,7 @@ function asksOwn(
     }
     return gives(run, t, rest)
   }
-  if t.at == "last" { return ends(run, t, wrong) }
+  if t.at == "last" || t.at == "final" { return ends(run, t, wrong) }
   // A use may take one back itself in this round, which then shows nothing of it as an `i64`.
   const back = wentBack(
     run,
@@ -1007,10 +1022,14 @@ function asksOwn(
   return tries(run, t, t.good)
 }
 
-// Ends a search whose last round has `wrong` faults. Where that is no less than before it, all are `i64`s again.
+// Ends a search whose last round has `wrong` faults. Where that is no less than before it, all are `i64`s again. Else calls
+// with an `i32` give what they do with one from here on, in a "final" round.
 function ends(run: Run, t: Trial, wrong: i32): boolean {
-  t.at = "over"
-  return wrong >= t.first && tries(run, t, t.all)
+  const isVain = wrong >= t.first
+  const isLast = isVain || t.at == "final" || run.shortArgs.length == 0
+  t.at = if isLast { "over" } else { "final" }
+  if isVain { return tries(run, t, t.all) }
+  return !isLast && tries(run, t, t.all.filter((k) => k.stays))
 }
 
 // Those of `tried` that a use took back in this round, in one of `all`.
@@ -1047,6 +1066,7 @@ function gives(run: Run, t: Trial, group: Sized[]): boolean {
 function sizesGo(run: Run) {
   for key in run.all.sizes.keys() { run.all.sizes.delete(key) }
   run.shortArgs = Set()
+  run.asIfWide = false
 }
 
 // Has the next round begin from nothing but this: those of `wide` are what they are in `Trial.all`, and the others `i32`s.
@@ -1056,7 +1076,10 @@ function tries(run: Run, t: Trial, wide: Sized[]): boolean {
   for k in wide { k.stays = true }
   for k in t.all.concat(t.back32) {
     if k.node < 0 {
-      if !k.stays { run.shortArgs.add(k.of) }
+      if !k.stays {
+        run.shortArgs.add(k.of)
+        run.asIfWide = t.at != "over" && t.at != "final"
+      }
       continue
     }
     const sizes = run.all.sizes[k.of] ?? Map()
@@ -1085,8 +1108,7 @@ function suspects(
     return wrong.some((x) => x == name || startsWith(x, name + "/"))
   }
   const known: Map<string, boolean> = Map()
-  const isOurs = (i: Instance): boolean => {
-    if i.home === home { return true }
+  const isWrongFrom = (i: Instance): boolean => {
     const had = known[i.key]
     if had != null { return had }
     const is_ = isWrongIn(codeName(i))
@@ -1094,6 +1116,7 @@ function suspects(
     known[i.key] = is_
     return is_
   }
+  const isOurs = (i: Instance) => i.home === home || isWrongFrom(i)
   const seen: Set<string> = Set()
   for i in holders(run, own, reached, commons) {
     const nodes = i.raised
@@ -1112,9 +1135,10 @@ function suspects(
       to.push({ of, node, stays: true })
     }
   }
-  // What is wrong with what a call gives is no reason for an `i32` in it (T9.5a): only what is wrong in the function called.
+  // An argument is an `i32` only for what is wrong in the function called or where that hands the number on, and not for a
+  // variable outside that it is stored in (T9.5a).
   for of, arg in run.wideArgs {
-    if (arg.called == "" || isWrongIn(arg.called)) && isOurs(arg.by) {
+    if (isWrongFrom(arg.runs) || arg.hands.some(isWrongIn)) && isOurs(arg.by) {
       t.all.push({ of, node: -1, stays: true })
     }
   }

@@ -24,6 +24,7 @@ reached the function first, but for what Gaps says of variables that functions s
 | whether a use needs an `i32` of what a call or a variable gives | `Instance.narrow` (`compiler/core/values.vl:narrowed`) | `calls.vl:nearest`, `exprs.vl:store` |
 | which numbers of a call stay `i32`s, since what runs refuses an `i64` | `Instance.shorts` | `calls.vl:nearest` |
 | which numbers of the calls in a ring are `i64`s, and which stay `i32`s | `Solve.firm` (`compiler/core/solve.vl:asksFirm`) | `calls.vl:nearest` |
+| which numbers of calls stay `i32`s, since the settled module refuses an `i64` somewhere else | `Run.shortArgs` (`compiler/core/module.vl:asksOwn`), out of `Run.wideArgs` | `calls.vl:nearest` |
 | the instances that calls ask for from here on | `compiler/core/values.vl:askAmong` | `calls.vl:searched`, `stmts.vl:walkInstance`, `module.vl:newRun`, `reuse.vl:answerNow` |
 
 ## How it works
@@ -41,13 +42,10 @@ neither the order of the uses nor the function that they are in has a say. Where
 in an `i64`, it tries the number as an `i64`, and keeps that where nothing is wrong in what runs. A try that is dropped
 may have given a variable that functions share a type, so the first one of each call has the module begin its rounds
 again without those types (`Run.dropped`, `module.vl:settleModule`). Where a use of the result needs an `i32`, the walk
-of the caller notes it for the call (`Instance.narrow`), and the number is an `i64` only if the result stays as it is.
-Nothing is noted in a round that another follows (`Walk.again`, `Run.stale`), since a place that began empty or as
-`null` has no type before its uses say one, and would refuse the `i64` for that alone. A function written in the call
-has no type of its own beside the number: that of its parameter says nothing (`calls.vl:boundAt`). But what it runs may
-need an `i32`, so `nearest` asks of each function that the call hands over whether anything is wrong in it with the
-`i64` that isn't with the `i32`. Of the uses of a function that is being walked in the same ring of calls nothing may be known yet: the walks go on until
-no answer changes, and each of them asks again.
+of the caller notes it for the call (`Instance.narrow`), and the number is an `i64` only if the result stays as it is. A
+function written in the call has no type of its own beside the number: that of its parameter says nothing
+(`calls.vl:boundAt`). Of the uses of a function that is being walked in the same ring of calls nothing may be known yet:
+the walks go on until no answer changes, and each of them asks again.
 
 What is wrong at an `i64` may come from another number, of the same call or of another call in the ring: in a function
 that calls itself, both `f(1)`, whose result is refused as an `i64`, and `f(2147483647)` run the same body. If each
@@ -61,11 +59,21 @@ In a ring that is still walked nothing is certain. `calls.vl:nearest` takes its 
 (`Solve.tries`). Once the ring has settled, `solve.vl:asksFirm` has it walked anew without those to blame, until none is
 (`Solve.firm`). What is wrong and no number's fault is refused as it is outside a ring.
 
-A number may still be to blame for what is wrong somewhere that the call doesn't lead to, such as in a function that the
-one called returns. Once the module has settled, its search for those finds such a number too, and the call keeps it an
-`i32` (`Run.shortArgs`, [Numbers](numbers.md)). Where the caller uses an `i64` that the call gives, a mistake counts for
-this only in the function called or one inside it: what a call gives and the program stores or passes on is an `i64` for
-good (T9.5a).
+What such a walk finds rests on the sizes that other numbers had then. So where a number grew since (`Run.widened`), the
+calls forget what they noted once the module has settled, and say it anew beside those sizes (`module.vl:asksOwn`, at
+most `MOST_DOUBTS` times).
+
+A number may still be to blame for what is wrong where the call itself doesn't lead: in a function that the call hands
+over, by itself or in a record, a list or a choice, or in one that the function called returns. Once the module has
+settled, its search for the numbers to blame ([Numbers](numbers.md)) tries those of calls too, and the call keeps one to
+blame an `i32` (`Run.shortArgs`), whatever `nearest` finds. So there are two steps, and the second has the last word:
+what the call runs (`Instance.shorts`, and in a ring `Solve.firm`), and then what the module as a whole refuses.
+
+A use of what the call gives keeps none of its numbers an `i32` once the program stored it or passed it on (T9.5a), and
+nor does a use of a variable outside that the function stored the number in. So the search asks only about a number for
+which something is wrong in the functions that the call runs or hands over (`module.vl:suspects`), and while it tries
+one as an `i32`, the call gives what it does with the `i64` (`calls.vl:notesGiven`). A function in the result is no such
+value: what it does with the number is a use of the number itself.
 
 Each number asked for by itself is one more function to walk, whose calls ask the same, so their count multiplies with the
 numbers of each call. Where the rings being walked have more than `solve.vl:MOST_TRIES` at once, the program is refused

@@ -16,7 +16,6 @@ import {
   isCalled,
   lambdaStays,
   runsHeld,
-  standsAs,
   throughType,
   toldParameter,
 } from "./stands"
@@ -2004,17 +2003,7 @@ function run(
     return i
   }
   // The type parameters are bound anew where the body gives an argument another type than its own.
-  // The functions that it hands over at a type with a type parameter in it.
-  const held = if h == null { [] } else { functionsAmong(w, vs).filter((x) => holed[x.at]) }
   const ask = (types: i32[]) => {
-    if held.length == 0 { return askBound(types) }
-    const before = w.calls.length
-    const i = unwritten(w.b, () => askBound(types))
-    // What a function of the call would run at types that are only tried isn't run.
-    while w.calls.length > before { w.calls.pop() }
-    return i
-  }
-  const askBound = (types: i32[]) => {
     const next = if h == null || args.length > 0 { null } else { boundAt(w, a, h, sig, first_, vs, nodes, types, node, want, isApart, hidden) }
     now = next ?? first_
     if h == null { return askAt(types, -1) }
@@ -2030,13 +2019,7 @@ function run(
       -1,
     )
   }
-  // Those, as they run where the arguments have the types `types`.
-  const handedAt = (types: i32[]): (Instance | null)[] => {
-    if held.length == 0 { return [] }
-    ask(types)
-    return held.map((x) => standsAs(w, x.own, now.s.params[x.at]))
-  }
-  const at = chosen(w, ask, handedAt, s.params, loose, nodes, left_, vs, node)
+  const at = chosen(w, ask, s.params, loose, nodes, left_, vs, node)
   const hands = handedOn(loose, vs)
   if at == null {
     if idle { return goneBy([UNKNOWN]) }
@@ -2230,6 +2213,8 @@ function run(
     }
     return plain(i.result, ovOf(-1))
   }
+  const gave = w.gave[factAt(w, node)]
+  if gave != null { return plain(gave, let_(w.b, gave, r)) }
   const v = plain(ty, let_(w.b, ty, r))
   if i.open && i.wide && !isOthers { v.wide = factAt(w, node) }
   if i.open { v.words = i.words }
@@ -2608,17 +2593,26 @@ function searched<T>(w: Walk, make: () => T): T {
   return out
 }
 
-// The functions known by themselves among the arguments `vs` of a call: which argument each is, and its own type.
-function functionsAmong(w: Walk, vs: Value[]): { at: i32, own: i32 }[] {
-  const out: { at: i32, own: i32 }[] = []
-  for v, at in vs {
-    const own = ownOf(w.ts, v.ty)
-    if own >= 0 && isKnown(w.ts, own) { out.push({ at, own }) }
+// The functions known by themselves that a value of type `t` is or holds, at any depth.
+function functionsWithin(ts: Types, t: i32): i32[] {
+  const out: i32[] = []
+  const seen: Set<i32> = Set()
+  const todo = [t]
+  while todo.length > 0 {
+    const at = todo.pop()
+    if at < 0 || seen.has(at) { continue }
+    seen.add(at)
+    for m in membersOf(ts, ownOf(ts, at)) {
+      if isKnown(ts, m) {
+        out.push(m)
+      } else {
+        for k in typeAt(ts, structure(ts, m)).kids { todo.push(k) }
+      }
+    }
   }
   return out
 }
 
-// What a call runs, or null, at the types `types`, and every instance that the choice looked at.
 type Choice = { i: Instance | null, types: i32[], tried: Instance[] }
 
 // The instance that a call at `vs` runs. A parameter that is `loose` takes its argument's type,
@@ -2626,7 +2620,6 @@ type Choice = { i: Instance | null, types: i32[], tried: Instance[] }
 function chosen(
   w: Walk,
   ask: (types: i32[]) => Instance | null,
-  handedAt: (types: i32[]) => (Instance | null)[],
   params: i32[],
   loose: boolean[],
   nodes: i32[],
@@ -2645,7 +2638,7 @@ function chosen(
     )
   }
   if !told.some((t) => t) { return ask(types) }
-  const near = nearest(w, ask, handedAt, types, told, vs, node)
+  const near = nearest(w, ask, types, told, vs, node)
   const i = near.i
   if i == null || w.i.near { return i }
   settle(w.run.solve, i, w.i, w.run.walk)
@@ -2655,7 +2648,7 @@ function chosen(
     return i
   }
   const first = searched(w, () => {
-    const c = nearest(w, ask, handedAt, types, told, vs, node)
+    const c = nearest(w, ask, types, told, vs, node)
     const from = c.i
     return {
       types: c.types,
@@ -2707,7 +2700,6 @@ function builtAt(w: Walk, v: Value, ty: i32, to: i32): i32 {
 function nearest(
   w: Walk,
   ask: (types: i32[]) => Instance | null,
-  handedAt: (types: i32[]) => (Instance | null)[],
   given_: i32[],
   told: boolean[],
   vs: Value[],
@@ -2715,8 +2707,12 @@ function nearest(
 ): Choice {
   const types = given_.slice(0, given_.length)
   const tried: Instance[] = []
+  let onlyTries = false
   const at = (types: i32[]): Instance | null => {
-    const i = ask(types)
+    const before = w.calls.length
+    const i = if onlyTries { unwritten(w.b, () => ask(types)) } else { ask(types) }
+    // What a function that the call hands over would run at types that are only tried isn't run.
+    while onlyTries && w.calls.length > before { w.calls.pop() }
     if i != null { tried.push(i) }
     return i
   }
@@ -2730,6 +2726,8 @@ function nearest(
   noteAsk(w.run.all, w.i, "uses", own.home.key, own.key, own)
   settle(w.run.solve, own, w.i, w.run.walk)
   let wide: i32[] = []
+  // Those that the search of the module has stay `i32`s.
+  const kept: i32[] = []
   for t, k in told {
     if !t { continue }
     const u = own.uses[k]
@@ -2742,12 +2740,20 @@ function nearest(
     } else if isSaid
       && types[k] == I32
       && !w.i.shorts.has(noteOf(k))
-      && !(w.run.shortArgs.length > 0
-        && w.run.shortArgs.has(argKey(w, own, node, k)))
       && firmOf(k) != false
       && need.wide {
-      wide.push(k)
+      const isKept = w.run.shortArgs.length > 0
+        && w.run.shortArgs.has(argKey(w, own, node, k))
+      if isKept { kept.push(k) } else { wide.push(k) }
     }
+  }
+  onlyTries = kept.length + wide.length > 0
+  if kept.length > 0 && w.run.asIfWide && !w.i.near && w.unread != node {
+    notesGiven(
+      w,
+      at(types.mapIndexed((t, k) => if kept.includes(k) { I64 } else { t })),
+      node,
+    )
   }
   if wide.length == 0 || w.run.solve.crowded >= 0 {
     return done(at(types), types)
@@ -2760,22 +2766,6 @@ function nearest(
     w.run.dropped.add(by)
     w.run.drops = true
   }
-  // A function that the call hands over may need an `i32`. What is wrong in it is no fault of the function called.
-  const as32 = handedAt(types)
-  wide = wide.filter((k) => {
-    const as64 = if as32.length == 0 { [] } else { handedAt(withAt(types, k, I64)) }
-    const isWrong = as64
-      .mapIndexed((x, n) => {
-        const own = as32[n]
-        return x != null && own != null && isBlamed(w, x, own, Set())
-      })
-      .some((x) => x)
-    if isWrong {
-      w.i.shorts.add(noteOf(k))
-      dropped(k)
-    }
-    return !isWrong
-  })
   // Where a use needs the result as an `i32`, those that make it an `i64` stay `i32`s.
   if w.i.narrow.has(factAt(w, node)) {
     const resultAt = (types: i32[]) => {
@@ -2832,23 +2822,35 @@ function nearest(
   }
   const made = at(types)
   if !w.i.near {
-    // A use of an `i64` that the call gives keeps none of them an `i32` once it is stored or passed on (T9.5a).
-    const isGiven = w.unread != node
-      && made != null
-      && hasPart(w.ts, made.result, [I64])
+    const hands: string[] = []
+    for v in vs {
+      for f in functionsWithin(w.ts, v.ty) { hands.push(typeAt(w.ts, f).name) }
+    }
     for k in asking {
       const key = argKey(w, own, node, k)
-      if types[k] == I64 {
-        w.run.wideArgs[key] = {
-          by: w.i,
-          called: if isGiven { codeName(own) } else { "" },
-        }
+      if types[k] == I64 && made != null {
+        w.run.wideArgs[key] = { by: w.i, runs: made, hands }
       } else {
         w.run.wideArgs.delete(key)
       }
     }
   }
   return done(made, types)
+}
+
+// Notes that the call at `node` gives what `i`, the function at `i64`s, does, though a search has it run another with `i32`s.
+// Once what a call gives is stored or passed on, a mistake with it is no reason for an `i32` (T9.5a), so the search has to see
+// it still. A function in the result is another matter: what it does with the number is a use of it.
+function notesGiven(w: Walk, i: Instance | null, node: i32) {
+  if i == null { return }
+  settle(w.run.solve, i, w.i, w.run.walk)
+  const { result } = i
+  if result >= 0
+    && !isOpen(w.opens, result)
+    && hasPart(w.ts, result, [I64])
+    && functionsWithin(w.ts, result).length == 0 {
+    w.gave[factAt(w, node)] = result
+  }
 }
 
 // What `Run.wideArgs` calls argument `k` of the call at `node` that runs function `own`, at whatever types: they name function
