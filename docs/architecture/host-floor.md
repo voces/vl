@@ -63,11 +63,12 @@ one by one (`std/loop.vl:eachTurn`). A turn takes those that were there when it 
 socket keeps `vl.ended` waiting, as a timer does.
 
 **A build for a host.** `vl build --target=browser` and `--target=node` refuse a program that needs a row which
-`runtime/loader.js` lacks: one marked neither `loader` nor `everywhere` (`compiler/core/host_calls.vl:lackingCalls`). The build finds the
-rows as the import section does, by `compiler/core/hosts.vl:floorSlot` of what the instances that run call, so an `extern` of a row's
-name is none. `compiler/core/host_calls.vl:lackingCalls` goes from the functions of std that call such a row to the calls in the
-program's own code. It goes by what the program can reach before `-O`, so that a flag doesn't change which programs are refused;
-so it also refuses some whose `-O` module has lost the call and would load.
+`runtime/loader.js` lacks: one marked neither `loader` nor `everywhere` (`compiler/core/host_calls.vl:lackingCalls`). The build
+finds the rows as the import section does, by `compiler/core/hosts.vl:floorSlot` of what the instances that run call, so an
+`extern` of a row's name is none. `compiler/core/host_calls.vl:lackingCalls` goes from the functions of std that call such a row
+to the calls in the program's own code. Of several rows that a call needs, it names one marked `native` if there is one, since no
+host can provide that. It goes by what the program can reach before `-O`, so that a flag doesn't change which programs are
+refused; so it also refuses some whose `-O` module has lost the call and would load.
 
 **One errno, one capture.** `__fs_errno__` reads the last failure. A wasm import answers one
 value, so a call with several results answers one and leaves the rest in a per-instance cell read
