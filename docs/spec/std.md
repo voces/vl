@@ -1286,7 +1286,6 @@ skipped: `every(100, f)` behind code that runs for 250 milliseconds calls `f` at
 
 **An `ms` below 0** counts as 0, and `every(0, f)` calls `f` again and again, with the other calls in between.
 
-
 **`f` can't read a variable that has no value yet where `f` is written**
 ([statements.md §S3.2a](statements.md#s3-2a)), also where it would run later:
 

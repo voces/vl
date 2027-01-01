@@ -994,10 +994,7 @@ function answer(s: Server, c: Client) {
     const whole = advance(r, c.bytes, s.bounds)
     const h = r.head
     if whole is RequestError {
-      const isHead = c.bytes.length > r.from + 4
-        && decodeUtf8Lossy(c.bytes.slice(r.from, r.from + 5))
-        == "HEAD "
-      put(out, text(whole.msg, whole.status), s.date, isHead, false)
+      put(out, text(whole.msg, whole.status), s.date, asksHead(c), false)
       isOver = true
       break
     }
@@ -1040,6 +1037,19 @@ function answer(s: Server, c: Client) {
   }
 }
 
+// Whether the request that `c` is sending, and may have sent wrong, is a `HEAD`.
+function asksHead(c: Client): boolean {
+  const h = c.reading.head
+  if h != null { return h.request.method == "HEAD" }
+  const from = c.reading.from
+  const b = c.bytes.slice(
+    from,
+    if c.bytes.length < from + 7 { c.bytes.length } else { from + 7 },
+  )
+  const s = decodeUtf8Lossy(b)
+  return s.startsWith("HEAD ") || s == "\r\nHEAD "
+}
+
 // The response to send for what the handler gave.
 function checked(r: Response | JsonError, q: Request): Response {
   if r is JsonError { return text(said(r), status: 400) }
@@ -1075,7 +1085,7 @@ function tick(s: Server) {
         out,
         text("the request took too long", status: 408),
         s.date,
-        false,
+        asksHead(c),
         false,
       )
       c.connection.send(out)
