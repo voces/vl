@@ -5,19 +5,25 @@
 //   2. Helpers do take part, and the calls after a stop have them too.
 //   3. A helper in a job without an end costs one helper, and then all get a new start.
 //   4. Bytes that outgrow their room, and a program whose memory can't grow.
-//   5. Which jobs the compiler lets go to a helper.
+//   5. Which jobs the compiler lets go to a helper, also in a build that reuses an earlier one's modules, and calls that no
+//      helper can have.
+//   6. The program finds the raw memory as one thread leaves it, also after a stop.
+//   7. Loading fails where helpers are asked for and can't be had.
 //
 // @test-timing native
 
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
 import { Worker } from "node:worker_threads";
-import { load } from "../../runtime/loader.js";
+import { load, VlLoadError } from "../../runtime/loader.js";
 import assert from "node:assert/strict";
-import { assertEq, build, SKIP } from "./support/vl.ts";
+import { assertEq, build, buildFile, SKIP, withDir } from "./support/vl.ts";
 
 const MIXED = `
 import { parallel, parallelInto } from "std:thread"
 import { panic } from "std:panic"
+import { Buffer, bufferMark, bufferPeak, bufferRelease } from "std:buffer"
 type Order = { kind: "stay" } | { kind: "go", to: i32[], name: string } | { kind: "hit", at: { x: f32, by: u8 } | null }
 type Unit = { x: f64, hp: i64, team: "red" | "blue", order: Order }
 type World = { units: readonly Unit[], seen: Map<string, i32>, out: Set<i32>, stop: i32, work: i32 }
@@ -107,6 +113,18 @@ export function large(n: i32): i64 {
   for r in rows { t += r.a + r.b * r.d }
   return t
 }
+let size = 0
+// Each time the buffer reaches further than any before it, so that it has bytes that the program never had.
+export function traces(): i32 {
+  size += 1000
+  let h = bufferPeak()
+  const mark = bufferMark()
+  const b = Buffer(size * 4)
+  for i in 0 until size { h = h * 31 + b.loadI32(i * 4) }
+  for i in 0 until 1000 { b.storeI32(i * 4, i * 77 + 1) }
+  bufferRelease(mark)
+  return h
+}
 `;
 
 const pause = (ms: number) => new Promise((go) => setTimeout(go, ms));
@@ -115,12 +133,12 @@ const pause = (ms: number) => new Promise((go) => setTimeout(go, ms));
 const loaded = async (bytes: Uint8Array, count: number, isLate: boolean) => {
   const workers: Worker[] = [];
   const why: string[] = [];
-  const worker = () => {
+  const makeWorker = () => {
     const w = new Worker(new URL("./support/late_helper.mjs", import.meta.url), { workerData: workers.length * 7919 + 1 });
     workers.push(w);
     return w;
   };
-  const vl = await load(bytes, { helpers: { count, always: true }, trap: (r: string) => why.push(r), ...(isLate ? { worker } : {}) });
+  const vl = await load(bytes, { helpers: { count, always: true }, trap: (r: string) => why.push(r), ...(isLate ? { makeWorker } : {}) });
   const call = (name: string, ...a: number[]) => {
     why.length = 0;
     try {
@@ -143,7 +161,7 @@ test("std:thread: any number of helpers gives what one thread gives", { skip: SK
       const stop = k % 4 === 3 ? 1 + (k * 7) % 90 : 0;
       const work = [30, 3000, 9000][k % 3];
       call("fill", n);
-      got.push(call("told", n, stop, work), call("steps", stop, work), call("shown"));
+      got.push(call("told", n, stop, work), call("traces"), call("steps", stop, work), call("shown"), call("traces"));
       if (k === 30 && count > 1) workers[0].terminate();
       if (k % 9 === 0) await pause(1);
     }
@@ -206,10 +224,51 @@ test("std:thread: which jobs may go to a helper", { skip: SKIP }, async () => {
     [false, "type N = { next: N | null, v: i32 }\nconst n: N = { next: null, v: 1 }", "n", "q.v + i"],
     // One record of a result could stand in it twice.
     [false, P, "p", "({ a: { x: q.x }, b: { x: q.x } })"],
+    // A clone finds the one list that stands in two places.
+    [false, 'import { clone } from "std:copy"\ntype T = { a: i32[], b: i32[] }\nconst l: i32[] = [1]\nconst t: T = { a: l, b: l }', "t", "{ const c = q.clone()\nc.a[0] = 9\nreturn c.b[0] }"],
     // A list is a variable of the module, which a helper doesn't have.
     [false, "const T: readonly i32[] = [1, 2]", "1", "T[(q + i) % 2]"],
   ] as [boolean, string, string, string][]) {
     const module = new WebAssembly.Module(await build(program(top, input, body)) as BufferSource);
     assertEq(WebAssembly.Module.exports(module).some((e) => e.name === "__vl_job0__"), isSent, `${input}: ${body}`);
   }
+});
+
+test("std:thread: a build on top of an earlier one's modules", { skip: SKIP }, () =>
+  withDir("vl-thread-", (dir) => {
+    writeFileSync(join(dir, "jobs.vl"), `import { parallel } from "std:thread"
+type In = { a: readonly i32[], by: i32 }
+function one(q: In, i: i32): i32 { return q.a[i % 2] * q.by + i }
+export function all(): i32 {
+  let t = 0
+  for v in parallel(40, { a: [1, 2], by: 3 }, one) { t += v }
+  return t
+}
+`);
+    for (const k of [1, 2]) {
+      writeFileSync(join(dir, "t.vl"), `import { all } from "./jobs"\nexport function run(): i32 { return all() + ${k} }\n`);
+      const module = new WebAssembly.Module(readFileSync(buildFile(join(dir, "t.vl"), join(dir, "t.wasm"))));
+      assert(WebAssembly.Module.exports(module).some((e) => e.name === "__vl_job0__"), `build ${k}`);
+    }
+  }));
+
+test("std:thread: calls that no helper can have", { skip: SKIP }, async () => {
+  const head = 'import { parallel } from "std:thread"\nimport { panic } from "std:panic"\n';
+  const end = 'export function run(): i32 { return 7 }\n';
+  for (const text of [
+    "function unused(): i32 { return parallel(3, 1, (n, i) => n + i).length }\n",
+    "function unused<I>(x: I, f: (x: I, i: i32) => i32): i32 { return parallel(40, x, f).length }\n",
+    'function stops(): i32 { return parallel(3, 1, (_n, _i) => panic("x")).length }\nexport function other() { stops() }\n',
+  ]) assertEq((await loaded(build(head + text + end), 1, false)).call("run"), "7", text);
+});
+
+test("std:thread: loading fails without the helpers that `always` asks for", { skip: SKIP }, async () => {
+  const bytes = build(MIXED);
+  const fails = (options: object, why: RegExp) =>
+    assert.rejects(load(bytes, options), (e: Error) => e instanceof VlLoadError && why.test(e.message));
+  const broken = () => new Worker("throw new Error('no such luck')", { eval: true });
+  await fails({ helpers: { count: 2, always: true }, makeWorker: broken }, /no such luck/);
+  await fails({ helpers: { count: 2, always: true }, makeWorker: () => { throw new Error("not here"); } }, /not here/);
+  await fails({ helpers: { count: 2, always: true }, deferStart: false }, /deferStart/);
+  for (const helpers of [null, 0, { count: 0, always: true }]) await load(bytes, { helpers } as object);
 });

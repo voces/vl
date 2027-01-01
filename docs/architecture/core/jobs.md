@@ -117,7 +117,9 @@ and `answer` empties the digest, so generated code is found by the code with its
 
 ## Helpers
 
-In a page and in Node, workers help with a call. `std/thread.vl:sent` and `sentInto` are the caller's side, `serve` is the helper's,
+A call gives the same results, the same stop and the same raw memory on any number of helpers, whichever parts they finish.
+
+In a page, in Node and in Bun, workers help with a call. `std/thread.vl:sent` and `sentInto` are the caller's side, `serve` is the helper's,
 `std/parcel.vl` writes values as bytes and reads them, and `runtime/loader.js:helpersFor` has the workers and the shared bytes.
 
 **The caller is the plain loop.** It goes through the parts of the loop from the first to the last, and runs each, unless a
@@ -128,15 +130,20 @@ helper has finished it. Helpers take parts from the end. So:
   finished its part, and the caller comes to it;
 - nothing is written into a list before the caller is past the last part.
 
-**Who may go to a helper** is settled by `canBeSent`, and `__job_sent__(f)` asks. The bytes are of the types alone, and say nothing of one object that
-stands in two places. So it takes more than `__job__`: no operation that the job reaches tells objects apart, the result holds no object in
-another, neither type holds itself, a function or a `new` type, and the job reads no list or record of the program's variables.
+**Bytes in raw memory** stand above all that the program ever had (`std/thread.vl:scratch`), and are wiped before any code of the program
+runs. So no `Buffer` holds any of them, `bufferPeak` doesn't count them, and a job that stops leaves nothing behind. Results
+that wait for the last part are with the loader (`KEEP`).
+
+**Who may go to a helper** is settled by `canBeSent`, and `__job_sent__(f)` asks. The bytes are of the types alone, and one object that
+stands in two places becomes two. So it takes more than `__job__`: no operation that the job reaches tells objects apart or marks them, as `clone` does
+with lists, the result holds no object in
+another, neither type holds itself, a function or a `new` type, and the job reads only variables that are written into the code as numbers and texts, or are of a module that `isSilent` names.
 A call inside a job is the plain loop (`inJobs`), so a job asks the host for nothing. Any other job runs on the caller's thread.
 
 **The entry.** Each job that may be sent has a number, which `__job_entry__(f)` gives, and an export `__vl_job<number>__`
 (`host_entries.vl:jobHelpers`) that calls `serve`. A helper is a second instance of the module, and its top level never runs. In its place
-`__vl_ready__` (`unit.vl:fileOf`) fills the texts that the code is too long for, and starts the modules that serve jobs and those that
-`isSilent` names.
+`__vl_ready__` (`unit.vl:fileOf`) fills the texts that the code is too long for, and starts the modules that serve jobs (`HELPS`) and those that
+`isSilent` names. The top level of such a module reads no variable of a module that isn't started too.
 
 **The shared bytes** hold a few slots, with a head and the input each, and one room per helper for results. All of a head that
 both sides use goes through `Atomics`:
@@ -173,6 +180,7 @@ they leave no objects for the collector.
 - An importer that makes a library's function stop being a job.
 - A new kind of statement that is let through because nobody thought of it.
 - A new kind of operation that can tell a copy from the original, and is run without one.
+- A job sent to a helper that can tell its bytes from its input.
 
 ## How it is checked
 
@@ -180,7 +188,7 @@ they leave no objects for the collector.
 generic function and a list of functions that the job makes. It has the honest jobs beside them, and twenty loops of `bench/`
 and of this compiler written as jobs (`tests/vl/support/job_loops.vl`). The cases `tests/cases/std/thread-*.vl` run programs that
 would print something else if an input or a result were shared. `tests/node/thread_helpers.ts` compares calls on 0 to 7 helpers that
-are late at random, stop or are ended. `tests/vl/support/job_programs.vl` makes random
+are late at random, stop or are ended, with a `Buffer` read after each. `tests/vl/support/job_programs.vl` makes random
 jobs and plants one act at a random place in what they run; the check has to find it, and to pass the program without it.
 
 ## Gaps

@@ -19,7 +19,7 @@ import {
   irRhsOf,
 } from "../ir"
 import { Fault, faultAt } from "./asked"
-import { Callee, Code, Global, JOB_FACT, imm } from "./code"
+import { Callee, Code, Global, JOB_FACT, UNTOLD, imm } from "./code"
 import { Effects, newEffects } from "./effects"
 import { holdsFunc, ownOf } from "./fits"
 import { Made, canBeSent, givesNew, madeBy, readsAlike } from "./job_copies"
@@ -58,7 +58,7 @@ type Asked = {
 }
 
 // Function `code` of `std:thread`, which takes the job `job` alone.
-export type Entry = { code: Instance, job: Instance }
+export type Entry = { number: i32, code: Instance, job: Instance }
 
 // What is wrong with the calls that ask, and where nothing is, how helpers serve the jobs.
 export type JobAnswers = { faults: Fault[], entries: Entry[] }
@@ -128,6 +128,22 @@ function namedBy(run: Run, by: Instance, g: Global): Instance | null {
   return if own == null { null } else { jobOf(run, by, own.node) }
 }
 
+// The one job that the calls leading to `by` hand on. It stands in where the type of `g` names a function of a module that is taken
+// from an earlier build.
+function onlyOne(a: Asked, by: Instance, g: Global): Instance | null {
+  if typeAt(a.run.ts, structure(a.run.ts, ownOf(a.run.ts, g.ty))).form
+    != "known" {
+    return null
+  }
+  let one: Instance | null = null
+  for c in askedAt(a.seen, by) {
+    const job = handedAt(a.run, c)
+    if job == null || one != null && one !== job { return null }
+    one = job
+  }
+  return one
+}
+
 // Answers the question of `by`, if it has one. A job that asks for jobs itself is judged by what is left of it then.
 function settle(a: Asked, by: Instance) {
   if by.home.key != THREAD || a.done.has(by.key) { return }
@@ -135,7 +151,7 @@ function settle(a: Asked, by: Instance) {
   const { run } = a
   const g = questionOf(run, by)
   if g == null { return }
-  const named = namedBy(run, by, g)
+  const named = namedBy(run, by, g) ?? onlyOne(a, by, g)
   // One question stands in a function.
   const asks = g.key.slice(JOB_FACT.length, g.key.indexOf(" ", JOB_FACT.length))
   // Who may send the job gives the number.
@@ -166,12 +182,16 @@ function settle(a: Asked, by: Instance) {
     if !alike { isSame = false }
   }
   const sender = if asks == JOB_SENT { calledBy(run, by).find((i) => ["sent", "sentInto"].includes(i.name)) } else { null }
+  // Code that stops for want of a type must not run, so the job stays on the caller's thread.
+  if sender != null && reachedBy(run, sender, []).globals.has(UNTOLD) {
+    isSame = true
+  }
   answer(run.ts, by.code, !isSame)
   if isSame || named == null || sender == null { return }
   const code = calledBy(run, sender).find((i) => i.name == "serve")
   if code == null { return }
   number(run.ts, sender.code, a.entries.length)
-  a.entries.push({ code, job: named })
+  a.entries.push({ number: a.entries.length, code, job: named })
 }
 
 // What to do about finding `f` of `job`.

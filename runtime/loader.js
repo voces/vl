@@ -51,7 +51,7 @@ export class VlLoadError extends Error {
  *   memory?: WebAssembly.Memory,
  *   deferStart?: boolean,
  *   helpers?: number | { count?: number, always?: boolean },
- *   worker?: () => any,
+ *   makeWorker?: () => any,
  * }} LoadOptions
  * @typedef {Record<string, any>} Externs
  *   A function or a `WebAssembly.Global` for each name; `any`, so that the `VlExterns` of
@@ -975,8 +975,8 @@ function helperMain() {
   else g.addEventListener("message", (/** @type {MessageEvent} */ e) => run(e.data));
 }
 
-/** What the script of a worker calls that `LoadOptions.worker` makes. */
-export const helper = helperMain;
+/** What the script of a worker calls that `LoadOptions.makeWorker` makes. */
+export const runThreadHelper = helperMain;
 
 // Where the numbers of a slot's head stand: the call that has it (0 for none), who reads it, the next part from the end
 // and 1, the part that the caller is at, how many parts and items there are, the input's size and the entry. Then for each
@@ -996,13 +996,14 @@ const middle = (xs) => [...xs].sort((a, b) => a - b)[xs.length >> 1];
  * @param {LoadOptions} options
  */
 function helpersFor(module, memory, options) {
-  const given = typeof options.helpers === "object" ? options.helpers : { count: options.helpers };
+  const given = typeof options.helpers === "object" ? options.helpers ?? {} : { count: options.helpers };
   const isAlways = given.always ?? false;
   /** @type {any} */
   const g = globalThis;
   const threads = g.process?.getBuiltinModule?.("node:worker_threads");
   // A page has shared bytes only with its two headers. A memory or a variable of the page's own isn't a helper's to have.
-  const isAble = typeof SharedArrayBuffer === "function" && g.crossOriginIsolated !== false && (threads || g.Worker)
+  // Without `deferStart` an instance runs the program's top level when it is made.
+  const isAble = options.deferStart !== false && typeof SharedArrayBuffer === "function" && g.crossOriginIsolated !== false && (threads || g.Worker)
     && !WebAssembly.Module.imports(module).some((i) => i.kind !== "function");
   let count = isAble ? given.count ?? Math.min(4, (g.navigator?.hardwareConcurrency ?? 1) - 1) : 0;
   /** @type {any[]} */
@@ -1018,7 +1019,7 @@ function helpersFor(module, memory, options) {
   const slotSize = () => HEAD + inSize;
 
   const makeWorker = () => {
-    if (options.worker) return options.worker();
+    if (options.makeWorker) return options.makeWorker();
     const text = `(${helperMain})()`;
     if (threads) return new threads.Worker(text, { eval: true });
     const url = URL.createObjectURL(new Blob([text], { type: "text/javascript" }));
@@ -1049,11 +1050,15 @@ function helpersFor(module, memory, options) {
         // A program ends though its helpers wait.
         w.unref?.();
         // The calls go on without it.
-        if (w.on) w.on("error", () => {});
-        else w.onerror = (/** @type {Event} */ e) => e.preventDefault();
+        if (w.on) w.on("error", (/** @type {unknown} */ e) => (why = e));
+        else w.onerror = (/** @type {ErrorEvent} */ e) => {
+          e.preventDefault();
+          why = e.message || "its script didn't load";
+        };
       }
       share();
-    } catch {
+    } catch (e) {
+      why = e;
       end();
       count = 0;
     }
@@ -1063,9 +1068,18 @@ function helpersFor(module, memory, options) {
     workers = [];
     shared = null;
   };
+  /** @type {unknown} why a helper isn't there */
+  let why = null;
   const isUp = () => shared !== null && Atomics.load(wake, 2) > 0;
+  // The results that the host holds for the caller: where those of a part begin, and their size and 1, 0 for none.
+  let kept = new Uint8Array(1 << 16);
+  let keptSize = 0;
+  /** @type {{ from: number, size: number }[]} */
+  let parts = [];
   // The call is over. Whoever joins it late finds no number.
   const close = () => {
+    parts = [];
+    keptSize = 0;
     if (!open) return;
     Atomics.store(open, CALL, 0);
     over[num % SLOTS] = performance.now();
@@ -1097,11 +1111,11 @@ function helpersFor(module, memory, options) {
     }
     num++;
     new Uint8Array(/** @type {SharedArrayBuffer} */ (shared), from + HEAD, size).set(new Uint8Array(memory().buffer, at, size));
-    const parts = Math.min(n, MOST_PARTS);
-    a.fill(0, STATES, STATES + parts);
-    a[NEXT] = parts;
+    const of = Math.min(n, MOST_PARTS);
+    a.fill(0, STATES, STATES + of);
+    a[NEXT] = of;
     a[FRONT] = -1;
-    a[PARTS] = parts;
+    a[PARTS] = of;
     a[ITEMS] = n;
     a[SIZE] = size;
     a[ENTRY] = entry;
@@ -1109,7 +1123,7 @@ function helpersFor(module, memory, options) {
     open = a;
     Atomics.store(wake, 0, num);
     Atomics.notify(wake, 0);
-    return parts;
+    return of;
   };
 
   // How long calls of each entry took, without helpers and with them, in the last few. `way` is the better one and `took`
@@ -1162,20 +1176,43 @@ function helpersFor(module, memory, options) {
       return size;
     },
     (p, to) => {
+      const own = parts[p];
+      if (own) {
+        new Uint8Array(memory().buffer).set(kept.subarray(own.from, own.from + own.size - 1), to);
+        return;
+      }
       const a = /** @type {Int32Array} */ (open);
       new Uint8Array(memory().buffer).set(new Uint8Array(/** @type {SharedArrayBuffer} */ (shared), a[PLACES + p], a[STATES + p] - 1), to);
     },
     finish,
   ];
   answers[8] = choose;
+  answers[9] = (p, at, size) => {
+    parts[p] = { from: keptSize, size: size + 1 };
+    if (size <= 0) return;
+    if (keptSize + size > kept.length) {
+      const more = new Uint8Array((keptSize + size) * 2);
+      more.set(kept.subarray(0, keptSize));
+      kept = more;
+    }
+    kept.set(new Uint8Array(memory().buffer, at, size), keptSize);
+    keptSize += size;
+  };
+  answers[10] = (p) => parts[p]?.size ?? (open ? Atomics.load(open, STATES + p) : 0);
   return {
     /** @type {(what: number, a: number, b: number, c: number, d: number) => number} */
     ask: (what, a, b, c, d) => answers[what](a, b, c, d) ?? 0,
     // With `always`, the program starts once its helpers are there.
     ready: async () => {
-      if (!isAlways || count < 1) return;
-      start();
-      while (shared && Atomics.load(wake, 2) < count) await new Promise((go) => setTimeout(go, 1));
+      if (!isAlways || given.count === 0) return;
+      const wanted = count;
+      if (count > 0) start();
+      while (why === null && shared && Atomics.load(wake, 2) < count) await new Promise((go) => setTimeout(go, 1));
+      if (why === null && wanted > 0) return;
+      end();
+      const none = isAble ? "this computer has one core" : "this needs shared memory, workers and `deferStart`, and a program that gets no memory or variable from the page";
+      const reason = why === null ? none : why instanceof Error ? why.message : String(why);
+      throw new VlLoadError(`\`helpers.always\`: no helper can start: ${reason}`);
     },
   };
 }

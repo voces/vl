@@ -2,7 +2,7 @@
 // whole calls before it joins one, so that it comes to a slot that the caller is writing again. `workerData` is its seed.
 
 import { workerData } from "node:worker_threads";
-import { helper } from "../../../runtime/loader.js";
+import { runThreadHelper } from "../../../runtime/loader.js";
 
 let seed = workerData;
 const random = () => (seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff) / 0x7fffffff;
@@ -34,4 +34,4 @@ Atomics.add = (a, i, n) => {
   if (i === 1 && n === 1 && random() < 0.1) wait(cell, 0, 0, random() * 4);
   return add(a, i, n);
 };
-helper();
+runThreadHelper();
