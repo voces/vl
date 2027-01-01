@@ -1,0 +1,464 @@
+// `vl run --profile` of a native program: it runs beside this one, which looks at its stack once in each millisecond that
+// it runs, and says afterwards where the time went (docs/cli.md). The program itself has no part in it, so its code is the
+// one that it always has.
+
+import { filled, mapIndexed } from "std:array"
+import { IoError, readFile } from "std:fs"
+import { max, min } from "std:math"
+import { join } from "std:str"
+import { nowMillis } from "std:time"
+import { DONE_AT, MOST_AT } from "../../compiler/native/collect"
+import { PAGE, STEP } from "../../compiler/native/layout"
+import {
+  codeOfState,
+  monotonicNanos,
+  outliveInterrupt,
+  registersOf,
+  stateBy,
+  stateOf,
+  trace,
+  wordsOf,
+} from "../../compiler/native/linux"
+import { CodeMap, lastFrom } from "../../compiler/native/map"
+import { BY_FRAME, NO_CALLER } from "../../compiler/native/x64"
+
+// The requests of `ptrace`, what it says of a stop, and the numbers of three registers.
+const CONT = 7
+const SEIZE = 0x4206
+const INTERRUPT = 0x4207
+const LISTEN = 0x4208
+// The program ends with this one, and stops once more before it ends.
+const OPTIONS: i64 = 0x100040
+const EVENT_EXIT = 6
+const EVENT_STOP = 128
+const SIGTRAP = 5
+const R15 = 0
+const RBP = 4
+const RIP = 16
+const RSP = 19
+
+const MILLISECOND: i64 = 1000000
+const ENDED = "the run ended before `vl` could look"
+// The most functions of one stack, from the innermost on.
+const MOST_DEEP = 1000
+// How many functions the list names.
+const TOP = 10
+
+// A function on a stack, at one line.
+type Frame = { name: string, file: string, line: i32, col: i32 }
+// A stack by its innermost function, the number of a frame, and the stack around it, or -1.
+type Stack = { frame: i32, up: i32 }
+
+export type Profile = {
+  map: CodeMap,
+  // Whether the program's functions come from several files, so that a name says which.
+  several: boolean,
+  frames: Frame[],
+  // By byte of the code, the frames there: the function's own, then those of the copies that hold it, inwards.
+  known: Map<i32, i32[]>,
+  byText: Map<string, i32>,
+  stacks: Stack[],
+  byStack: Map<string, i32>,
+  // The stack of each sample, and when it was taken, in nanoseconds of the run.
+  samples: i32[],
+  times: i64[],
+  ran: i64,
+  collections: i64,
+  most: i64,
+  // Why nothing is known of the run but its time.
+  unseen: string,
+}
+
+export function newProfile(map: CodeMap): Profile {
+  const file = map.spots.find((p) => p.declFile != "")?.declFile ?? ""
+  return {
+    map,
+    several: map.spots.some((p) => p.declFile != "" && p.declFile != file),
+    frames: [],
+    known: Map(),
+    byText: Map(),
+    stacks: [],
+    byStack: Map(),
+    samples: [],
+    times: [],
+    ran: 0,
+    collections: 0,
+    most: 0,
+    unseen: "",
+  }
+}
+
+// Watches `process`, which has just started, to its end: its exit code, with why it was not watched in `p.unseen`.
+export function watch(p: Profile, process: i64): i32 {
+  const start = monotonicNanos()
+  const bad = trace(SEIZE, process, 0, OPTIONS)
+  if bad < 0 {
+    p.unseen = if stateIn(process) == 'Z' { ENDED } else { "the system does not let `vl` watch it: os error \{-bad}" }
+  }
+  outliveInterrupt()
+  let next = start + MILLISECOND
+  let base: i64 = -1
+  while true {
+    const how = if bad < 0 { stateOf(process, true) } else { stateBy(process, next) }
+    if how < 0 {
+      // One that waits for something isn't disturbed, and its time isn't told.
+      if stateIn(process) == 'R' { trace(INTERRUPT, process) }
+      // Where this program is late, it leaves out what it missed.
+      next = max(next + MILLISECOND, monotonicNanos())
+      continue
+    }
+    if (how & 255) != 127 {
+      p.ran = monotonicNanos() - start
+      return codeOfState(how)
+    }
+    // Each stop but that for a look is over at once, so the program's own signals take no time and no sample.
+    const signal = how >> 8 & 255
+    const event = how >> 16
+    if event == EVENT_EXIT {
+      heapOf(p, process)
+      trace(CONT, process)
+    } else if event == EVENT_STOP && signal == SIGTRAP {
+      if base < 0 { base = codeBase(p.map, process) }
+      const at = monotonicNanos() - start
+      const stack = stackOf(p, process, base)
+      if stack >= 0 {
+        p.samples.push(stack)
+        p.times.push(at)
+      }
+      trace(CONT, process)
+    } else if event == EVENT_STOP {
+      // It stays stopped, as by Ctrl-Z.
+      trace(LISTEN, process)
+    } else {
+      trace(CONT, process, 0, signal as i64)
+    }
+  }
+}
+
+// How often the stopped `process` has collected, and how much it had left at most.
+function heapOf(p: Profile, process: i64) {
+  const block = registersOf(process)
+  if block.length == 0 { return }
+  const wordAt = (at: i32) => wordsOf(process, block[R15] + at as i64, 1)[0] ?? 0
+  p.collections = wordAt(DONE_AT)
+  p.most = wordAt(MOST_AT) * (PAGE * STEP) as i64
+}
+
+// What `process` does: `R` where it is on a processor or could be, `Z` where it has ended.
+function stateIn(process: i64): i32 {
+  const about = readFile("/proc/\{process}/stat")
+  if about is IoError { return 0 }
+  // Its number, its name in parentheses, and its state.
+  let at = about.length - 1
+  while at > 0 && about[at] != ')' { at -= 1 }
+  return if at + 2 < about.length { about[at + 2] as i32 } else { 0 }
+}
+
+// Where the system put the code of `process`, by what it told the program of its first instruction, or -1.
+function codeBase(m: CodeMap, process: i64): i64 {
+  const told = readFile("/proc/\{process}/auxv")
+  if told is IoError { return -1 }
+  const word = (at: i32): i64 => {
+    let v: i64 = 0
+    for k in 0 until 8 { v = v | told[at + k] as i64 << (8 * k) as i64 }
+    return v
+  }
+  for at in 0 until told.length - 15 step 16 {
+    if word(at) == 9 { return word(at + 8) - m.start as i64 }
+  }
+  return -1
+}
+
+// The stack of the stopped `process`, or -1 where it is not in the program's code.
+function stackOf(p: Profile, process: i64, base: i64): i32 {
+  const m = p.map
+  const regs = registersOf(process)
+  if regs.length == 0 || base < 0 { return -1 }
+  let rsp = regs[RSP]
+  let rbp = regs[RBP]
+  let at = regs[RIP] - base
+  // What the program's memory holds, by the part of a page that was read last.
+  let from: i64 = -1
+  let words: i64[] = []
+  const wordAt = (a: i64): i64 => {
+    if from < 0 || a < from || a >= from + 8 * words.length as i64 {
+      const n = min(512, ((4096 - (a & 4095)) ~/ 8) as% i32)
+      from = a
+      words = if n > 0 { wordsOf(process, a, n) } else { [] }
+      if words.length == 0 { return 0 }
+    }
+    return words[((a - from) ~/ 8) as% i32]
+  }
+  // The places of the code, from the innermost function on.
+  const places: i32[] = []
+  while at >= 0 && at < m.end as i64 && places.length < MOST_DEEP {
+    // A return address may already belong to what stands behind the call.
+    const byte = at as% i32 - (if places.length == 0 { 0 } else { 1 })
+    const i = lastFrom(m.rules.length, byte, (k) => m.rules[k].from)
+    const rule = if i < 0 { NO_CALLER } else { m.rules[i].at }
+    // What starts the program is none of its functions.
+    if rule == NO_CALLER { break }
+    places.push(byte)
+    if rule == BY_FRAME {
+      at = wordAt(rbp + 8) - base
+      rsp = rbp + 16
+      rbp = wordAt(rbp)
+    } else {
+      at = wordAt(rsp + rule as i64 - 8) - base
+      rsp += rule as i64
+    }
+  }
+  if places.length == 0 { return -1 }
+  let stack = -1
+  places.reverse()
+  for byte in places {
+    for f in framesAt(p, byte) {
+      const key = "\{stack} \{f}"
+      const had = p.byStack[key]
+      if had != null {
+        stack = had
+      } else {
+        p.stacks.push({ frame: f, up: stack })
+        stack = p.stacks.length - 1
+        p.byStack[key] = stack
+      }
+    }
+  }
+  return stack
+}
+
+// The frames of the code at `byte`, the outermost first. As a trap has it, a function that only hands another on is none.
+function framesAt(p: Profile, byte: i32): i32[] {
+  const had = p.known[byte]
+  if had != null { return had }
+  const m = p.map
+  const out: i32[] = []
+  const add = (f: Frame) => {
+    const key = "\{f.name}\n\{f.file}\n\{f.line}:\{f.col}"
+    const had = p.byText[key]
+    if had != null {
+      out.push(had)
+      return
+    }
+    p.frames.push(f)
+    p.byText[key] = p.frames.length - 1
+    out.push(p.frames.length - 1)
+  }
+  const i = lastFrom(m.runs.length, byte, (k) => m.runs[k].from)
+  let at = if i < 0 { 0 } else { m.runs[i].at }
+  if at == 0 {
+    const k = lastFrom(m.stretches.length, byte, (k) => m.stretches[k].from)
+    if k >= 0 { at = m.stretches[k].place }
+    if at == 0 && k >= 0 {
+      add({ name: m.stretches[k].name, file: "", line: 0, col: 0 })
+    }
+  }
+  while at > 0 {
+    const s = m.spots[at]
+    const where = if p.several { "\{s.declFile}:\{s.declLine}" } else { "\{s.declLine}" }
+    add(
+      {
+        name: if s.declLine == 0 { s.name } else { "\{s.name}@\{where}" },
+        file: s.file,
+        line: s.line,
+        col: s.col,
+      },
+    )
+    at = s.up
+  }
+  out.reverse()
+  p.known[byte] = out
+  return out
+}
+
+// ── what it says ─────────────────────────────────────────────────────────────
+
+// `n`, not below 0, with a point before its last `digits`.
+function fixed(n: i64, digits: i32): string {
+  const text = "\{n}"
+  const all = "0".repeat(digits + 1 - min(text.length, digits + 1)) + text
+  const at = all.length - digits
+  return "\{all.slice(0, at)}.\{all.slice(at, all.length)}"
+}
+function seconds(nanos: i64): string {
+  return fixed((nanos + 500000) ~/ 1000000, 3) + " s"
+}
+
+// The line on the compile of `compiled` nanoseconds and on the run.
+export function timesLine(p: Profile, compiled: i64): string {
+  const n = p.collections
+  const gc = if p.unseen != "" { p.unseen } else if n == 0 { "no GC collections" } else { "\{n} GC collection\{if n == 1 { "" } else { "s" }}, peak live \{p.most ~/ 1024} KiB" }
+  return "vl: profile: compile \{seconds(compiled)}, run \{seconds(p.ran)}; \{gc}"
+}
+
+// The functions with the most samples of their own.
+export function topLines(p: Profile): string[] {
+  const n = p.samples.length
+  if n == 0 {
+    return ["vl: profile: no samples; the run was shorter than one sample"]
+  }
+  const own: Map<string, i32> = Map()
+  const all: Map<string, i32> = Map()
+  for s in p.samples {
+    const seen: Set<string> = Set()
+    let at = s
+    while at >= 0 {
+      const name = p.frames[p.stacks[at].frame].name
+      if at == s { own[name] = (own[name] ?? 0) + 1 }
+      if !seen.has(name) { all[name] = (all[name] ?? 0) + 1 }
+      seen.add(name)
+      at = p.stacks[at].up
+    }
+  }
+  const names = all.keys()
+  const more = (a: i32, b: i32, x: string, y: string) => a > b || a == b && x < y
+  names.sort((x, y) => {
+    const a = own[x] ?? 0
+    const b = own[y] ?? 0
+    return if a != b { a > b } else { more(all[x] ?? 0, all[y] ?? 0, x, y) }
+  })
+  const share = (x: i32): string => {
+    const text = fixed((x as i64 * 10000 + n as i64 ~/ 2) ~/ n as i64, 2)
+    return " ".repeat(7 - text.length) + text
+  }
+  const top = names.slice(0, TOP)
+  return [
+    "vl: profile: \{n} samples; the top \{top.length} by self time:",
+    "    self%   incl%  function",
+    ...top.map(
+      (x) => "  \{share(own[x] ?? 0)} \{share(all[x] ?? 0)}  \{x}",
+    ),
+  ]
+}
+
+function quoted(text: string): string {
+  return "\"" + text.replaceAll("\\", "\\\\").replaceAll("\"", "\\\"") + "\""
+}
+function list(of: readonly string[]): string {
+  return "[" + join(of, ",") + "]"
+}
+
+// The profile as profiler.firefox.com reads it.
+export function profileText(p: Profile): string {
+  const texts: string[] = ["program"]
+  const byText: Map<string, i32> = Map()
+  const textAt = (s: string): i32 => {
+    const had = byText[s]
+    if had != null { return had }
+    texts.push(s)
+    byText[s] = texts.length - 1
+    return texts.length - 1
+  }
+  // A function for each name, with the file of its lines.
+  const functions: { name: i32, file: i32 }[] = []
+  const byName: Map<string, i32> = Map()
+  const functionOf = p.frames.map((f) => {
+    const had = byName[f.name]
+    if had != null { return had }
+    functions.push(
+      {
+        name: textAt(f.name),
+        file: if f.file == "" { -1 } else { textAt(f.file) },
+      },
+    )
+    byName[f.name] = functions.length - 1
+    return functions.length - 1
+  })
+  const orNull = (x: i32, none: i32) => if x == none { "null" } else { "\{x}" }
+  // Milliseconds, each from the one before.
+  const times = p.times.mapIndexed(
+    (t, i) => fixed(t - (if i == 0 { 0 } else { p.times[i - 1] }), 6),
+  )
+  const ended = fixed(p.ran, 6)
+  const each = (n: i32, x: string) => list(filled(n, x))
+  const table = (n: i32, parts: string[]) => "{\"length\":\{n}," + join(parts, ",") + "}"
+  const frames = table(
+    p.frames.length,
+    [
+      "\"address\":" + each(p.frames.length, "-1"),
+      "\"inlineDepth\":" + each(p.frames.length, "0"),
+      "\"category\":" + each(p.frames.length, "0"),
+      "\"subcategory\":" + each(p.frames.length, "0"),
+      "\"func\":" + list(functionOf.map((x) => "\{x}")),
+      "\"nativeSymbol\":" + each(p.frames.length, "null"),
+      "\"innerWindowID\":" + each(p.frames.length, "0"),
+      "\"line\":" + list(p.frames.map((f) => orNull(f.line, 0))),
+      "\"column\":" + list(p.frames.map((f) => orNull(f.col, 0))),
+    ],
+  )
+  const n = functions.length
+  const funcs = table(
+    n,
+    [
+      "\"name\":" + list(functions.map((f) => "\{f.name}")),
+      "\"isJS\":" + each(n, "false"),
+      "\"relevantForJS\":" + each(n, "false"),
+      "\"resource\":" + each(n, "0"),
+      "\"fileName\":" + list(functions.map((f) => orNull(f.file, -1))),
+      "\"lineNumber\":" + each(n, "null"),
+      "\"columnNumber\":" + each(n, "null"),
+    ],
+  )
+  const count = p.samples.length
+  const samples = table(
+    count,
+    [
+      "\"weightType\":\"samples\"",
+      "\"stack\":" + list(p.samples.map((x) => "\{x}")),
+      "\"timeDeltas\":" + list(times),
+      "\"weight\":" + each(count, "1"),
+      "\"threadCPUDelta\":" + each(count, "1000"),
+    ],
+  )
+  const stacks = table(
+    p.stacks.length,
+    [
+      "\"prefix\":" + list(p.stacks.map((s) => orNull(s.up, -1))),
+      "\"frame\":" + list(p.stacks.map((s) => "\{s.frame}")),
+    ],
+  )
+  const thread = "{"
+    + join(
+    [
+      "\"frameTable\":" + frames,
+      "\"funcTable\":" + funcs,
+      "\"markers\":"
+        + table(
+        0,
+        ["category", "data", "endTime", "name", "phase", "startTime"].map(
+          (x) => "\"\{x}\":[]",
+        ),
+      ),
+      "\"name\":\"program\",\"isMainThread\":true",
+      "\"nativeSymbols\":"
+        + table(
+        0,
+        ["address", "functionSize", "libIndex", "name"].map(
+          (x) => "\"\{x}\":[]",
+        ),
+      ),
+      "\"pausedRanges\":[],\"pid\":\"0\",\"processName\":\"program\"",
+      "\"processShutdownTime\":\{ended},\"processStartupTime\":0.0",
+      "\"processType\":\"default\",\"registerTime\":0.0",
+      "\"resourceTable\":{\"length\":1,\"lib\":[0],\"name\":[0],\"host\":[null],\"type\":[1]}",
+      "\"samples\":" + samples,
+      "\"stackTable\":" + stacks,
+      "\"stringArray\":" + list(texts.map(quoted)),
+      "\"tid\":\"0\",\"unregisterTime\":\{ended},\"showMarkersInTimeline\":false",
+    ],
+    ",",
+  )
+    + "}"
+  const began = nowMillis() - p.ran ~/ MILLISECOND
+  return "{\"meta\":{\"categories\":[{\"name\":\"Other\",\"color\":\"grey\",\"subcategories\":[\"Other\"]}],"
+    + "\"debug\":false,\"extensions\":{\"baseURL\":[],\"id\":[],\"length\":0,\"name\":[]},\"interval\":1.0,"
+    + "\"preprocessedProfileVersion\":55,\"processType\":0,\"product\":\"program\","
+    + "\"sampleUnits\":{\"eventDelay\":\"ms\",\"threadCPUDelta\":\"\u{b5}s\",\"time\":\"ms\"},"
+    + "\"startTime\":\{began},\"symbolicated\":true,\"pausedRanges\":[],\"version\":24,"
+    + "\"usesOnlyOneStackType\":true,\"sourceCodeIsNotOnSearchfox\":true,\"markerSchema\":[]},"
+    + "\"libs\":[{\"name\":\"program\",\"path\":\"\",\"debugName\":\"\",\"debugPath\":\"\","
+    + "\"breakpadId\":\"000000000000000000000000000000000\",\"codeId\":null,\"arch\":null}],"
+    + "\"threads\":["
+    + thread
+    + "],\"pages\":[],\"profilerOverhead\":[],\"counters\":[]}\n"
+}

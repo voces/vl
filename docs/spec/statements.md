@@ -230,8 +230,8 @@ print(y(["x"])) // prints -1
 **When this rule applies.** It does if a field is assigned while another may still be missing, or if
 you use `finish`. Otherwise the `let` follows [S2.3](#s2-3), and a lambda can use it.
 
-**A walk over the fields of a type parameter** can build a record in this way too. It assigns with
-`r.[f] = v` ([functions.md §T9.12](functions.md#t9-12)).
+**A field walk** can build a record in this way too. It assigns with `r.[f] = v`
+([functions.md §T9.12](functions.md#t9-12)).
 
 **Assigning:**
 - You can assign a field more than once. The last value stays.
@@ -275,7 +275,7 @@ variable of its own, and assign it after the loop.
 **At the top level**, a function may read such a record if it runs only after every field is assigned
 ([S3.2](#s3-2)). A function that assigns a field of one is refused for now.
 
-**A field that holds a function** is not allowed for now, as in a walk that reads one
+**A field that holds a function** is not allowed for now, as in a record that a walk builds
 ([functions.md §T9.12](functions.md#t9-12)):
 
 ```vl

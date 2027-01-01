@@ -127,6 +127,7 @@ import {
   Reps,
   repMint,
   repNodeAt,
+  repRawOf,
   repReserve,
   repSet,
 } from "../rep_table"
@@ -137,7 +138,7 @@ import {
   repStoreHeap,
   repStoreNote,
 } from "../ir_rep_store"
-import { HEAP_STRUCT, HeapPart, heapList } from "../heap_types"
+import { HEAP_HOST, HEAP_STRUCT, HeapPart, heapList } from "../heap_types"
 import { unitMap, unitMapType } from "../ir_unit_map"
 import { putSleb, putUleb } from "../wasm_names"
 import {
@@ -159,6 +160,7 @@ import { ABI_STR, ABI_U8S } from "../abi_kinds"
 import { HostSide, abiOf, shownOf } from "./abi"
 import { crossingOf } from "./crossing"
 import { Export } from "./exports"
+import { Live, liveName, slotLives } from "./live"
 import { hostKey } from "./hosts"
 import { WINDOW } from "./machine"
 import { FACTS, SYSTEM_CALLS } from "./machine_sigs"
@@ -281,7 +283,7 @@ import {
   machineOf,
   typeAt,
 } from "./table"
-import { Layouts, canHold, repAt, repType, storageOf } from "./storage"
+import { Layouts, canHold, isMade, repAt, repType, storageOf } from "./storage"
 import { fixedLists } from "./fixed_lists"
 import { Fixed, readFixed } from "./fixed_records"
 import { opndText } from "./reuse"
@@ -364,6 +366,8 @@ type Build = {
   nullOf: Map<i32, i32>,
   // The reps of slots that hold records of several layouts.
   several: Map<i32, boolean>,
+  // The reps of records that the program never makes.
+  unmade: Set<i32>,
   // The reps whose values are on any struct type.
   structs: Map<i32, boolean>,
   // By rep: the reps of a list's elements or a record's fields.
@@ -532,7 +536,12 @@ function cellOf(x: Export): string {
 }
 
 // The helpers that the file gives its host for bytes and text.
-function helpersOf(ts: Types, imports: Import[], exports: Export[]): string[] {
+function helpersOf(
+  ts: Types,
+  imports: Import[],
+  exports: Export[],
+  lives: Live[],
+): string[] {
   let bytes = false
   let text = false
   const see = (t: i32) => {
@@ -549,6 +558,9 @@ function helpersOf(ts: Types, imports: Import[], exports: Export[]): string[] {
     if f == null { continue }
     for t in f.params { see(t) }
     see(f.result)
+  }
+  for x in lives {
+    for t in x.kids { see(t) }
   }
   return if text { BYTE_HELPERS.concat(TEXT_HELPERS) } else if bytes { BYTE_HELPERS } else { [] }
 }
@@ -619,7 +631,8 @@ export function buildProgram(
     if !seen.includes(i) && !isFunctionObject(ts, x) { cells.push(i) }
   }
   const memory = memFactsOf(io)
-  const parts = partsOf(ts, layouts, g)
+  slotLives(ts, layouts, w.lives)
+  const parts = partsOf(ts, layouts, g, w.lives)
   for key, _p in parts { numbers[key] = numbers.length }
   const looks: Map<string, Look> = Map()
   const sees: Instance[] = []
@@ -697,7 +710,8 @@ export function buildProgram(
   for key, _a in asks { names.push(key) }
   for key in lookups?.keys() ?? [] { names.push(key) }
   for h in w.helpers { shown.push(numbers[h.code.key] ?? 0) }
-  const helpers = helpersOf(ts, imports, w.exports)
+  for key in slotParts(w.lives) { shown.push(numbers[key] ?? 0) }
+  const helpers = helpersOf(ts, imports, w.exports, w.lives)
   for h in helpers {
     shown.push(names.length)
     numbers[h] = names.length
@@ -747,6 +761,7 @@ export function buildProgram(
     nullOf: Map(),
     structs: Map(),
     several: Map(),
+    unmade: Set(),
     kids: Map(),
     later: [],
     maps: [],
@@ -1045,6 +1060,8 @@ function minted(p: Build, r: i32): i32 {
   const inner = p.minting
   p.minting = true
   const own = made(p, r, repAt(p.layouts, r))
+  const of = repType(p.layouts, r)
+  if of >= 0 && !isMade(p.ts, p.layouts, of) { p.unmade.add(own) }
   if !inner {
     p.minting = false
     setTypes(p)
@@ -1201,7 +1218,7 @@ function mintedRecord(p: Build, r: i32, n: RRecord): i32 {
   const heap = unitType(p.gen, key)
   const own = opened(p, r, heap, -1)
   const fields = n.rrFields.map((f) => minted(p, f))
-  if isCounted(p.ts, p.layouts, t) { fields.push(repOf(p, I32)) }
+  fields.push(...hiddenIn(p, t))
   p.kids[own] = fields
   const open = same(p.ts, t, functionObject(p.ts))
   p.later.push({ heap, parts: fields, isArray: false, over, open })
@@ -1473,14 +1490,15 @@ function slid(p: Build, x: Opnd, a: i32, b: i32): Rhs {
 }
 
 // `x`, of rep `a` for a record in one of several layouts, at rep `b`, where that is of one layout: as a member of a
-// union whose records are read alike. Else null.
+// union whose records are read alike. The same for a record that the program never makes, which no slot has a layout
+// for (`storage.vl:layoutsOf`): no code gets there. Else null.
 function castTo(p: Build, x: Opnd, a: i32, b: i32): RRawOp | null {
   const inner = (r: i32) => {
     const n = repNodeAt(p.gen.reps, r)
     return if n is RNullable { n.rnInner } else { r }
   }
   const to = inner(b)
-  if !p.several.has(inner(a))
+  if !p.several.has(inner(a)) && !p.unmade.has(inner(a))
     || p.several.has(to)
     || !(repNodeAt(p.gen.reps, to) is RRecord) {
     return null
@@ -1534,7 +1552,12 @@ function namedPart(ts: Types, t: i32, name: string): i32 {
 }
 
 // The functions by which the program's code reads and writes parts of several layouts.
-function partsOf(ts: Types, ls: Layouts, g: Glance): Map<string, Part> {
+function partsOf(
+  ts: Types,
+  ls: Layouts,
+  g: Glance,
+  lives: Live[],
+): Map<string, Part> {
   const out: Map<string, Part> = Map()
   for _k, x in g.touched {
     if !(repAt(ls, storageOf(ts, ls, x.t)) is RLayouts) { continue }
@@ -1549,8 +1572,44 @@ function partsOf(ts: Types, ls: Layouts, g: Glance): Map<string, Part> {
       partOp: x.partOp,
     }
   }
+  for x, at in lives {
+    if x.isList { continue }
+    for partOp in SLOT_OPS {
+      out[liveName(at, partOp)] = {
+        rec: x.ty,
+        name: SLOT,
+        field: NEVER,
+        partOp,
+      }
+    }
+  }
   return out
 }
+
+// The names of the functions that read and write the slot of each type of record that JavaScript reads in place.
+function slotParts(lives: Live[]): string[] {
+  const out: string[] = []
+  for x, at in lives {
+    if !x.isList { out.push(...SLOT_OPS.map((op) => liveName(at, op))) }
+  }
+  return out
+}
+
+// The slot of a record for the JavaScript object that shows it, which no field has the name of, and what the host does
+// with it.
+const SLOT = "#"
+const SLOT_OPS: PartOp[] = ["read", "write"]
+
+// The reps of the last fields of a record stored at `t` that the program doesn't name: its number, then its slot.
+function hiddenIn(p: Build, t: i32): i32[] {
+  const out: i32[] = []
+  if isCounted(p.ts, p.layouts, t) { out.push(repOf(p, I32)) }
+  if p.layouts.slotted.has(structure(p.ts, t)) { out.push(slotRep(p)) }
+  return out
+}
+
+// The rep of what is in a slot.
+function slotRep(p: Build): i32 { return repRawOf(p.gen.reps, HEAP_HOST, true) }
 
 // The types that the function of `x` takes and gives.
 function partSig(x: Part): { params: i32[], result: i32 } {
@@ -1565,7 +1624,48 @@ function partSig(x: Part): { params: i32[], result: i32 } {
   }
 }
 
+// The function that reads or writes the slot of a record.
+function slotOf(p: Build, key: string, x: Part): IrFn {
+  const s = storageOf(p.ts, p.layouts, x.rec)
+  const r = repAt(p.layouts, s)
+  const part = slotRep(p)
+  const ways = (if r is RLayouts { r.rlOf } else { [s] }).map((l): Way => {
+    const rep = minted(p, l)
+    const at = (p.kids[rep] ?? []).length - 1
+    p.places = p.places + " " + intText(at)
+    return {
+      rep,
+      heap: repStoreHeap(p.gen.reps, rep),
+      at,
+      part,
+      partHeap: HEAP_HOST,
+      widen: [],
+      barred: false,
+      boxed: -1,
+    }
+  })
+  const plain = {
+    none: repOf(p, VOID),
+    int: repOf(p, I32),
+    bool: repOf(p, BOOL),
+  }
+  const f = partFunction(
+    p.gen.reps,
+    key,
+    x.partOp,
+    repOf(p, x.rec),
+    part,
+    ways,
+    plain,
+    s,
+    (_m, _o, _from, _to) => null,
+  )
+  for v in f.irVars { p.kin[v.vRep] = true }
+  return f
+}
+
 function partOf(p: Build, key: string, x: Part): IrFn {
+  if x.name == SLOT { return slotOf(p, key, x) }
   const r = repAt(p.layouts, storageOf(p.ts, p.layouts, x.rec))
   const part = repOf(p, x.field)
   const stored = storageOf(p.ts, p.layouts, x.field)
@@ -1779,7 +1879,7 @@ function irOf(p: Build, i: Instance, fit: Fitted | null): IrFn {
     for v in f.irVars.slice(vars) { p.kin[v.vRep] = true }
     placeSteps(s)
   }
-  if p.several.length > 0 || p.unions { addSteps(p, f) }
+  if p.several.length + p.unmade.length > 0 || p.unions { addSteps(p, f) }
   addMapReads(p, f)
   const vars = f.irVars.length
   splitNumbers(f, p.nullable, repOf(p, BOOL))
@@ -1976,7 +2076,9 @@ function addSteps(p: Build, f: IrFn) {
         && !p.structs.has(rep)
         && !(repNodeAt(f.reps, rep) is RBox) {
         const cast = if o is OVar && o.ov >= 0 { castTo(p, o, f.irVars[o.ov].vRep, rep) } else { null }
-        return if cast == null { o } else { atRep(s, o, rep, id, cast) }
+        if cast == null { return o }
+        p.kin[rep] = true
+        return atRep(s, o, rep, id, cast)
       }
       p.kin[rep] = true
       // A null written out there has no value that gets another rep.
@@ -2069,12 +2171,15 @@ function stepsIn(
   }
 }
 
-// Gives new record `r` of rep `own` the 0 of one without a number, where its layout has a field for that.
-function addCount(p: Build, r: RMakeRec, own: i32) {
-  const at = r.mrFields.length
-  if (p.kids[own] ?? []).length == at { return }
-  r.mrFields.push(oiOf(repOf(p, I32), 0))
-  r.mrLayout = r.mrLayout.concat([at])
+// Gives new record `r` of rep `own` the 0 of one without a number and the null of one that JavaScript hasn't seen, where
+// its layout has a field for that.
+function addHidden(p: Build, r: RMakeRec, own: i32) {
+  const kids = p.kids[own] ?? []
+  for at in r.mrFields.length until kids.length {
+    p.kin[kids[at]] = true
+    r.mrFields.push(oiOf(kids[at], 0))
+    r.mrLayout = r.mrLayout.concat([at])
+  }
 }
 
 // An operation that puts nothing in a slot.
@@ -2096,7 +2201,7 @@ function nodeOf(p: Build, f: IrFn, c: Code, n: IrNode): IrNode {
         return { lDst: n.lDst, lRhs: restored(p, c, r.dvV, c.vars[n.lDst].ty) }
       }
       const to = viewCall(p, f, c, n) ?? rhsOf(p, f, c, n.lRhs)
-      if to is RMakeRec { addCount(p, to, f.irVars[n.lDst].vRep) }
+      if to is RMakeRec { addHidden(p, to, f.irVars[n.lDst].vRep) }
       return { lDst: n.lDst, lRhs: to }
     }
     SEffect => {
@@ -2411,7 +2516,8 @@ function putRep(p: Build, l: UnitLink, out: u8[], r: i32) {
   }
   out.push(vt[0])
   if vt.length == 1 { return }
-  const heap = repStoreHeap(p.gen.reps, r)
+  const n = repNodeAt(p.gen.reps, r)
+  const heap = if n is RRaw { n.rwHeap } else { repStoreHeap(p.gen.reps, r) }
   putSleb(out, if heap < 0 { heap } else { unitLinkAt(l, heap) })
 }
 
@@ -2428,9 +2534,7 @@ function objectOf(p: Build, x: Fixed): First | null {
   const n = repNodeAt(p.gen.reps, r)
   const kids = if n is RList && x.list { [n.rlsElem] } else if n is RRecord && !x.list { n.rrFields } else { [] }
   if p.nullable.has(r) || p.several.has(r) || p.structs.has(r) { return null }
-  // The number of a record that has none yet.
-  const more = if !x.list
-    && isCounted(p.ts, p.layouts, repType(p.layouts, storageOf(p.ts, p.layouts, x.ty))) { 1 } else { 0 }
+  const more = if x.list { 0 } else { hiddenIn(p, repType(p.layouts, storageOf(p.ts, p.layouts, x.ty))).length }
   if kids.length != (if x.list { 1 } else { x.parts.length + more }) {
     return null
   }
@@ -2454,7 +2558,15 @@ function objectOf(p: Build, x: Fixed): First | null {
     if o is OStr { parts.push({ ftText: o.osText, ftFilled: false }) }
     else if o is OImm { parts.push(firstNum(kindOf(p, has), o.oiBits)) }
   }
-  if more > 0 { parts.push(firstNum("i32", 0)) }
+  // What `addHidden` gives one that is made.
+  if !x.list {
+    for k in kids.slice(x.parts.length, kids.length) {
+      const host = repNodeAt(p.gen.reps, k)
+      parts.push(
+        if host is RRaw { { nuHeap: host.rwHeap } } else { firstNum("i32", 0) },
+      )
+    }
+  }
   const heap = repStoreHeap(p.gen.reps, r)
   return if x.list { { flHeap: heap, flBack: repStoreBack(p.gen.reps, r), flElems: parts } } else { { rcHeap: heap, rcFields: parts } }
 }
@@ -2737,7 +2849,11 @@ function fileOf(
       },
     )
   }
-  const helpers = w.helpers.map((h) => h.name).concat(x.helpers)
+  const helpers = [
+    ...w.helpers.map((h) => h.name),
+    ...slotParts(w.lives),
+    ...x.helpers,
+  ]
   for h in helpers { shown.push({ name: h, kind: 0, at: numberOf(p, h) }) }
   if p.globals.has(WINDOW) {
     shown.push({ name: WINDOW, kind: 3, at: p.globals[WINDOW] ?? 0 })
@@ -2799,6 +2915,7 @@ function fileOf(
     hosts: w.hosts,
     shown: shownOf(w, memory != null && !given),
     helpers,
+    lives: w.lives,
     own: w.helpers,
     ownMemory: memory != null && !given,
     givenMemory: given,

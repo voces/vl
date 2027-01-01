@@ -1,0 +1,87 @@
+// Which function and which line of the source each byte of a program's code comes from, for a debugger (`dwarf.vl`) and
+// for the profile that `vl run --profile` writes (`tools/vl/profile.vl`).
+import { mapIndexed } from "std:array"
+import { shownName } from "../wasm_funcs"
+import { FULL } from "./collect"
+import { Gen } from "./gen"
+import { Row } from "./x64"
+
+// A place of the source in function `name`, which is declared at `declFile` and `declLine`; `fn` tells functions of one
+// name apart, and is -1 for the one place that is none. In the copy of a function in another, `up` is the place of the
+// call that it stands for, or else 0.
+export type Spot = {
+  fn: i32,
+  name: string,
+  file: string,
+  line: i32,
+  col: i32,
+  declFile: string,
+  declLine: i32,
+  up: i32,
+}
+
+// The code from byte `from` until `to`, a function of the program or of what it brings along. What stands before `body`
+// makes its frame. `place` is the function's own in the source, or 0.
+export type Stretch = {
+  from: i32,
+  body: i32,
+  to: i32,
+  name: string,
+  place: i32,
+}
+
+// Bytes count from the start of the code, and the first instruction is at `start`. `runs` has the place of each stretch
+// of code, `rules` how the function there is left (`x64.vl:Asm`), and `stretches` stand in order without a gap.
+export type CodeMap = {
+  start: i32,
+  end: i32,
+  spots: Spot[],
+  runs: Row[],
+  rules: Row[],
+  stretches: Stretch[],
+}
+
+// The map of the code that `g` has written up to byte `end`.
+export function mapOf(g: Gen, start: i32, end: i32): CodeMap {
+  const places = g.lines.places
+  const declOf = (fn: i32): i32 => g.p.sources[fn]?.decl ?? -1
+  const at = g.p.placesOf(
+    places.map((p) => if p.node < 0 { declOf(p.fn) } else { p.node }),
+  )
+  const decls = g.p.placesOf(places.map((p) => declOf(p.fn)))
+  const spots = places.mapIndexed(
+    (p, i): Spot => ({
+      fn: p.fn,
+      name: g.p.sources[p.fn]?.name ?? "",
+      file: at[i].file,
+      line: at[i].line,
+      col: at[i].col,
+      declFile: decls[i].file,
+      declLine: decls[i].line,
+      up: p.up,
+    }),
+  )
+  const pieces = g.a.pieces
+  const stretches = pieces.mapIndexed((p, i): Stretch => {
+    const s = g.p.sources[p.fn]
+    return {
+      from: p.from,
+      body: p.body,
+      to: if i + 1 < pieces.length { pieces[i + 1].from } else { end },
+      name: if s != null { s.name } else if p.fn >= FULL { "__collector__" } else { shownName(p.name) },
+      place: p.place,
+    }
+  })
+  return { start, end, spots, runs: g.a.runs, rules: g.a.rules, stretches }
+}
+
+// The number of the last of `n` things that begin at or before byte `at`, as `from` says of each, or -1.
+export function lastFrom(n: i32, at: i32, from: (i: i32) => i32): i32 {
+  let lo = 0
+  let hi = n
+  while lo < hi {
+    const mid = (lo + hi) ~/ 2
+    if from(mid) <= at { lo = mid + 1 } else { hi = mid }
+  }
+  return lo - 1
+}

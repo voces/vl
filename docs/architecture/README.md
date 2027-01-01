@@ -127,7 +127,7 @@ line says how much.
 | [`held-headers`](held-headers.md) | a loop reads a list's or string's header once only where nothing in it can change the header, by reads that cannot trap | built |
 | [`module-places`](module-places.md) | one function says which source line each byte of a module comes from; a source map of other code gives none | partial |
 | [`stackify`](stackify.md) | evaluation order is the order of `let`s; lowering proves no order | partial |
-| [`native-code`](native-code.md) | A program becomes a native file only if every part of its closed Logical IR has code, and `native/x64.vl` alone writes the bytes, each operand exactly; every place in an old object that refers to a new one has its mark; every address behind a call has the place of the statement it was written for | partial |
+| [`native-code`](native-code.md) | A program becomes a native file only if every part of its closed Logical IR has code, and `native/x64.vl` alone writes the bytes, each operand exactly; every place in an old object that refers to a new one has its mark; every address behind a call has the place of the statement it was written for; every byte of code has one place, and one way back to its caller whatever way the code came there | partial |
 | [`js-embed`](js-embed.md) | every crossing kind a JS host needs is in the module's `vl-abi` section; one loader turns a user module into an instance | partial |
 | [`for-patterns`](for-patterns.md) | a pattern is a spelling of field reads of one value: each name bound as its plain spelling would be | built |
 

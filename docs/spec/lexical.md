@@ -76,7 +76,7 @@ These words mean something only in the place shown. Elsewhere they are ordinary 
 | `flat` | before `type` |
 | `typeof` | before a name where a type is expected ([functions.md §T11.1](functions.md#t11-1)) |
 | `readonly` | before the type of a list, record, map or set, before a field name in a record type ([records.md §T4.9](records.md#t4-9)), or between `export` and `let` ([modules.md §M2.3a](modules.md#m2-3a)) |
-| `field` | after `for` when a name follows it, in a statement or a record literal ([functions.md §T9.12](functions.md#t9-12)) |
+| `field` | after `for` when a name other than `in` follows it, in a statement or a record literal ([functions.md §T9.12](functions.md#t9-12)) |
 | `member` | after `for` when a name other than `in` follows it ([functions.md §T9.12a](functions.md#t9-12a)) |
 | `infer` | before a name in the pattern of a type match ([functions.md §T9.11](functions.md#t9-11)) |
 | `refuse` | before a string literal, as the body of an arm in a type match, or as the whole block of a branch of a type test; `refuse(` is a call ([functions.md §T9.11](functions.md#t9-11)) |
@@ -352,6 +352,8 @@ Everything else is refused, also a value that may be `null`.
 ```vl
 function f(v: i32 | i32[]): string { return "\{v}" } // refused: an interpolation hole is `string`, … or a type whose own module declares `toString(self: T): string`
 ```
+
+For the text of any value while you debug, use `inspect` ([std.md §STD3.6c](std.md#std3-6c)).
 
 > Why: What a string means should not depend on the file's imports. In the whole program there is one
 > `toString` that counts for a type. One declared elsewhere works as a method in its file, but never changes

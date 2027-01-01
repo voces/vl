@@ -2,12 +2,12 @@
 
 [Architecture](../README.md) › [`core`](README.md) › `core-findings`
 
-**Status:** partial. Twenty-one findings of [D3.1](../../spec/diagnostics.md#d3-1) come from the core:
+**Status:** partial. Twenty-two findings of [D3.1](../../spec/diagnostics.md#d3-1) come from the core:
 `dead-null-test`, `dead-coalesce-default`, `dead-coalesce-left`, `dead-optional-chain`,
 `dead-non-null-assertion`, `divide-by-zero`, `deep-record-compare`, `fraction-exact-cast`,
 `discarded-tail-value`, `return-void-value`, `same-type-members`, `dead-test`,
 `test-cannot-tell`, `contained-arm-is-test`, `collapsed-arm-value-test`, `prefer-match`,
-`inferred-export-param`, `redundant-type`, `comment-cuts-expression`, `filled-shares-value` and, for calls,
+`inferred-export-param`, `redundant-type`, `comment-cuts-expression`, `filled-shares-value`, `debug-call` and, for calls,
 `unused-pure-expression`.
 
 **Invariant.** A finding is given only where every walk that got to the place says yes, and never where
@@ -72,6 +72,9 @@ name means (`quotients.vl`), in the module that declares it for an imported one.
 of the value and of the slots: something has to be open to change through both, at any depth, so an `i32[]` in the
 slots of a `(readonly i32[])[]` is not told, and a record with a `readonly` field that holds an `i32[]` is. Whether the
 program does change it is not asked. A count written as `0` or `1` shares nothing.
+
+`debug-call` is asked of each call of `debug` of `std:debug`, by where the called function is declared
+(`costs.vl:findsDebug`), so one that the program declares under that name is not told.
 
 `comment-cuts-expression` is about the comment behind an expression: `(lo + hi) // 2` divides in Python and is a sum
 and a comment here (`cuts.vl`). The widest value that ends a line asks for it (`exprs.vl:expr`), and only a dropped one
@@ -258,6 +261,10 @@ The cases of `tests/cases/` name theirs with `@hint`, `@info` and `@warning`.
 - Nothing is found in the stored functions of a statement of the top level where one takes more than 64 walks.
 - In a stored function with type parameters that nothing calls, a mistake that rests on one of them (`return x - "a"` for an
   `x: U`) is told once something calls it, as in any function that nothing calls.
+- In stored functions that nothing calls, a mistake only at types past the limits of `uncalled.vl:mayFollow` isn't told. Each
+  instance of the program that makes such functions has limits of its own, so a program with many builders is checked
+  slowly. An exported value with such a function in a record or list is checked without end
+  ([open work](../../internals/core-open-work.md)).
 - A value that is null on one path and unknown on another is unknown, so a use that null forbids, as `...v`, is told only once
   a call says the type.
 - In a stored function that nothing calls, nothing is found that rests on a value with parts where any function is written
