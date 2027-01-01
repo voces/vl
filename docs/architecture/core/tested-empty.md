@@ -19,7 +19,7 @@ test whose arm has no use decides nothing.
 - `Walk.lent`: the last expression whose value is good for a look alone.
 - `free_names.vl:lookedAtBy`: the expression that a node only looks at. The walk and `takenUnder` both ask it.
 - `free_names.vl:takenUnder`: the ways to what code uses of a variable. A loop asks it of its body, a built-in method of
-  a function that it is given, and a function of what it takes along, also for the functions beside it that it calls
+  a function that it is given, and a function of what it takes along, also for the functions below the test that it calls
   (`functions.vl:waysOf`).
 - `receivers.vl:ASKED`: the way to the subject of `is` and `match`.
 - `opens.vl:handsOut`: whether such a way leads out of a container to something with an open part.
