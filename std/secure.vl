@@ -1,0 +1,314 @@
+// `std:secure` — connections of `std:net` to a server at an address such as `https://example.com/`, with TLS where the address
+// asks for it. Only std imports it, and only native programs use it.
+//
+// TLS is the work of the system's OpenSSL (`compiler/native/tls.vl`). It gets the bytes that came and gives those to send,
+// and so never waits. A server's certificate is always checked against the system's list and the name in the address.
+
+import {
+  Connection,
+  EIO,
+  Handlers,
+  IoError,
+  connect,
+  drop,
+  end,
+  send,
+} from "std:net"
+import { callSoon } from "std:loop"
+import { zeroBytes } from "std:bytes"
+import { decodeUtf8Lossy } from "std:utf8"
+import { indexOf, isAsciiAlnum, startsWith, toLowerAscii } from "std:str"
+
+// What stands in a path as its number only.
+const coded = "\"<>\\^`{|}".bytes()
+
+// A server, and what is asked of it: `name` is what its `host` header says, and `path` has the query too.
+export type Site = {
+  isSecure: boolean,
+  host: string,
+  port: i32,
+  name: string,
+  path: string,
+}
+
+// The server that `url` names, or why it names none. The caller has looked at the scheme: one that ends in `s` is for TLS. What
+// begins with a `#` is left out.
+export function siteOf(url: string): Site | string {
+  const split = url.indexOf("://")
+  if split < 1 { return "the address has no `://`" }
+  const isSecure = ["https", "wss"].includes(url.slice(0, split).toLowerAscii())
+  const from = split + 3
+  const b = url.bytes()
+  let end = from
+  while end < b.length && b[end] != '/' && b[end] != '?' && b[end] != '#' {
+    end += 1
+  }
+  const name = url.slice(from, end)
+  if name.indexOf("@") >= 0 { return "the address has a user's name" }
+  // The port is behind the last colon, but for an IPv6 address, which has more and stands in brackets.
+  const close = name.indexOf("]")
+  const colon = name.indexOf(":", from: if close < 0 { 0 } else { close })
+  if name.startsWith("[") && close < 0 {
+    return "the address has no right host"
+  }
+  const host = (if colon < 0 { name } else { name.slice(0, colon) }).toLowerAscii()
+  const usual = if isSecure { 443 } else { 80 }
+  let port = usual
+  if colon >= 0 && colon + 1 < name.length {
+    port = 0
+    for c in name.slice(colon + 1, name.length).bytes() {
+      if c < '0' || c > '9' || port > 65535 {
+        return "the address has a wrong port"
+      }
+      port = port * 10 + (c - '0')
+    }
+  }
+  if port < 1 || port > 65535 { return "the address has a wrong port" }
+  const isSix = host.startsWith("[") && close == host.length - 1
+  for c in (if isSix { host.slice(1, close) } else { host }) {
+    if c > 127 {
+      return "a host with letters beyond ASCII is written in its form `xn--…`"
+    }
+    if !c.isAsciiAlnum()
+      && c != '-'
+      && c != '.'
+      && c != '_'
+      && !(isSix && c == ':') {
+      return "the address has no right host"
+    }
+  }
+  if host == "" || isSix && host.indexOf(":") < 0 {
+    return "the address has no right host"
+  }
+  // What may not stand in a request goes as its number.
+  const path: u8[] = if end == b.length || b[end] != '/' { ['/'] } else { [] }
+  for i in end until b.length {
+    const c = b[i]
+    if c == '#' { break }
+    if c > ' ' && c < 127 && !coded.includes(c) {
+      path.push(c)
+    } else {
+      path.push('%')
+      for n in [c >> 4, c & 15] {
+        path.push((if n < 10 { '0' + n } else { 'A' + n - 10 }) as! u8)
+      }
+    }
+  }
+  return {
+    isSecure,
+    host: if isSix { host.slice(1, close) } else { host },
+    port,
+    name: if port == usual { host } else { "\{host}:\{port}" },
+    path: path.decodeUtf8Lossy(),
+  }
+}
+
+// A connection, with TLS or without. The functions are as those of `std:net`. `unsent` and `end` are for a protocol that stays
+// open, as `wss:` is.
+export type Wire = {
+  send: (readonly u8[]) => void,
+  unsent: () => i64,
+  end: () => void,
+  drop: () => void,
+}
+
+// Connects to `site`. `start` is as for `connect` of `std:net`, and its `open` comes once TLS is agreed on. What is sent before
+// goes out then. With TLS, `close` gets an error if the server ends without a goodbye, as someone in between may have cut it.
+export function dial(site: Site, start: (Wire) => Handlers): Wire {
+  if site.isSecure { return dialSecure(site, start) }
+  const c = connect(
+    { host: site.host, port: site.port },
+    (c) => start(plain(c)),
+  )
+  return plain(c)
+}
+
+function plain(c: Connection): Wire {
+  return {
+    send: (b) => { c.send(b) },
+    unsent: () => c.unsent,
+    end: () => { c.end() },
+    drop: () => { c.drop() },
+  }
+}
+
+// A connection with TLS. `id` is OpenSSL's side, below 0 once it is gone.
+type Secure = {
+  id: i32,
+  under: Connection | null,
+  handlers: Handlers | null,
+  // What is to go once both sides have agreed.
+  early: u8[][],
+  waits: i64,
+  isOpen: boolean,
+  isEnding: boolean,
+  // Whether the other side has said goodbye, and what went wrong.
+  hasAll: boolean,
+  fault: IoError | null,
+}
+
+const room = zeroBytes(16384)
+
+function dialSecure(site: Site, start: (Wire) => Handlers): Wire {
+  // A dot at the end of a name is for name servers alone.
+  const n = site.host.length
+  const name = if site.host[n - 1] == '.' { site.host.slice(0, n - 1) } else { site.host }
+  const s: Secure = {
+    id: __tls_open__(name.bytes()),
+    under: null,
+    handlers: null,
+    early: [],
+    waits: 0,
+    isOpen: false,
+    isEnding: false,
+    hasAll: false,
+    fault: null,
+  }
+  const wire: Wire = {
+    send: (b) => { give(s, b) },
+    unsent: () => s.waits + (s.under?.unsent ?? 0),
+    end: () => { part(s) },
+    drop: () => {
+      s.isEnding = true
+      forget(s)
+      s.under?.drop()
+    },
+  }
+  s.handlers = start(wire)
+  if s.id < 0 {
+    const why = told()
+    callSoon(() => { closed(s, why) })
+    return wire
+  }
+  s.under = connect({ host: site.host, port: site.port }, (c) => {
+    s.under = c
+    return {
+      open: () => { take(s, []) },
+      data: (b) => { take(s, b) },
+      drained: () => {
+        const f = s.handlers?.drained
+        if s.isOpen && !s.isEnding && f != null { f() }
+      },
+      close: (why) => {
+        const isCut = !s.hasAll && !s.isEnding
+        forget(s)
+        closed(
+          s,
+          s.fault
+            ?? why
+            ?? if isCut { { code: EIO, msg: "the server ended the connection without the goodbye of TLS" } } else { null },
+        )
+      },
+    }
+  })
+  if s.isEnding { s.under?.drop() }
+  return wire
+}
+
+function told(): IoError {
+  return { code: EIO, msg: __tls_fault__().decodeUtf8Lossy() }
+}
+
+function closed(s: Secure, why: IoError | null) {
+  const f = s.handlers?.close
+  s.handlers = null
+  if f != null { f(why) }
+}
+
+// Gives OpenSSL's side back.
+function forget(s: Secure) {
+  s.early = []
+  s.waits = 0
+  if s.id >= 0 { __tls_end__(s.id, 0) }
+  s.id = -1
+}
+
+// Sends what OpenSSL has made.
+function flush(s: Secure) {
+  const out = __tls_give__(s.id)
+  if out.length > 0 { s.under?.send(out) }
+}
+
+// Ends the connection with the reason that OpenSSL gives.
+function fail(s: Secure) {
+  s.fault = told()
+  s.isEnding = true
+  // The other side is told too, unless it doesn't even take what was sent before.
+  flush(s)
+  if (s.under?.unsent ?? 0) > 0 { s.under?.drop() } else { s.under?.end() }
+}
+
+function give(s: Secure, b: readonly u8[]) {
+  if s.isEnding || b.length == 0 { return }
+  if !s.isOpen {
+    s.early.push(b.slice(0, b.length))
+    s.waits += b.length
+    return
+  }
+  if __tls_write__(s.id, b) < 0 { fail(s) } else { flush(s) }
+}
+
+function part(s: Secure) {
+  if s.isEnding { return }
+  // What waits for both sides to agree still goes.
+  s.isEnding = true
+  if !s.isOpen && s.early.length > 0 { return }
+  bye(s)
+}
+
+function bye(s: Secure) {
+  if s.id >= 0 {
+    __tls_end__(s.id, 1)
+    flush(s)
+  }
+  s.under?.end()
+}
+
+// Passes on what came, once both sides have agreed.
+function take(s: Secure, b: u8[]) {
+  if s.id < 0 { return }
+  const r = __tls_take__(s.id, b)
+  if r < 0 {
+    fail(s)
+    return
+  }
+  flush(s)
+  if r == 0 { return }
+  if !s.isOpen {
+    s.isOpen = true
+    const early = s.early
+    s.early = []
+    s.waits = 0
+    for e in early {
+      if __tls_write__(s.id, e) < 0 {
+        fail(s)
+        return
+      }
+      flush(s)
+    }
+    if s.isEnding {
+      bye(s)
+      return
+    }
+    const f = s.handlers?.open
+    if f != null { f() }
+  }
+  while s.id >= 0 && !s.isEnding {
+    const n = __tls_read__(s.id, room)
+    if n > 0 {
+      const f = s.handlers?.data
+      if f != null { f(room.slice(0, n)) }
+      continue
+    }
+    if n == -1 {
+      s.hasAll = true
+      bye(s)
+    } else if n < 0 {
+      fail(s)
+    } else {
+      // Reading may have made an answer, as to a change of keys.
+      flush(s)
+    }
+    return
+  }
+}

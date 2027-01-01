@@ -5,12 +5,12 @@
 **Status:** partial
 
 **Invariant.** Every host-floor import (the `__fs_*`, `__args_*`, `__env_*`, `__proc_*`, `__io_*`,
-`__wasm_*`, `__net_*`, `__timer_*`, `__thread_*`, `__websocket_*` and `__http_*` rows beneath `std:fs`, `std:args`, `std:env`, `std:process`, `std:io`, `std:wasm`, `std:net`, `std:timer`, `std:thread`, `std:websocket` and `std:http`) is one row of `FS_FLOOR` in
+`__wasm_*`, `__net_*`, `__timer_*`, `__thread_*`, `__websocket_*`, `__http_*` and `__tls_*` rows beneath `std:fs`, `std:args`, `std:env`, `std:process`, `std:io`, `std:wasm`, `std:net`, `std:timer`, `std:thread`, `std:websocket` and `std:http`) is one row of `FS_FLOOR` in
 `compiler/check_intrinsics.vl`: a name and a signature. Each host serves a subset of those names,
 each with its row's signature and nothing else, and refuses at load a module that imports a row it
 does not serve, naming the module the row's prefix names. A row's prefix names its module (`__fs_` is `std:fs`,
 `__args_` `std:args`, `__env_` `std:env`, `__proc_` `std:process`, `__io_` `std:io`, `__wasm_`
-`std:wasm`, `__net_` `std:net`, `__timer_` `std:timer`, `__thread_` `std:thread`, `__websocket_` `std:websocket`, `__http_` `std:http`), so a host that refuses a row names the module from the row alone.
+`std:wasm`, `__net_` `std:net`, `__timer_` `std:timer`, `__thread_` `std:thread`, `__websocket_` `std:websocket`, `__http_` and `__tls_` `std:http`), so a host that refuses a row names the module from the row alone.
 
 ## How it works
 
@@ -25,17 +25,17 @@ unreached export ([STD2.7](../spec/std.md#std2-7)). `build.rs` reads the same ta
 `floor` object and `NEEDS` in `scripts/vl-host/src/engine_shim.mjs`, and `deno_permissions` in
 `js_engine.rs` with its copy `denoAllows` in `tools/vl/engine.vl`. The host agreement test and the engine test refuse a name only one side holds; the shim's
 `withheld` set (the `__wasm_*` rows) counts as held, and the shim serves the loader every row but
-those and the ones marked `native`, `loader` or `loader alone`, so the loader refuses a `std:wasm` module at load. The plain JS loader (`runtime/loader.js`)
-serves the rows marked `loader`, `loader alone` or `everywhere`, to which the engine test holds it: `__timer_next__`, the `__websocket_*` rows and the `__http_*` rows (below), and
+those and the ones marked `native` or `loader`, so the loader refuses a `std:wasm` module at load. The plain JS loader (`runtime/loader.js`)
+serves the rows marked `loader` or `everywhere`, to which the engine test holds it: `__timer_next__`, the `__websocket_*` rows and the `__http_*` rows (below), and
 those of `std:io`, `__io_write__` on its line sinks and `__io_read__` from its `stdin`
 option. It refuses a module that imports any other row before it runs, naming the module the row's
 prefix names through `FLOOR_MODULE` ([STD2.7](../spec/std.md#std2-7)), which reads the
 prefix convention; the engine test refuses an `FS_FLOOR` prefix `FLOOR_MODULE` lacks. A native program has no host:
-`compiler/native/linux.vl` exports a function for each row but those of `std:wasm` and those marked `loader` or `loader alone`, which
+`compiler/native/linux.vl` exports a function for each row but those of `std:wasm` and those marked `loader`, and `compiler/native/tls.vl` the `__tls_*` rows, which
 `tests/vl/core/linked/native_host.vl` checks, and one at other types than its row's is never called
 ([native-code](native-code.md)).
 
-**Rows of native programs.** A row marked `native` is served by `compiler/native/linux.vl` alone. The `vl`
+**Rows of native programs.** A row marked `native` is served by `compiler/native/linux.vl` or `tls.vl` alone. The `vl`
 binary refuses a program that imports one and names `vl build --target=linux-x64`, with the module's name cut
 from the row's (`main.rs:register_fs_imports`); the loader, and so the shim, does too, by `FLOOR_NATIVE`, which
 the engine test holds to the mark. The checks of the other hosts' tables leave these rows out by that mark. `std/loop.vl` is the
@@ -62,7 +62,7 @@ picks one, and `compiler/core/stmts.vl:armWhere` leaves the other out of the pro
 one by one (`std/loop.vl:eachTurn`). A turn takes those that were there when it began. So no event of a socket calls into the program by itself, and none comes inside a call. An open
 socket keeps `vl.ended` waiting, as a timer does.
 
-**Requests of the host's.** `fetch` of `std:http` has one body, over the `__http_*` rows, marked `loader alone`, which means that a native program can't do the same. `__http_begin__` gives the host all of a request
+**Requests of the host's.** `fetch` of `std:http` has two ways to ask in the same manner: `askHost`, over the `__http_*` rows, marked `loader`, and in a native program `std/client.vl:ask`, over `std:net` ([native-c](native-c.md)). `__http_begin__` gives the host all of a request
 at once, and the whole answer, or why there is none, comes back as one event, by a queue of the same kind (`runtime/loader.js:hostRequests`). The
 loader counts the body while it comes and ends a request that passes the limit; std has the time limit, as a timer of `std:loop`. `__http_abort__` ends a request
 by its `AbortController`. Headers cross as their bytes, which a host's own text has one to a character, and a line feed separates
@@ -85,13 +85,13 @@ after that. What the program started may hold its output open longer, so the end
 starts); output that can't be written gives 1 on each.
 
 **A build for a host.** `vl build --target=browser` and `--target=node` refuse a program that needs a row which
-`runtime/loader.js` lacks: one marked neither `loader`, `loader alone` nor `everywhere` (`compiler/core/host_calls.vl:lackingCalls`). The build
+`runtime/loader.js` lacks: one marked neither `loader` nor `everywhere` (`compiler/core/host_calls.vl:lackingCalls`). The build
 finds the rows as the import section does, by `compiler/core/hosts.vl:floorSlot` of what the instances that run call, so an
 `extern` of a row's name is none. `compiler/core/host_calls.vl:lackingCalls` goes from the functions of std that call such a row
 to the calls in the program's own code. Of several rows that a call needs, it names one marked `native` if there is one, since no
 host can provide that. It goes by what the program can reach before `-O`, so that a flag doesn't change which programs are
-refused; so it also refuses some whose `-O` module has lost the call and would load. `vl build --target=linux-x64` refuses, by the same search,
-a program that reaches a row marked `loader` or `loader alone`.
+refused; so it also refuses some whose `-O` module has lost the call and would load. A native program needs no such search:
+std takes another way there for what a row marked `loader` is for.
 
 **One errno, one capture.** `__fs_errno__` reads the last failure. A wasm import answers one
 value, so a call with several results answers one and leaves the rest in a per-instance cell read
@@ -143,13 +143,14 @@ The rows of one prefix are all marked `native` or none is, since the loader tell
 
 ## Gaps
 
-- The `vl` binary's wasmtime host serves no row marked `loader` or `loader alone`, so it refuses a program with timers, `connect` or `fetch`, and names `--engine=node`
+- The `vl` binary's wasmtime host serves no row marked `loader`, so it refuses a program with timers, `connect` or `fetch`, and names `--engine=node`
   and the native build. A loop in the host that calls `__vl_turn__` would close it. Until then no host runs a program with both `std:timer` and `std:wasm`, and each names
   another one. `vl test` names `--engine=node` too, which it doesn't take.
 - The two bodies of `connect` can drift. Only the one over `std:net` sends pings, keeps to `messageBytes`, gives a server 20 seconds to
   agree, and ends a connection whose server takes too little of what waits, or leaves it open behind its own goodbye. Where a server never answers a goodbye, std tells the
   end after 2 to 3 seconds, but Node has no call that cuts the connection, so a Node process stays alive until the server does.
-- A native program has no `fetch`: a build for one refuses the call by name (`compiler/core/host_calls.vl:lackingCalls`). A client over `std:net` would close it, for `http:` addresses.
+- No test holds that std has a native way for each row marked `loader`. A program that reached one without would be refused by the row's name.
+- The two ways of `fetch` can drift. `tests/vl-seed/net/fetch.sh` asks the same under Node and natively, and compares; no page is asked.
 - `std/http.vl:admit` has the loop pause a listener by the private `source` of `std:net`, as `net.vl:rest` does. Exports
   of `std:net` that pause and resume a listener would give this one place.
 - The host agreement test checks names only; a row's permission entry in `NEEDS`, `deno_permissions` and `denoAllows` is
