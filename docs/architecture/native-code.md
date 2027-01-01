@@ -8,7 +8,7 @@
 `compiler/native/x64.vl` alone writes the bytes, each operand exactly. Whenever a collection of new objects starts, every place in an old object
 or a constant that refers to a new one has its mark. Every address behind a call has the place of the statement that the call was written for, so a pass
 that copies, replaces or drops a statement moves its spans. Every byte of code has one place, and one way back to its caller
-whatever way the code came there.
+whatever way the code came there. Every timer and socket has one owner, given when it is made.
 
 ## Prevents by construction
 
@@ -23,7 +23,9 @@ empty. A call without the place
 of the statement being written. A byte of code whose function has two ways back to its caller, by where the code came
 from: `asm.vl:follow` works the way out from the same steps that the checker reads, over every branch, and a program with
 a place that has two is not made (`Asm.torn`). An operation that depends on the flags another one left, or shared code
-that knows the processor: flags are no part of `Machine`, and only the files of x86-64 import `x64.vl`, which `tests/vl/native/x64.test.vl` checks.
+that knows the processor: flags are no part of `Machine`, and only the files of x86-64 import `x64.vl`, which
+`tests/vl/native/x64.test.vl` checks. A native test reported as passed while a timer or socket that its body
+made, or that a call of one of those made, is still open.
 
 ## Interface
 
@@ -214,7 +216,12 @@ that knows the processor: flags are no part of `Machine`, and only the files of 
   of the host's would stand. The reason of a failed cast rounds its number in the helper that the wasm output has too
   (`ir_helper.vl:irNumFailFnCode`).
 - **Tests.** `compiler/native/tests.vl` is the module `std:native/tests`. In a build for `vl test` the test file ends in
-  a call of its `vltServe`, which runs the tests that `vl test` names. There the program's own errors go to another file
+  a call of its `vltServe`, which runs the tests that `vl test` names. Between a test's body and its `afterEach` it runs
+  `std:loop` until nothing of the body's is left, and behind the `afterEach` until nothing of the hooks' is. It fails the
+  test after 10 seconds. `std:loop` notes the owner of each timer and socket: the code that made it, or the owner of the
+  call it was made in, so an accepted connection belongs to who opened the listener. What a body does on a connection that
+  a hook or the top level made isn't waited for. If a call of what the top level made fails, the test that runs then
+  fails, and behind the last test nothing does. There the program's own errors go to another file
   than stderr (`linux.vl:asTests`), so stderr has only what ended it.
 - **Functions of a host.** A program gets only those of `served.vl:SERVED_EXTERNS`. What else `linux.vl` exports is no
   function that it can declare.
