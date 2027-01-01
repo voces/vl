@@ -4,13 +4,13 @@
 
 **Status:** partial
 
-**Invariant.** Every host-floor import (the `__fs_*`, `__args_*`, `__env_*`, `__proc_*`, `__io_*` and
-`__wasm_*` rows beneath `std:fs`, `std:args`, `std:env`, `std:process`, `std:io` and `std:wasm`) is one row of `FS_FLOOR` in
+**Invariant.** Every host-floor import (the `__fs_*`, `__args_*`, `__env_*`, `__proc_*`, `__io_*`,
+`__wasm_*`, `__net_*` and `__timer_*` rows beneath `std:fs`, `std:args`, `std:env`, `std:process`, `std:io`, `std:wasm`, `std:net` and `std:timer`) is one row of `FS_FLOOR` in
 `compiler/check_intrinsics.vl`: a name and a signature. Each host serves a subset of those names,
 each with its row's signature and nothing else, and refuses at load a module that imports a row it
 does not serve, naming the module the row's prefix names. A row's prefix names its module (`__fs_` is `std:fs`,
 `__args_` `std:args`, `__env_` `std:env`, `__proc_` `std:process`, `__io_` `std:io`, `__wasm_`
-`std:wasm`), so a host that refuses a row names the module from the row alone.
+`std:wasm`, `__net_` `std:net`, `__timer_` `std:timer`), so a host that refuses a row names the module from the row alone.
 
 ## How it works
 
@@ -33,6 +33,15 @@ prefix convention; the engine test refuses an `FS_FLOOR` prefix `FLOOR_MODULE` l
 `compiler/native/linux.vl` exports a function for each row but those of `std:wasm`, which
 `tests/vl/core/linked/native_host.vl` checks, and one at other types than its row's is never called
 ([native-code](native-code.md)).
+
+**Rows of native programs.** A row marked `native` is served by `compiler/native/linux.vl` alone. The `vl`
+binary refuses a program that imports one and names `vl build --target=linux-x64`; the loader, and so the
+shim, does too. The checks of the other hosts' tables leave these rows out by that mark. `std/loop.vl` is the
+code above them: it keeps the sockets and timers, and `run` calls the program until none is left. A socket is
+known by a number that is never given twice, so what the system tells of one that is closed reaches no other.
+The compiler calls `run` after the last top-level statement of a program that uses a variable of that module
+(`compiler/core/module.vl:walkProgram`), so no other program changes. Only std may import it
+(`compiler/driver.vl`).
 
 **One errno, one capture.** `__fs_errno__` reads the last failure. A wasm import answers one
 value, so a call with several results answers one and leaves the rest in a per-instance cell read

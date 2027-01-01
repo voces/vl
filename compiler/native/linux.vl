@@ -22,6 +22,15 @@ const LSEEK = 8
 const SIGACTION = 13
 const IOCTL = 16
 const GETPID = 39
+const SOCKET = 41
+const CONNECT = 42
+const SENDTO = 44
+const SHUTDOWN = 48
+const BIND = 49
+const LISTEN = 50
+const GETSOCKNAME = 51
+const SETSOCKOPT = 54
+const GETSOCKOPT = 55
 const WAIT4 = 61
 const KILL = 62
 const FCNTL = 72
@@ -38,8 +47,12 @@ const GETDENTS64 = 217
 const SCHED_GETAFFINITY = 204
 const CLOCK_GETTIME = 228
 const EXIT_GROUP = 231
+const EPOLL_WAIT = 232
+const EPOLL_CTL = 233
 const OPENAT = 257
 const UNLINKAT = 263
+const ACCEPT4 = 288
+const EPOLL_CREATE1 = 291
 const PIPE2 = 293
 const GETRANDOM = 318
 const MEMFD_CREATE = 319
@@ -65,6 +78,9 @@ const L_EAGAIN = 11
 const L_EEXIST = 17
 const L_ENOTDIR = 20
 const L_EINVAL = 22
+const L_EADDRINUSE = 98
+const L_ECONNREFUSED = 111
+const L_EINPROGRESS = 115
 const EBADF = 8
 const EFAULT = 21
 const EFBIG = 22
@@ -72,6 +88,7 @@ const EILSEQ = 25
 const EINVAL = 28
 const EIO = 29
 const EISDIR = 31
+const ENAMETOOLONG = 37
 const ENOENT = 44
 const ENOTDIR = 54
 const EPIPE = 32
@@ -100,12 +117,23 @@ const wasi: readonly (readonly i32[])[] = [
   [29, 70],
   [30, 69],
   [31, 34],
+  [32, 64],
   [36, 37],
   [38, 58],
   [39, 55],
   [40, 32],
   [84, 25],
   [95, 58],
+  [97, 5],
+  [98, 3],
+  [99, 4],
+  [101, 40],
+  [103, 13],
+  [104, 15],
+  [105, 42],
+  [110, 73],
+  [111, 14],
+  [113, 23],
   [122, 19],
 ]
 
@@ -116,6 +144,8 @@ let ranErr: u8[] = []
 let ranCpu: i64 = -1
 // What the monotonic clock said when it was first asked.
 let clockStart: i64 = -1
+// What tells of sockets, or -1 until something waits.
+let poll: i64 = -1
 
 // System call `n`, made again where a signal ended it.
 function sys(n: i32, a: i64 = 0, b: i64 = 0, c: i64 = 0, d: i64 = 0): i64 {
@@ -1272,4 +1302,179 @@ export function entropyU64(): i64 {
   const r = sys(GETRANDOM, __bytes_address__(b), 8)
   if r != 8 { stop("vl: cannot read random bytes", if r < 0 { r } else { -5 }) }
   return long(b, 0)
+}
+
+// ── sockets, and what waits for them and for timers ──────────────────────────
+
+const STREAM = 526337 // SOCK_STREAM, O_NONBLOCK and O_CLOEXEC
+const NO_SIGNAL = 0x4000
+
+// 0 or a count, or WASI's number below 0.
+function counted(r: i64): i32 {
+  return if r < 0 { -codeOf(r) } else { r as% i32 }
+}
+
+// The system's address for 4 or 16 bytes and a port, or with no port for the path `at`; or WASI's number.
+function socketAddress(at: u8[], port: i32): u8[] | i32 {
+  if port < 0 {
+    if at.length == 0 || has(at, 0) { return EINVAL }
+    return if at.length > 107 { ENAMETOOLONG } else { [1, 0, ...at, 0] }
+  }
+  const p: u8[] = [(port >> 8) as% u8, port as% u8]
+  const some = zeros(8)
+  return if at.length == 4 { [2, 0, ...p, ...at, ...some] } else { [10, 0, ...p, ...zeros(4), ...at, ...zeros(4)] }
+}
+
+function turnOn(fd: i64, level: i64, option: i64) {
+  const one: u8[] = [1, 0, 0, 0]
+  const _ = __system__(
+    SETSOCKOPT,
+    fd,
+    level,
+    option,
+    __bytes_address__(one),
+    4,
+    0,
+  )
+}
+
+function withAddress(n: i32, fd: i64, a: u8[]): i64 {
+  return sys(n, fd, __bytes_address__(a), a.length as i64)
+}
+
+// Whether the path of `a` is a socket that no program listens at.
+function isLeft(a: u8[]): boolean {
+  const s = zeros(STAT_BYTES)
+  const isSocket = stat(LSTAT, a.slice(2, a.length - 1), s) == 0
+    && (word(s, AT_MODE) & 0o170000) == 0o140000
+  if !isSocket { return false }
+  const fd = sys(SOCKET, 1, STREAM)
+  if fd < 0 { return false }
+  const r = withAddress(CONNECT, fd, a)
+  close(fd)
+  return r == -L_ECONNREFUSED
+}
+
+export function net_listen(at: u8[], port: i32): i32 {
+  const a = socketAddress(at, port)
+  if a is i32 { return -a }
+  const fd = sys(SOCKET, a[0] as i64, STREAM)
+  if fd < 0 { return counted(fd) }
+  if port >= 0 { turnOn(fd, 1, 2) }
+  let r = withAddress(BIND, fd, a)
+  if r == -L_EADDRINUSE && port < 0 && isLeft(a) {
+    onPath(UNLINK, at)
+    r = withAddress(BIND, fd, a)
+  }
+  if r == 0 { r = sys(LISTEN, fd, 4096) }
+  if r < 0 {
+    close(fd)
+    return counted(r)
+  }
+  return fd as% i32
+}
+
+export function net_port(fd: i32): i32 {
+  const a = zeros(28)
+  const n: u8[] = [28, 0, 0, 0]
+  sys(GETSOCKNAME, fd as i64, __bytes_address__(a), __bytes_address__(n))
+  return a[2] as i32 << 8 | a[3] as i32
+}
+
+export function net_accept(fd: i32): i32 {
+  const c = sys(ACCEPT4, fd as i64, 0, 0, O_NONBLOCK | O_CLOEXEC)
+  // What is sent goes out at once.
+  if c >= 0 { turnOn(c, 6, 1) }
+  return counted(c)
+}
+
+export function net_connect(at: u8[], port: i32): i32 {
+  const a = socketAddress(at, port)
+  if a is i32 { return -a }
+  const fd = sys(SOCKET, a[0] as i64, STREAM)
+  if fd < 0 { return counted(fd) }
+  if port >= 0 { turnOn(fd, 6, 1) }
+  const r = withAddress(CONNECT, fd, a)
+  if r < 0 && r != -L_EINPROGRESS {
+    close(fd)
+    return counted(r)
+  }
+  return fd as% i32
+}
+
+export function net_error(fd: i32): i32 {
+  const e = zeros(4)
+  const n: u8[] = [4, 0, 0, 0]
+  const _ = __system__(
+    GETSOCKOPT,
+    fd as i64,
+    1,
+    4,
+    __bytes_address__(e),
+    __bytes_address__(n),
+    0,
+  )
+  return counted(-word(e, 0) as i64)
+}
+
+export function net_read(fd: i32, into: u8[]): i32 {
+  return counted(
+    sys(READ, fd as i64, __bytes_address__(into), into.length as i64),
+  )
+}
+
+export function net_send(fd: i32, from: readonly u8[], at: i32): i32 {
+  if at < 0 || at > from.length { return -EINVAL }
+  return counted(
+    sys(
+      SENDTO,
+      fd as i64,
+      __bytes_address__(from) + at as i64,
+      (from.length - at) as i64,
+      NO_SIGNAL,
+    ),
+  )
+}
+
+export function net_finish(fd: i32): i32 {
+  return counted(sys(SHUTDOWN, fd as i64, 1))
+}
+
+export function net_close(fd: i32, path: u8[]): i32 {
+  if path.length > 0 { onPath(UNLINK, path) }
+  close(fd as i64)
+  return 0
+}
+
+function pollHere(): i64 {
+  if poll < 0 {
+    poll = sys(EPOLL_CREATE1, O_CLOEXEC)
+    if poll < 0 { stop("vl: cannot wait for sockets or timers", poll) }
+  }
+  return poll
+}
+
+export function net_watch(fd: i32, had: i32, asks: i32, tag: i64): i32 {
+  const e = zeros(12)
+  e[0] = asks as% u8
+  putLong(e, 4, tag)
+  const how: i64 = if had == 0 { 1 } else if asks == 0 { 2 } else { 3 }
+  const p = pollHere()
+  return counted(sys(EPOLL_CTL, p, how, fd as i64, __bytes_address__(e)))
+}
+
+export function timer_wait(into: u8[], millis: i64): i32 {
+  const most = (into.length ~/ 12) as i64
+  const p = pollHere()
+  const r = __system__(
+    EPOLL_WAIT,
+    p,
+    __bytes_address__(into),
+    most,
+    if millis > 0x7fffffff { 0x7fffffff } else { millis },
+    0,
+    0,
+  )
+  // A signal ends it early.
+  return if r == -L_EINTR { 0 } else { counted(r) }
 }

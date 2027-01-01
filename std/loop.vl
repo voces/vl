@@ -1,0 +1,169 @@
+// `std:loop` — what runs once the top-level code has ended: one call at a time, as sockets and timers
+// become ready, until none is left. Only std imports it, for `std:timer` and `std:net`; a program that
+// uses either gets a call of `run` behind its last statement.
+
+import { i64le, zeroBytes } from "std:bytes"
+import { monotonicNanos } from "std:time"
+
+// A call that is to come at `at`, in nanoseconds. `gap` is the time to the next one, or -1 for only one.
+// `place` is its index in `timers`, or -1.
+export type Timer = new {
+  at: i64,
+  order: i64,
+  gap: i64,
+  place: i32,
+  call: (Timer) => void,
+}
+
+// An open socket. `asks` is what to tell of it: 1 that it can be read, 4 that it can be written.
+export type Source = {
+  fd: i32,
+  tag: i64,
+  asks: i32,
+  ready: (Source, i32) => void,
+}
+
+// A heap: no timer comes before the one at half its index.
+const timers: Timer[] = []
+const sources: Map<i64, Source> = Map()
+let soon: (() => void)[] = []
+// Numbers sources and timers, so that what the system tells of a closed socket never reaches another.
+let made: i64 = 0
+
+const SIZE = 12
+const events = zeroBytes(256 * SIZE)
+
+function next(): i64 {
+  made += 1
+  return made
+}
+
+// Calls `f` once this call has ended.
+export function callSoon(f: () => void) { soon.push(f) }
+
+export function hold(fd: i32, asks: i32, ready: (Source, i32) => void): Source {
+  const s: Source = { fd, tag: next(), asks: 0, ready }
+  sources[s.tag] = s
+  s.ask(asks)
+  return s
+}
+
+export function ask(self: Source, asks: i32) {
+  if asks == self.asks { return }
+  if __net_watch__(self.fd, self.asks, asks, self.tag) < 0 {
+    __trap__("std:net: the system can't watch another socket")
+  }
+  self.asks = asks
+}
+
+// Forgets a socket, which the caller closes.
+export function release(self: Source) { sources.delete(self.tag) }
+
+const MOST_MILLIS = 4000000000000
+
+export function startTimer(
+  ms: i64,
+  isRepeated: boolean,
+  call: (Timer) => void,
+): Timer {
+  const gap = (if ms < 0 { 0 } else if ms > MOST_MILLIS { MOST_MILLIS } else { ms })
+    * 1000000
+  const t: Timer = {
+    at: monotonicNanos() + gap,
+    order: next(),
+    gap: if isRepeated { gap } else { -1 },
+    place: timers.length,
+    call,
+  }
+  timers.push(t)
+  rise(t)
+  return t
+}
+
+export function stopTimer(t: Timer) {
+  const at = t.place
+  if at < 0 { return }
+  t.place = -1
+  const last = timers.pop()
+  if last == null || last === t { return }
+  put(last, at)
+  rise(last)
+  sink(last)
+}
+
+function isBefore(a: Timer, b: Timer): boolean {
+  return a.at < b.at || a.at == b.at && a.order < b.order
+}
+
+function put(t: Timer, at: i32) {
+  timers[at] = t
+  t.place = at
+}
+
+function rise(t: Timer) {
+  while t.place > 0 {
+    const up = timers[(t.place - 1) ~/ 2]
+    if !isBefore(t, up) { return }
+    const at = up.place
+    put(up, t.place)
+    put(t, at)
+  }
+}
+
+function sink(t: Timer) {
+  while true {
+    let k = 2 * t.place + 1
+    if k >= timers.length { return }
+    if k + 1 < timers.length && isBefore(timers[k + 1], timers[k]) { k += 1 }
+    const down = timers[k]
+    if !isBefore(down, t) { return }
+    put(down, t.place)
+    put(t, k)
+  }
+}
+
+// Calls the timers that are due. One that repeats keeps its times, and skips those that have passed.
+function callTimers() {
+  if timers.length == 0 { return }
+  const now = monotonicNanos()
+  while timers.length > 0 {
+    const t = timers[0]
+    if t.at > now { return }
+    if t.gap < 0 {
+      stopTimer(t)
+    } else {
+      t.at += t.gap
+      if t.at <= now { t.at = now + (if t.gap == 0 { 1 } else { t.gap }) }
+      sink(t)
+    }
+    const call = t.call
+    call(t)
+  }
+}
+
+// How long to wait for a socket, in milliseconds, or -1 for as long as it takes.
+function patience(): i64 {
+  if soon.length > 0 { return 0 }
+  if timers.length == 0 { return -1 }
+  const left = timers[0].at - monotonicNanos()
+  return if left <= 0 { 0 } else { (left + 999999) ~/ 1000000 }
+}
+
+// Ends when nothing is left that could call the program.
+export function run() {
+  while true {
+    callTimers()
+    const now = soon
+    soon = []
+    for f in now { f() }
+    if soon.length == 0 && timers.length == 0 && sources.length == 0 { return }
+    const n = __timer_wait__(events, patience())
+    for k in 0 until n {
+      const s = sources[i64le(events, k * SIZE + 4)]
+      if s != null {
+        const ready = s.ready
+        ready(s, events[k * SIZE] as i32)
+      }
+    }
+  }
+}
