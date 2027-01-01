@@ -6,7 +6,7 @@
 
 **Invariant.** A program becomes a native file only if every part of its closed Logical IR has code, and
 its processor's `compiler/native/x64.vl` or `arm64.vl` alone makes the instructions, each operand exactly. Whenever a collection of new objects starts, every place in an old object
-or a constant that refers to a new one has its mark. While old objects are marked, no reference in an old object or a constant is overwritten before the object it leads to has its bit or is on the list of those to read. Every address behind a call has the place of the statement that the call was written for, so a pass
+or a constant that refers to a new one has its mark, and no frame beyond the watch in the stack has run since the last one. While old objects are marked, no reference in an old object or a constant is overwritten before the object it leads to has its bit or is on the list of those to read. Every address behind a call has the place of the statement that the call was written for, so a pass
 that copies, replaces or drops a statement moves its spans. Every byte of code has one place, and one way back to its caller
 whatever way the code came there. Every timer and socket has one owner, given when it is made.
 
@@ -15,7 +15,7 @@ whatever way the code came there. Every timer and socket has one owner, given wh
 An operand written as a different one: a register numbered past its kind, `ah` for `spl`, a constant or a distance cut
 to fewer bits than it has. A register or a slot read after it lost its value, and a call whose arguments cover what its
 caller keeps: the checker finds both, and a reference read behind a call that the collector isn't told of, or an address
-into an object. A new object lost because only an old one refers to it: a write of a reference that
+into an object. A new object lost because only an old one, or a frame that wasn't read, refers to it: such a frame can't run again without going through `Runtime.left`, which first moves the watch behind it, and a write of a reference that
 neither makes marks nor says that the object is new is a mistake (`putPart`). An old object lost because the last reference to it was overwritten unread: every such write is made by `putRef` or `writeSeveral`, though only a missing `putRef` is found (`putPart`). A raw access that reaches an object. A part read from an object that an earlier turn of a loop made: `melt.vl`
 holds only an object whose every use it knows and that is made above each. An element at an index or address worked out
 for another value of its variable: `indexes.vl` forgets a variable wherever a loop, an arm or a `tee` may write it, and
@@ -173,13 +173,13 @@ made, or that a call of one of those made, is still open.
   the first reference of a record first and then those of what it refers to, so what a program reads in that order lies in
   it. What an array refers to is copied all at once and lies side by side. Texts and other arrays without references go to
   blocks of their own, as records are often read without them. Of the stack it reads only the frames up to
-  a watch that the last one left 64 frames up, where the return address is that of `Runtime.left`, which moves the watch on and goes where the program wanted to (`WATCH_AT`, `LEFT`). No frame beyond the watch has run since the last collection, so none refers to a new object, which would be lost there. Whoever reads a return address, in a frame or behind a function without one, takes `BACK_AT` where it finds the watch (`CHECK`, `start.vl:writeStopped`, `profile.vl:stackOf`), or a list of calls would end or go wrong there.
+  a watch that the last one left 64 frames up, where the return address is that of `Runtime.left`, which moves the watch on and goes where the program wanted to (`WATCH_AT`, `LEFT`). No frame beyond it has run since, so none refers to a new object. Whoever reads a return address, in a frame or behind a function without one, takes `BACK_AT` where it finds the watch (`CHECK`, `start.vl:writeStopped`, `profile.vl:stackOf`), or a list of calls would end or go wrong there.
 - **Old objects** never move. When those that came since the last time take half as many steps as it left (without `Shape.short` as many, up to 128 MiB), and 16 blocks at
   least, `collect.vl:MARK` runs right behind a collection of new objects, while there are none. From the frames, the
   variables and the constants it sets a live bit for each step (8 bytes) of what is reachable. Then it frees each block
   without such a bit. In the others the holes of 8 KiB or more go on one of 17 lists by size, four for each doubling, and have their bits set, and a block that is an
   eighth empty beside them goes on another. Objects that become old fill the holes of such blocks from 128 bytes on, then a
-  hole with the room from the list for that size or the next ones, of which 64 each are looked at, then fresh blocks. Arrays without references and what is larger than 8 KiB take
+  hole with the room from the list for that size or the next ones, of which 64 each are looked at, then fresh blocks. Arrays without references below 1 KiB and what is larger than 8 KiB take
   only the last two. Objects from 1 to 8 KiB have blocks of their own, whose holes of any size only these fill, as a small object would spoil a hole that is as large as a list. An object of more than an eighth of a block, which only an array can be, has pages for itself, counts as old at once, and wastes less than one page; its first live bit speaks for it.
 - **Short pauses.** With `Shape.short` the marking is done in steps (`STEP_ON`), between which the program goes on, so that most
   pauses are as long as 512 KiB of new objects take to copy and one step to do. Programs have it unless `--gc=throughput` asks for the other, and `vl` itself doesn't. The steps clear the
@@ -305,7 +305,7 @@ made, or that a call of one of those made, is still open.
   has it through `tools/vl/linux_target.vl`.
 - **Proof.** With `Shape.moves` every new object moves whenever another is made. Every sixteenth time they become old
   and a marking follows, or with `Shape.short` a step of changing length follows each object that is made, and when marking
-  has ended, everything reachable is looked for a second time and must have its bits (`CHECK`). With `Shape.checked` that test comes at the pace that programs have, with a small area and a marking always due. Both find a freed page with a live bit. The places that objects left and those of dead ones are overwritten with what no object begins
+  has ended, everything reachable is looked for a second time and must have its bits (`CHECK`). With `Shape.checked` that test comes at the pace that programs have, with a small area, a marking always due, the watch 2 frames up and blocks of their own for objects from 64 bytes on. `Shape.moves` has no watch. Both find a freed page with a live bit. The places that objects left and those of dead ones are overwritten with what no object begins
   with, which a collection stops at, and so are the registers that a call may change. A forgotten reference to an old
   object shows only where nothing else refers to it.
   `layout.vl:layoutMistake` finds each part's place a second time, byte by byte. `tests/vl/native/x64.test.vl` reads
@@ -343,7 +343,7 @@ one doesn't, a trap names the statement around it. A function that finds no room
 can't be written, that ends the program and not the trap. A program that begins without a standard stream may get a file
 in its place. A debugger shows no values of variables. Under `--profile`, a program that a
 signal ends gives 128 and the signal's number. A profile has the innermost 1,000 functions of a stack, so in a deeper
-recursion the outermost ones have too few samples under `incl%`. While the watch is in the stack, a debugger shows only the calls up to it, and a sample inside `Runtime.left` has no callers. With `Shape.short` a pause is longer where thousands of calls were made since the last one (2 ms for 20,000), where a large array is made
+recursion the outermost ones have too few samples under `incl%`. While the watch is in the stack, a debugger shows only the calls up to it, and a sample inside `Runtime.left` has no callers or isn't counted. With `Shape.short` a pause is longer where thousands of calls were made since the last one (2 ms for 20,000), where a large array is made
 (8 ms for 8 MB), and near the heap's end. A program that keeps replacing lists of some KB takes up to four times what is alive, most of it what dies while the marking is under way. Memory that a collection
 freed is kept for the program and not given back to the system. A recursion goes deeper than under wasmtime before it traps. The
 stages are in [`native-backend-design.md`](../internals/native-backend-design.md).
