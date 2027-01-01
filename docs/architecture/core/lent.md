@@ -15,14 +15,15 @@ the caller's.
 nothing for it, by the caller in a call by name, and at a written type by the function's own module if the type named
 there brings that method. Where a module that is asked has several for it, the bound is refused.
 
-**Invariant of failed casts.** A failed plain `as` hands back the value where the text of its function gives it a union or
-a type with null, and else `null` ([E8.6](../../spec/expressions.md#e8-6)), whatever one call makes of it. The text is not
-read by rules of its own: a function of a module's top that has such a cast is walked once as its text has it, with a type
-of its own, a mark (`Types.inText`), for each type parameter and for each parameter without a type. The type that the
-operand has in that walk, after every test, choice, call and assignment on the way, is the answer for every call. So a
-value has one meaning there as anywhere else in the walk, and a mark needs only what no other type does: a test may hold
-for it or not, leaves it the tested type or the mark without that type (`types.vl:splitInText`), and what is read of it,
-called or computed with it is a mark again (`readings.vl:inText`).
+**Invariant of failed casts.** A failed plain `as` hands back the value where the text of its function gives it a union
+or a type with null, and else `null` ([E8.6](../../spec/expressions.md#e8-6)), whatever one call makes of it. The text
+is not read by rules of its own: a function of a module's top that has such a cast is walked once as its text has it,
+with a type of its own, a mark (`Types.inText`), for each type parameter and for each parameter without a type. The type
+that the operand has in that walk, after every test, choice, call and assignment on the way, is the answer for every
+call. So a value has one meaning there as anywhere else in the walk, and a mark needs only what no other type does: a
+test may hold for it or not, leaves it the tested type or the mark without that type (`joins.vl:splitInText`), which are
+the mark again where the two paths meet (`joins.vl:meetInText`), and what is read of it, called or computed with it is a
+mark again (`readings.vl:inText`).
 
 A function inside another is walked with it, at each set of facts that reaches it, and each of these walks is a reading
 with answers of its own. Where they differ, the name of a real instance ends with the readings that it stands for
@@ -161,8 +162,10 @@ the caller's for a value of its own, and a function value that does what another
 - Refused: a part of a list, a map or a set without a written type after a call of a method of the language for which a
   module below has a public name, whatever that takes.
 - A plain `as` that fails is refused as not built where the walk of the text doesn't come to it, and where one instance
-  stands for readings with different answers: in a lambda handed to a method of a parameter without a type
-  (`xs.map((c: i32) => dd(c) as i32)`), whose type no text says.
+  stands for readings with different answers: in a lambda handed to a method of a parameter without a type, in a loop
+  over one (`for x in xs { x as i32 }`), and in a lambda without a parameter type that no place says and no function
+  around it or `const` of the module holds (`f = (x) => x as i32`). The key of an instance says that the place of its
+  lambda had a function type (`functions.vl:PLACED`).
 - A function inside another is walked in each reading of the one around it, and has an instance for each set of readings
   that its calls stand for.
 - Refused, as the text doesn't say of which type parameter the value is: one whose written type is a union or an
