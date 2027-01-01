@@ -235,8 +235,8 @@ A std error type is an ordinary record and not a `new` type ([functions.md §T10
 If you choose the type of the result with a type argument, as in `fromJson<T>`
 of `std:json`, a success is wrapped: `{ value: T } | E`. `E` has no field `value`.
 
-`readJson<T>` of `std:http` is the exception: it gives `T | JsonError`, and refuses a `T` that is
-a record whose field names include all of `JsonError`'s or are all among them, or a union with one.
+`readJson<T>` of `std:http` is the exception: it gives `T | BadBody`, where `BadBody` is `{ badBody: JsonError }`, and
+refuses a `T` that is a record with a field `badBody`, or a union with one.
 
 > Why: With `T | E`, a `T` with all the fields of `E` would look like the error. `{ value: T }` and the error
 > share no field, so `is` can tell them apart for every `T`. A `new` type would not help: it does not exist
