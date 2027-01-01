@@ -4,16 +4,20 @@ import { SYSTEM_MODULE, systemName } from "../check_intrinsics"
 import { Opnd, ovOf } from "../ir"
 import { call, let_, stmt } from "./code"
 import { hostCall } from "./hosts"
-import { Host, Instance, instanceOf, noteAsk } from "./record"
+import { Host, Instance, Signature, instanceOf, noteAsk } from "./record"
 import { settle } from "./solve"
 import { same } from "./shapes"
 import { NEVER, VOID } from "./table"
 import { answerOf } from "./tops"
+import { heldAt } from "./types"
 import { Value, Walk, endsPath, event, plain } from "./values"
 import { every, mapIndexed } from "std:array"
 
 // The module that writes the floats such a program prints, with a function for each of the host's prints of one.
 export const FLOATS_MODULE = "std:native/floats"
+
+// The module that calls a program's timers and sockets once its top-level code has ended.
+export const LOOP_MODULE = "std:loop"
 
 // The module that runs the tests of a test file, for the call that the file ends in.
 export const TESTS_MODULE = "std:native/tests"
@@ -22,6 +26,12 @@ export const TESTS_MODULE = "std:native/tests"
 function servingModule(name: string): string {
   if name == "vltServe" { return TESTS_MODULE }
   return if name == "__print_f64__" || name == "__print_f32__" { FLOATS_MODULE } else { SYSTEM_MODULE }
+}
+
+// What function `s` takes where the program's own code stands in for a host: as at a host, a part that is only read takes
+// any value that may be read as one.
+function takenBy(w: Walk, s: Signature): i32[] {
+  return s.params.map((t) => heldAt(w.ts, t))
 }
 
 // Function `name` of module `key` of std, whose types are all written, or null where the program
@@ -42,7 +52,7 @@ export function stdFunction(
     a.home,
     a.name,
     a.node,
-    s.params,
+    takenBy(w, s),
     [],
     s.result,
     -1,
@@ -63,7 +73,9 @@ function isServed(w: Walk, name: string, params: i32[], result: i32): boolean {
   const s = if m == null || !m.exports.has(own) { null } else { answerOf(w, m, own).sig }
   return s != null
     && s.params.length == params.length
-    && s.params.mapIndexed((t, i) => same(w.ts, t, params[i])).every((x) => x)
+    && takenBy(w, s)
+    .mapIndexed((t, i) => same(w.ts, t, params[i]))
+    .every((x) => x)
     && (same(w.ts, s.result, result) || s.result == NEVER && result == VOID)
 }
 
