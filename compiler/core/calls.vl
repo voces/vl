@@ -49,21 +49,25 @@ import {
   isKnown,
   isSlotAny,
   kindOf,
+  madeKind,
   ownOf,
 } from "./fits"
 import {
   ArrayLit,
+  BoolLit,
   Call,
   FuncDecl,
   Ident,
   Member,
   NullLit,
+  NumLit,
   ObjLit,
   OptMember,
   P,
   Param,
   Paren,
   Spread,
+  StrLit,
   TPL_RENDER_LOCAL,
   hostMayCallBack,
   paramDefaultIsCallsite,
@@ -108,7 +112,8 @@ import {
   noteAsk,
 } from "./record"
 import { ALL_OUT, ITSELF, receiverAt, usesOut } from "./receivers"
-import { fieldRead, isSpread, lookedAt, restOf } from "./build_lists"
+import { isSpread, lookedAt, restOf } from "./build_lists"
+import { fieldRead } from "./tested_fields"
 import { findsNeeded, notesTyped } from "./redundant"
 import { isBare, isListMethod, listMethod } from "./list_methods"
 import { nameTokOf } from "./hear"
@@ -328,7 +333,7 @@ import {
 } from "./nulls"
 import { handedFacts, standingFor } from "./handed_facts"
 import { elementOf } from "./joins"
-import { lookedAtBy, takenByCall } from "./free_names"
+import { lookedAtBy, takenByCall, takenByLambda } from "./free_names"
 import { callHasTyArgs, callTyArgsOf, nodeAt } from "./tree"
 
 export function callOf(w: Walk, n: Call, node: i32, want: i32): Value {
@@ -585,18 +590,54 @@ function looksInto(w: Walk, a: Answer): boolean {
     && readThrough(w.ts, sig, sig) != 0
 }
 
-// What a call of method `name` means where the walk stands, whatever it is called on: where a function in scope may be meant,
-// that one.
-export function methodKind(w: Walk, name: string): MethodKind {
+// What call `n` of `a`, a function of std that only reads what it is called on, a container of type `ty`, uses of that by the
+// functions that it is given.
+function takenByReader(w: Walk, a: Answer, n: Call, ty: i32): Path[] {
+  const { sig } = a
+  if sig == null || n.callArgNames.some((name) => name != "") { return ALL_OUT }
+  const held = elementOf(w.ts, sig.params[0])
+  const out: Path[] = []
+  for arg, k in n.callArgs {
+    const f = nodeAt(bare(arg))
+    const takes = if k + 1 < sig.params.length && sig.params[k + 1] >= 0 { funcAt(w.ts, sig.params[k + 1]) } else { null }
+    if f is NumLit || f is StrLit || f is BoolLit { continue }
+    if !(f is FuncDecl) || takes == null { return ALL_OUT }
+    for t, j in takes.kids {
+      if j < takes.kids.length - 1 && (t == held || holdsParts(w, t)) {
+        out.push(...takenByLambda(w, f, j, ty))
+      }
+    }
+  }
+  return out
+}
+
+// Whether a value of type `t` may hold another.
+function holdsParts(w: Walk, t: i32): boolean {
+  return !isGone(t)
+    && t != VOID
+    && membersOf(w.ts, t).some(
+    (m) => ["record", "list", "map", "set"].includes(madeKind(w.ts, m).form),
+  )
+}
+
+// What a call of method `name` on a value of type `t` means where the walk stands, by the rules of `methodOf`, as far as it
+// matters to an undecided container: -1 is for a type that isn't known, whatever takes some container then.
+export function methodKind(w: Walk, name: string, t: i32): MethodKind {
   const own = bindingOf(w, name)
   if own != null && !own.ahead { return "own" }
-  const all = meaningsOf(w, name).filter(
+  const x = plain(t, ovOf(-1))
+  const isUnknown = isGone(t) || t < 0
+  const all = if isUnknown { meaningsOf(w, name).filter(
     (a) => a.means == "function"
       && (a.sig == null || a.sig.self && takesHolder(w.ts, a.sig)),
-  )
+  ) } else { [meaningsOf(w, name), byTypeName(w, t, name)]
+    .map((found) => takersOf(w, found, x))
+    .find((fit) => fit.length > 0)
+    ?? [] }
   if all.length > 0 {
     return if all.every((a) => isReader(w, a)) { "reader" } else { "own" }
   }
+  if !isUnknown && elementOf(w.ts, t) < 0 { return "own" }
   if isWriter(name) || isListMethod(name) || yieldOf(name) != "all" {
     return "built-in"
   }
@@ -625,7 +666,7 @@ function methodOf(
   // What a built-in method hands out of a receiver that is good for a look alone is good for no more.
   const usesBuiltIn = () => {
     if !r.isLent { return }
-    uses(takenByCall(w, n.callArgs, name, ways))
+    uses(takenByCall(w, x.ty, n.callArgs, name, ways))
     if r.isLent
       && w.looked == bare(node)
       && ["one", "each"].includes(yieldOf(name)) {
@@ -690,8 +731,7 @@ function methodOf(
   }
   // A record has no method that only looks. One of several goes to it as the one that the test showed.
   if elementOf(w.ts, x.ty) < 0 {
-    r.isLent = r.isLent
-      || membersOf(w.ts, x.ty).length > 1 && isShown(w.opens, x.ty)
+    r.isLent = membersOf(w.ts, x.ty).length > 1 && isShown(w.opens, x.ty)
     uses(ITSELF)
   }
   const keeper = if own == null { sharedNamed(w, name) } else if own.ahead || own.func != null { null } else { own }
@@ -778,10 +818,12 @@ function methodOf(
         && missesField(w, () => selfAt(w, fit[0], x.ty), x.ty, name, n.callFn) {
         return noValue()
       }
-      if r.isLent && isReader(w, fit[0]) { uses(ALL_OUT) } else { uses(ITSELF) }
+      const isRead = r.isLent && isReader(w, fit[0])
+      uses(if isRead { takenByReader(w, fit[0], n, x.ty) } else { ITSELF })
       const on = if whole.length > 0 { asNamed(w, x) } else { x }
       const by = methodThrough(w, fit[0], x, name, of)
       const v = callTo(w, fit[0], n, on, of, node, null, want, by)
+      if isRead && holdsParts(w, v.ty) { uses(ALL_OUT) }
       noteMember(w, node, of, x.ty, name, false)
       const told = heard(w)
       if told != null && own != null && inner != null && fit[0] === inner {
@@ -813,7 +855,14 @@ function methodOf(
     noteBuilt(w, node, of, name, -1)
     return listMethod(w, x, of, name, n, node)
   }
-  if isKeyed(w, x.ty) || isMaps(w, x.ty) { usesBuiltIn() }
+  if isKeyed(w, x.ty) || isMaps(w, x.ty) {
+    // The list of the values is of one type.
+    if r.isLent && isBox(w.ts, x.ty) && name == "values" {
+      uses(ITSELF)
+    } else {
+      usesBuiltIn()
+    }
+  }
   // One of several that a test left is asked which of them it is.
   if isKeyed(w, x.ty) && !(isMaps(w, x.ty) && isBox(w.ts, x.ty)) {
     // An entry that is taken out reads as null. A map is never another type's, so only entries of this type change.
@@ -843,8 +892,11 @@ function methodOf(
   const home = homeOf(w, x.ty)
   for std in if home == "" { [] } else { publicsOf(w, home, name) } {
     if takesSelf(w, std, x) {
-      if r.isLent && isReader(w, std) { uses(ALL_OUT) } else { uses(ITSELF) }
-      return callTo(w, std, n, x, of, node, null, want)
+      const isRead = r.isLent && isReader(w, std)
+      uses(if isRead { takenByReader(w, std, n, x.ty) } else { ITSELF })
+      const v = callTo(w, std, n, x, of, node, null, want)
+      if isRead && holdsParts(w, v.ty) { uses(ALL_OUT) }
+      return v
     }
     if std.means == "function" && std.sig == null {
       return unbuilt(w, node, "this function of std")

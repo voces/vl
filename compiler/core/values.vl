@@ -37,7 +37,7 @@ import {
   Unary,
 } from "../ast"
 import { OImm, OStr, OVar, Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
-import { commonNumber, join, twinText, twinsIn } from "./joins"
+import { commonNumber, fieldOf, join, twinText, twinsIn } from "./joins"
 import {
   ConstWhy,
   EXACT,
@@ -222,6 +222,8 @@ import {
   isView,
   oneFunc,
   openedType,
+  provedAs,
+  recordOf,
   seenAs,
   slotType,
   varies,
@@ -699,6 +701,9 @@ export type Walk = {
   waysOut: Path[],
   // The last expression whose value is good for a look alone: a use of it takes another.
   lent: i32,
+  // What is good for a look alone, and what is taken out of it then is too: what a loop goes over, by the node of the loop,
+  // and what a `?.` guards, by its own.
+  lends: Map<i32, Receiver>,
   // What the instance had for the walk, where that took a value that is used for one only looked at: it is given up, and
   // leaves nothing but that (`receivers.vl:usesOut`).
   before: Grown | null,
@@ -719,6 +724,9 @@ export type Walk = {
 export function isOfStd(w: Walk): boolean {
   return isStd(w.m) || !w.m.dep && w.run.entryIsStd
 }
+
+// What the walk found at `node`, whose value is `x`. `isLent` says that it is good for a look alone.
+export type Receiver = { node: i32, x: Value, isLent: boolean }
 
 // The copy of a field walk's body that is walked for field `name`, at place `index`, of type `ty`, of record
 // type `of`. Its nodes are those between `first` and `walk`.
@@ -918,7 +926,7 @@ export type Run = {
   // An operand of one type as a place of another holds it, and a literal in a place of a type, or null.
   restored: (w: Walk, o: Opnd, from: i32, to: i32) => Opnd,
   // `calls.vl:methodKind`.
-  methodKind: (w: Walk, name: string) => MethodKind,
+  methodKind: (w: Walk, name: string, t: i32) => MethodKind,
   // `generics.vl:selfAt`.
   selfAt: (w: Walk, a: Answer | null, t: i32) => i32[] | null,
   // `unions.vl:narrowedTo`.
@@ -1152,6 +1160,7 @@ export function newWalk(run: Run, i: Instance): Walk {
     drawnAt: [],
     waysOut: [],
     lent: -1,
+    lends: Map(),
     before: null,
     ready: Map(),
     passing: -1,
@@ -2543,6 +2552,34 @@ export function goesOn(w: Walk, v: Value, node: i32) {
   // This round is walked again with that type, so nothing is made of the value at another one.
   v.ty = now
   v.made = null
+}
+
+// The same for what is at `way` in `v` alone, as far as that leads through records: of a list of records, all that it holds.
+export function goesAlong(w: Walk, v: Value, way: Path, node: i32) {
+  const ts = w.ts
+  // Another member that it may be says all its fields, so each that a test showed is told by itself.
+  for m in membersOf(ts, v.ty) {
+    if ["proved", "seen"].includes(typeAt(ts, m).form) {
+      const known = partAlong(ts, knownAs(ts, m), way)
+      goesOn(w, plain(provedAs(ts, ownOf(ts, m), known), v.op), node)
+    }
+  }
+}
+
+// Type `t` without the fields beside `way`.
+function partAlong(ts: Types, t: i32, way: Path): i32 {
+  const ty = if way.length == 0 { -1 } else { fieldOf(ts, t, way[0]) }
+  if ty < 0 { return t }
+  return recordOf(
+    ts,
+    [
+      {
+        name: way[0],
+        ty: partAlong(ts, ty, way.slice(1, way.length)),
+        readonly_: false,
+      },
+    ],
+  )
 }
 
 // Delivers `v` to a place of type `to`: the operand it has there.

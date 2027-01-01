@@ -1,6 +1,6 @@
 // The names that a function reads around it, and those that it assigns to.
 
-import { concat, includes, some } from "std:array"
+import { concat, every, includes, some } from "std:array"
 import {
   BinExpr,
   Block,
@@ -21,6 +21,11 @@ import {
   Unary,
 } from "../ast"
 import { Path, nodeOr } from "./around"
+import { madeKind } from "./fits"
+import { elementOf, fieldOf, keyOf, split } from "./joins"
+import { given } from "./opens"
+import { I32, NULL, Types } from "./table"
+import { membersOf } from "./shapes"
 import {
   namesOf,
   nodeAt,
@@ -70,35 +75,31 @@ export function methodsIn(run: Run, decl: i32): string[] {
   return out
 }
 
-// What code under `node` takes out of variable `name` and uses for more than a look, each as the way to it from `way`.
-export function takenUnder(
-  w: Walk,
-  node: i32,
-  name: string,
-  way: Path,
-): Path[] {
+// What the function at `node` takes out of variable `name` of type `ty` around it and uses for more than a look.
+export function takenUnder(w: Walk, node: i32, name: string, ty: i32): Path[] {
   const out: Path[] = []
-  addTaken(w, node, { name, way, root: node }, out)
+  addTaken(w, node, { name, way: [], root: node, ty }, out)
   return settled(out)
 }
 
-// What a call of built-in method `name`, with arguments `args`, takes out of what it is called on and uses, where `ways` is
-// what is used of what it gives.
+// What a call of built-in method `name`, with arguments `args`, takes out of what it is called on, of type `ty`, and uses,
+// where `ways` is what is used of what it gives.
 export function takenByCall(
   w: Walk,
+  ty: i32,
   args: i32[],
   name: string,
   ways: Path[],
 ): Path[] {
   const out: Path[] = []
-  addCall(w, args, name, [], out)
+  addCall(w, args, name, [], ty, out)
   const step = givenBy(name)
   if step != "" { out.push(...ways.map((way) => [step].concat(way))) }
   return settled(out)
 }
 
-// Variable `name` in the code under `root`, which is `way` from what is asked about.
-type Followed = { name: string, way: Path, root: i32 }
+// Variable `name` in the code under `root`, which is `way` from what is asked about, a value of type `ty`.
+type Followed = { name: string, way: Path, root: i32, ty: i32 }
 
 // The step to what built-in method `name` gives: EACH for a new container of what its own holds, or "" for what holds
 // nothing of it.
@@ -134,25 +135,82 @@ function settled(ways: Path[]): Path[] {
 }
 
 // What a call of built-in method `name` uses of the container at `at`, beside what is used of what it gives.
-function addCall(w: Walk, args: i32[], name: string, at: Path, out: Path[]) {
+function addCall(
+  w: Walk,
+  args: i32[],
+  name: string,
+  at: Path,
+  ty: i32,
+  out: Path[],
+) {
   const held = at.concat(["[]"])
   if isWriter(name) { out.push(at) }
   else if yieldOf(name) == "all" { out.push(held) }
   if !["map", "filter"].includes(name) { return }
   for arg in args {
     const f = nodeAt(bare(arg))
-    const p = if f is FuncDecl && f.fnParams.length > 0 { nodeAt(f.fnParams[0]) } else { null }
-    if !(f is FuncDecl) {
+    if f is FuncDecl {
+      addByLambda(w, f, 0, held, ty, out)
+    } else {
       out.push(held)
-    } else if p is Param {
-      addTaken(w, f.fnBody, { name: p.parName, way: held, root: f.fnBody }, out)
     }
   }
 }
 
-// What method `name` means at `node` in the code of `x`, which may declare it there.
-function meansAt(w: Walk, name: string, node: i32, x: Followed): MethodKind {
-  return if declaresAround(x.root, nodeStartTok(node), name) { "own" } else { w.run.methodKind(w, name) }
+// What lambda `f` uses of its parameter `k`, which is what is at `held`.
+function addByLambda(
+  w: Walk,
+  f: FuncDecl,
+  k: i32,
+  held: Path,
+  ty: i32,
+  out: Path[],
+) {
+  const p = if k < f.fnParams.length { nodeAt(f.fnParams[k]) } else { null }
+  if !(p is Param) { return }
+  addTaken(w, f.fnBody, { name: p.parName, way: held, root: f.fnBody, ty }, out)
+}
+
+// What lambda `f` uses of its parameter `k`, an element of a container of type `ty`, as ways out of that.
+export function takenByLambda(w: Walk, f: FuncDecl, k: i32, ty: i32): Path[] {
+  const out: Path[] = []
+  addByLambda(w, f, k, ["[]"], ty, out)
+  return settled(out)
+}
+
+// What method `name` means at `node` in the code of `x`, which may declare it there, for what is at `way`.
+function meansAt(
+  w: Walk,
+  name: string,
+  node: i32,
+  way: Path,
+  x: Followed,
+): MethodKind {
+  return if declaresAround(x.root, nodeStartTok(node), name) { "own" } else { w.run.methodKind(w, name, heldAlong(w, x.ty, way)) }
+}
+
+// Whether method `name` of what is at `way` is one that a map has, which may be one of several types there.
+function takesAnyMap(w: Walk, name: string, way: Path, x: Followed): boolean {
+  return ["get", "has", "keys", "values"].includes(name)
+    && isMap(w.ts, heldAlong(w, x.ty, way))
+}
+
+// Whether each value of type `t` is a map.
+function isMap(ts: Types, t: i32): boolean {
+  return t >= 0 && membersOf(ts, t).every((m) => madeKind(ts, m).form == "map")
+}
+
+// The type of what is at `way` in a value of type `ty`, or -1 where that has no such part.
+function heldAlong(w: Walk, ty: i32, way: Path): i32 {
+  let at = given(w.opens, ty)
+  for step in way {
+    // A new container of what the old one holds is asked for its own methods alone.
+    if step == EACH || at < 0 { continue }
+    at = split(w.ts, at, NULL).no
+    const isKeyed = isMap(w.ts, at)
+    at = if step == "1" && isKeyed { keyOf(w.ts, at) } else if step == "2" && !isKeyed { I32 } else if ["[]", "1", "2"].includes(step) { elementOf(w.ts, at) } else { fieldOf(w.ts, at, step) }
+  }
+  return if at < 0 { at } else { split(w.ts, at, NULL).no }
 }
 
 function addTaken(w: Walk, node: i32, x: Followed, out: Path[]) {
@@ -169,11 +227,12 @@ function addTaken(w: Walk, node: i32, x: Followed, out: Path[]) {
   // A method that isn't built in may write to what it is called on, and a pattern may give it a name.
   const name = if n is Call { methodIn(n) } else { "" }
   if at != null && n is Call && name != "" {
-    const kind = meansAt(w, name, node, x)
-    out.push(at.concat([if kind == "own" { "()" } else { "(on)" }]))
+    const kind = meansAt(w, name, node, at, x)
+    if kind == "own" { out.push(at.concat(["()"])) }
+    else if !takesAnyMap(w, name, at, x) { out.push(at.concat(["(on)"])) }
     if kind == "reader" { out.push(at.concat(["[]"])) }
     if kind == "built-in" && whole == null {
-      addCall(w, n.callArgs, name, at, out)
+      addCall(w, n.callArgs, name, at, x.ty, out)
     }
   }
   if at != null && n is MatchExpr { out.push(at.concat(["()"])) }
@@ -188,7 +247,7 @@ function addTaken(w: Walk, node: i32, x: Followed, out: Path[]) {
       addTaken(
         w,
         n.fiBody,
-        { name, way: at.concat([step]), root: n.fiBody },
+        { name, way: at.concat([step]), root: n.fiBody, ty: x.ty },
         out,
       )
     }
@@ -239,18 +298,17 @@ function wayTo(w: Walk, node: i32, x: Followed): Path | null {
     const name = methodIn(n)
     const step = givenBy(name)
     const on = if step == "" { null } else { wayTo(w, objectOf(bare(node)), x) }
-    return if on == null || meansAt(w, name, bare(node), x) != "built-in" { null } else { on.concat([step]) }
+    return if on == null || meansAt(w, name, bare(node), on, x) != "built-in" { null } else { on.concat([step]) }
   }
-  const object = if n is Index { n.idxArr } else if n is Member && n.memProp != "length" { n.memObj } else if n is OptMember && n.omProp != "length" { n.omObj } else { -1 }
+  const object = if n is Index { n.idxArr } else if n is Member { n.memObj } else if n is OptMember { n.omObj } else { -1 }
   const to = if object < 0 { null } else { wayTo(w, object, x) }
   return if to == null { null } else { to.concat([stepOf(node)]) }
 }
 
-// The step of a `Path` that index or field `node` takes from its object, or "" for one that takes nothing out.
+// The step of a `Path` that index or field `node` takes from its object, or "" for any other.
 export function stepOf(node: i32): string {
   const n = nodeAt(bare(node))
-  const name = if n is Member { n.memProp } else if n is OptMember { n.omProp } else { "" }
-  return if n is Index { "[]" } else if name == "length" { "" } else { name }
+  return if n is Index { "[]" } else if n is Member { n.memProp } else if n is OptMember { n.omProp } else { "" }
 }
 
 // Adds what the indexes and the calls that `wayTo` goes past in `node` use.
@@ -270,8 +328,8 @@ function addOnWay(w: Walk, node: i32, x: Followed, out: Path[]) {
     const of = objectOf(bare(node))
     const at = wayTo(w, of, x)
     if at != null {
-      out.push(at.concat(["(on)"]))
-      addCall(w, n.callArgs, methodIn(n), at, out)
+      if !takesAnyMap(w, methodIn(n), at, x) { out.push(at.concat(["(on)"])) }
+      addCall(w, n.callArgs, methodIn(n), at, x.ty, out)
     }
     for arg in n.callArgs { addTaken(w, arg, x, out) }
     addOnWay(w, of, x, out)

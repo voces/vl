@@ -1,0 +1,302 @@
+// Reads of and writes to a field of a record that a test found, or of one of several, which holds a container or a record
+// that nothing gave a type yet (T6.1a, `tested-empty.md`).
+
+import { readField } from "./records"
+import { elementOf, fieldOf, split } from "./joins"
+import { Opnd } from "../ir"
+import { every, find, mapIndexed, some } from "std:array"
+import { holdsFunc, kindOf, knownAs, madeKind, ownOf } from "./fits"
+import { given, handsOut, isOpen, isShown } from "./opens"
+import { isBox, isNew, membersOf, same, unionOf } from "./shapes"
+import { NEVER, Types, isContainer, isOneForm, typeAt } from "./table"
+import { testOf, untold } from "./tests"
+import { provedAs, recordOf, slotType } from "./types"
+import { eachWay, narrowedTo, viewed } from "./unions"
+import {
+  Value,
+  Walk,
+  bare,
+  choice,
+  goesAlong,
+  goesOn,
+  lasting,
+  plain,
+} from "./values"
+import { Path } from "./around"
+import { ITSELF, NOWHERE } from "./receivers"
+import { copied, emptyOf, isUnsaid } from "./build_lists"
+import { copiedMap } from "./maps"
+
+// Record type `t` without its fields that hold functions, which no look at a value tells. A nominal type stays whole.
+function withoutFunctions(ts: Types, t: i32): i32 {
+  const n = kindOf(ts, t)
+  if n.form != "record" || !holdsFunc(ts, t) { return t }
+  const fields = n.names.mapIndexed(
+    (name, i) => ({ name, ty: n.kids[i], readonly_: n.marks[i] }),
+  )
+  return recordOf(ts, fields.filter((f) => !holdsFunc(ts, f.ty)))
+}
+
+// `v`, a record that a test found, at `node`, for code that uses a part of it: as `viewed`, and one of several values of one
+// nominal type as one of that type. Undecided ones among them are of the tested type from here.
+function asUsed(w: Walk, v: Value, node: i32): Value {
+  const ts = w.ts
+  if !isShown(w.opens, v.ty) { return v }
+  const as_ = slotType(ts, knownAs(ts, v.ty))
+  const isNamed = isNew(ts, as_) && isBox(ts, v.ty)
+  if !isNamed { return viewed(w, v, node) }
+  goesOn(w, v, node)
+  return plain(
+    as_,
+    eachWay(w, v, as_, (x) => w.run.restored(w, x.op, x.ty, as_)),
+  )
+}
+
+// What a read of field `name` that is no use of the record's other fields gives for a record of several types. `yes` are
+// those alike of which a test showed what nothing said before, told from the others, `no`, by a test for `one`. Their field
+// is an `own`, or where `taken` isn't -1 another container of that type. `ty` is what the read gives for all. `uses` are
+// the ways to what the read uses of the field's value (T6.1a).
+type Look = {
+  one: i32,
+  yes: i32,
+  no: i32,
+  own: i32,
+  taken: i32,
+  ty: i32,
+  uses: Path[],
+}
+
+// `Look` for a record of type `t` read at `node`; null where the read is of the whole record, or can't tell them. Where no
+// test showed such a thing of any, `one` is -1.
+function lookOf(w: Walk, t: i32, name: string, node: i32): Look | null {
+  const ts = w.ts
+  const shown = membersOf(ts, t).filter((k) => isShown(w.opens, k))
+  if shown.length == 0 {
+    const ty = fieldOf(ts, t, name)
+    return if ty < 0 { null } else { { one: -1, yes: NEVER, no: t, own: ty, taken: -1, ty, uses: NOWHERE } }
+  }
+  const one = withoutFunctions(ts, slotType(ts, ownOf(ts, shown[0])))
+  const s = split(ts, t, one)
+  const own = fieldOf(ts, shown[0], name)
+  const all = membersOf(ts, s.yes)
+  // Those alike are read as one.
+  if own < 0
+    || shown.some((k) => all.includes(k) && !same(ts, fieldOf(ts, k, name), own))
+    || s.no != NEVER && untold(ts, t, one) != "" {
+    return null
+  }
+  const n = typeAt(ts, own)
+  const now = given(w.opens, own)
+  // Each arm that uses it says its type, also once another said it.
+  const made = ownOf(ts, own)
+  const uses = if !isOpen(w.opens, own) { NOWHERE } else if w.looked != bare(node) { ITSELF } else { w.waysOut.filter(
+    (way) => handsOut(w.opens, made, way) || handsOut(w.opens, now, way),
+  ) }
+  // A function that it holds may be given another one, as in `lookedAt`.
+  if isOpen(w.opens, own) && holdsFunc(ts, own) { return null }
+  // A test asks the container itself, or one that it holds, which is of every type that it holds nothing of.
+  const isAsked = w.looked == bare(node)
+    && w.waysOut.some(
+    (way) => way.length > 0 && way[way.length - 1] == "(is)",
+  )
+  const isTaken = uses.length == 0
+    && !isAsked
+    && (n.form == "proved" || n.form == "seen")
+    && isContainer(madeKind(ts, now))
+    && isOpen(w.opens, now)
+    && hasTwin(w, now, n.kids[1])
+  // Read as its own type says, the record is used for no more than this field.
+  const passed = unionOf(
+    ts,
+    all.map(
+      (k) => if isShown(w.opens, k) { ownOf(ts, k) } else { k },
+    ),
+  )
+  const unseen = fieldOf(ts, passed, name)
+  if unseen < 0
+    || (s.no == NEVER || passed != s.yes)
+      && !isOpen(w.opens, own)
+      && !same(ts, unseen, own) {
+    return null
+  }
+  const first = if isTaken { n.kids[1] } else { own }
+  const taken = if isTaken { first } else { -1 }
+  if s.no == NEVER {
+    return { one, yes: passed, no: NEVER, own, taken, ty: first, uses }
+  }
+  const rest = lookOf(w, s.no, name, node)
+  if rest == null { return null }
+  // A nominal type is held in the field, and the other records have it at the one tested for.
+  const isAlike = isTaken
+    && typeAt(ts, rest.ty).form == "held"
+    && same(ts, slotType(ts, first), slotType(ts, rest.ty))
+    // The join with the other told the part already, which is of that type from the next round on.
+    || isOpen(w.opens, own) && same(ts, now, rest.ty)
+  return {
+    one,
+    yes: passed,
+    no: s.no,
+    own,
+    taken,
+    ty: if isAlike { rest.ty } else { unionOf(ts, [first, rest.ty]) },
+    uses: uses.concat(rest.uses),
+  }
+}
+
+// The member of `to` that container or value `t`, in which nothing gave some containers a type, can be made anew as, or -1.
+function twinIn(w: Walk, t: i32, to: i32): i32 {
+  const ts = w.ts
+  return membersOf(ts, to).find((k) => {
+    if same(ts, t, k) { return true }
+    const x = madeKind(ts, t)
+    const y = madeKind(ts, k)
+    if !isContainer(x) || !isOneForm(x, y) || isOpen(w.opens, k) {
+      return false
+    }
+    return isUnsaid(w, t)
+      || (x.kids.length == 1 || same(ts, x.kids[0], y.kids[0]))
+      && hasTwin(w, elementOf(ts, t), elementOf(ts, k))
+  })
+    ?? -1
+}
+
+// Whether each member of `t` can be made anew as one of `to`.
+function hasTwin(w: Walk, t: i32, to: i32): boolean {
+  return t >= 0 && membersOf(w.ts, t).every((m) => twinIn(w, m, to) >= 0)
+}
+
+// Another value of type `to` for `v`, which holds containers that are empty as nothing said their type: with as many of the
+// tested type, for code that only looks.
+function twinOf(w: Walk, v: Value, to: i32): Opnd {
+  const ts = w.ts
+  return eachWay(w, v, to, (x) => {
+    const as_ = twinIn(w, x.ty, to)
+    const held = elementOf(ts, as_)
+    const o = if same(ts, x.ty, as_) {
+      x.op
+    } else if isUnsaid(w, x.ty) {
+      emptyOf(w, as_)
+    } else {
+      const from = plain(x.ty, lasting(w, x.op))
+      if madeKind(ts, as_).form == "list" {
+        copied(w, from, as_, (e) => twinOf(w, e, held))
+      } else {
+        copiedMap(w, from, as_, (e) => twinOf(w, e, held))
+      }
+    }
+    return w.run.restored(w, o, as_, to)
+  })
+}
+
+// Field `name` of `v`, one of several records, where the read, at `node`, says nothing of its other fields; else null, as
+// where no member of its type is one that a test showed to be what nothing said before. A container that nothing said is
+// another one of the tested type where the code only looks at it, as `lookedAt` gives, and is used else.
+function lookedField(w: Walk, v: Value, name: string, node: i32): Value | null {
+  const look = if isOpen(w.opens, v.ty) { lookOf(w, v.ty, name, node) } else { null }
+  if look == null || look.one < 0 { return null }
+  const x = plain(look.ty, lookedOp(w, v, look, look.ty, name, node))
+  if look.uses.length > 0 {
+    for way in look.uses { goesAlong(w, v, [name].concat(way), node) }
+    x.ty = given(w.opens, x.ty)
+  } else if w.looked == bare(node) {
+    w.lent = bare(node)
+  }
+  return x
+}
+
+// The same as a value of type `ty`, where `look` is that of `v`.
+function lookedOp(
+  w: Walk,
+  v: Value,
+  look: Look,
+  ty: i32,
+  name: string,
+  node: i32,
+): Opnd {
+  const o = lasting(w, v.op)
+  const first = () => {
+    // All that passes holds nothing there, in whichever record it is.
+    if look.taken >= 0 && isUnsaid(w, given(w.opens, look.own)) {
+      return w.run.restored(w, emptyOf(w, look.taken), look.taken, ty)
+    }
+    const x = readField(
+      w,
+      plain(look.yes, narrowedTo(w, o, v.ty, look.yes)),
+      name,
+      node,
+    )
+    if look.taken >= 0 {
+      const twin = twinOf(w, plain(given(w.opens, look.own), x.op), look.taken)
+      return w.run.restored(w, twin, look.taken, ty)
+    }
+    // What it holds is as the test showed it.
+    if isOpen(w.opens, look.own) { x.ty = look.own }
+    return if x.ty == NEVER { x.op } else { w.run.restored(w, x.op, x.ty, ty) }
+  }
+  if look.no == NEVER { return first() }
+  const is_ = lasting(w, testOf(w, o, v.ty, look.one))
+  return choice(w, ty, is_, first, () => {
+    const at = plain(look.no, narrowedTo(w, o, v.ty, look.no))
+    const x = lookedField(w, at, name, node) ?? readField(w, at, name, node)
+    return if x.ty == NEVER { x.op } else { w.run.restored(w, x.op, x.ty, ty) }
+  })
+}
+
+// Field `name` of `v`, the record that `of` gives, as code at `node` reads it.
+export function fieldRead(
+  w: Walk,
+  v: Value,
+  name: string,
+  of: i32,
+  node: i32,
+): Value {
+  // Any other read is of the record as its test showed it.
+  return lookedField(w, v, name, node)
+    ?? readField(w, asUsed(w, v, of), name, node)
+}
+
+// `v`, a record or one of several, for a write at `node` to field `name` that says nothing of what is open beside it
+// (T6.1a): each that a test showed to be what nothing said before is of its own type. Null where the test showed something
+// of a field that isn't open.
+export function besideOpen(
+  w: Walk,
+  v: Value,
+  name: string,
+  node: i32,
+): Value | null {
+  const ts = w.ts
+  const isUnsaidOf = (m: i32) => {
+    const own = fieldOf(ts, ownOf(ts, m), name)
+    const now = given(w.opens, own)
+    return isOpen(w.opens, own)
+      && isContainer(madeKind(ts, now))
+      && (isUnsaid(w, now) || !isOpen(w.opens, now))
+      && !holdsFunc(ts, own)
+  }
+  const isBeside = (m: i32) => {
+    const own = fieldOf(ts, ownOf(ts, m), name)
+    const known = fieldOf(ts, knownAs(ts, m), name)
+    return if own < 0 { known >= 0 && ownOf(ts, m) != m } else { !isOpen(w.opens, own) && same(ts, own, known) }
+  }
+  const ms = membersOf(ts, v.ty)
+  const shown = ms.filter((m) => isShown(w.opens, m))
+  if shown.length == 0 || !shown.every((m) => isBeside(m) || isUnsaidOf(m)) {
+    return null
+  }
+  // What is open in the field itself is of the tested type from here.
+  for m in shown {
+    if isUnsaidOf(m) { goesOn(w, plain(fieldOf(ts, m, name), v.op), node) }
+  }
+  const to = unionOf(
+    ts,
+    ms.map((m) => {
+      if !shown.includes(m) { return m }
+      const own = ownOf(ts, m)
+      if fieldOf(ts, own, name) >= 0 { return own }
+      // Its type doesn't have the field: the test alone showed it.
+      const ty = fieldOf(ts, knownAs(ts, m), name)
+      return provedAs(ts, own, recordOf(ts, [{ name, ty, readonly_: false }]))
+    }),
+  )
+  return plain(to, narrowedTo(w, v.op, v.ty, to))
+}
