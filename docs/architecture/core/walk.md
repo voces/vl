@@ -75,8 +75,9 @@ which every way out waits for what its own call gives begins once more, with a v
 stand (`settleModule`), and then they are closed: a later module reads them and cannot change them
 ([M7.1](../../spec/modules.md#m7-1)). A function whose types are not all written is walked there with those left out,
 so that what it stores whatever it is called with counts as well. A module of `std` is walked only as far as a program
-uses it, so no other function of it counts, and one that only declares is started if
-anything the program can call, the calls of its loop included, uses one of its variables. A top-level variable that no function holds and no import names is a local
+uses it, so no other function of it counts, and one that only declares is started where
+code of the program uses its variables: every walk that code comes of, those of `mend` too, ends with `module.vl:settle`,
+which starts such modules and makes the calls of the loop. A top-level variable that no function holds and no import names is a local
 of the module's start. The walk of a cell begins with what the tests above its declaration showed of the variables that
 its first value names (`Instance.shown`). The start finds that out (`handed_facts.vl:handToCell`). Once a round changes
 nothing else, `handsOver` gives each cell what is news, what uses gave the variables goes, and the module is walked again. A

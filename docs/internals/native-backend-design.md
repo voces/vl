@@ -336,7 +336,7 @@ say the same in other words.
 | all | the counters (`$VL_FUEL`, `$VL_GC_STATS`), and the collectors, stacks and caches of wasmtime |
 | all | the file and the declaration of the user's program that the compiler was at when it trapped |
 
-A trap of the driver itself is a bug in vl: the report says so and the exit code is 70 (`linux.vl:isTool`).
+A trap of the driver itself is a bug in vl: the report says so and the exit code is 70 (`linux.vl:isTool`). Running out of memory counts as one.
 
 A trap's report begins with its reason and has no trace of an engine's. `-O` and `-O3` change nothing for a program that
 runs as machine code, which is always optimized. `--no-capture` runs
