@@ -162,7 +162,7 @@ function addSize(address: string) {
 ```
 
 If another `addSize` runs during the wait, a result is lost. So nothing else runs unless the program started several
-tasks, and then only at a call that waits. Which functions may wait is inferred, shown by `vl type`, and never
+tasks, and then only at a call that waits. Which functions may wait is inferred, shown by the editor on hover, and never
 written. Whether a waiting task keeps a stack of its own or its functions are cut into pieces is open; both are tried
 in step 14. In a browser JSPI pauses a call, but not one that JavaScript makes in the ordinary way; the inferred fact
 lets the compiler refuse that.

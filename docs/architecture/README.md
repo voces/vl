@@ -122,9 +122,9 @@ line says how much.
 | [`cli-pump`](cli-pump.md) | the seed alone parses a command line and decides compile policy; the host serves its commands | partial |
 | [`host-floor`](host-floor.md) | every host-floor import is one `FS_FLOOR` row; each host provides exactly the rows' names, with their signatures, and nothing else | partial |
 | [`fmt`](fmt.md) | `vl fmt` changes layout only: the output keeps the input's tokens and every comment's anchor, and is its own fixed point | partial |
-| [`type-query`](type-query.md) | hover and `vl type` take a name's type from one function over one checked program, so they print the same text | partial |
 | [`oracle`](oracle.md) | generated well-typed programs that check must build and match the oracle | built |
 | [`held-headers`](held-headers.md) | a loop reads a list's or string's header once only where nothing in it can change the header, by reads that cannot trap | built |
+| [`module-places`](module-places.md) | one function says which source line each byte of a module comes from; a source map of other code gives none | partial |
 | [`stackify`](stackify.md) | evaluation order is the order of `let`s; lowering proves no order | partial |
 | [`native-code`](native-code.md) | A program becomes a native file only if every part of its closed Logical IR has code, and `native/x64.vl` alone writes the bytes, each operand exactly; every place in an old object that refers to a new one has its mark; every address behind a call has the place of the statement it was written for; every byte of code has one place, and one way back to its caller whatever way the code came there | partial |
 | [`js-embed`](js-embed.md) | every crossing kind a JS host needs is in the module's `vl-abi` section; one loader turns a user module into an instance | partial |
