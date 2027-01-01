@@ -104,18 +104,27 @@ type Fit = "fits" | "itself" | "apart"
 
 // A value of type `from` goes where a `to` is. `part`: inside a container that isn't made there. `before`: it can be
 // changed while it is still stored as a `from`.
-type Flow = { from: i32, to: i32, part: boolean, before: boolean }
+type Flow = {
+  from: i32,
+  to: i32,
+  part: boolean,
+  before: boolean,
+  onlyReads: boolean,
+}
+
+// The types that a function takes and gives, and `Instance.onlyReads`.
+type Sig = { params: i32[], result: i32, onlyReads: boolean }
 
 // What the code of a program hands on, each pair of types once.
 export type Flows = {
-  // By step, the pairs of types that `Reader.once` did and that look nothing up.
+  // By twice the step, and one more in a function that only reads, the pairs of types that `Reader.once` did and that look nothing up.
   done: Map<i32, Set<i64>>,
   met: Set<i64>,
   flows: Flow[],
   // By name: the first call of each function, and those at other types.
   called: Map<string, Callee>,
   others: Callee[],
-  sigs: Map<string, { params: i32[], result: i32 }>,
+  sigs: Map<string, Sig>,
   // The type of the record of each function that captures.
   closures: Map<string, i32>,
   // A step whose types say too little.
@@ -364,8 +373,9 @@ function nearIn(
 }
 
 // The pairs of types asked about already in a round of `settleFlows`, and those of a container and the member that it is
-// read as. One that doesn't fit ends the round, so all of them fit if the round gets to its end.
-type Met = { pairs: Set<i64>, read: Set<i64> }
+// read as. One that doesn't fit ends the round, so all of them fit if the round gets to its end. `readOnly`: who takes
+// these values writes nothing into them.
+type Met = { pairs: Set<i64>, read: Set<i64>, readOnly: boolean }
 
 // How a `from` fits where a `to` is, and what it hides there, which goes into `h`.
 function fitOf(
@@ -432,7 +442,10 @@ function isReadAs(
   // A part stored as a `has` is read, and written unless `isRead`, as a `kid`.
   const fits = (has: i32, kid: i32, isRead: boolean): boolean => {
     return fitOf(ts, h, has, kid, true, met) == "fits"
-      && (isRead || !isFixedType(ts, has) || textsOf(ts, kid) != "any")
+      && (isRead
+      || met.readOnly
+      || !isFixedType(ts, has)
+      || textsOf(ts, kid) != "any")
   }
   if n.form != "record" {
     for kid, i in z.kids {
@@ -712,6 +725,7 @@ function noteFlow(
   to: i32,
   part: boolean,
   before: boolean,
+  onlyReads: boolean,
 ) {
   if from == to
     || from < 0
@@ -721,10 +735,12 @@ function noteFlow(
     || from == NEVER {
     return
   }
-  const key = pairOf(from, to, part) * 2 + (if before { 1 as i64 } else { 0 })
+  const key = pairOf(from, to, part) * 4
+    + (if before { 1 as i64 } else { 0 })
+    + (if onlyReads { 2 as i64 } else { 0 })
   if f.met.has(key) { return }
   f.met.add(key)
-  f.flows.push({ from, to, part, before })
+  f.flows.push({ from, to, part, before, onlyReads })
 }
 
 // Notes what the code of `i` hands on. Its statements are there.
@@ -732,7 +748,7 @@ export function noteFlows(ts: Types, f: Flows, i: Instance) {
   const c = i.code
   const params: i32[] = []
   for k in 0 until c.params { params.push(c.vars[k].ty) }
-  f.sigs[i.key] = { params, result: c.result }
+  f.sigs[i.key] = { params, result: c.result, onlyReads: i.onlyReads }
   for x in c.calls {
     if x.host { continue }
     const had = f.called[x.key]
@@ -747,14 +763,15 @@ export function noteFlows(ts: Types, f: Flows, i: Instance) {
   const q: Reader = {
     once: (step, from, to, read) => {
       const key = pairKey(from, to)
-      const done = f.done[step] ?? Set()
+      const at = step * 2 + (if i.onlyReads { 1 } else { 0 })
+      const done = f.done[at] ?? Set()
       if done.has(key) { return }
       asked = false
       read()
       // Each function that looks a text up is told so.
       if !asked {
         done.add(key)
-        f.done[step] = done
+        f.done[at] = done
       }
     },
     take: (from, to, o, part) => {
@@ -762,7 +779,7 @@ export function noteFlows(ts: Types, f: Flows, i: Instance) {
         c.looksUp = true
         asked = true
       }
-      noteFlow(f, from, to, part, o != null)
+      noteFlow(f, from, to, part, o != null, i.onlyReads)
     },
     unsaid: () => { f.unsaid = true },
     rec: (t) => {
@@ -772,8 +789,8 @@ export function noteFlows(ts: Types, f: Flows, i: Instance) {
         f.closures[name] = t
       } else {
         // Whoever makes the record and whoever reads it have to agree.
-        noteFlow(f, t, had, true, false)
-        noteFlow(f, had, t, true, false)
+        noteFlow(f, t, had, true, false, false)
+        noteFlow(f, had, t, true, false, false)
       }
     },
   }
@@ -836,9 +853,17 @@ function lookupsAmong(
   h: Hidden,
 ): Map<string, Lookup> | null {
   const out: Map<string, Lookup> = Map()
-  const met: Met = { pairs: Set(), read: Set() }
+  const met: Met = { pairs: Set(), read: Set(), readOnly: false }
+  const looks: Met = { pairs: Set(), read: Set(), readOnly: true }
   for x in f.flows {
-    const fit = fitOf(ts, h, x.from, x.to, x.part, met)
+    const fit = fitOf(
+      ts,
+      h,
+      x.from,
+      x.to,
+      x.part,
+      if x.onlyReads { looks } else { met },
+    )
     if fit == "apart" { return null }
     if fit == "itself" {
       const l = { at: if x.before { x.from } else { x.to }, to: x.to }
@@ -851,7 +876,8 @@ function lookupsAmong(
       if numbered.has(x.key) { continue }
       return null
     }
-    const goes = (from: i32, to: i32) => from < 0 || to < 0 || to == VOID || fitOf(ts, h, from, to, true, met) == "fits"
+    const by = if s.onlyReads { looks } else { met }
+    const goes = (from: i32, to: i32) => from < 0 || to < 0 || to == VOID || fitOf(ts, h, from, to, true, by) == "fits"
     if !goes(s.result, x.result) { return null }
     for t, k in x.params {
       if k < s.params.length && !goes(t, s.params[k]) { return null }

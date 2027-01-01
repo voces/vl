@@ -1,6 +1,7 @@
 // `std:loop` — what runs once the top-level code has ended: one call at a time, as sockets and timers
 // become ready, until none is left. Only std imports it, for `std:timer`, `std:net` and `std:http`, and what runs
-// native tests; a program that uses one of them gets a call of `run` behind its last statement.
+// native tests. A program that uses one of them gets a call of `run` behind its last statement, or of `begin` where
+// the host waits by itself.
 
 import { i64le, zeroBytes } from "std:bytes"
 import { monotonicNanos } from "std:time"
@@ -32,11 +33,20 @@ let soon: { owner: i32, call: () => void }[] = []
 // Who the code that runs belongs to: 0 for the program, and above it the parts of a test. What is made belongs to the
 // same, and so does what runs when it is called.
 let owner = 0
+// Tells a host that waits by itself when the first timer is due. It is null during the top-level code and `turn`, which
+// tell the host at their end, and in a native program.
+let tell: (() => void) | null = null
 // Numbers sources and timers, so that what the system tells of a closed socket never reaches another.
 let made: i64 = 0
 
 const SIZE = 12
 const events = zeroBytes(256 * SIZE)
+
+// What follows when the next call comes sooner or later than before.
+function firstChanged() {
+  const f = tell
+  if f != null { f() }
+}
 
 function next(): i64 {
   made += 1
@@ -44,7 +54,10 @@ function next(): i64 {
 }
 
 // Calls `f` once this call has ended.
-export function callSoon(f: () => void) { soon.push({ owner, call: f }) }
+export function callSoon(f: () => void) {
+  soon.push({ owner, call: f })
+  if soon.length == 1 { firstChanged() }
+}
 
 // Has all that is made from now on belong to `to`.
 export function belong(to: i32) { owner = to }
@@ -95,6 +108,7 @@ export function startTimer(
   }
   timers.push(t)
   rise(t)
+  if t.place == 0 { firstChanged() }
   return t
 }
 
@@ -104,10 +118,12 @@ export function cancel(self: Timer) {
   if at < 0 { return }
   self.place = -1
   const last = timers.pop()
-  if last == null || last === self { return }
-  put(last, at)
-  rise(last)
-  sink(last)
+  if last != null && last !== self {
+    put(last, at)
+    rise(last)
+    sink(last)
+  }
+  if at == 0 { firstChanged() }
 }
 
 function isBefore(a: Timer, b: Timer): boolean {
@@ -141,13 +157,15 @@ function sink(t: Timer) {
   }
 }
 
-// Calls the timers that are due. One that repeats keeps its times, and skips those that have passed.
+// Calls the timers that are due, but for those made meanwhile. One that repeats keeps its times, and skips those that
+// have passed.
 function callTimers() {
   if timers.length == 0 { return }
   const now = monotonicNanos()
+  const newest = made
   while timers.length > 0 {
     const t = timers[0]
-    if t.at > now { return }
+    if t.at > now || t.order > newest { return }
     if t.gap < 0 {
       t.cancel()
     } else {
@@ -157,6 +175,18 @@ function callTimers() {
     const call = t.call
     owner = t.owner
     call(t)
+  }
+}
+
+// Calls the timers that are due, and then what was asked for with `callSoon`.
+function callDue() {
+  callTimers()
+  const now = soon
+  soon = []
+  for s in now {
+    const call = s.call
+    owner = s.owner
+    call()
   }
 }
 
@@ -194,14 +224,7 @@ function isLeft(from: i32): boolean {
 export function runFor(from: i32, ms: i64): boolean {
   const end = if ms < 0 { -1 } else { monotonicNanos() + ms * 1000000 }
   while true {
-    callTimers()
-    const now = soon
-    soon = []
-    for s in now {
-      const call = s.call
-      owner = s.owner
-      call()
-    }
+    callDue()
     if soon.length == 0 && !isLeft(from) { return true }
     let wait = patience()
     if end >= 0 {
@@ -209,7 +232,7 @@ export function runFor(from: i32, ms: i64): boolean {
       if rest <= 0 { return false }
       if wait < 0 || wait > rest { wait = rest }
     }
-    const n = __timer_wait__(events, wait)
+    const n = __net_wait__(events, wait)
     for k in 0 until n {
       const s = sources[i64le(events, k * SIZE + 4)]
       if s != null {
@@ -219,4 +242,26 @@ export function runFor(from: i32, ms: i64): boolean {
       }
     }
   }
+}
+
+const MOST_WAIT = 2147483647
+
+// Has the host call `turn` when the first timer is due.
+function tellHost() {
+  const wait = patience()
+  __timer_next__(if wait > MOST_WAIT { MOST_WAIT } else { wait as! i32 })
+}
+
+// What a program has in place of `run` where the host waits by itself, as a web page does: after its top-level code it
+// calls this, which returns at once, and the host calls `turn` later.
+export function begin() {
+  tell = tellHost
+  tellHost()
+}
+
+// Calls what is due, and tells the host when to call this again. The host calls it while no code of the program runs.
+export function turn() {
+  tell = null
+  callDue()
+  begin()
 }

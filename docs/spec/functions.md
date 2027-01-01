@@ -1319,14 +1319,13 @@ print(G(5)) // prints 5
 
 > Status: partial: for `T | ((a: i32) => T)`, a function that leaves the parameter out, as `() => 3` does, is the `T`
 > itself. So `upd(n, () => 0)` is refused for `upd<T>(old: T, next: T | ((prev: T) => T))`, and so is
-> `upd(1, (p) => p + 0.5)`. For a `T | ((x: A) => T)` whose `A` is a type parameter too, a function without a
-> written result is a `T` as a whole. It says nothing for a union of function types alone, as
-> `(() => T) | ((a: string) => T)`. An `i32[] | string[]` is refused at `T | T[]`. Where only a bound rules out the
-> first type, the call is refused, and the next member isn't tried. The same holds where the first member says an `i32`,
-> and a literal such as `0.5`, or the place for an argument whose type is written, needs an `f64`. If members of the same
-> step, or two arguments, say an `i64` and an `f64`, `T` is one of the two, where the call should be refused. If they say
-> a type and the same one with `null`, their order decides. The error of a refused call names one member, and not that
-> there is a choice.
+> `upd(1, (p) => p + 0.5)`. For a `T | ((x: A) => T)` whose `A` is a type parameter too, a function without a written
+> result is a `T` as a whole. It says nothing for a union of function types alone, as `(() => T) | ((a: string) => T)`. An `i32[] | string[]`
+> is refused at `T | T[]`. Where the first member says an `i32`, and a literal such as `0.5`, or the place for an
+> argument whose type is written, needs an `f64`, the call is refused, and the next member isn't tried. If members of
+> the same step, or two arguments, say an `i64` and an `f64`, `T` is one of the two, where the call should be refused.
+> If they say a type and the same one with `null`, their order decides. The error of a refused call names one member,
+> and not that there is a choice.
 
 ### <a id="t9-7"></a>**T9.7** What a body asks of its type parameters
 

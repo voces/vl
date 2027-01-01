@@ -236,7 +236,7 @@ If you choose the type of the result with a type argument, as in `fromJson<T>`
 ([STD3.10](#std3-10)), a success is wrapped: `{ value: T } | E`. `E` has no field `value`.
 
 `readJson<T>` of `std:http` ([STD3.13b](#std3-13b)) is the exception: it gives `T | JsonError`, and refuses a `T` that is
-a record with fields of all the names of `JsonError`'s, or a union with one.
+a record whose field names include all of `JsonError`'s or are all among them, or a union with one.
 
 > Why: With `T | E`, a `T` with all the fields of `E` would look like the error. `{ value: T }` and the error
 > share no field, so `is` can tell them apart for every `T`. A `new` type would not help: it does not exist
@@ -275,8 +275,8 @@ Some std modules need something from the host, such as files.
 | host | provides |
 | --- | --- |
 | `vl run`, `vl test` | every std module but `std:net` ([STD3.12](#std3-12)), `std:timer` ([STD3.11](#std3-11)) and `serve` of `std:http` ([STD3.13](#std3-13)) |
-| `vl run --engine=node`, `bun`, `deno` or `js` | those of `vl run` but `std:wasm` ([STD3.8](#std3-8)) |
-| the JavaScript loader | `std:io`, `std:time` and `std:random`, but not `std:fs`, `std:process`, `std:env`, `std:args`, `std:wasm`, `std:net`, `std:timer` or `serve` of `std:http` |
+| `vl run --engine=node`, `bun`, `deno` or `js` | those of `vl run` and `std:timer`, but not `std:wasm` ([STD3.8](#std3-8)) |
+| the JavaScript loader | `std:io`, `std:time`, `std:random` and `std:timer`, but not `std:fs`, `std:process`, `std:env`, `std:args`, `std:wasm`, `std:net` or `serve` of `std:http` |
 | a program from `vl build --target=linux-x64` | every one but `std:wasm` |
 
 Every other std module works on any host.
@@ -293,14 +293,15 @@ leave out code that it can prove never runs. A later compiler never leaves out l
 is a native one, and the error names the module. So the JavaScript loader refuses a program that
 calls `readTextFile`, and names `std:fs`.
 
-**No std host function calls back into your program.** It returns without running any of the
-program's exports, on every host, also on one that you write. What `std:timer` and `std:net` call
-later is called by std, after the top-level code has ended ([STD3.11](#std3-11)).
+**No std host function calls back into your program** before it returns. It runs none of the
+program's exports, on every host, also on one that you write. What `std:timer` and `std:net` call later,
+std calls once the top-level code has ended, one call at a time ([STD3.11](#std3-11)).
 
 > Why: A program that needs files can do nothing without them, so it is best to know before it starts, by the
 > name of the module that you imported. A program that loads on a host today still loads there later, because
-> what it can reach only gets smaller. Since host functions never call back, you can call them while the
-> program starts, before every variable has its value ([statements.md §S3.2a](statements.md#s3-2a)).
+> what it can reach only gets smaller. Since no host function calls back before it returns,
+> and std calls nothing until the top-level code has ended, you can call them while the program starts, before every
+> variable has its value ([statements.md §S3.2a](statements.md#s3-2a)).
 
 > Status: partial: `std:time` and `std:random` need their host functions as soon as anything is imported from them,
 > also if it is not used, in a build without `-O`.
@@ -1278,6 +1279,8 @@ ended, std makes the calls, of `std:timer` and `std:net` alike:
   connection that was ended counts as open until the other side has closed too, but, once everything is
   sent, for 2 seconds at most ([STD3.12b](#std3-12b)).
 
+In a program that JavaScript loaded, the page can still call the exports after that ([STD3.11a](#std3-11a)).
+
 `exit` and an error that stops the program end it at once.
 
 **`t.cancel()`** ends the calls of a timer, also inside its own `f`. After the last call it does nothing.
@@ -1301,6 +1304,34 @@ const t = every(50, (_) => { t.cancel() }) // refused: `t` may be read before it
 
 > Why: Top-level code often makes several things that belong together, and a call before all of them are there
 > would find some missing. `f` receives the timer, since it can't read the variable that `every` is to fill.
+
+### <a id="std3-11a"></a>**STD3.11a** Timers under JavaScript
+
+In a web page, and under Node, Bun or Deno, std makes the calls of [STD3.11](#std3-11) from the host's own event loop, in
+the same order.
+
+```vl
+import { Timer, every } from "std:timer"
+
+let t: Timer | null = null
+let n = 0
+export function start() {
+  t?.cancel()
+  t = every(1000, (_) => { n += 1; print("\{n}") })
+}
+export function stop() { t?.cancel() }
+```
+
+- **The first call** comes after the JavaScript loader's `load` has returned.
+- **Exports** that the page calls by itself run between the calls, and may make and cancel timers. Timers that are due
+  together may be called without a pause.
+- **When no timer is left**, the page can still call the program's exports, and these may make new timers.
+  `vl run --engine=node` ends then, as a native program does.
+- **An error in a call** is reported like one in the top-level code, and std makes no more calls, also none of timers that
+  an export makes later. The page can still call the exports.
+- **An error in an export** goes to the page that called it, and the timers go on.
+- **A browser may call later than asked:** timers that follow each other come at most about every 4 milliseconds, and in a
+  tab that is hidden they may be late by a minute or more.
 
 ### <a id="std3-12"></a>**STD3.12** Connections to other programs
 
@@ -1449,7 +1480,8 @@ print("http://localhost:\{server.port}")
 - **`port` and `host`** are those of `listen` ([STD3.12](#std3-12)): without a `host`, only programs on the same
   machine reach the server. If the port can't be opened, the program ends with exit code 1 and the reason.
 - **`server.close()`** takes no more connections, and ends those that wait for a request. On each of the others, the first
-  request that has begun to come is still answered.
+  request that has begun to come is still answered. What is left after `requestSeconds` ends, except
+  connections that were handed over ([STD3.13b](#std3-13b)).
 - **The requests of one connection** are answered in their order, also if they come at once.
 - **An error that stops the program** in `request` stops the whole server.
 
@@ -1487,10 +1519,12 @@ and the reason, and ends the connection:
 | --- | --- |
 | a first line that isn't a method, an address and a version with one space between them, or an address that begins neither with `/` nor as `http://` or `https://` with a host, or has a `#` (`OPTIONS` may also have `*`) | 400 |
 | a line that ends in a line feed or a carriage return alone, not in both; a header that goes on in the next line; a space before its colon; a control character | 400 |
+| two of one of the headers `Authorization`, `Content-Range`, `Content-Type`, `From`, `If-Modified-Since`, `If-Range`, `If-Unmodified-Since`, `Max-Forwards`, `Origin`, `Proxy-Authorization`, `Range`, `Referer` or `User-Agent` | 400 |
 | `Content-Length` twice, not a whole number, or beside `Transfer-Encoding` | 400 |
 | a `Host` that comes twice, that is neither empty nor a host, that differs from the one in a whole address, or that is missing in HTTP/1.1 | 400 |
 | a path, query or header that is not UTF-8, or a `%` without two hexadecimal digits | 400 |
-| a `Transfer-Encoding` that doesn't end in `chunked`, or in HTTP/1.0, or chunks that are not right | 400 |
+| a `Transfer-Encoding` that doesn't end in `chunked`, or in HTTP/1.0, or chunks that are not right, with their extensions and the headers behind them | 400 |
+| an `Expect` other than `100-continue`, in HTTP/1.1 | 417 |
 | a `Transfer-Encoding` with another coding before `chunked`; the method `CONNECT` | 501 |
 | a version of HTTP other than 1.1 and 1.0 | 505 |
 
@@ -1499,13 +1533,31 @@ program. What is left out is as here:
 
 | limit | without it | past it |
 | --- | --- | --- |
-| `headerBytes` | 16384 for the first line and the headers together, and for what stands beside the chunks of a body | status 431, or 414 for the first line alone |
+| `headerBytes` | 16384 for the first line and the headers together, and for what stands beside the chunks of a body, without the first 16 bytes or more for each chunk | status 431, or 414 for the first line alone |
 | `bodyBytes` | 1048576 | status 413 |
-| `headerSeconds` | 60 until the headers are there, and as long for a connection to wait between two requests | status 408, or only the end if nothing came |
-| `requestSeconds` | 300 until the body is there, or in which a client takes nothing of its responses | status 408, or the end |
-| `connections` | 10000 open at once | the others wait |
+| `headerSeconds` | 60 from the first byte until the headers are there | status 408 |
+| `requestSeconds` | 300 until the body is there | status 408 |
+| `requestSeconds` | as counted below, 300 for a client to read all that waits for it, or 1000 bytes a second of it | the end |
+| `idleSeconds` | 75 without a request | the end |
+| `connections` | 10000 sockets at once | see below |
 
-More than 100 headers are refused with status 431, whatever `limits` says.
+More than 100 headers are refused with status 431, whatever `limits` says, and so are more than 100 behind a body in chunks.
+
+**How fast a client has to read** is counted by what the system takes for it. The system keeps some megabytes on their way,
+and tells of them only in large steps. So a client that gets a response of many megabytes may need several thousand
+bytes a second. If yours are slower, set `requestSeconds` higher.
+
+**When the last of `connections` is taken**, the server makes room before the next client comes:
+- It ends some connections that have had no request for about 2 seconds or longer.
+- If there are none, new clients wait, and each response ends its connection.
+- A connection also counts after its end, until the client has closed it too, or for 2 seconds.
+
+The system has a limit of its own on the files and connections of a program, often 1024 (`ulimit -n`). At that limit, connections
+without a request are ended too, but a handler can open no file. So set `connections` below it.
+
+**How much memory clients can take** follows from these limits: for each connection about twice `bodyBytes`, and 1 MB and a
+response that it has yet to read. A WebSocket has limits of its own ([STD3.14](#std3-14)). For a server that everyone can reach,
+set `connections` to what the machine has room for.
 
 ```vl
 import { RequestError, readRequest } from "std:http"
@@ -1517,6 +1569,7 @@ function told(head: string): string {
 }
 print(told("GET /a HTTP/1.1\r\nHost: x")) // prints /a
 print(told("GET /a HTTP/1.1")) // prints 400 no `host` header
+print(told("GET /a HTTP/1.1\r\nHost: x\r\nRange: a\r\nRange: b")) // prints 400 two `range` headers
 ```
 
 > Why: Two programs that disagree about where a request ends let one client put a request into another's
@@ -1531,9 +1584,10 @@ print(told("GET /a HTTP/1.1")) // prints 400 no `host` header
 - `headers` has the names in lower case. Values sent under one name are joined with `, `, and those of `cookie` with `; `.
 - `body` is the bytes, all of them. `q.readText()` gives `string | Utf8Error`.
 - `q.readJson<T>()` gives `T | JsonError`, and takes `strict`, by the rules of `fromJson` ([STD3.10](#std3-10)). Bytes that
-  aren't UTF-8 are a `"syntax"` error. A record `T` with fields named `at`, `kind`, `path` and `msg`, or a union with one, is
-  refused, since it could be taken for a `JsonError` ([STD2.4a](#std2-4a)). `readJson` doesn't look at the content type. So a
-  server that knows its users by cookies has to check `q.headers["content-type"]` or `origin` itself.
+  aren't UTF-8 are a `"syntax"` error. A record `T` is refused if it has all of the fields `at`, `kind`, `path` and `msg`, or no
+  others, and so is a union with one: an error could be taken for it, or it for an error ([STD2.4a](#std2-4a)). `readJson`
+  doesn't look at the content type. So a server that knows its users by cookies has to check `q.headers["content-type"]` or
+  `origin` itself.
 - There is no address of the client. A proxy in front can send it in a header.
 
 ```vl
@@ -1542,7 +1596,7 @@ import { testRequest } from "std:http"
 type Place = { at: i32, kind: string, path: string, msg: string }
 const q = testRequest("POST", "/places?near=a&near=b", "[1, 2]")
 print("\{q.path} \{q.queryAll("near").length}") // prints /places 2
-const p = q.readJson<Place>() // refused: `readJson` gives `T | JsonError`, and this record could be taken for a `JsonError`
+const p = q.readJson<Place>() // refused: `readJson` gives `T | JsonError`, and this record has only field names of a `JsonError`
 ```
 
 **A `Response`** is a record with `status`, `headers`, `cookies` and `body`, which is bytes. `text(body)` and `json(value)`
@@ -1604,7 +1658,7 @@ const _ = serve({ port: 8080, request: app })
 
 **For tests**, on any host:
 - **`testRequest(method, target, body)`** makes a request, with a `host` and, if there is a body, a `content-length`. It
-  stops the program where `serve` would refuse the request.
+  stops the program where `serve` would refuse the first line. The length of the body isn't checked.
 - **`readRequest(bytes)`** reads one from the bytes that a client would send, with the limits of
   [STD3.13a](#std3-13a). It gives `{ request, used }`, where `used` is how many bytes it takes, a `RequestError`,
   `{ status, msg }`, or `null` if more has to come.
@@ -1681,7 +1735,7 @@ const _ = serve({ port: 8080, request: app })
 | --- | --- | --- |
 | `messageBytes` | 1048576 for one message | the client gets code 1009 |
 | `unsentBytes` | 16777216 that still wait when another message is sent | the connection ends at once, with 1006 |
-| `pingSeconds` | 30 from one ping to the next | if nothing came from the client in this time, the connection ends, with 1006. While bytes wait for it, what counts instead is whether it took any |
+| `pingSeconds` | 30 from one ping to the next | if nothing came from the client in this time, the connection ends, with 1006. While bytes wait for it, it has to take all of them in this time instead, or 1000 bytes a second |
 
 The system itself keeps some megabytes on their way to a client, and tells of them only in large steps. So for slow
 clients that get much at once, set `pingSeconds` higher.
