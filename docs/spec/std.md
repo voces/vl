@@ -1991,8 +1991,8 @@ print("\{counts[0]} \{counts[1]} \{counts[2]}") // prints 2 2 1
 ```
 
 - `job` is a function that only calculates ([STD3.16a](#std3-16a)).
-- The jobs read a copy of `input` as `clone` makes it ([STD3.15](#std3-15)), from the time of the call. So `===` in a job never
-  finds a value of the program outside the job, and a record has only the fields that its type names.
+- The jobs read a copy of `input` as `clone` makes it ([STD3.15](#std3-15)), from the time of the call. So a record in it
+  has only the fields that its type names.
 - Each result is a copy too, made on its own. Two results share no record, list, map or set, also where both jobs gave the
   same part of the input. What one result holds in two places is one value in it ([STD3.15a](#std3-15a)).
 - `parallel` returns when all results are there. No other code of the program runs in the meantime.
@@ -2014,7 +2014,8 @@ The result of a job rests only on its input, its number and constants. So neithe
 
 - write to the input, or to a variable outside the job;
 - read a `let` of a module, or a `const` with a list, map, set or record that other code could write to;
-- print, read a clock or a file, or call the host in any other way.
+- print, read a clock or a file, or call the host in any other way;
+- ask whether an object of the input is one that a constant holds, by `===` or in an identity map, as it never is in a copy.
 
 The input and the result hold no function, and a job that is a lambda uses no variable of the function around it. Otherwise a
 job is a function as any other: it changes what it made, passes lambdas that use its variables to other functions, calls

@@ -321,6 +321,76 @@ spoils({ k: 1, tags: [1] })
   )
 })
 
+// A function that puts its input and lists of its own into one record, and others that work on it.
+function onState(body: string): string {
+  return said(
+    [
+      "type Cell = { at: i32, near: Cell[] }",
+      "type In = { cells: Cell[], grid: i32[][] }",
+      "type More = { cells: Cell[], hits: i32[] }",
+      "type State = { cells: Cell[], open: i32[], seen: Map<Cell, i32>, last: Cell | null, rows: i32[][], more: More }",
+      "function begin(q: In): State {",
+      "  const more = { cells: q.cells, hits: [] }",
+      "  return { cells: q.cells, open: [1], seen: Map(), last: null, rows: [], more }",
+      "}",
+      "function wrapped(q: In): State {",
+      "  const s = begin(q)",
+      "  s.open.push(1)",
+      "  return s",
+      "}",
+      "function visit(s: State, at: i32) {",
+      "  s.open.push(at)",
+      "  s.seen[s.cells[at]] = at",
+      "  s.rows.push([at])",
+      "  s.last = s.cells[at]",
+      "}",
+      "function shrink(s: State) {",
+      "  s.rows[0][0] = 3",
+      "  s.open.clear()",
+      "}",
+      "function tree(q: In, n: i32): Cell {",
+      "  const c: Cell = { at: n, near: [q.cells[0]] }",
+      "  if n > 0 { c.near.push(tree(q, n - 1)) }",
+      "  return c",
+      "}",
+      "function f(q: In): i32 {",
+      body,
+      "  return 1",
+      "}",
+      "f({ cells: [{ at: 1, near: [] }], grid: [[1]] })",
+    ],
+  )
+}
+
+it("tells the input from what a function put beside it", () => {
+  for body in [
+    "const s = begin(q)\nvisit(s, 0)\nshrink(s)",
+    "const s = wrapped(q)\nvisit(s, 0)\ns.open.pop()\ns.more.hits.push(1)",
+    "for s in [wrapped(q), begin(q)] {\n  visit(s, 0)\n  shrink(s)\n}",
+    "const t = tree(q, 3)\nt.at = 5\nt.near.pop()",
+  ] {
+    expect("\{body}: \{onState(body)}").toEqual("\{body}: a job")
+  }
+  for body in [
+    "const s = begin(q)\ns.cells[0].at = 2",
+    "const s = begin(q)\ns.more.cells[0].at = 2",
+    "const s = wrapped(q)\ns.cells.pop()",
+    "const s = wrapped(q)\nvisit(s, 0)\nconst l = s.last\nif l != null { l.at = 3 }",
+    "const s = wrapped(q)\nvisit(s, 0)\nfor c, n in s.seen { c.at = n }",
+    "const s = wrapped(q)\nvisit(s, 0)\nfor c in s.seen.keys() { c.at = 4 }",
+    "const t = tree(q, 3)\nt.near[1].near[1].near[0].at = 5",
+    "const s = begin(q)\ns.rows = q.grid\ns.rows[0][0] = 4",
+    "const s = begin(q)\ns.rows.push(q.grid[0])\nshrink(s)",
+    "const s = begin(q)\ns.more = begin(q).more\ns.more.cells.pop()",
+    "const s = [begin(q)][0]\ns.more.hits.push(1)\ns.cells[0].near.push(s.cells[0])",
+  ] {
+    const got = onState(body)
+    if !got.startsWith("shares: ") || !got.endsWith("changes the input") {
+      fail("\{body}: \{got}")
+    }
+  }
+})
+
 it("finds a change of the input through two names of one list", () => {
   const head = [
     "type O = { n: i32 }",
@@ -515,13 +585,11 @@ it("copies only for a job that could show that there is no copy", () => {
   }
 })
 
-it(
-  "copies for a `===` only where a copy of the input has other objects",
-  () => {
-    // Whether a job that compares two of its input's records, at `types`, gets a copy.
-    const asks = (types: string, lines: string, more: string): string => {
-      const p = asked(
-        "
+it("copies for a `===` only where one object may be two in a copy", () => {
+  // Whether a job that compares two of its input's records, at `types`, gets a copy.
+  const asks = (types: string, lines: string, more: string): string => {
+    const p = asked(
+      "
 import { parallel } from \"std:thread\"
 type P = { x: i32 }
 type Q = { x: i32, y: i32 }
@@ -530,19 +598,18 @@ const q: Q = { x: 1, y: 2 }
 const input: \{types} = { l: q, r: q, u: q }
 print(parallel(2, input, (q, i) => \{more}).length)
 ",
-      )
-      const own = p.jobs.run.all.list.filter((i) => i.home.key == "std:thread")
-      return "\{own.some((i) => shownName(i) == "parallel" && i.code.calls.some((c) => c.key.includes("onCopy")))}"
-    }
-    const same = "{ l: P, r: P, u: P }"
-    expect(asks(same, "", "q.l === q.r")).toEqual("false")
-    expect(asks("{ l: P, r: P, u: Q }", "", "q.l === q.r")).toEqual("true")
-    expect(asks("{ l: P, r: P, u: Q }", "", "q.l.x + i")).toEqual("false")
-    const fixed = "const FIXED: readonly { readonly x: i32 }[] = [{ x: 1 }]"
-    expect(asks(same, fixed, "q.l === q.r && FIXED[0].x == i")).toEqual("true")
-    expect(asks(same, fixed, "q.l.x + FIXED[0].x")).toEqual("false")
-  },
-)
+    )
+    const own = p.jobs.run.all.list.filter((i) => i.home.key == "std:thread")
+    return "\{own.some((i) => shownName(i) == "parallel" && i.code.calls.some((c) => c.key.includes("onCopy")))}"
+  }
+  const same = "{ l: P, r: P, u: P }"
+  expect(asks(same, "", "q.l === q.r")).toEqual("false")
+  expect(asks("{ l: P, r: P, u: Q }", "", "q.l === q.r")).toEqual("true")
+  expect(asks("{ l: P, r: P, u: Q }", "", "q.l.x + i")).toEqual("false")
+  const fixed = "const FIXED: readonly { readonly x: i32 }[] = [{ x: 1 }]"
+  expect(asks(same, fixed, "q.l === q.r && FIXED[0].x == i")).toEqual("false")
+  expect(asks(same, fixed, "q.l.x + FIXED[0].x")).toEqual("false")
+})
 
 // ── constants ───────────────────────────────────────────────────────────────
 
@@ -908,6 +975,271 @@ it(
     }
   },
 )
+
+it("lets constants that nobody can write share what they hold", () => {
+  const head = [
+    "const A: readonly (readonly i32[])[] = [[1], [2]]",
+    "function first(): readonly i32[] { return A[0] }",
+  ]
+  for of in [
+    "const T: readonly (readonly i32[])[] = [A[1], first(), [3]]",
+    "const T = A",
+  ] {
+    expect(constant(head.concat([of]), "T[x][0] + A[x][0]")).toEqual("a job")
+  }
+  const held = "reads `T`, which other code may hold too"
+  for of in [
+    ["const own = [1]", "const T: readonly (readonly i32[])[] = [A[0], own]"],
+    [
+      "const own: readonly i32[][] = [[1]]",
+      "const T: readonly (readonly i32[])[] = own",
+      "own[0][0] = 2",
+    ],
+    ["let T = [A[0]]", "T = [[x0()]]", "function x0(): i32 { return 1 }"],
+  ] {
+    expect(constant(head.concat(of), "T[x][0]")).toEqual(
+      if of[0].startsWith("let") { "reads `T`, which can change" } else { held },
+    )
+  }
+})
+
+it("finds a field that the type of a constant doesn't name", () => {
+  const head = [
+    "type V = { readonly at: i32 }",
+    "type Open = { readonly at: i32, more: i32[] }",
+    "type Shut = { readonly at: i32, readonly more: readonly i32[] }",
+    "function open(): Open { return { at: 1, more: [1] } }",
+    "function shut(): Shut { return { at: 1, more: [1] } }",
+    "function more(v: V | Open | Shut): i32 {",
+    "  return if v is Open { v.more[0] } else if v is Shut { v.more[0] } else { 0 }",
+    "}",
+  ]
+  const write = [
+    "const u: V | Open = T[0]",
+    "if u is Open { u.more[0] = 2 }",
+  ]
+  expect(
+    constant(
+      head.concat(["const T: readonly V[] = [open()]"]).concat(write),
+      "more(T[0]) + x",
+    ),
+  ).toEqual(
+    "reads `T`, which its module may change or hand on",
+  )
+  expect(
+    constant(head.concat(["const T: readonly V[] = [shut()]"]), "more(T[0]) + x"),
+  ).toEqual(
+    "a job",
+  )
+})
+
+it(
+  "finds a write of a constant through a test for a type that can write",
+  () => {
+    const head = [
+      "type Shut = { readonly l: readonly i32[] }",
+      "type Open = { readonly l: i32[] }",
+      "function shut(): Shut { return { l: [1] } }",
+      "function open(): Open { return { l: [1] } }",
+      "function poke(x: {}): i32 {",
+      "  const u: {} | Open = x",
+      "  if u is Open { u.l[0] += 9 }",
+      "  return 0",
+      "}",
+    ]
+    // The job itself writes.
+    expect(
+      constant(
+        head.concat(["const T: readonly Shut[] = [shut()]"]),
+        "poke(T[0]) + T[x].l[0]",
+      ),
+    ).toEqual(
+      "calls `poke`, which changes what other code may hold",
+    )
+    // The module does.
+    expect(
+      constant(
+        head.concat(["const T: readonly Shut[] = [open()]", "poke(T[0])"]),
+        "T[x].l[0]",
+      ),
+    ).toEqual(
+      "reads `T`, which its module may change or hand on",
+    )
+    // A record of another kind beside it does no harm.
+    expect(
+      constant(
+        head.concat(
+          [
+            "const T: readonly Shut[] = [shut()]", "print(open().l[0])",
+            "print(T.length)",
+          ],
+        ),
+        "T[x].l.length + T[0].l[0]",
+      ),
+    ).toEqual(
+      "a job",
+    )
+  },
+)
+
+it("finds what a constant holds in a record of a field without a name", () => {
+  expect(
+    constant(
+      [
+        "type N = { readonly k: i32 }",
+        "type M = { readonly k: i32, readonly x: i32[] }",
+        "type V = { readonly at: i32 }",
+        "type R = { readonly at: i32, readonly sub: N }",
+        "type W = { readonly at: i32, readonly sub: M }",
+        "function m(): M { return { k: 1, x: [1] } }",
+        "function r(): R { return { at: 1, sub: m() } }",
+        "function seen(v: V): i32 {",
+        "  const u: V | W = v",
+        "  return if u is W { u.sub.x[0] } else { 0 }",
+        "}",
+        "function poke(v: V) {",
+        "  const u: V | W = v",
+        "  if u is W { u.sub.x[0] += 9 }",
+        "}",
+        "const T: readonly V[] = [r()]",
+        "poke(T[0])",
+      ],
+      "seen(T[x])",
+    ),
+  ).toEqual(
+    "reads `T`, which its module may change or hand on",
+  )
+})
+
+it("takes what is put into a constant for one that others hold", () => {
+  const all = constant(
+    [
+      "type Shut = { readonly l: readonly (readonly i32[])[] }",
+      "type Open = { readonly l: i32[][] }",
+      "function shut(): Shut { return { l: [[0]] } }",
+      "const HOME: readonly Shut[] = [shut()]",
+      "function stash(x: {}, o: i32[]) {",
+      "  const u: {} | Open = x",
+      "  if u is Open { u.l.push(o) }",
+      "}",
+      "function made(): i32[] {",
+      "  const o = [1]",
+      "  stash(HOME[0], o)",
+      "  return o",
+      "}",
+      "const T = made()",
+    ],
+    "T[x]",
+  )
+  expect(all).toEqual("reads `T`, which other code may hold too")
+})
+
+// ── the input and its copy ──────────────────────────────────────────────────
+
+// What is said of a job that gives `use`. Nobody can write `ORIGIN`, `SEEN` and `KINDS`.
+function told(use: string): string {
+  return said(
+    [
+      "type Unit = { readonly id: i32 }",
+      "type World = { all: Unit[], me: Unit, by: IdentityMap<Unit, i32> }",
+      "const ORIGIN: Unit = { id: 0 }",
+      "function seen(): IdentitySet<Unit> {",
+      "  const s = IdentitySet<Unit>()",
+      "  s.add({ id: 1 })",
+      "  return s",
+      "}",
+      "const SEEN: readonly IdentitySet<Unit> = seen()",
+      "const KINDS: readonly Unit[] = [{ id: 5 }]",
+      "function same(a: Unit, b: Unit): boolean { return a === b }",
+      "function atOrigin(self: Unit): boolean { return self === ORIGIN }",
+      "function alike<T>(a: IdentityMap<T, i32>, b: IdentityMap<T, i32>): boolean { return a == b }",
+      "function setOf(u: Unit): IdentitySet<Unit> {",
+      "  const s = IdentitySet<Unit>()",
+      "  s.add(u)",
+      "  return s",
+      "}",
+      "function plainSet<T>(x: T): Set<T> {",
+      "  const s = Set<T>()",
+      "  s.add(x)",
+      "  return s",
+      "}",
+      "function mapOf<V>(u: Unit, v: V): IdentityMap<Unit, V> {",
+      "  const m = IdentityMap<Unit, V>()",
+      "  m[u] = v",
+      "  return m",
+      "}",
+      "function f(w: World): boolean { \{use} }",
+      "f({ all: [], me: { id: 1 }, by: IdentityMap() })",
+    ],
+  )
+}
+
+it("lets a job ask which objects of its input are the same", () => {
+  for use in [
+    "return w.all.some((other) => other !== w.me)",
+    "return w.all.some((other) => same(other, w.me))",
+    "return setOf(w.me).has(w.all[0]) || w.by.has(w.me)",
+    "return alike(w.by, mapOf(w.me, 1))",
+    // One that it made is none of its input.
+    "const own: Unit = { id: 1 }\nreturn w.me === own || setOf(own).has(w.me)",
+    // Two constants.
+    "return same(ORIGIN, KINDS[0]) || setOf(ORIGIN).has(KINDS[0])",
+    // What a map holds for a key is not among its keys.
+    "const kinds = IdentityMap<Unit, Unit>()\nkinds[w.me] = KINDS[0]\nreturn kinds.has(w.all[0]) && kinds[w.me] === KINDS[0]",
+    "const kinds = IdentityMap<Unit, Unit>()\nkinds[w.me] = KINDS[0]\nfor u, k in kinds {\n  if u === w.me && k === KINDS[0] { return true }\n}\nreturn false",
+    // `==` asks what they hold.
+    "return w.me == ORIGIN || w.all.includes(ORIGIN) || plainSet(ORIGIN).has(w.me)",
+  ] {
+    expect("\{use}: \{told(use)}").toEqual("\{use}: a job")
+  }
+})
+
+it("refuses a job that tells its input from a copy by a constant", () => {
+  for use in [
+    "return w.me === ORIGIN",
+    "return ORIGIN !== w.all[0]",
+    "return same(ORIGIN, w.me)",
+    "return w.me.atOrigin()",
+    "return w.all.some((u) => u === ORIGIN)",
+    "return w.all.some(atOrigin)",
+    "const both = [ORIGIN, w.me]\nreturn both[0] === both[1]",
+    "return SEEN.has(w.me)",
+    "return setOf(ORIGIN).has(w.me)",
+    "return setOf(w.me).has(ORIGIN)",
+    "const s = setOf(ORIGIN)\ns.add(w.me)\nreturn s.length == 1",
+    "const s = setOf(ORIGIN)\ns.delete(w.me)\nreturn s.length == 1",
+    "return mapOf(ORIGIN, 1)[w.me] != null",
+    "return setOf(w.me) == SEEN",
+    "return alike(w.by, mapOf(ORIGIN, 1))",
+    "return [{ by: w.by }] == [{ by: mapOf(ORIGIN, 1) }]",
+    "return [w.by].includes(mapOf(ORIGIN, 1))",
+    "return plainSet(mapOf(ORIGIN, 1)).has(w.by)",
+    "return w.by.keys()[0] === ORIGIN",
+  ] {
+    if !told(use).startsWith("copy: ") { fail("\{use}: \{told(use)}") }
+  }
+  expect(told("return same(w.me, ORIGIN)")).toEqual(
+    "copy: `f` can't be a job: it calls `same`, which asks whether an object of the input is one that a constant holds, by `===` or in an identity map, which is never so for a copy: compare something in them, such as an id",
+  )
+})
+
+it("lets a job use the patterns of std:regex", () => {
+  const src = "
+import { Regex, anyChar, digit, find, findAll, ignoreAsciiCase, literal, many, or, regex, replaceMatches, seq, wordEdge } from \"std:regex\"
+const WORD = regex(\"(?<name>[a-z]+)\\\\d*\")
+function f(s: string, r: Regex): i32 {
+  const own = seq([literal(\"a\").ignoreAsciiCase(), digit.many(), wordEdge])
+  const text = regex(\"a|b\").or(anyChar).replaceMatches(s, (m) => m.text + \"x\")
+  return (own.find(text)?.end ?? 0) + WORD.findAll(s).length + r.findAll(s).length
+}
+function g(r: Regex): boolean { return r === digit }
+f(\"ab1\", WORD)
+g(WORD)
+"
+  const p = asked(src)
+  expect(answers(p, "f")).toEqual(PASSES)
+  expect(answers(p, "g").map((a) => a.slice(0, 5))).toEqual(["copy:"])
+})
 
 // ── outputs ─────────────────────────────────────────────────────────────────
 

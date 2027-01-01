@@ -71,10 +71,23 @@ import {
   isWalkStep,
 } from "./code"
 import { shownName } from "./early"
-import { changeOf, ensure, leaveOut, newEffects } from "./effects"
+import {
+  changeOf,
+  ensure,
+  isOwnOfStd,
+  leaveOut,
+  meetOf,
+  newEffects,
+} from "./effects"
 import { asWritten, holdsFunc, ownOf } from "./fits"
 import { hostKey } from "./hosts"
-import { Constants, isSilent, newConstants, whyNotRead } from "./job_constants"
+import {
+  Constants,
+  fixedOf,
+  isSilent,
+  newConstants,
+  whyNotRead,
+} from "./job_constants"
 import { Reached, reachedBy } from "./job_reach"
 import { FACTS } from "./machine_sigs"
 import { Instance, isStd } from "./record"
@@ -87,8 +100,8 @@ import { Run } from "./values"
 
 // What keeps a function from being a job. "shares": it reads or writes what other code may write meanwhile, or changes
 // its input. "outside": what it does can be told outside the program, or rests on it. "form": a function crosses
-// from one thread to the other, or something has no rule here.
-export type Trouble = "shares" | "outside" | "form"
+// from one thread to the other, or something has no rule here. "copy": it can tell its input from a copy of it.
+export type Trouble = "shares" | "outside" | "form" | "copy"
 
 // `why` is what the last function of `way` does, as a part of a sentence, and `way` has the functions that lead
 // there from the job, which is not among them.
@@ -131,6 +144,10 @@ export function findingsOf(
   // Only what the job makes runs.
   fx.through = r.runs
   for g in given { leaveOut(fx, g.key) }
+  fx.fixed = fixedOf(j.constants, r.globals)
+  for key, _ty in r.globals {
+    if isOwnOfStd(key) && !isSilent(key) { fx.asked.add(key) }
+  }
   ensure(fx, [i.key])
   const input = changeOf(fx, i.key)
   if input != null {
@@ -138,7 +155,16 @@ export function findingsOf(
       found,
       "shares",
       if input.isParam && i.around.length == 0 { "changes the input" } else { "changes what other code may hold" },
-      named(j, input.way.map((key) => j.run.all.byKey[key] ?? -1)),
+      wayOf(j, input.way),
+    )
+  }
+  const meets = meetOf(fx, i.key)
+  if meets != null {
+    note(
+      found,
+      "copy",
+      "asks whether an object of the input is one that a constant holds, by `===` or in an identity map, which is never so for a copy: compare something in them, such as an id",
+      wayOf(j, meets),
     )
   }
   return found
@@ -230,6 +256,10 @@ function wayTo(j: Jobs, r: Reached, at: i32): string[] {
     k = r.by[k] ?? -1
   }
   return named(j, way.reversed())
+}
+
+function wayOf(j: Jobs, keys: string[]): string[] {
+  return named(j, keys.map((key) => j.run.all.byKey[key] ?? -1))
 }
 
 // Their names as a message has them, without those that only pass a call on. Where the last are std's, only the first of

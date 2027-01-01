@@ -2,8 +2,9 @@
 //
 // A copy (std/copy.vl:copy) is as the original but for four things: its objects are others, a record in it has only the fields
 // that its type names, a list read at another type of number is stored at that type, and an object that stands at two types
-// is one copy for each. Where the types rule out the last three, only what is not in the value itself tells the two apart.
-// Else each operation of the job is asked, and one without a rule here tells them apart.
+// is one copy for each. The first tells a job nothing, since none may compare its input with what it has from elsewhere
+// (`effects.vl:meetOf`). Where the types don't rule out the others, each operation of the job is asked, and one without a rule
+// here tells the two apart.
 
 import {
   OVar,
@@ -47,17 +48,17 @@ import {
   SLet,
   irRhsOf,
 } from "../ir"
-import { ALIKE, Code, Global, JOB_FACT, isFunctionObject } from "./code"
+import { Code } from "./code"
 import { Effects, ensure, givesOwn } from "./effects"
-import { knownAs } from "./fits"
-import { isPlain, isSilent } from "./job_constants"
+import { knownAs, objectsIn } from "./fits"
+import { isPlain } from "./job_constants"
 import { reachedBy } from "./job_reach"
 import { mayBeOne } from "./overlaps"
 import { Instance } from "./record"
 import { partKey } from "./repeats"
 import { THROUGH } from "./routes"
 import { close, open } from "./saved_code"
-import { baseOf, rootOf, shapeMembers, shapeOf, structure } from "./shapes"
+import { rootOf, shapeMembers, shapeOf, structure } from "./shapes"
 import {
   F32,
   F64,
@@ -105,16 +106,8 @@ export function readsAlike(
   const ts = run.ts
   const isCut = canBeOther(ts, input, made)
   const isParted = hasTwoTypes(ts, input, made)
-  const order = reachedBy(run, job, []).order
-  const isBeside = order.some((k) => {
-    const code = run.all.list[k].code
-    const said = open(ts, code)
-    const found = code.globals.some((g) => hasObjects(ts, g))
-    close(ts, code, said)
-    return found
-  })
-  if !isCut && !isParted && !isBeside { return true }
-  return order.every((k) => {
+  if !isCut && !isParted { return true }
+  return reachedBy(run, job, []).order.every((k) => {
     const code = run.all.list[k].code
     const said = open(ts, code)
     const shows = code.vars.some((v) => isKeyedByObject(ts, v.ty))
@@ -123,7 +116,7 @@ export function readsAlike(
       if h == null { return false }
       const a = askedBy(run, code, h)
       return a.what == "any"
-        || a.what == "identity" && (isParted || isBeside)
+        || a.what == "identity" && isParted
         || a.what == "fields"
         && a.of.some(
         (o) => o is OVar && canBeOther(ts, code.vars[o.ov].ty, made),
@@ -183,15 +176,6 @@ function askedBy(run: Run, code: Code, h: Rhs): Ask {
   }
 }
 
-// Whether variable `g` holds objects that a job can have beside those of its input.
-function hasObjects(ts: Types, g: Global): boolean {
-  return !isFunctionObject(ts, g)
-    && !isSilent(g.key)
-    && !g.key.startsWith(JOB_FACT)
-    && !g.key.startsWith(ALIKE)
-    && !isPlain(ts, g.ty)
-}
-
 // Whether a value of type `t` may be a map or set that finds objects.
 function isKeyedByObject(ts: Types, t: i32): boolean {
   if t < 0 { return false }
@@ -230,28 +214,4 @@ function hasTwoTypes(ts: Types, t: i32, made: Made): boolean {
 
 function hasAll(has: readonly string[], names: readonly string[]): boolean {
   return names.every((n) => has.includes(n))
-}
-
-// The type of each list, map, set and record that a value of type `t` can be, or hold.
-function objectsIn(ts: Types, t: i32): i32[] {
-  const out: i32[] = []
-  const met: Set<i32> = Set()
-  const todo = [t]
-  while todo.length > 0 {
-    const at = todo.pop()
-    if at == null || at < 0 { continue }
-    const s = shapeOf(ts, knownAs(ts, at))
-    for m in shapeMembers(ts, s) {
-      const own = rootOf(ts, m)
-      if met.has(own) { continue }
-      met.add(own)
-      const n = typeAt(ts, structure(ts, own))
-      const isObject = ["list", "map", "set", "record"].includes(n.form)
-      if isObject { out.push(own) }
-      todo.push(
-        ...(if isObject { n.kids } else if n.form == "union" { [own] } else if n.form == "new" { [baseOf(ts, own)] } else { [] }),
-      )
-    }
-  }
-  return out
 }
