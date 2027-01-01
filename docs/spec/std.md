@@ -642,7 +642,7 @@ print(area(3, 4)) // prints 12
 
 **Each call of `debug` writes one line**, always in the form `file:line: source text = value`. So `debug(1)` writes
 `1 = 1`. Of a value with a text of more than 4,000 bytes it writes the start, `…` and the rest's size, as in
-`… (8210 more bytes)`. `inspect` gives the whole text.
+`… (8210 more bytes)`. `inspect` gives much more of it ([STD3.6d](#std3-6d)).
 
 ```vl
 import { debug } from "std:debug"
@@ -686,17 +686,18 @@ function toString(self: Password): string { return "***" }
 print(inspect({ user: "ann", pw: "secret" as Password })) // prints { pw: ***, user: "ann" }
 ```
 
-- That of a declared union also writes its members in a wider union, as a `Secret` in a `Secret | null`. Inside the wider
-  one, `inspect` knows a union by its members, whatever name it was written with. If the `toString`s of two unions fit
-  there, which one writes the value is not promised.
+- That of a declared union also writes its members in a wider union, as a `Secret` in a `Secret | null`.
+- A union that has no `toString` of its own is written by that of another union with the same members, or of one inside
+  it, if there is one. So `inspect` can use a `toString` that `\{x}` does not. If two fit, which one is not promised.
 - A `toString(self: T)` that calls `inspect(self)` calls itself without end. Call `inspect` on the fields there.
 
 **The type of `x` decides.** Fields that it does not name are not shown, and a value that you pass on as another type is
-written as that type. If a test leaves only some members of a union, the union's `toString` no longer writes the value.
-Only `null` can be ruled out without that, if the union has two or more other members.
+written as that type. If a test rules out some of a union's own members, its `toString` no longer writes the value, and
+what it hides is shown. Ruling out a type beside the union changes nothing, nor does ruling out `null`, unless one member
+is all that is left.
 
 **The text is one line.** A line end or another control character that a `toString` gives is written as an escape, such
-as `\n`.
+as `\n`. A `\` in it stays as it is.
 
 **A long value is cut off with `…`:** a record inside itself, whatever is more than 100 levels deep, and the rest after
 about a million bytes, counted before escapes.
