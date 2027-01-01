@@ -23,6 +23,7 @@ calls a type parameter whose bound lists nothing has no type, so every arm is re
 | the types that a bound lists | `compiler/core/listed_bounds.vl:listedIn`, `listsOf` | `generics.vl`, `module.vl` |
 | the functions that a variable or a result keeps with a type open | `compiler/core/open_values.vl:keepsOpen` (`Instance.keeps`), `resultOf` | `open_values.vl:refuseOpen` |
 | a walk's copies | `compiler/core/walks.vl:partWalk`, `walkedRecord`, `copyFor` | `stmts.vl`, `exprs.vl` |
+| the changes of a call of `std:copy`, and the record of what a copy remembers | `compiler/core/records.vl:changesFor`, `noCopies`, over `repeats.vl:repeatedParts` | `calls.vl` |
 | whether a variable passed a test for the record walked, and that still holds | `compiler/core/nulls.vl:hasPassed` | `walks.vl:walkedField` |
 
 ## How it works
@@ -97,16 +98,19 @@ gives a node in a copy a number of its own, and every such table is read and wri
 gets one field from each copy. `std:json`'s `toJson` is such a walk, so it writes a record's fields in that order, which
 the spec leaves free to change (STD3.10a).
 
-**The changes that a call of `std:copy` writes** (`records.vl:changesAt`): the second argument of `clone` or `patch` is
+**The changes that a call of `std:copy` writes** (`records.vl:changesFor`): the second argument of `clone` or `with` is
 read at the type of the first. A record written out for one record type is made of the fields that it names, each at the
 type it has there, and any other value goes to the whole type. So the record that std merges by a walk already has the
 right types, and an error is told at its field (STD3.11).
 
-**What a copy remembers** (`repeats.vl:repeatedRecords`): `__copies__` gives `clone` an empty record with one `IdentityMap`
-for each record type whose records the type of the value can hold in two places: below a list, map or set, or where the
-type comes twice. For another type `clone` keeps nothing, and its records get no number. A map's key is the record with
-every field `readonly`, as it is only looked for. The copy is noted before its parts are copied, so `std:copy` alone may
-write `r.[f]` on a finished record, also a `readonly` field (`kind_forms.vl:Look.mayWrite`).
+**What a copy remembers** (`repeats.vl:repeatedParts`): `__copies__` gives `clone` an empty record with one field for each
+type of record, list, map or set of which the type of the value can hold one in two places: below a list, map or set, or
+where the type comes twice. For another type `clone` keeps nothing, and its records get no number. The copies of records, maps
+and sets are in an `IdentityMap`, whose key is a record with every field `readonly`, as it is only looked for. A list has no
+number, so `std:copy` writes one over its room (`__set_room__`), where nothing else runs, and gives it back. The number is
+negative, so a list whose clone was stopped grows at its next push, and no clone gives one twice, so a later clone does not take it
+for its own. The copy is noted before its parts are copied, so `std:copy` alone may write `r.[f]` on a finished record, also a
+`readonly` field: `records.vl:writeField` asks nothing of such a write, and `kind_forms.vl:Look.mayWrite` refuses it elsewhere.
 
 **What may be read as the record walked** (`walkedField`): in `x.[f]`, each member of the type of `x` is that record by
 `fits.vl:tests`, or `x` is a variable that passed a test for it (`hasPassed`, [nulls](nulls.md)). The field is read at the type
@@ -129,6 +133,7 @@ write through a value of a type parameter that its function looks at is refused 
 - A holder of functions, or a way into one, that the check of T9.11g forgot: it reads the type of what is kept.
 - `x.[f]` of a value that no test showed to be the record walked, or that no longer is it: `hasPassed` reads a fact, which
   ends as any other.
+- A wrong change of a call of `std:copy` told inside std: `changesFor` checks each at its field, literal or not.
 - One field's or member's facts read for another: a table keyed by a syntax node takes `factAt`'s number.
 
 ## How it is checked
@@ -138,6 +143,7 @@ refusal, as do the cases `tests/cases/generics/shape-*.vl` and `member-walk-*.vl
 
 ## Gaps
 
+- `clone` copies a record that is two members of a union of records, neither with all fields of the other, as the first.
 - `Map<infer Map, V>` is refused: `binds` reads the whole pattern again, where the new name hides `Map`.
 - A declared type named `Map` or `Set` isn't seen in a pattern with `infer`, which goes by the name's text.
 - `((infer U) | null)` is refused for its outer parentheses.

@@ -27,7 +27,8 @@ says so, for every reader of the map. What a key holds is never asked.
    of the layouts in `Layouts.counted` alone (`unit.vl:mintedRecord`). A new record has 0 there (`unit.vl:addCount`,
    `objectOf`). The runtime's compare would see it, so a `Map` with such a record in its keys has functions of the program
    (`equals.vl:differs`).
-5. **All other objects,** `flat` records among them, have one hash, so a look for one goes through all entries.
+   Every map and set has a field for such a number too (`compiler/ir_rep_store.vl:MF_NUMBER`), read and written by `RHidden`.
+5. **All other objects,** lists, functions and `flat` records, have one hash, so a look for one goes through all entries.
 
 ## Prevents by construction
 

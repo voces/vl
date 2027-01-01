@@ -311,7 +311,7 @@ program's exports, on every host, also on one that you write.
 | `std:buffer` | byte buffers ([STD3.3](#std3-3)) |
 | `std:bytes` | a `u8[]` of zeros, reading integers from one, hex text, and bytes as text |
 | `std:compress` | compressing bytes and back: gzip, zlib and bare DEFLATE |
-| `std:copy` | copies of a value, as it is or with changes ([STD3.11](#std3-11)) |
+| `std:copy` | copies of a value, as it is or with changes ([STD3.11](#std3-11), [STD3.11a](#std3-11a)) |
 | `std:date` | points in time, durations and calendar dates, conversion to and from UTC, and ISO 8601 text |
 | `std:env` | the environment that the program started with |
 | `std:fmt` | numbers as text, and text as numbers |
@@ -1079,6 +1079,7 @@ valid UTF-8. In very rare cases an `f32` comes back as its neighbour, because `f
 ### <a id="std3-11"></a>**STD3.11** Copying a value, with changes
 
 `x.clone()` from `std:copy` is a copy of `x` all the way down. `x.clone(changes)` is a copy with some fields changed.
+Neither writes `x`.
 
 ```vl
 import { clone } from "std:copy"
@@ -1106,8 +1107,7 @@ const b = base.clone({ hp: "x" }) // refused: field `hp`: expected i32, got "x"
 const c = base.clone({ pos: { x: 5 } }) // refused: this object literal leaves out `y`
 ```
 
-The changes can also be a variable or a parameter without a type, for a function that makes test values. An error is then
-at the call:
+The changes can also be a variable or a parameter without a type, for a function that makes test values:
 
 ```vl
 import { clone } from "std:copy"
@@ -1117,12 +1117,24 @@ function unit(changes) { return base.clone(changes) }
 print(unit({ hp: 3 }).hp) // prints 3
 ```
 
-**What `clone` copies.** Every record, list, map and set in `x`, and the keys of maps. The copy shares none of them with
-`x` or with the changes. A function is shared, with the variables that it uses. A record has the fields that its type
-names: one that only the value has is left out, as in `toJson` ([STD3.10a](#std3-10a)).
+**What `clone` copies.** Every record, list, map and set that `x` holds, and the keys of maps, however far away: a unit
+that refers to another is copied with that one. A value that replaces another goes in as it is, and what it replaces is not
+copied, so the changes can say where the copy ends. A function is shared, with the variables that it uses, and a `Buf` is an
+address, so its bytes are shared. A record has the fields that its type names: one that only the value has is left out,
+as in `toJson` ([STD3.10a](#std3-10a)).
 
-**A record that `x` holds in two places** is one record in the copy too, and a value may contain itself. So in a copied
-world, a unit's target is still one of its units:
+```vl
+import { clone } from "std:copy"
+
+type Unit = { name: string, target: Unit | null }
+const enemy: Unit = { name: "e", target: null }
+const unit: Unit = { name: "u", target: enemy }
+print(unit.clone().target === enemy) // prints false
+print(unit.clone({ target: unit.target }).target === enemy) // prints true
+```
+
+**A record, list, map or set that `x` holds in two places** is one value in the copy too, and a value may contain itself. So
+in a copied world, a unit's target is still one of its units:
 
 ```vl
 import { clone } from "std:copy"
@@ -1137,33 +1149,36 @@ print(copy.units[0].target === copy.units[1]) // prints true
 print(copy.units[1] === b) // prints false
 ```
 
-- The changes are made in the copy, so a record that is in two places changes in both.
-- A list, map or set in two places is copied twice: `===` between the two is true in `x` and false in the copy, and `==` is
-  true in both.
-- A record that two places give different types is copied once for each type.
+- A change to a record that is in two places shows in both. Of two changes to one field, the one in the later field
+  of the type counts.
+- A value that two places give different types is copied once for each type.
 - An `IdentityMap` or `IdentitySet` finds the copies of its keys, and not the keys of the original.
+- A chain of many thousand records, each in the one before, stops the program, as other functions that call themselves do.
 
-**`x.patch(changes)`** gives `x` with the same changes and shares what did not change. Only the records on the way to a
-change are new:
-
-```vl
-import { patch } from "std:copy"
-
-const state = { pos: { x: 1, y: 2 }, tags: ["a"] }
-const next = state.patch({ pos: { x: 5 } })
-print(next.pos === state.pos) // prints false
-print(next.tags === state.tags) // prints true
-print(state.patch({ pos: { x: 1 } }) === state) // prints true
-```
-
-If no field gets another value, the result is `x` itself, and the same holds for each record in it. Records, lists, maps,
-sets and functions are the same if `===` says so, and other values if `==` does. A NaN is the same as a NaN, and `0.0` is not
-the same as `-0.0`.
-
-> Why: Records are shared and can be written, so a copy of one level would still share what is inside it. `patch` is for
-> state that is replaced and never written, where `===` then finds what changed. Merging stops at a union and at
-> `null`, because there may be no record to merge into. The changes have no type that you could write, since the compiler sees
-> which fields a call names. Finding a list again would make a copy slow, and two places seldom share one.
+> Why: Records are shared and can be written, so a copy of one level would still share what is inside it. Merging stops at a
+> union and at `null`, because there may be no record to merge into. The changes have no type that you could write, since
+> the compiler sees which fields a call names.
 
 > Status: partial: `clone` refuses a union of records without a tag in which a field that both have is narrower in one, such
-> as `{ n: i32 | null }` and `{ n: i32, m: i32 }`.
+> as `{ n: i32 | null }` and `{ n: i32, m: i32 }`. A record that is two members of a union of records, neither of which has all
+> fields of the other, is copied as the first.
+
+### <a id="std3-11a"></a>**STD3.11a** A value with changes, sharing the rest
+
+`x.with(changes)` from `std:copy` gives `x` with the changes, merged as by `clone` ([STD3.11](#std3-11)). Only `x` and the
+records on the way to a change are new. Everything else is shared with `x`, which is not written:
+
+```vl
+import { with } from "std:copy"
+
+const state = { pos: { x: 1, y: 2 }, tags: ["a"] }
+const next = state.with({ pos: { x: 5 } })
+print("\{next.pos.x} \{next.pos.y} \{state.pos.x}") // prints 5 2 1
+print(next.pos === state.pos) // prints false
+print(next.tags === state.tags) // prints true
+```
+
+- The result is a new record, also if no field gets another value.
+- A record that `x` holds in two places changes only in the place that the changes name.
+
+> Why: `with` is for state that is replaced and never written, where `===` then finds what may have changed.

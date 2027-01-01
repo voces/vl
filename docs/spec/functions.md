@@ -1915,7 +1915,15 @@ print(fill(7, { a: 0, b: 0 }).b) // prints 7
 - a walk whose body holds a lambda or a nested function;
 - a label on the walk. A walk is not a loop: `break` and `continue` in it act on the loop around it, and
   are refused if there is none;
-- `r.[f] = v` for a field whose type has a function type anywhere in it.
+- `r.[f] = v` for a field whose type has a function type anywhere in it. Such a field can be read, and built with
+  `{ for field f: F in T: … }`:
+
+```vl
+function copied<T>(x: T): T {
+  return { for field f: F in T: x.[f] }
+}
+print(copied({ a: 1, run: () => 2 }).run()) // prints 2
+```
 
 A call for a type that is not a record is refused:
 

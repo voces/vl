@@ -45,7 +45,8 @@ union boxes gives the entry's box, whatever member the read is narrowed to.
    references has the wrapper and backing that its producer noted for the rep
    (`compiler/ir_rep_store.vl`).
 3. A `push` at capacity calls the row's grow helper (`irListGrowFnCode`), which replaces the
-   backing behind the same header with a larger one and copies the live prefix.
+   backing behind the same header with a larger one and copies the live prefix. A capacity below the length, also a
+   negative one, only makes a push grow: `std:copy` keeps a number there while it copies (`RHidden`).
 4. A walk re-reads the length each step, so a write in the body is seen. Every element access is
    bounds-checked (verifier rule 8) unless a pass proves it in range. A copy loop's block copy
    (`irListCopyFnCode`) checks its whole range against both lengths and, out of range, copies
