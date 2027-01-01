@@ -33,6 +33,53 @@ import {
 } from "std:str"
 import { Utf8Error, decodeUtf8, decodeUtf8Lossy, isUtf8 } from "std:utf8"
 
+// ── a socket of a server ───────────────────────────────────────────────────
+//
+// A WebSocket is a connection that stays open after an HTTP request, and both sides send messages at any time. In a
+// handler of `serve` of `std:http`, `upgrade(q, start)` gives the response that opens one:
+//
+// ```vl
+// import { Request, Response, serve, text } from "std:http"
+// import { Socket, upgrade } from "std:websocket"
+//
+// const players = IdentitySet<Socket>()
+//
+// function app(q: Request): Response {
+//   if q.path != "/play" { return text("nothing here", status: 404) }
+//   const name = q.query["name"] ?? "guest"
+//   return upgrade(q, (s) => {
+//     players.add(s)
+//     s.send("welcome, \{name}")
+//     return {
+//       message: (m) => {
+//         if !(m is string) { s.close(1003, "text only"); return }
+//         for p in players { p.send("\{name}: \{m}") }
+//       },
+//       close: (_) => { players.delete(s) },
+//     }
+//   })
+// }
+//
+// const _ = serve({ port: 8080, request: app })
+// ```
+//
+// - **`start`** is called once the response is sent, with the `Socket`. It gives what to call: `message` with a
+//   `string` or a `u8[]`, as the client sent it, and `close` once, when the socket has ended. Each may be left out.
+//   Neither is called inside a call of `s.send` or `s.close`.
+// - **`s.send(message)`** sends a `string` or a `u8[]`, and never waits. What the client hasn't taken yet is kept,
+//   and `s.unsent()` gives the number of its bytes. So a game can skip a client that is behind. Bytes of a `string`
+//   that aren't UTF-8 are sent as U+FFFD.
+// - **`s.close(code, reason)`** says goodbye after what is sent already. No message comes any more, and `send` does
+//   nothing. The connection ends when the client has answered, or 2 to 3 seconds after all has left. `code` is 1000
+//   if left out. It may be 1000 to 1003, 1007 to 1014 but not 1010, 3000 to 3999 for a registered meaning, or 4000 to
+//   4999 for one of your own. Another one stops the program. A `reason` is cut after 123 bytes.
+// - **`close` gets a `Closed`**, `{ code, reason }`. Both are the client's, with 1005 if it gave no code, or what a
+//   client was sent that broke a rule of the protocol. If the connection ended without a goodbye, the code is 1006,
+//   and the reason says why as far as it is known.
+// - **Cookies and headers** can be added to the response, such as `sec-websocket-protocol` where the client offers
+//   protocols.
+// - `std` answers pings, and joins the parts of a split message.
+
 // One open WebSocket. Its fields are private: do not read them, write them, or build a `Socket` from a literal. Keep many
 // in an `IdentitySet`.
 export type Socket = new {
@@ -52,6 +99,19 @@ export type SocketHandlers = {
   message: ((string | u8[]) => void) | null,
   close: ((Closed) => void) | null,
 }
+
+// ── what the other side may take ───────────────────────────────────────────
+//
+// `limits` changes what the other side may take. Each is at least 1, and anything else stops the program:
+//
+// - `messageBytes`: 1048576 for one message. Past it: the other side gets code 1009.
+// - `unsentBytes`: 16777216 that still wait when another message is sent. Past it: the connection ends at once, with
+//   1006.
+// - `pingSeconds`: 30 from one ping to the next. If nothing came from the other side in this time, the connection
+//   ends, with 1006. While bytes wait for it, it has to take all of them in this time instead, or 1000 bytes a second.
+//
+// The system itself keeps some megabytes on their way, and tells of them only in large steps. So where the other side is
+// slow and gets much at once, set `pingSeconds` higher.
 
 // What the other side may take, at most: bytes of one message (1048576), bytes that wait for it when another is sent (16777216),
 // and the seconds from one ping to the next (30), in which something has to come from it, or if much waits, 1000 bytes a second
@@ -110,6 +170,24 @@ type Peer = {
   isOver: boolean,
   closed: Closed,
 }
+
+// ── who may connect ────────────────────────────────────────────────────────
+//
+// **A request that can't be taken** gets a response as any other: status 426 if it asks for no WebSocket of version
+// 13, 400 if its key is wrong, and 403 for a page of another website. That is a request whose `origin` neither has
+// the host and port of `host`, nor is in `origins`: a browser lets each page connect and sends the user's cookies
+// along, so other websites could act for your users. One without `origin` is taken, since every browser sends it.
+// Behind a proxy that changes `host`, `origins` has to have the public address:
+//
+// ```vl
+// import { Request, serve } from "std:http"
+// import { upgrade } from "std:websocket"
+//
+// // The page comes from another port while it is developed.
+// const dev = ["http://localhost:5173"]
+// const app = (q: Request) => upgrade(q, (s) => ({ message: (m) => { s.send(m) } }), origins: dev)
+// const _ = serve({ port: 8080, request: app })
+// ```
 
 // The response that turns the connection of `q` into a WebSocket. `start` is called for it once the response is sent.
 // A `q` that asks for none gets status 426 or 400. A browser lets every website connect, with its user's cookies, so a
@@ -172,10 +250,9 @@ export function upgrade(
   }
 }
 
-// Opens a WebSocket from a native Linux program to `url`, as `"ws://127.0.0.1:8080/play"`: so far without TLS, and only to a
-// host in numbers or `localhost`. `start` is called at once for what to call later. What is sent before `open` goes out with
-// it, unless `close` comes first. If there is no connection within 20 seconds, or the server refuses, `close` gets 1006 and
-// the reason.
+// Opens a WebSocket from a native Linux program to `url`, as `"ws://example.com:8080/play"`: so far without TLS. `start` is
+// called at once for what to call later. What is sent before `open` goes out with it, unless `close` comes first. If there is
+// no connection within 20 seconds, or the server refuses, `close` gets 1006 and the reason.
 export function connect(
   url: string,
   start: (Socket) => SocketHandlers,
@@ -234,6 +311,25 @@ export function close(self: Socket, code: i32 = 1000, reason: string = "") {
   const f = self.part
   f(code, reason)
 }
+
+// ── tests ──────────────────────────────────────────────────────────────────
+//
+// An app with sockets is tested as any other, on any host: `app` gives the response, and `start` isn't called:
+//
+// ```vl
+// import { testRequest } from "std:http"
+// import { upgrade } from "std:websocket"
+//
+// const q = testRequest("GET", "/play")
+// print(upgrade(q, (_) => ({})).status) // prints 426
+// q.headers["upgrade"] = "websocket"
+// q.headers["sec-websocket-version"] = "13"
+// q.headers["sec-websocket-key"] = "dGhlIHNhbXBsZSBub25jZQ=="
+// q.headers["origin"] = "http://localhost"
+// print(upgrade(q, (_) => ({})).status) // prints 101
+// q.headers["origin"] = "https://other.example"
+// print(upgrade(q, (_) => ({})).status) // prints 403
+// ```
 
 // ── the handshake ────────────────────────────────────────────────────────────
 
@@ -354,15 +450,20 @@ function pushBig(out: u8[], x: i64, n: i32) {
 //
 // let line: Socket | null = null
 // function open() {
-//   line = connect("ws://127.0.0.1:8080/play?name=Ann", (s) => ({
-//     open: () => { s.send("hello") },
-//     message: (m) => { if m is string { print(m) } },
-//     close: (c) => {
-//       line = null
-//       print("closed: \{c.code} \{c.reason}")
-//       after(1000, (_) => { open() }) // and tries again
-//     },
-//   }))
+//   line = connect(
+//     "ws://127.0.0.1:8080/play?name=Ann",
+//     (s) => ({
+//       open: () => { s.send("hello") },
+//       message: (m) => {
+//         if m is string { print(m) }
+//       },
+//       close: (c) => {
+//         line = null
+//         print("closed: \{c.code} \{c.reason}")
+//         after(1000, (_) => { open() }) // and tries again
+//       },
+//     }),
+//   )
 // }
 // open()
 // ```

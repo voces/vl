@@ -3,6 +3,7 @@
 import { expect, fail, toEqual } from "std:test"
 import { IoError, ProcessOutput, runProgram } from "std:process"
 import { decodeUtf8Lossy } from "std:utf8"
+import { getEnv } from "std:env"
 import { scratchDir, writeProgram } from "./harness"
 import {
   IrFn,
@@ -31,13 +32,16 @@ import { Variable, firstNum } from "../../../compiler/first_value"
 import { PLAIN, Shape, shapeOf } from "../../../compiler/native/collect"
 import { Sizes } from "../../../compiler/native/layout"
 import { Native, nativeFile } from "../../../compiler/native/program"
+import { Machine } from "../../../compiler/native/asm"
+import { ARM64 } from "../../../compiler/native/arm64_machine"
+import { X64 } from "../../../compiler/native/x64_machine"
 
 const IMPORTS = [
   "__print_i32__", "__print_i64__", "__print_bool__", "__print_str_flush__",
 ]
 export const FIRST = IMPORTS.length
 // The raw memory of every program: it starts with 1 page and may have 3.
-export const MEMORY = { first: 1, most: 3 }
+export const MEMORY = { first: 1, most: 3, isShared: false }
 export const reps = repsNew()
 export const VOID = repMint(reps, { nvNever: false })
 
@@ -117,6 +121,13 @@ export function print_(r: i32, v: Opnd) {
 
 // ── running it ───────────────────────────────────────────────────────────────
 
+// What starts a program for 64-bit ARM here, such as `qemu-aarch64-static -cpu cortex-a53`, or nothing: the programs are then
+// for x86-64, and those for ARM are only built.
+const asked = getEnv("VL_ARM64_RUN")
+const byArm = if asked is string { asked.split(" ") } else { [] }
+// The processor of the programs that `ranNative` runs.
+export const HERE: Machine = if byArm.length > 0 { ARM64 } else { X64 }
+
 // What the native program `file` does.
 export function ranNative(
   name: string,
@@ -127,7 +138,8 @@ export function ranNative(
     scratchDir("native_program_" + name) + "/program",
     file,
   )
-  const r = runProgram(path, args ?? [])
+  const argv = [...byArm, path, ...args ?? []]
+  const r = runProgram(argv[0], argv.slice(1, argv.length))
   if r is IoError { fail(r.msg) }
   return r
 }
@@ -181,7 +193,9 @@ export function nativeOf(
     placesOf: (nodes) => nodes.map((_) => ({ file: "", line: 0, col: 0 })),
     gen: null,
   }
-  return nativeFile(p, true, shape)
+  const arm = nativeFile(p, true, shape, machine: ARM64)
+  if arm.wrong.length > 0 { fail("arm64: " + arm.wrong.join("\n")) }
+  return if byArm.length > 0 { arm } else { nativeFile(p, true, shape, machine: X64) }
 }
 
 // What that program prints.

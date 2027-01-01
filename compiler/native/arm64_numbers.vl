@@ -1,0 +1,579 @@
+// The tests and the operations on numbers of `asm.vl:Machine`, as code for 64-bit ARM.
+import {
+  Ask,
+  Asm,
+  BAD_INT,
+  Bits,
+  Compare,
+  DIV_ZERO,
+  FloatOne,
+  FloatOp,
+  HEAP_START,
+  OVERFLOW,
+  RegKind,
+  Source,
+  Test,
+  TypeIs,
+  WholeOne,
+  WholeOp,
+  bind,
+  does,
+  fitting,
+  inSse,
+  newLabel,
+  reciprocal,
+  reciprocalWide,
+  trapTo,
+} from "./asm"
+import { NONE, Place } from "./machine"
+import { HEAD_BITS } from "./layout"
+import {
+  ADD,
+  ADDS,
+  AND,
+  ASR,
+  ASRV,
+  BITS_OF,
+  CC_EQ,
+  CC_GE,
+  CC_GT,
+  CC_HI,
+  CC_HS,
+  CC_LE,
+  CC_LO,
+  CC_LS,
+  CC_LT,
+  CC_MI,
+  CC_NE,
+  CC_VS,
+  CLZ,
+  CSEL,
+  CSINC,
+  CSNEG,
+  CUT,
+  CUT_UNSIGNED,
+  EOR,
+  FABS,
+  FADD,
+  FDIV,
+  FMAX,
+  FMIN,
+  FMUL,
+  FNEG,
+  FRINTM,
+  FRINTN,
+  FRINTP,
+  FRINTZ,
+  FROM_BITS,
+  FSQRT,
+  FSUB,
+  LOAD_U32,
+  LSL,
+  LSLV,
+  LSR,
+  LSRV,
+  MADD,
+  MSUB,
+  NARROW,
+  ORR,
+  RBIT,
+  RORV,
+  SBFM,
+  SDIV,
+  SMULH,
+  SUB,
+  SUBS,
+  TO_FLOAT,
+  UDIV,
+  UNSIGNED_TO_FLOAT,
+  WIDEN,
+  ZR,
+  addBytes,
+  between,
+  bits,
+  choose,
+  countOnes,
+  fitsSum,
+  float2,
+  float3,
+  floatCompare,
+  multiply,
+  one,
+  rotated,
+  shifted,
+  three,
+  two,
+  withImm,
+} from "./arm64"
+import {
+  BACK,
+  VX,
+  VY,
+  X,
+  Y,
+  access,
+  aimAt,
+  byConstant,
+  constantTo,
+  done,
+  goByZero,
+  goOn,
+  goOnly,
+  inOwn,
+  inOwnOrZero,
+  own,
+  part,
+  put,
+} from "./arm64_steps"
+
+// ── tests ────────────────────────────────────────────────────────────────────
+
+function conditionOf(asks: Ask): i32 {
+  return match asks {
+    "eq" => CC_EQ
+    "ne" => CC_NE
+    "lt" => CC_LT
+    "ltu" => CC_LO
+    "le" => CC_LE
+    "leu" => CC_LS
+    "gt" => CC_GT
+    "gtu" => CC_HI
+    "ge" => CC_GE
+    "geu" => CC_HS
+  }
+}
+
+// The question that asks of `y` and `x` what `asks` does of `x` and `y`.
+function turned(asks: Ask): Ask {
+  return match asks {
+    "lt" => "gt"
+    "gt" => "lt"
+    "le" => "ge"
+    "ge" => "le"
+    "ltu" => "gtu"
+    "gtu" => "ltu"
+    "leu" => "geu"
+    "geu" => "leu"
+    "eq" | "ne" => asks
+  }
+}
+
+// Sets the flags by whole numbers `x` and `y`, and answers with the condition.
+function compareWhole(a: Asm, t: Compare): i32 {
+  const swaps = t.x is Bits && !(t.y is Bits)
+  const x = if swaps { t.y } else { t.x }
+  const y = if swaps { t.x } else { t.y }
+  const kind = t.ofKind
+  const wide = kind != "i32"
+  const n = inOwn(a, x, kind, X)
+  if y is Bits {
+    const v = if wide { y.bits } else { (y.bits as% i32) as i64 }
+    if fitsSum(v) { put(a, withImm(SUBS, wide, ZR, n, v)) }
+    else if v != 0 && fitsSum(-v) { put(a, withImm(ADDS, wide, ZR, n, -v)) }
+    else { put(a, three(SUBS, wide, ZR, n, inOwn(a, y, kind, Y))) }
+  } else {
+    put(a, three(SUBS, wide, ZR, n, inOwn(a, y, kind, Y)))
+  }
+  return conditionOf(if swaps { turned(t.asks) } else { t.asks })
+}
+
+// The same by floats. With a NaN only `CC_NE` of these holds.
+function compareFloats(a: Asm, t: Compare): i32 {
+  const n = inOwn(a, t.x, t.ofKind, VX)
+  put(a, floatCompare(t.ofKind == "f64", n, inOwn(a, t.y, t.ofKind, VY)))
+  return match t.asks {
+    "eq" => CC_EQ
+    "ne" => CC_NE
+    "lt" => CC_MI
+    "le" => CC_LS
+    "gt" => CC_GT
+    "ge" => CC_GE
+    "ltu" | "leu" | "gtu" | "geu" => __trap__()
+  }
+}
+
+// The same by whether an object's type is one of those from `first` to `last`.
+function compareType(a: Asm, t: TypeIs): i32 {
+  const o = inOwn(a, t.object, "ref", X)
+  access(a, LOAD_U32, X, { base: own(HEAP_START), index: o, scale: 3, disp: 0 })
+  put(a, shifted(LSR, false, X, X, HEAD_BITS))
+  if t.first == t.last {
+    byConstant(a, SUBS, false, ZR, X, t.first as i64)
+    return CC_EQ
+  }
+  byConstant(a, SUB, false, X, X, t.first as i64)
+  byConstant(a, SUBS, false, ZR, X, (t.last - t.first) as i64)
+  return CC_LS
+}
+
+function flagsOf(a: Asm, t: Test): i32 {
+  if t is TypeIs { return compareType(a, t) }
+  if t is Compare {
+    return if inSse(t.ofKind) { compareFloats(a, t) } else { compareWhole(a, t) }
+  }
+  put(a, withImm(SUBS, true, ZR, inOwn(a, t.isBelow0, "i64", X), 0))
+  return CC_LT
+}
+
+export function goIf(a: Asm, t: Test, want: boolean, to: i32) {
+  if t is Compare && !inSse(t.ofKind) && (t.asks == "eq" || t.asks == "ne") {
+    const y = t.y
+    if y is Bits
+      && !(t.x is Bits)
+      && (if t.ofKind == "i32" { y.bits as% i32 as i64 } else { y.bits }) == 0 {
+      const r = inOwn(a, t.x, t.ofKind, X)
+      return goByZero(a, t.ofKind != "i32", (t.asks == "eq") == want, r, to)
+    }
+  }
+  const cc = flagsOf(a, t)
+  goOnly(a, if want { cc } else { cc ^ 1 }, to)
+}
+
+export function goOnIf(a: Asm, t: Test, label: i32) {
+  const past = newLabel(a)
+  goIf(a, t, false, past)
+  goOn(a, label)
+  bind(a, past)
+}
+
+export function setIf(a: Asm, t: Test, to: Place) {
+  const cc = flagsOf(a, t)
+  const d = aimAt(to, X)
+  put(a, choose(CSINC, false, d, ZR, ZR, cc ^ 1))
+  done(a, to, d)
+}
+
+// ── whole numbers ────────────────────────────────────────────────────────────
+
+export function whole(
+  a: Asm,
+  op: WholeOp,
+  x_: Source,
+  y_: Source,
+  kind: RegKind,
+  to: Place,
+) {
+  const swaps = x_ is Bits
+    && !(y_ is Bits)
+    && ["add", "mul", "and", "or", "xor", "min", "max"].includes(op)
+  const x = if swaps { y_ } else { x_ }
+  const y = if swaps { x_ } else { y_ }
+  const wide = kind == "i64"
+  const k = if y is Bits { if wide { y.bits } else { (y.bits as% i32) as i64 } } else { null }
+  if (op == "div" || op == "rem") && k != null && k > 1 && k <= 1073741824 {
+    return divideByConst(a, x, fitting(k), op == "rem", wide, to)
+  }
+  const bit = if k == null { -1 } else { powerOf(k) }
+  const d = aimAt(to, X)
+  const most = if wide { 63 } else { 31 }
+  const from = (): Place => if x is Bits { NONE } else { x }
+  // What an instruction takes with a constant in it.
+  if k != null {
+    const by = k as% i32 & most
+    const code = match op {
+      "add" => ADD
+      "sub" => SUB
+      "and" => AND
+      "or" => ORR
+      "xor" => EOR
+      "remu" => if bit >= 0 { AND } else { -1 }
+      _ => -1
+    }
+    const how = match op {
+      "shl" => LSL
+      "shr" => ASR
+      "shru" => LSR
+      _ => -1
+    }
+    const isPower = bit >= 0 && (op == "mul" || op == "divu")
+    if code >= 0 || how >= 0 || isPower || op == "rotl" || op == "rotr" {
+      const n = inOwn(a, x, kind, X)
+      if code >= 0 {
+        byConstant(a, code, wide, d, n, if op == "remu" { k - 1 } else { k })
+      } else if how >= 0 {
+        put(a, shifted(how, wide, d, n, by))
+      } else if isPower {
+        put(a, shifted(if op == "mul" { LSL } else { LSR }, wide, d, n, bit))
+      } else {
+        put(a, rotated(wide, d, n, if op == "rotl" { -by & most } else { by }))
+      }
+      return done(a, to, d, from())
+    }
+  }
+  const n = inOwn(a, x, kind, X)
+  const m = inOwn(a, y, kind, Y)
+  match op {
+    "add" => put(a, three(ADD, wide, d, n, m))
+    "sub" => put(a, three(SUB, wide, d, n, m))
+    "and" => put(a, three(AND, wide, d, n, m))
+    "or" => put(a, three(ORR, wide, d, n, m))
+    "xor" => put(a, three(EOR, wide, d, n, m))
+    "mul" => put(a, multiply(MADD, wide, d, n, m, ZR))
+    "shl" => put(a, two(LSLV, wide, d, n, m))
+    "shr" => put(a, two(ASRV, wide, d, n, m))
+    "shru" => put(a, two(LSRV, wide, d, n, m))
+    "rotr" => put(a, two(RORV, wide, d, n, m))
+    "rotl" => {
+      put(a, three(SUB, wide, Y, ZR, m))
+      put(a, two(RORV, wide, d, n, Y))
+    }
+    "min" | "max" => {
+      put(a, three(SUBS, wide, ZR, n, m))
+      put(
+        a,
+        choose(CSEL, wide, d, n, m, if op == "min" { CC_LT } else { CC_GT }),
+      )
+    }
+    "div" | "divu" | "rem" | "remu" => {
+      if k == null || k == 0 { goByZero(a, wide, true, m, trapTo(a, DIV_ZERO)) }
+      if op == "div" && (k == null || k == -1) {
+        // The instruction gives the least number itself for that by -1.
+        const plain = newLabel(a)
+        put(a, withImm(ADDS, wide, ZR, m, 1))
+        goOnly(a, CC_NE, plain)
+        put(a, withImm(SUBS, wide, ZR, n, 1))
+        goOnly(a, CC_VS, trapTo(a, OVERFLOW))
+        bind(a, plain)
+      }
+      const code = if op == "div" || op == "rem" { SDIV } else { UDIV }
+      if op == "div" || op == "divu" {
+        put(a, two(code, wide, d, n, m))
+      } else {
+        // `n` or `m` may be `d`, and `X` may be `n`.
+        const q = if n == X { BACK } else { X }
+        put(a, two(code, wide, q, n, m))
+        put(a, multiply(MSUB, wide, d, q, m, n))
+      }
+    }
+  }
+  done(a, to, d, from())
+}
+
+// The bit that `k` is, or -1 where it is no power of 2.
+function powerOf(k: i64): i32 {
+  if k <= 0 || (k & (k - 1)) != 0 { return -1 }
+  let bit = 0
+  while (1 as i64) << bit as i64 != k { bit += 1 }
+  return bit
+}
+
+// A division by the constant `k`, from 2 up to 2^30, as a multiplication (`asm.vl:reciprocal`).
+function divideByConst(
+  a: Asm,
+  x: Source,
+  k: i32,
+  rem: boolean,
+  wide: boolean,
+  to: Place,
+) {
+  const n = inOwn(a, x, if wide { "i64" } else { "i32" }, Y)
+  const d = aimAt(to, X)
+  // Another register that is free: where a call leaves the way back, which is on the stack.
+  const t = BACK
+  if wide {
+    const { by, shift } = reciprocalWide(k)
+    constantTo(a, X, by)
+    put(a, multiply(SMULH, true, X, n, X, ZR))
+    put(a, three(ADD, true, X, X, n))
+    if shift > 0 { put(a, shifted(ASR, true, X, X, shift)) }
+  } else {
+    const { by, shift } = reciprocal(k)
+    put(a, bits(SBFM, true, X, n, 0, 31))
+    constantTo(a, t, by)
+    put(a, multiply(MADD, true, X, X, t, ZR))
+    put(a, shifted(ASR, true, X, X, shift))
+  }
+  const q = if rem { X } else { d }
+  put(a, three(SUB, wide, q, X, n, ASR, if wide { 63 } else { 31 }))
+  if rem {
+    constantTo(a, t, k as i64)
+    put(a, multiply(MSUB, wide, d, X, t, n))
+  }
+  done(a, to, d, if x is Bits { NONE } else { x })
+}
+
+export function wholeOne(
+  a: Asm,
+  op: WholeOne,
+  x: Source,
+  kind: RegKind,
+  to: Place,
+) {
+  const wide = kind == "i64"
+  const n = inOwn(a, x, kind, X)
+  const d = aimAt(to, X)
+  match op {
+    "neg" => put(a, three(SUB, wide, d, ZR, n))
+    "abs" => {
+      put(a, withImm(SUBS, wide, ZR, n, 0))
+      put(a, choose(CSNEG, wide, d, n, n, CC_GE))
+    }
+    "clz" => put(a, one(CLZ, wide, d, n))
+    "ctz" => {
+      put(a, one(RBIT, wide, X, n))
+      put(a, one(CLZ, wide, d, X))
+    }
+    "popcnt" => {
+      put(a, between(FROM_BITS, wide, wide, VX, n))
+      put(a, countOnes(VX, VX))
+      put(a, addBytes(VX, VX))
+      put(a, between(BITS_OF, false, false, d, VX))
+    }
+    "low8" => part(a, "i8", n, if wide { 64 } else { 32 }, d)
+    "low16" => part(a, "i16", n, if wide { 64 } else { 32 }, d)
+    "low32" => part(a, "i32", n, 64, d)
+  }
+  done(a, to, d, if x is Bits { NONE } else { x })
+}
+
+// ── floats ───────────────────────────────────────────────────────────────────
+
+export function float(
+  a: Asm,
+  op: FloatOp,
+  x: Source,
+  y: Source,
+  kind: RegKind,
+  to: Place,
+) {
+  if op == "copysign" { return withSign(a, x, y, kind, to) }
+  const code = match op {
+    "add" => FADD
+    "sub" => FSUB
+    "mul" => FMUL
+    "div" => FDIV
+    "min" => FMIN
+    "max" => FMAX
+  }
+  const n = inOwn(a, x, kind, VX)
+  const m = inOwn(a, y, kind, VY)
+  const d = aimAt(to, VX)
+  put(a, float3(code, kind == "f64", d, n, m))
+  done(a, to, d)
+}
+
+// The first float with the sign of the second.
+function withSign(a: Asm, x: Source, y: Source, kind: RegKind, to: Place) {
+  const wide = kind == "f64"
+  const sign: i64 = if wide { (1 as i64) << 63 } else { 0x80000000 }
+  const n = inOwn(a, x, kind, VX)
+  const m = inOwn(a, y, kind, VY)
+  put(a, between(BITS_OF, wide, wide, X, n))
+  put(a, between(BITS_OF, wide, wide, Y, m))
+  put(a, withImm(AND, wide, X, X, if wide { sign - 1 } else { 0x7fffffff }))
+  put(a, withImm(AND, wide, Y, Y, sign))
+  put(a, three(ORR, wide, X, X, Y))
+  done(a, to, X)
+}
+
+export function floatOne(
+  a: Asm,
+  op: FloatOne,
+  x: Source,
+  kind: RegKind,
+  to: Place,
+) {
+  const code = match op {
+    "neg" => FNEG
+    "abs" => FABS
+    "ceil" => FRINTP
+    "floor" => FRINTM
+    "trunc" => FRINTZ
+    "nearest" => FRINTN
+    "sqrt" => FSQRT
+  }
+  const n = inOwn(a, x, kind, VX)
+  const d = aimAt(to, VX)
+  put(a, float2(code, kind == "f64", d, n))
+  done(a, to, d)
+}
+
+// ── conversions ──────────────────────────────────────────────────────────────
+
+export function resize(a: Asm, to: i32, from: i32, src: RegKind) {
+  const isDouble = src == "f64"
+  put(
+    a,
+    float2(if isDouble { NARROW } else { WIDEN }, isDouble, own(to), own(from)),
+  )
+  does(a, "into", to, from, 0)
+}
+
+export function widen(a: Asm, x: Source, signed: boolean, to: Place) {
+  const n = inOwn(a, x, "i32", X)
+  const d = aimAt(to, X)
+  if signed { part(a, "i32", n, 64, d) } else { part(a, "i32", n, 0, d) }
+  done(a, to, d)
+}
+
+export function toFloat(
+  a: Asm,
+  x: Source,
+  src: RegKind,
+  signed: boolean,
+  dst: RegKind,
+  to: Place,
+) {
+  const n = inOwnOrZero(a, x, src, X)
+  const d = aimAt(to, VX)
+  const op = if signed { TO_FLOAT } else { UNSIGNED_TO_FLOAT }
+  put(a, between(op, src == "i64", dst == "f64", d, n))
+  done(a, to, d)
+}
+
+export function toNearest(
+  a: Asm,
+  x: Source,
+  src: RegKind,
+  signed: boolean,
+  wide: boolean,
+  to: Place,
+) {
+  const n = inOwn(a, x, src, VX)
+  const d = aimAt(to, X)
+  const op = if signed { CUT } else { CUT_UNSIGNED }
+  put(a, between(op, wide, src == "f64", d, n))
+  done(a, to, d)
+}
+
+export function toWhole(
+  a: Asm,
+  x: Source,
+  src: RegKind,
+  signed: boolean,
+  wide: boolean,
+  to: Place,
+) {
+  const isDouble = src == "f64"
+  const n = inOwn(a, x, src, VX)
+  put(a, floatCompare(isDouble, n, n))
+  goOnly(a, CC_VS, trapTo(a, BAD_INT))
+  if wide {
+    // The bounds are floats themselves: 2 to the power 63 or 64, and the least one or -1, which is out.
+    constantTo(
+      a,
+      VY,
+      if signed { if isDouble { 0xc3e0000000000000 } else { 0xdf000000 } } else if isDouble { 0xbff0000000000000 } else { 0xbf800000 },
+    )
+    put(a, floatCompare(isDouble, n, VY))
+    goOnly(a, if signed { CC_MI } else { CC_LS }, trapTo(a, OVERFLOW))
+    constantTo(
+      a,
+      VY,
+      if isDouble { if signed { 0x43e0000000000000 } else { 0x43f0000000000000 } } else if signed { 0x5f000000 } else { 0x5f800000 },
+    )
+    put(a, floatCompare(isDouble, n, VY))
+    goOnly(a, CC_GE, trapTo(a, OVERFLOW))
+    put(
+      a,
+      between(if signed { CUT } else { CUT_UNSIGNED }, true, isDouble, X, n),
+    )
+  } else {
+    // Cut to 64 bits, which has to be what its low 32 say.
+    put(a, between(CUT, true, isDouble, X, n))
+    part(a, "i32", X, if signed { 64 } else { 0 }, Y)
+    put(a, three(SUBS, true, ZR, X, Y))
+    goOnly(a, CC_NE, trapTo(a, OVERFLOW))
+  }
+  done(a, to, X)
+}
