@@ -7,7 +7,8 @@
 **Invariant.** The type of a literal that a function hands on follows from the text of the program alone: that of the
 first place it is put in ([T9.5b](../../spec/functions.md#t9-5b)), or for a whole number an `i64` that one of the
 functions needs, where nothing in them or at the place of the result needs an `i32`
-([T9.5a](../../spec/functions.md#t9-5a)).
+([T9.5a](../../spec/functions.md#t9-5a)), or the whole-number type that one of them needs and that an `i32` does not go
+to by itself, of several the one that converts to the others ([T9.5c](../../spec/functions.md#t9-5c)).
 
 **Class prevented.** A literal, or a constant of one, handed on at a type that depends on which call, module or build
 reached the function first, but for what Gaps says of variables that functions share and of calls through a function type.
@@ -17,7 +18,9 @@ reached the function first, but for what Gaps says of variables that functions s
 | Asks | Of | Read by |
 |---|---|---|
 | which parameter an argument is, as it came in | `Called.hands` (`compiler/core/calls.vl:handedOn`) | `calls.vl:useOf`, `reuse.vl:usesText`, `solve.vl:saysOf` |
-| what a function, or one further down, does with a parameter: its first place, or an `i64` | `compiler/core/calls.vl:useOf` | `calls.vl:chosen`, `calls.vl:nearest`, `calls.vl:run` |
+| what a function, or one further down, does with a parameter: its first place, or an `i64` | `compiler/core/calls.vl:useOf` | `calls.vl:chosen`, `calls.vl:needOf`, `calls.vl:run` |
+| what all of them need a number as: whether an `i64`, and of the whole-number types that an `i32` doesn't go to by itself, the one that converts to the others | `compiler/core/calls.vl:needOf` | `calls.vl:nearest` |
+| the first place alone of an exported function's parameter, which is its type for the host | `Use.first` (`compiler/core/values.vl:asked`) | `exports.vl:toldByBody` |
 | whether a use needs an `i32` of what a call or a variable gives | `Instance.narrow` (`compiler/core/values.vl:narrowed`) | `calls.vl:nearest`, `exprs.vl:store` |
 | which numbers of a call stay `i32`s, since what runs refuses an `i64` | `Instance.shorts` | `calls.vl:nearest` |
 | which numbers of the calls in a ring are `i64`s, and which stay `i32`s | `Solve.firm` (`compiler/core/solve.vl:asksFirm`) | `calls.vl:nearest` |
@@ -31,14 +34,16 @@ too (`values.vl:takesType`). That is looked up only for a call that is wrong oth
 answer goes into, or it would rest on itself and on where a ring of calls was entered.
 
 A whole number, written in the call or a constant that stands for one (`calls.vl:isNumberSaid`), is an `i32` that the
-call may take. So `calls.vl:nearest` asks of every such call whether the function called, or one that it hands the
-number on to, puts it in an `i64`, by the same `calls.vl:useOf`. It then tries the number as an `i64`, and keeps that
-where nothing is wrong in what runs. A try that is dropped may have given a variable that functions share a type, so the
-first one of each call has the module begin its rounds again without those types (`Run.dropped`,
-`module.vl:settleModule`). Where a use of the result needs an `i32`, the walk of the caller notes it for the call
-(`Instance.narrow`), and the number is an `i64` only if the result stays as it is. Of the uses of a function that is
-being walked in the same ring of calls nothing may be known yet: the walks go on until no answer changes, and each of
-them asks again.
+call may take. So `calls.vl:nearest` asks of every such call what the function called, and each one that it hands the
+number on to, needs it as (`calls.vl:needOf`, by the same `calls.vl:useOf`). Of the whole-number types that an `i32`
+doesn't go to by itself it takes the one that converts to the others (`values.vl:lesserOf`). It looks at every use, so
+neither the order of the uses nor the function that they are in has a say. Where there is none of these and one puts it
+in an `i64`, it tries the number as an `i64`, and keeps that where nothing is wrong in what runs. A try that is dropped
+may have given a variable that functions share a type, so the first one of each call has the module begin its rounds
+again without those types (`Run.dropped`, `module.vl:settleModule`). Where a use of the result needs an `i32`, the walk
+of the caller notes it for the call (`Instance.narrow`), and the number is an `i64` only if the result stays as it is.
+Of the uses of a function that is being walked in the same ring of calls nothing may be known yet: the walks go on until
+no answer changes, and each of them asks again.
 
 What is wrong at an `i64` may come from another number, of the same call or of another call in the ring: in a function
 that calls itself, both `f(1)`, whose result is refused as an `i64`, and `f(2147483647)` run the same body. If each

@@ -194,6 +194,7 @@ import {
   isLeftOf,
   isNew,
   isSeveral,
+  isSmall,
   isVacant,
   layoutsIn,
   leftOut,
@@ -278,6 +279,7 @@ export function binding(
     stands: -1,
     parts: null,
     among: [],
+    ours: false,
   }
 }
 
@@ -333,6 +335,9 @@ export type Value = {
   constants: boolean,
   // For a choice: the `let`s that its arms read, whose uses decide the width of their number (T2.5). Else null.
   reads: Binding[] | null,
+  // Whether each function that it may be is written in the program where the module's text says which: none came from
+  // another module (`own_records.vl:ownFunctions`).
+  ours: boolean,
 }
 
 // One arm of a value of several arms: its statements, still open for its value to be stored, and that value.
@@ -859,6 +864,11 @@ export type Run = {
   noteRefused: (w: Walk, v: Value, from: i32, to: i32, node: i32) => void,
   // The types of the slots that a module above may put functions into.
   lent: i32[],
+  // By the name that they are counted under: the calls that may run a function which came in (`comes_in.vl`), by the
+  // module, its function and the key of the function type.
+  handed: Map<string, { home: Module, by: string, key: string }>,
+  // Those names, by the declaration that has the call and the type that it is called at.
+  handedNames: Map<i64, string>,
   // The functions, or those of one written type, that something wrote in a slot which holds functions by name and not
   // these, and the key of the instance that did. They count where nothing else has the module walked again.
   wants: { slot: i32, func: i32, by: string }[],
@@ -1181,6 +1191,7 @@ export function readOf(w: Walk, b: Binding, node: i32): Value {
     ways: null,
     constants: false,
     reads: null,
+    ours: b.ours,
   }
 }
 
@@ -1446,6 +1457,7 @@ export function plain(ty: i32, op: Opnd): Value {
     ways: null,
     constants: false,
     reads: null,
+    ours: false,
   }
 }
 
@@ -1490,6 +1502,7 @@ export function constant(t: Tree, called: boolean): Value {
     ways: null,
     constants: false,
     reads: null,
+    ours: false,
   }
 }
 
@@ -1752,6 +1765,7 @@ export function held(w: Walk, v: Value, mark: i32): Value {
     ways: v.ways,
     constants: v.constants,
     reads: v.reads,
+    ours: v.ours,
   }
 }
 
@@ -1847,13 +1861,26 @@ export function asked(w: Walk, v: Value, at: i32) {
   if r == null || from < 0 || r.writes != v.writes { return }
   const among = isAmong(w, to)
   const places = shapeMembers(w.ts, to).filter((m) => m != NULL)
-  if places.length == 1 && places[0] == I64 { w.i.uses[from].wide = true }
+  const u = w.i.uses[from]
+  if places.length == 1 && places[0] == I64 { u.wide = true }
+  // A place of whole numbers alone that an `i32` doesn't go to by itself says which one a literal is.
+  const isWhole = (m: i32) => isSmall(m) || isInteger(literalBase(w.ts, m))
+  if places.length > 0 && places.every(isWhole) {
+    const one = if mayBeNull(w.ts, to) { split(w.ts, to, NULL).no } else { to }
+    if deliver(w.ts, I32, one, false).how == "refused" {
+      u.least = lesserOf(w.ts, one, u.least)
+    }
+  }
   if !isNum(to) && !among && (isNum(shapeOf(w.ts, r.ty)) || !isClosed(w, to)) {
     return
   }
   if isUnsaid(w.ts, r.ty) && holdsUnsaid(w.ts, to) { return }
-  const u = w.i.uses[from]
   if u.first < 0 { u.first = to }
+}
+
+// The one of two `Use.least` that converts to the other, or `b` where neither does.
+export function lesserOf(ts: Types, a: i32, b: i32): i32 {
+  return if b < 0 || a >= 0 && deliver(ts, a, b, false).how != "refused" { a } else { b }
 }
 
 // Notes that the annotation of `b`, which a constant number begins, keeps it from the type of a use.
@@ -2476,7 +2503,7 @@ export function asSmall(ts: Types, v: Value, to: i32): Value {
 }
 
 // Whether `v`, a whole number of another type, is one of type `t` by what wrote it, and has its bits.
-function holdsRoom(v: Value, t: i32): boolean {
+export function holdsRoom(v: Value, t: i32): boolean {
   if v.room < 0 || v.tree != null || !isInteger(v.ty) { return false }
   const r = smallRange(t)
   if r != null {
@@ -2488,9 +2515,31 @@ function holdsRoom(v: Value, t: i32): boolean {
   return (bitsOf(t) == bitsOf(v.ty) || v.ty == I32) && v.room < bitsOf(v.ty)
 }
 
+// Which of `l` and `r` is shown to fit the type of the other, which an operator takes with a cast alone (T1.8a). Of two, it
+// is the one with a sign.
+export function fittingSide(
+  ts: Types,
+  l: Value,
+  r: Value,
+): "left fits" | "right fits" | null {
+  const a = shapeOf(ts, l.ty)
+  const b = shapeOf(ts, r.ty)
+  const isLeft = holdsRoom(l, b)
+  const isRight = holdsRoom(r, a)
+  return if isLeft && !(isRight && isUnsigned(a)) { "left fits" } else if isRight { "right fits" } else { null }
+}
+
 // Makes `v` an `i32` where it is a small integer, as operators work on it.
 export function asWide(ts: Types, v: Value): Value {
   return widenedTo(ts, v, wideOf(ts, v.ty))
+}
+
+// Makes `v`, a small integer without a sign, a `u32` where operand `other` is unsigned (E2.2).
+export function besideUnsigned(ts: Types, v: Value, other: Value) {
+  const small = smallRange(shapeOf(ts, v.ty))
+  if small != null && small.least == 0 && isUnsigned(shapeOf(ts, other.ty)) {
+    const _ = widenedTo(ts, v, U32)
+  }
 }
 
 // `v` at type `to`, which `wideOf` or `says.vl:wideAt` gave for its own.
@@ -3521,6 +3570,7 @@ export function inVariable(w: Walk, v: Value): Value {
   const r = plain(v.ty, ovOf(out))
   r.read = v.read
   r.reads = v.reads
+  r.ours = v.ours
   r.wide = v.wide
   r.words = v.words
   r.typed = v.typed
@@ -3868,11 +3918,6 @@ export function meeting(w: Walk, l: Value, r: Value): i32 {
   if !isNum(a) || !isNum(b) { return NEVER }
   if l.tree != null && r.tree == null { return beside(l.tree, b) }
   if r.tree != null && l.tree == null { return beside(r.tree, a) }
-  // A whole number that is known not to be negative is one of the unsigned type beside it.
-  if isUnsigned(b) && holdsRoom(l, b) { return b }
-  if isUnsigned(a) && holdsRoom(r, a) { return a }
-  if holdsRoom(l, b) { return b }
-  if holdsRoom(r, a) { return a }
   const t = commonNumber(w.ts, a, b)
   return if isNum(t) { t } else { NEVER }
 }

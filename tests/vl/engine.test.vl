@@ -220,16 +220,17 @@ it(
   },
 )
 
-// The names the FS_FLOOR table holds: each row starts a line with `<indent>"__name__",`. Those marked `native` are
-// served by no engine, and come only with `all`.
-function floorRows(block: string, all: boolean = false): string[] {
+// The names the FS_FLOOR table holds: each row starts a line with `<indent>"__name__",`. Those with one of `marks` are
+// left out, by default the marks of the rows that the shim doesn't serve.
+function floorRows(block: string, marks: string[] | null = null): string[] {
+  const without = marks ?? ["native", "loader"]
   const out: string[] = []
   for l in split(block, "\n") {
     const t = trim(l)
     const close = t.indexOf("\",")
     if startsWith(t, "\"__")
       && close > 4
-      && (all || !endsWith(t, "\"native\",")) {
+      && !without.some((mark) => endsWith(t, "\"\{mark}\",")) {
       const name = t.slice(1, close)
       if endsWith(name, "__") { out.push(name) }
     }
@@ -332,8 +333,9 @@ it(
     const map = between(loader, "const FLOOR_MODULE = {", "};")
     const native = between(loader, "const FLOOR_NATIVE = [", "];")
     const rows = between(table, "const FS_FLOOR", "\n]")
-    const hosts = floorRows(rows)
-    for n in floorRows(rows, true) {
+    const hosts = floorRows(rows, ["native"])
+    const loaders = floorRows(rows, ["", "memory", "native"])
+    for n in floorRows(rows, []) {
       const body = n.slice(2, n.length)
       const prefix = body.slice(0, body.indexOf("_"))
       if map.indexOf(" " + prefix + ": \"std:") < 0 {
@@ -346,6 +348,11 @@ it(
           "`vl` takes the module of `\{n}` for std:\{prefix}, and the loader for another",
         )
       }
+      if loader.includes("imp.name === \"\{n}\"") != loaders.includes(n) {
+        fail(
+          "runtime/loader.js and `vl build --target=browser` differ on `\{n}`",
+        )
+      }
       if native.includes("\"\{prefix}\"") == hosts.includes(n) {
         fail(
           "FLOOR_NATIVE in runtime/loader.js is wrong about `__\{prefix}_` (\{n})",
@@ -356,7 +363,7 @@ it(
 )
 
 // STD2.7: the shim defines `std:wasm`'s rows and withholds them, so the loader refuses the program
-// at load, naming the module, before it prints anything. `std:timer` is a native program's alone.
+// at load, naming the module, before it prints anything.
 it(
   "vl run --engine: a std:wasm program is refused at load, naming std:wasm, on each engine",
   () => {
@@ -365,10 +372,6 @@ it(
       dir + "/p.vl",
       "import { WasmError, compileWasm } from \"std:wasm\"\nprint(1)\n"
         + "if compileWasm([]) is WasmError { print(2) }\n",
-    )
-    writeOrFail(
-      dir + "/later.vl",
-      "import { after } from \"std:timer\"\nafter(1, (_) => { print(1) })\n",
     )
     eachEngine("std:wasm", (engine: string, bin: string) => {
       const r = run(
@@ -388,24 +391,49 @@ it(
         r.err,
         "the module imports `std:wasm`, which this host does not provide; run it with `vl run`",
       )
-      const later = run(
-        [
-          "run",
-          "--engine=" + engine,
-          dir + "/later.vl",
-          "--compiler",
-          env("VL_COMPILER_WASM"),
-        ],
-        [set(engineVar(engine), bin)],
-      )
-      expectHas(
-        engine + " stderr",
-        later.err,
-        "the module imports `std:timer`, which this host does not provide; build it with `vl build --target=linux-x64`",
-      )
     })
   },
 )
+
+// STD3.11: timers run on the engine's event loop. What they print goes out, and an error in one ends the program as one
+// in the top-level code does.
+it("vl run --engine: timers are called once the top level has ended", () => {
+  const dir = scratchDir("engine-timer")
+  writeOrFail(
+    dir + "/p.vl",
+    "import { after, every } from \"std:timer\"\nlet n = 2\n"
+      + "every(5, (t) => { n -= 1; print(\"tick\"); if n == 0 { t.cancel() } })\n"
+      + "after(0, (_) => { print(\"soon\") })\nprint(\"top\")\n",
+  )
+  writeOrFail(
+    dir + "/bad.vl",
+    "import { after } from \"std:timer\"\nconst a = [1]\nlet n = 5\n"
+      + "after(1, (_) => { print(\"one\"); print(a[n]) })\nafter(20, (_) => { print(\"never\") })\n",
+  )
+  eachEngine("std:timer", (engine: string, bin: string) => {
+    const ran = (file: string) => run(
+      [
+        "run",
+        "--engine=" + engine,
+        "\{dir}/\{file}",
+        "--compiler",
+        env("VL_COMPILER_WASM"),
+      ],
+      [set(engineVar(engine), bin)],
+    )
+    const r = ran("p.vl")
+    expectEq("\{engine} exit code (stderr: \{r.err})", r.code, 0)
+    expectEq(engine + " stdout", r.out, "top\nsoon\ntick\ntick\n")
+    const bad = ran("bad.vl")
+    expectEq(engine + " exit code after an error", bad.code, 1)
+    expectEq(engine + " stdout before an error", bad.out, "one\n")
+    expectHas(
+      engine + " stderr",
+      bad.err,
+      "index 5 is out of range for length 1",
+    )
+  })
+})
 
 it(
   "vl run --engine: a missing engine is refused, naming the binary and its override",
