@@ -54,8 +54,7 @@ import {
   factAt,
   isGone,
   isNum,
-  numberAt,
-  plain,
+  numbered,
 } from "./values"
 import { nodeAt } from "./tree"
 
@@ -280,15 +279,12 @@ export function besideNumbers(
   }
   if others.every((t) => isInteger(t)) {
     const one = numberFor(w.ts, v, to)
-    if one >= 0 { return plain(one, numberAt(w, v, one, node)) }
+    if one >= 0 { return numbered(w, v, one, node) }
   }
   const at = typeBeside(w.ts, written, others)
   // A place of one number type takes the constant as it is, except that an `f32` has rounded it.
   if at < 0 || !takesNumbers(w.ts, to) && at != F32 { return v }
-  if deliver(w.ts, at, to, false).how == "refused" { return v }
-  const x = plain(at, numberAt(w, v, at, node))
-  x.end = v.end
-  return x
+  return if deliver(w.ts, at, to, false).how == "refused" { v } else { numbered(w, v, at, node) }
 }
 
 // `v`, a choice between a whole constant and a decimal one, beside numbers of type `others`: both are decimals,
@@ -297,10 +293,7 @@ export function asDecimal(w: Walk, v: Value, others: i32[], node: i32): Value {
   const t = v.tree
   if t == null || !waysOf(t).some((k) => k.op == "float") { return v }
   const at = typeBeside(w.ts, t, others)
-  if at < 0 { return v }
-  const x = plain(at, numberAt(w, v, at, node))
-  x.end = v.end
-  return x
+  return if at < 0 { v } else { numbered(w, v, at, node) }
 }
 
 function typeBeside(ts: Types, t: Tree, others: i32[]): i32 {
@@ -337,8 +330,14 @@ export function armValue(w: Walk, node: i32, want: i32): Value {
   return v
 }
 
-// The parts `vs` of a list at `nodes` whose place asks for no type, each as `readAmong` reads it.
-export function allRead(w: Walk, vs: Value[], nodes: i32[]): void {
+// The parts `vs` of a list at `nodes` whose place asks for no type, each as `readAmong` reads it. `marks` are where
+// in the open body the code of each ends, or empty where no order is kept between them.
+export function allRead(
+  w: Walk,
+  vs: Value[],
+  marks: i32[],
+  nodes: i32[],
+): void {
   const typed: i32[] = []
   for v in vs { addNumbers(w.ts, v, typed) }
   if typed.length == 0 { return }
@@ -347,7 +346,22 @@ export function allRead(w: Walk, vs: Value[], nodes: i32[]): void {
   for v in vs {
     if !(byDigits && v.tree != null && v.tree.bits) { addAlone(v, typed) }
   }
-  for v, k in vs { vs[k] = readAmong(w, v, typed, nodes[k]) }
+  // From the last back, so that no earlier mark moves. Then each mark moves by what is new up to it.
+  const added = marks.map((_m) => 0)
+  let k = vs.length - 1
+  while k >= 0 {
+    const from = w.b.at.length
+    if k < marks.length { vs[k].end = marks[k] }
+    vs[k] = readAmong(w, vs[k], typed, nodes[k])
+    vs[k].end = -1
+    if k < marks.length { added[k] = w.b.at.length - from }
+    k -= 1
+  }
+  let more = 0
+  for n, i in added {
+    more += n
+    marks[i] += more
+  }
 }
 
 // Adds to `all`, the number types that constant `v` meets, the one it has alone where that is no `i32` and no unsigned one
@@ -388,7 +402,7 @@ export function readAmong(w: Walk, v: Value, others: i32[], node: i32): Value {
     && v.tree.bits
     && aloneType(v.tree) == I64
     && misread(v.tree, others).amiss != "sign" {
-    return plain(I64, numberAt(w, v, I64, node))
+    return numbered(w, v, I64, node)
   }
   return readNumber(
     w,
