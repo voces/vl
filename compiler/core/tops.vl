@@ -28,6 +28,7 @@ import { OImm, OStr, ovOf } from "../ir"
 import { isFixed, namedTree } from "./consts"
 import { ownFunctions } from "./own_records"
 import {
+  Ask,
   Answer,
   AnswerKind,
   Import,
@@ -199,12 +200,16 @@ function declaredAs(w: Walk, m: Module, name: string): Answer {
   }
   // A `const` that leads to itself reads a variable, here.
   const a = kept(m, name, "variable", node)
-  const typed = newWalk(w.run, asideOf(m))
-  a.known = if d is LetDecl && d.letKw == "const" && d.letInit >= 0 { knownAt(typed, m, d.letInit, d.letType) } else { null }
+  const plainly = asideOf(m)
+  a.known = if d is LetDecl && d.letKw == "const" && d.letInit >= 0 { knownAt(newWalk(w.run, plainly), m, d.letInit, d.letType) } else { null }
+  for key, q in plainly.asks { w.i.asks[key] = q }
+  a.rests = plainly.asks
   if a.known != null {
     a.means = "constant"
   } else if d is LetDecl && (m.held.has(name) || m.hostVars.has(node)) {
+    const typed = newWalk(w.run, asideOf(m))
     const ann = if d.letType < 0 { -1 } else { typeAt(typed, d.letType) }
+    says(a, typed)
     // What each place puts there keeps its own type.
     const written = if ann >= 0 && varies(w.ts, ann) { heldAt(w.ts, ann) } else { ann }
     const had = w.run.cells[node]
@@ -212,7 +217,6 @@ function declaredAs(w: Walk, m: Module, name: string): Answer {
       if written >= 0 { had.result = written }
       had.open = written < 0
       a.cell = had
-      says(a, typed)
       return a
     }
     // Every module that declares a variable of the host's reads the same one.
@@ -229,7 +233,6 @@ function declaredAs(w: Walk, m: Module, name: string): Answer {
     m.cells.push(cell)
     w.run.cells[node] = cell
   }
-  says(a, typed)
   return a
 }
 
@@ -252,27 +255,46 @@ function says(a: Answer, own: Walk) {
   a.asks = own.i.asks
   a.askings = own.i.askings
   a.faults = own.faults
+  const rests: Map<string, Ask> = Map()
+  for all in [a.rests ?? Map(), own.i.asks] {
+    for key, q in all { rests[key] = q }
+  }
+  a.rests = rests
   for f in own.faults { a.home.faults.push(f) }
 }
 
-// Forgets the answers of `m` whose types rest on a variable of `m` or on what a function of it gives: a round of its
-// walk may give those other types, and whoever names one in the next round has it read anew.
-export function forgetTyped(m: Module) {
-  for name in m.answers.keys() {
-    const a = m.answers[name]
-    const asks = a?.asks
-    if a == null || asks == null { continue }
-    if !asks
-        .values()
-        .some(
-          (q) => q.module == m.key && (q.about == "cell" || q.about == "call"),
-        ) {
-      continue
+// Forgets the answers of `m` whose types rest on a variable of `m` or on what a function of it gives, and those that rest
+// on one of these: a round of its walk may give those other types, and whoever names one from now on has it read anew.
+export function forgetTyped(run: Run, m: Module) {
+  const gone: Set<string> = Set()
+  const isLoose = (q: Ask): boolean => {
+    return q.module == m.key
+      && (q.about == "cell"
+      || q.about == "call"
+      || q.about == "name" && gone.has(q.name))
+  }
+  let count = -1
+  while count < gone.length {
+    count = gone.length
+    for name, a in m.answers {
+      if !gone.has(name) && (a.rests?.values().some(isLoose) ?? false) {
+        gone.add(name)
+      }
     }
-    m.answers.delete(name)
-    const wrong = a.faults ?? []
+  }
+  for name in gone {
+    const wrong = m.answers[name]?.faults ?? []
     if wrong.length > 0 {
       m.faults = m.faults.filter((f) => !wrong.some((x) => x === f))
+    }
+    m.answers.delete(name)
+    // What they say as text (`reuse.vl:answerAmong`) goes too.
+    run.means.delete("name " + m.key + "#" + name)
+    run.means.delete("guard " + m.key + "#" + name)
+    for shown, x in m.exports {
+      if x.key == m.key && x.name == name {
+        run.means.delete("public " + m.key + "#" + shown)
+      }
     }
   }
 }
