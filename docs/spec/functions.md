@@ -1152,7 +1152,8 @@ types do, the first of these members decides:
 2. Any other member with `T` inside it, also one that covers only some of the others.
 3. A `T` by itself.
 
-Each argument has its own order. If two arguments put different types first, the call is refused.
+Each argument has its own order. Of the types that fit the whole call, two arguments may put different ones first.
+The wider one of two number types is then used ([T9.6](#t9-6)), and any others are refused.
 
 The member that covers the fields decides, also against a wider number type:
 
@@ -1240,11 +1241,13 @@ print(G(5)) // prints 5
 > Status: partial: for `T | ((a: i32) => T)`, a function that leaves the parameter out, as `() => 3` does, is the `T`
 > itself. So `upd(n, () => 0)` is refused for `upd<T>(old: T, next: T | ((prev: T) => T))`, and so is
 > `upd(1, (p) => p + 0.5)`. For a `T | ((x: A) => T)` whose `A` is a type parameter too, a function without a
-> written result is a `T` as a whole. Such a function says nothing for a union of function types alone, as
-> `(() => T) | ((a: string) => T)`. An `i32[] | string[]` is refused at `T | T[]`. Members of the same step that say
-> an `i64` and an `f64`, or a type and the same one with `null`, give one of the two where the call should be refused.
-> Where the first member says an `i32` and the call needs an `f64`, the next member isn't tried for a literal such as
-> `0.5`, nor for the place of the call. The error of a refused call names one member, and not that there is a choice.
+> written result is a `T` as a whole. It says nothing for a union of function types alone, as
+> `(() => T) | ((a: string) => T)`. An `i32[] | string[]` is refused at `T | T[]`. Where only a bound rules out the
+> first type, the call is refused, and the next member isn't tried. The same holds where the first member says an `i32`,
+> and a literal such as `0.5`, or the place for an argument whose type is written, needs an `f64`. If members of the same
+> step say an `i64` and an `f64`, `T` is one of the two, where the call should be refused. If they say a type and the
+> same one with `null`, the order of the members decides. The error of a refused call names one member, and not that
+> there is a choice.
 
 ### <a id="t9-7"></a>**T9.7** What a body asks of its type parameters
 
