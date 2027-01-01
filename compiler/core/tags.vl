@@ -7,7 +7,7 @@ import { join as joinText } from "std:str"
 import { sortStable } from "../listutil"
 import { Fault, typesOf } from "./asked"
 import { objectOf } from "./free_names"
-import { Instance, OffBy, Tags, Trial } from "./record"
+import { Instance, OffBy, TagTest, Tags, Trial } from "./record"
 import {
   allMembers,
   isLiteral,
@@ -49,6 +49,7 @@ export function newTags(home: string, before: Tags | null): Tags {
     home,
     on: Set(),
     base: Set(),
+    notes: [],
     asked: Map(),
     beside: [],
     off: Map(),
@@ -64,43 +65,50 @@ export function newTags(home: string, before: Tags | null): Tags {
   }
 }
 
-// Notes that the test of `node` asks whether field `name` of a value of type `of` is the literal `x`.
+// Notes that the test of `node` asks whether field `name` of a value of type `of` is the literal `x`. Most modules are right
+// without, so only what is refused finds out which fields that is of (`reads`).
 export function asksTag(w: Walk, of: i32, name: string, x: i32, node: i32) {
-  const ts = w.ts
-  if of < 0
-    || x < 0
-    || isGone(of)
-    || isGone(x)
-    || !isLiteral(ts, shapeOf(ts, x)) {
-    return
-  }
-  // The records that the test tells apart.
-  const beside: string[] = []
-  for m in allMembers(ts, slotType(ts, of)) {
+  if of < 0 || x < 0 || isGone(of) || isGone(x) { return }
+  const note = { by: w.i.key, of, name, x, node }
+  if !w.m.testsTags && askedBy(w.ts, note).length > 0 { w.m.testsTags = true }
+  if w.m.testsTags { w.run.tags.notes.push(note) }
+}
+
+// The fields that test `t` asks for: that of each record with a plain field of the name.
+function askedBy(ts: Types, t: TagTest): string[] {
+  if !isLiteral(ts, shapeOf(ts, t.x)) { return [] }
+  const base = literalBase(ts, shapeOf(ts, t.x))
+  const out: string[] = []
+  for m in allMembers(ts, slotType(ts, t.of)) {
     const n = typeAt(ts, structure(ts, m))
-    const at = if n.form == "record" { n.names.indexOf(name) } else { -1 }
-    if at < 0
-      || !membersOf(ts, n.kids[at]).some(
-        (k) => shapeOf(ts, k) == literalBase(ts, shapeOf(ts, x)),
-      ) {
-      continue
+    const at = if n.form == "record" { n.names.indexOf(t.name) } else { -1 }
+    if at >= 0
+      && membersOf(ts, n.kids[at]).some((k) => shapeOf(ts, k) == base) {
+      out.push(tagKey(n.names, t.name))
     }
-    const key = tagKey(n.names, name)
-    beside.push(key)
-    const by = w.run.tags.off[key]
-    if by != null {
-      w.run.tags.barred[bare(node)] = { name, by }
-      continue
-    }
-    const place = placeText(objectOf(bare(node)))
-    const all = w.run.tags.asked[w.i.key] ?? []
-    if !all.some((a) => a.key == key && a.place == place) {
-      all.push({ key, place })
-    }
-    w.run.tags.asked[w.i.key] = all
   }
-  if beside.length > 0 { w.m.testsTags = true }
-  if beside.length > 1 { w.run.tags.beside.push(beside) }
+  return out
+}
+
+// Takes in what the tests of this round asked.
+function readsTests(run: Run) {
+  const tags = run.tags
+  for t in tags.notes {
+    const keys = askedBy(run.ts, t)
+    const place = placeText(objectOf(bare(t.node)))
+    const all = tags.asked[t.by] ?? []
+    for key in keys {
+      const by = tags.off[key]
+      if by != null {
+        tags.barred[bare(t.node)] = { name: t.name, by }
+      } else if !all.some((a) => a.key == key && a.place == place) {
+        all.push({ key, place })
+      }
+    }
+    if all.length > 0 { tags.asked[t.by] = all }
+    if keys.length > 1 { tags.beside.push(keys) }
+  }
+  tags.notes = []
 }
 
 // Whether another round has other fields that count, where `all` have what this one says is wrong. The first after one without
@@ -108,6 +116,7 @@ export function asksTag(w: Walk, of: i32, name: string, x: i32, node: i32) {
 // literals, and counts no more. Where the literals put nothing right, a last round has none.
 export function keepsTags(run: Run, all: Instance[]): boolean {
   const tags = run.tags
+  readsTests(run)
   if tags.home == "" { return false }
   if tags.took && !tags.whole {
     // What the tests in walks of the build before asked is not known.

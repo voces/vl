@@ -54,12 +54,13 @@ module that is refused with one of those in it is walked again with none before 
 
 | What | Who makes it | Who reads it |
 |---|---|---|
-| `Tags.asked`, `Tags.beside` | `asksTag`, at each test (`nulls.vl`) | `wanted`, `besides` |
+| `Tags.notes` | `asksTag`, at each test (`nulls.vl`) | `readsTests` |
+| `Tags.asked`, `Tags.beside` | `readsTests`, after a round that is refused | `wanted`, `besides` |
 | `Tags.uses` | `makesTag`, `storesTag`, at each store (`records.vl`) | `storesMore` |
 | `Tags.trial`, `Tags.tried` | `tries`, `tried` | `keepsTags`, `endsTrial` |
 | `Tags.on` | `keepsTags`, between rounds (`module.vl:tellsIn`) | `tagOf`, `tagRead` |
-| `Tags.off` | `takesOff` | `wanted`, `asksTag` |
-| `Tags.barred` | `asksTag`, of a field that is off | `barredNote` |
+| `Tags.off` | `takesOff` | `wanted`, `readsTests` |
+| `Tags.barred` | `readsTests`, of a field that is off | `barredNote` |
 | `Tags.counted`, `Module.testsTags` | `keepsTags`, `asksTag` | `restsOnTags` |
 | `Tags.took`, `Tags.whole` | `reuse`, `keepsTags` | `keepsTags`, `reuse` |
 
