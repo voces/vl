@@ -728,7 +728,7 @@ use what it exports.
 | command | 0 | 1 | 2 | other |
 | --- | --- | --- | --- | --- |
 | `vl check` | nothing it fails for ([D4.1](#d4-1)) | something it fails for | wrong use of the command, or a file it cannot read | |
-| `vl run` | the program ran to its end | a compile error, a program that stopped on an error, a file it cannot read, output it cannot write ([std.md §STD3.6b](std.md#std3-6b)) or input it cannot read | wrong use of the command | the code that the program gave to `exit`; 141 if whatever reads its output has gone ([std.md §STD3.6b](std.md#std3-6b)), which a program can also give to `exit` |
+| `vl run` | the program ran to its end | a compile error, a program that stopped on an error, a file it cannot read, output it cannot write ([std.md §STD3.6b](std.md#std3-6b)) or input it cannot read ([std.md §STD3.6b](std.md#std3-6b)) | wrong use of the command | the code that the program gave to `exit`; 141 if whatever reads its output has gone ([std.md §STD3.6b](std.md#std3-6b)), which a program can also give to `exit` |
 | `vl build` | wrote a valid module | it failed to compile or optimise, or could not read a file | wrong use of the command | |
 | `vl test` | every selected test passed | a test failed | wrong use of the command | |
 | `vl fmt` | the file is formatted, or already was | `--check` found a file to format | a syntax error other than a missing `;` between statements ([lexical.md §L4.1](lexical.md#l4-1)), input it cannot read, or wrong use of the command | 3: what the formatter wrote could not be parsed |

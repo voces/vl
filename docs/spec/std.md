@@ -149,8 +149,8 @@ of its own is refused if one of its members is, and only then.
 
 ### <a id="std2-1"></a>**STD2.1** The source says what a module does
 
-The comments in a module's source are its contract, and describe what only that module does. The one
-at the top says what the module is for, how to import it and what it does not do. A section between
+The comments in a module's source are its contract. What holds for one module alone is described
+there. The comment at the top says what the module is for, how to import it and what it does not do. A section between
 the exports says what several of them have in common, with examples. The one to four lines above each `export` say what it
 does, what its arguments mean, what it returns, and what a caller must watch out for. They are
 written for people who use VL.
@@ -387,9 +387,10 @@ import { encodeUtf8 } from "std:utf8" // refused: "encodeUtf8" is not exported b
 
 ### <a id="std3-3"></a>**STD3.3** What a wrong use of a buffer can change
 
-Using a position outside a `Buf` of `std:buffer`, or a `Buf` after its release, is a bug that VL may not report. It reads or
-changes other bytes of the same memory, or stops the program outside the whole memory. Your variables, lists, strings and
-records cannot change. They are not in this memory.
+Using a position outside a `Buf` of `std:buffer`, or a `Buf` after its release, is a bug that VL may not report. A read
+gives whatever bytes are there, and a write changes them. They can belong to another buffer, also to one that a std module
+uses, such as the output that `std:io` still holds. Outside the whole memory, both stop the program. Your variables, lists,
+strings and records cannot change. They are not in this memory.
 
 ### <a id="std3-4"></a>**STD3.4** Names that may change
 
@@ -410,12 +411,25 @@ import { stdSmoke } from "std:seed" // refused: Cannot resolve import "std:seed"
 `std:io` has `stdout`, which `print` writes to as well, and `stderr`, for what is not the program's
 output, such as errors and progress. Both are values of the type `Stream`, so you can pass one to a function.
 
+```vl
+import { stderr, stdout, writeLine } from "std:io"
+
+stdout.writeLine(3) // prints 3
+stderr.writeLine("working") // to standard error, not the output
+```
+
 For a string, a number or a `boolean`, `stdout.writeLine(v)` writes the same as `print(v)`. `print`
 stays as the short form until step 2 of the io plan removes it. **[planned]** After that, writing to
 `stdout` is the only way, and what the rules here say about `print` goes for `stdout`.
 
+**[planned]** Only `std:io` can make a `Stream`, and only `std:wasm` a `WasmModule` or a `WasmInstance`.
+`7 as Stream` elsewhere is refused.
+
 > Why: A script whose output is read by another program needs a second stream for its messages. As a stream is
 > a value, a function can take the place to write to.
+
+> Status: partial: a `Stream`, `WasmModule` or `WasmInstance` made elsewhere is accepted, and what is written to such a
+> `Stream` is dropped.
 
 ### <a id="std3-6a"></a>**STD3.6a** When output is sent
 
@@ -444,7 +458,7 @@ stdout.flush() // prints starting
 > anything else that the host does keeps all its work in your program's order, such as what an `extern`
 > prints or a file write to `/dev/stdout`.
 
-### <a id="std3-6b"></a>**STD3.6b** When output cannot be written
+### <a id="std3-6b"></a>**STD3.6b** When output cannot be written, or input read
 
 **To `stderr`:** what cannot be written is dropped. It never stops the program, and you are not
 told.
@@ -453,6 +467,9 @@ told.
 - If whatever reads the output has gone, as with a closed pipe, it ends without a message, with the
   exit code 141.
 - Otherwise, as with a full disk, it gives the reason on standard error, with the exit code 1.
+
+**If reading standard input fails,** the program also ends with the reason on standard error and the exit
+code 1. A read never traps, and never gives you an error.
 
 ```vl
 let i = 0

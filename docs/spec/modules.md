@@ -1030,8 +1030,8 @@ extern function show(names: string[]): void // refused: extern `show` takes `str
 ```
 
 No other type is accepted. To share bytes without a copy, put them in a buffer of `std:buffer` and pass its `base` and
-`length`. To pass a record or another list, pass its JSON text, with `toJson` and `fromJson` of `std:json`. For a `new` type of one of the types above, pass
-that type.
+`length`. To pass a record or another list, pass its JSON text, with `toJson` and `fromJson` of `std:json`. For a
+`new` type of one of the types above, pass that type.
 
 **What JavaScript sees.** An `i64` or a `u64` is a `BigInt`, any other number a `number`, a `u8[]` a `Uint8Array`, and a
 written string or `null` is itself. The loader checks each value that comes from JavaScript: if it doesn't fit its
