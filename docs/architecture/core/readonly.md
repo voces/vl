@@ -51,13 +51,14 @@ reads it.
   the writes, so a check and a build say the same, at the read or where a module above puts the record. Each put says
   whether the value comes as that member or is only `aside` in its slot, since a test may find it to be one
   (`storage.vl:pairsFresh`). Where a test does, by the record, a union or what holds the record, it comes as the
-  tested one from there on (`values.vl:comesAs`). Only the type of a record that the program makes counts
-  (`storage.vl:makesOne`): what a test shows of a record has the fields of two types. A record that another member of
-  a union reads a number in as another type is logged where it goes there (`values.vl:isReadApart`). A test by the
-  text has an answer, and past it the field reads as the tested type says (`joins.vl:recordIs`), whichever member the
-  value came as. `==` takes such a record as a member that the other side has too, if there is one
-  (`unions.vl:waysFrom`). Two records that differ in `readonly` alone are read alike in a union, and `unit.vl:castTo`
-  gives one that is taken out its own layout.
+  tested one from there on (`values.vl:comesAs`). Such a put is marked `found`: a read counts it, and no write is
+  judged by it (`storage.vl:heldIn`), since the value's own puts say what a write there reaches. Only the type of a
+  record that the program makes counts (`storage.vl:makesOne`): what a test shows of a record has the fields of two
+  types. A record that another member of a union reads a number in as another type is logged where it goes there
+  (`values.vl:isReadApart`). A test by the text has an answer, and past it the field reads as the tested type says
+  (`joins.vl:recordIs`), whichever member the value came as. `==` takes such a record as a member that the other side
+  has too, if there is one (`unions.vl:waysFrom`). Two records that differ in `readonly` alone are read alike in a
+  union, and `unit.vl:castTo` gives one that is taken out its own layout.
 - A field that isn't `readonly` keeps the rule of a place that writes, also inside a `readonly` one.
 - **Equality and hashes** read a field that the place names as the type that it is there, and the others as they are
   stored. `equals.vl:shownAs` finds the type that the place knows a value at, and `shownIn` logs the value's own layout
