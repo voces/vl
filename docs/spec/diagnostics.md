@@ -38,6 +38,8 @@ print(b) // prints 8
 A warning, info or hint never changes what a program means. If you do what an info or a hint says,
 by hand or with `vl check --fix`, the program still builds and prints the same.
 
+> Status: partial: `prefer-const` and `redundant-type` are also reported where a number would be another one as an exact constant, as for `let m = 100000` before `const y: i64 = m * 100000`.
+
 ## <a id="d2"></a>D2. Errors
 
 ### <a id="d2-1"></a>**D2.1** Every error is reported
