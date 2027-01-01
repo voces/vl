@@ -116,7 +116,7 @@ and one that a function only reads by a use inside it (`compiler/core/functions.
 holds a shared variable's value lists it (`Made.held`), and is never made at a type which that value does not have. A `const`
 with no type that begins as another name's value is made again by way of that name (`compiler/core/stmts.vl:cellBody`), so both
 hold it at one type. A place that only reads a list, map or set in a record leaves it writable (`made.vl:writableFor`) where
-its elements stay as they are, it began empty, or it holds functions. So `const c: { fs: readonly i32[] } = r` takes nothing
+its elements keep their type, or are functions whose type is written there. So `const c: { fs: readonly i32[] } = r` takes nothing
 from `r`, and `c.fs = x` is refused for a `readonly` `x`.
 
 **Containers that start empty** have [a page of their own](empty-lists.md), and so have [tests of them](tested-empty.md).
@@ -287,7 +287,8 @@ directly. Random values of one type are compared, and used as keys, where the an
 
 - What functions share takes `readonly` from a place that only reads it inside a list, map or set, or as a wider type: with
   `const c: readonly (readonly i32[])[] = r`, `r[0][0] = 2` is refused, and with `const c: { fs: readonly (string | null)[] }
-  = r` for `{ fs: ["a"] }`, `r.fs.push("b")` is. `r.fs = ys` is taken for a `string[]`.
+  = r` for `{ fs: ["a"] }` or `{ fs: [] }`, `r.fs.push("b")` is, and `r.fs = ys` for a `string[]` is taken. With functions
+  in the list it is the other way round.
 - A method of one of several lists that are stored apart is "no method": `xs.push(2)` for `xs: i32[] | (i32 | string)[]`,
   though `xs[0] = 2` is taken.
 - A new list, map or set, or a record with one or with a field that may be null, written out where one of several types
