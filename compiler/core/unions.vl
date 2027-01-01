@@ -29,6 +29,7 @@ import {
   holdsFunc,
   isAny,
   isKnown,
+  isOtherNumber,
   isRecord,
   kindOf,
   knownAs,
@@ -896,24 +897,42 @@ function fieldIn(ts: Types, t: i32, name: string): i32 {
 }
 
 // Record `m`, which a test found to be a `k`, as what reads it is given it. A field that `m` itself names is a `k`'s only
-// where no one who holds it as an `m` may write more there.
+// where no one who holds it as an `m` may write more there, and then shows what both say.
 function foundAs(ts: Types, m: i32, k: i32): i32 {
   if !takesMore(ts, plainOf(ts, m), k, "value") { return heldAt(ts, k) }
   const y = typeAt(ts, structure(ts, k))
-  const own = y.names.mapIndexed((name, i): Field => {
+  const own: Field[] = []
+  const shown: Field[] = []
+  for name, i in y.names {
     const known = y.kids[i]
+    const readonly_ = y.marks[i]
     const at = fieldIn(ts, ownOf(ts, m), name)
     const isMore = at != NEVER
       && takesMore(
       ts,
       at,
       known,
-      if y.marks[i] { "part" } else { "field" },
+      if readonly_ { "part" } else { "field" },
     )
-    const ty = if !isMore { known } else if losesName(ts, at, known) { nameless(ts, at) } else { at }
-    return { name, ty, readonly_: y.marks[i] }
-  })
-  return provedAs(ts, heldAt(ts, recordOf(ts, own)), k)
+    const both = if isMore { membersOf(ts, known).filter(
+      (x) => !isOtherNumber(ts, x, at, []) && split(ts, at, x).yes != NEVER,
+    ) } else { [] }
+    // No value of the field is what the test asked for: none comes here.
+    if both.length == 0 {
+      own.push({ name, ty: known, readonly_ })
+      shown.push({ name, ty: known, readonly_ })
+      continue
+    }
+    own.push(
+      {
+        name,
+        ty: if losesName(ts, at, known) { nameless(ts, at) } else { at },
+        readonly_,
+      },
+    )
+    shown.push({ name, ty: unionOf(ts, both), readonly_ })
+  }
+  return provedAs(ts, heldAt(ts, recordOf(ts, own)), recordOf(ts, shown))
 }
 
 // Record `x` in a value of type `to`, as the first of `ks` that it is. It is one of them.
