@@ -55,8 +55,8 @@ import {
 type Said = { at: i32, text: string }
 
 // A type name in force that no declaration of a type makes: type parameter `k` of the function at `func`, or, where
-// `func` is -1, one that an `infer` binds, or a walk over fields where `isWalk`.
-type Binder = { name: string, func: i32, k: i32, isWalk: boolean }
+// `func` is -1, one that an `infer` or a walk over fields binds.
+type Binder = { name: string, func: i32, k: i32 }
 
 type Look = {
   // The module's types, by name.
@@ -72,16 +72,11 @@ type Look = {
   walks: ShapeWalk[],
   // Whether an answer rests on what another module declares.
   abroad: boolean,
-  // Whether the module may write a value whose type it looks at, also by `x.[f]`, as `std:copy` does.
-  mayWrite: boolean,
 }
 
-// `for field name: ty in of`, whose body has the nodes between `first` and `last`. The name is "" in
-// `for member ty in of`.
+// `for field name in T`, whose body has the nodes between `first` and `last`. The name is "" in `for member M in T`.
 type ShapeWalk = {
   name: string,
-  ty: string,
-  of: string,
   first: i32,
   last: i32,
 }
@@ -91,7 +86,6 @@ export function formFaults(
   root: i32,
   names: Names,
   uses: i32[],
-  mayWrite: boolean,
 ): { said: Said[], abroad: boolean } {
   const l: Look = {
     names,
@@ -101,7 +95,6 @@ export function formFaults(
     scope: [],
     walks: [],
     abroad: false,
-    mayWrite,
   }
   look(l, root)
   return { said: l.said, abroad: l.abroad }
@@ -125,9 +118,7 @@ function look(l: Look, ix: i32) {
     l.around.push(ix)
     const outer = l.scope
     l.scope = outer.concat(
-      n.fnTyParams.mapIndexed(
-        (name, k) => ({ name, func: ix, k, isWalk: false }),
-      ),
+      n.fnTyParams.mapIndexed((name, k) => ({ name, func: ix, k })),
     )
     listsNone(l, n, ix)
     for k in nodeChildren(ix) { look(l, k) }
@@ -185,20 +176,7 @@ function look(l: Look, ix: i32) {
     )
     return
   }
-  if n is BinExpr && n.binOp == "=" && !l.mayWrite {
-    const to = nodeAt(bare(n.binLeft))
-    if to is ShapeForm
-      && to.shKind == SHAPE_FIELD
-      && walkOf(l, to.shName) != null
-      && !isBeingBuilt(l, to) {
-      tell(
-        l,
-        n.binLeft,
-        "`x.[f]` on a value only reads; assign the fields of a record under construction (`let r: T`), or build a `T` with `{ for field f: F in T: … }`",
-      )
-    }
-  }
-  if l.around.length > 0 && !l.mayWrite { writes(l, n) }
+  if l.around.length > 0 { writes(l, n) }
   for k in nodeChildren(ix) { look(l, k) }
 }
 
@@ -260,32 +238,12 @@ function form(l: Look, n: ShapeForm, ix: i32) {
     return
   }
   if ![SHAPE_WALK, SHAPE_REC, SHAPE_MEMBERS].includes(n.shKind) { return }
-  const how = if n.shKind == SHAPE_MEMBERS { "`for member`" } else { "`for field`" }
-  const of = shapeSubjAt(shapeRowOf(ix, n.shKind))
-  const over = binderOf(l, of)
-  if over?.isWalk ?? false {
-    tell(
-      l,
-      ix,
-      "`"
-        + of
-        + "` is a walk name, and a walk over one goes through a call: "
-        + how
-        + " walks a type parameter or an `infer` name",
-    )
-  } else if over == null {
-    tell(
-      l,
-      ix,
-      how
-        + " walks a type parameter or an `infer` name, and `"
-        + of
-        + "` is not one",
-    )
-  }
-  l.walks.push({ name: n.shName, ty: n.shTy, of, first: n.shA, last: ix })
+  look(l, n.shA)
+  l.walks.push({ name: n.shName, first: n.shA, last: ix })
   const outer = l.scope
-  l.scope = outer.concat([{ name: n.shTy, func: -1, k: -1, isWalk: true }])
+  if n.shTy != "" {
+    l.scope = outer.concat([{ name: n.shTy, func: -1, k: -1 }])
+  }
   look(l, n.shB)
   l.scope = outer
   l.walks.pop()
@@ -314,17 +272,6 @@ function isField(l: Look, ix: i32): boolean {
   if x == null { return false }
   const d = l.uses.get(ix) ?? -1
   return d < x.first || d > x.last
-}
-
-// Whether `x` of the store to `x.[f]` is a `let` without a value, of the type that the walk of `f` walks.
-function isBeingBuilt(l: Look, to: ShapeForm): boolean {
-  const d = l.uses.get(to.shA) ?? -1
-  const v = if d < 0 { null } else { nodeAt(d) }
-  if !(v is LetDecl) || v.letInit >= 0 || v.letType < 0 { return false }
-  const t = unwrapped(annTsOf(v.letType))
-  return t >= 0
-    && tsKindAt(t) == TS_NAME
-    && tsTextAt(t) == walkOf(l, to.shName)?.of
 }
 
 function typeMatch(l: Look, n: MatchExpr, ix: i32) {
@@ -416,7 +363,7 @@ function arm(l: Look, body: i32, p: i32, of: string) {
   if p >= 0 {
     l.scope = outer.concat(
       shapeInferRows(p).map(
-        (r) => ({ name: shapeTyAt(r), func: -1, k: -1, isWalk: false }),
+        (r) => ({ name: shapeTyAt(r), func: -1, k: -1 }),
       ),
     )
   }

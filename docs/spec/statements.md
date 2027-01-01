@@ -230,8 +230,8 @@ print(y(["x"])) // prints -1
 **When this rule applies.** It does if a field is assigned while another may still be missing, or if
 you use `finish`. Otherwise the `let` follows [S2.3](#s2-3), and a lambda can use it.
 
-**A walk over the fields of a type parameter** can build a record in this way too. It assigns with
-`r.[f] = v` ([functions.md §T9.12](functions.md#t9-12)).
+**A field walk** can build a record in this way too. It assigns with `r.[f] = v`
+([functions.md §T9.12](functions.md#t9-12)).
 
 **Assigning:**
 - You can assign a field more than once. The last value stays.

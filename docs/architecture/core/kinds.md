@@ -2,8 +2,8 @@
 
 [Architecture](../README.md) › [`core`](README.md) › `core-kinds`
 
-**Status:** partial. `match T`, `if T is X`, `refuse`, `infer` and walks over the fields or the members of a type
-parameter are built (T9.11, T9.12, T9.12a), and so are bounds that list types (T9.13). What is not is under Gaps.
+**Status:** partial. `match T`, `if T is X`, `refuse`, `infer` and walks over the fields or the members of a
+type are built (T9.11, T9.12, T9.12a, T9.12b), and so are bounds that list types (T9.13). What is not is under Gaps.
 
 **Invariant.** In an instance each type parameter is one type, exactly one of those that its bound lists where it
 lists any, and only the arm for that type is walked; a variable or a result keeps a function that chooses by a type
@@ -22,9 +22,11 @@ calls a type parameter whose bound lists nothing has no type, so every arm is re
 | the union that a bound writes or names, also through other names and modules | `compiler/core/kind_forms.vl:unionAt` | `kind_forms.vl`, `listed_bounds.vl` |
 | the types that a bound lists | `compiler/core/listed_bounds.vl:listedIn`, `listsOf` | `generics.vl`, `module.vl` |
 | the functions that a variable or a result keeps with a type open | `compiler/core/open_values.vl:keepsOpen` (`Instance.keeps`), `resultOf` | `open_values.vl:refuseOpen` |
-| a walk's copies | `compiler/core/walks.vl:partWalk`, `walkedRecord`, `copyFor` | `stmts.vl`, `exprs.vl` |
+| a walk's copies | `compiler/core/walks.vl:partWalk`, `walkedRecord` | `stmts.vl`, `exprs.vl` |
 | the changes of a call of `std:copy`, and the record of what a copy remembers | `compiler/core/records.vl:changesFor`, `noCopies`, over `repeats.vl:repeatedParts` | `calls.vl`, `std/copy.vl` |
 | the field of that record which is for a type | `compiler/core/records.vl:copiesOf`, over `repeats.vl:partKey` | `calls.vl`, `std/copy.vl` |
+| the field that a write of `x.[f]` names | `compiler/core/walks.vl:walkedPlace` | `exprs.vl` |
+| the copy, and so the field, that a walk's variable means | `compiler/core/values.vl:copyFor` | `walks.vl`, `nulls.vl:partName`, `tops.vl:partType` |
 | whether a variable passed a test for the record walked, and that still holds | `compiler/core/nulls.vl:hasPassed` | `walks.vl:walkedField` |
 
 ## How it works
@@ -85,7 +87,8 @@ kind(v) }` leaves nothing open.
 **An arm that every path leaves** ends the code: what follows it is never reached (`matches.vl:theArm`).
 
 **A walk over fields, or over members** (`eachPart`). The body is walked once for each field of the type, in the order
-of their names, with the field's name and type for the walk's variable and its type name. That name means the type
+of their names, with the field's name and type for the walk's variable and its type name, if it has one. What it walks is a
+written type (`typeAt`); only which fields there are must be known, not what each holds. The type name means the type
 that the field is written at (`types.vl:slotType`), and `x.[f]` gives what reading the field does: the body may write
 `F | null`, or store a value that no field gave. `r.[f]` keeps the written type, whatever goes in. Over a union, it is walked
 once for each of `shapes.vl:membersOf`, which has them in the order of their content, whatever the text says. A turn
@@ -112,19 +115,22 @@ the field for `T`, so std never looks for it by comparing types. The copies of r
 and sets are in an `IdentityMap`, whose key is a record with every field `readonly`, as it is only looked for. A list has no
 number, so `std:copy` writes one over its room (`__set_room__`), where nothing else runs, and gives it back. The number is
 negative, so a list whose clone was stopped grows at its next push, and no clone gives one twice, so a later clone does not take it
-for its own. The copy is noted before its parts are copied, so `std:copy` alone may write `r.[f]` on a finished record, also a
-`readonly` field: `records.vl:writeField` asks nothing of such a write: the record was made at the very type that it is written at, so no other
-place stores a field of it narrower, and the program has read nothing of it yet. `kind_forms.vl:Look.mayWrite` refuses it in
-any other program, and lets a module of std that is checked by its path pass. So `clone` gives two places one copy exactly
+for its own. The copy is noted before its parts are copied, so it then writes the copy's fields by `r.[f]`, also a
+`readonly` one. `records.vl:writeField` lets `std:copy` alone do that (`isOfCopy`): the record was made at the very type that it is written at, so no
+other place stores a field of it narrower, and the program has read nothing of it yet. So `clone` gives two places one copy exactly
 where they hold one value at one type.
 
 **What may be read as the record walked** (`walkedField`): in `x.[f]`, each member of the type of `x` is that record by
 `fits.vl:tests`, or `x` is a variable that passed a test for it (`hasPassed`, [nulls](nulls.md)). The field is read at the type
 that its name gives in `x` there, not at the walked record's, so a wider `x` is no wrong value: the body checks it as the type that it is.
-A write needs the very type, since what the walked record takes may not go into `x`.
+A write of `x.[f]` is a write by name (`walkedPlace` gives the `Member` that `records.vl:writeField` takes), so what may go
+into `x`, `readonly` fields and the facts that end are decided there, and by nothing of the walk's. Only a record under
+construction must be of the very type walked. What is known of `x.[f]` is what is known of that field by its name
+(`nulls.vl:partName`), and a fault keeps the field that each walk was at (`Fault.turns`), which its sentence names.
 
-**Reads only.** What fits a pattern may be `readonly`, or hold narrower values than the pattern says, so a
-write through a value of a type parameter that its function looks at is refused by its text (T9.11e).
+**Writes through a looked-at value.** What fits a pattern may be `readonly`, or hold narrower values than the pattern
+says, so a write through a value of a type parameter that its function looks at is refused by its text (T9.11e). A
+write of `x.[f]` is not: it is checked against that field.
 
 ## Prevents by construction
 
@@ -143,6 +149,7 @@ write through a value of a type parameter that its function looks at is refused 
   its field, literal or not.
 - A type that the record of copies has a field for and `std:copy` looks up under another: `repeatedParts` and `copiesOf` ask
   the same `partKey`.
+- A write by a walk judged by other rules than the same write by name: `walkedPlace` only names the field.
 - One field's or member's facts read for another: a table keyed by a syntax node takes `factAt`'s number.
 
 ## How it is checked
@@ -182,5 +189,5 @@ refusal, as do the cases `tests/cases/generics/shape-*.vl` and `member-walk-*.vl
 - An instance walks at most 500 copies.
 - Only a variable of the function is read as the record walked by a test. A variable of the module, `r.at.[f]` after `r.at is M`, `(x).[f]`,
   a copy of `x`, `x.[f]` past a call of a function that tests it, and one in a function inside the test go by the type alone.
-- A walk that sets a record's fields one by one refuses one that holds a function, and a walk's body holds no function
-  (T9.12, T9.12a, S2.3a).
+- A walk sets no field of a record under construction that holds a function, though it reads one, builds one in `{ for field … }` and writes
+  one of a finished record, and a walk's body holds no function (T9.12, T9.12a, S2.3a).
