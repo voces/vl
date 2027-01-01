@@ -90,7 +90,7 @@ what that calls (`calls.vl:chosen`). What a function only hands on is
 argument still goes in.
 
 **Type parameters.** `compiler/core/generics.vl` holds what they add. In a signature, `T` is a type of its own that
-stands for nothing (`Signature.holes`). `boundBy` finds each one's type from the arguments at a call, or `writtenArgs`
+stands for nothing (`Signature.holes`). `boundBy` finds each one's type from the arguments at a call, or `atGiven`
 reads it from `f<A>(…)`, and the instance is made at the types that result, so its body never meets a `T`. One that no
 argument fixes, as in `make<T>(): T[]`, is open like the element of an empty list ([empty-lists](empty-lists.md)), and the
 uses of the result give it a type. Where the types that the arguments give are bound and the place refuses the result at

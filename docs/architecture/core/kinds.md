@@ -153,4 +153,4 @@ refusal, as do the cases `tests/cases/generics/shape-*.vl` and `member-walk-*.vl
 - An instance walks at most 500 copies.
 - Only a variable of the function is read as the record walked by a test. A variable of the module, `r.at.[f]` after `r.at is M`, `(x).[f]`,
   a copy of `x`, `x.[f]` past a call of a function that tests it, and one in a function inside the test go by the type alone.
-- A walk refuses a field that holds a function, and a walk's body holds no function (T9.12, T9.12a).
+- A walk sets and builds no field that holds a function, though it reads one, and a walk's body holds no function (T9.12, T9.12a).
