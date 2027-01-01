@@ -90,7 +90,7 @@ import {
 } from "./table"
 import { testOf, untold } from "./tests"
 import { listOf, recordOf, slotType } from "./types"
-import { asTaken, eachWay, literalOf, narrowedTo } from "./unions"
+import { asTaken, eachWay, literalOf, narrowedTo, viewed } from "./unions"
 import {
   Room,
   Value,
@@ -338,6 +338,21 @@ function withoutFunctions(ts: Types, t: i32): i32 {
   return recordOf(ts, fields.filter((f) => !holdsFunc(ts, f.ty)))
 }
 
+// `v`, a record that a test found, at `node`, for code that uses a part of it: as `viewed`, and one of several values of one
+// nominal type as one of that type. Each gives the undecided ones among them the tested type.
+export function asUsed(w: Walk, v: Value, node: i32): Value {
+  const ts = w.ts
+  if !isShown(w.opens, v.ty) { return v }
+  const as_ = slotType(ts, knownAs(ts, v.ty))
+  const isNamed = isNew(ts, as_) && isBox(ts, v.ty)
+  if !isNamed { return viewed(w, v, node) }
+  goesOn(w, v, node)
+  return plain(
+    as_,
+    eachWay(w, v, as_, (x) => w.run.restored(w, x.op, x.ty, as_)),
+  )
+}
+
 // Field `name` of `v`, one of several records, where the read, at `node`, is no use of `v` (T6.1a); else null, as where no
 // member of its type is one that a test showed to be what nothing said before. A container that nothing said is read by
 // code that only looks at it, and is another one of the tested type, as `lookedAt` gives.
@@ -364,24 +379,9 @@ export function lookedField(
   const isAlike = !isOne
     && typeAt(ts, rest).form == "held"
     && same(ts, slotType(ts, knownAs(ts, own)), slotType(ts, rest))
-  if isOpen(w.opens, own) && w.looked != bare(node) {
-    // Several of one nominal type are read as one of it once this use gives the undecided ones theirs.
-    const as_ = slotType(ts, knownAs(ts, m))
-    if isOne
-      || !isNew(ts, as_)
-      || !ms.every((k) => same(ts, slotType(ts, knownAs(ts, k)), as_)) {
-      return null
-    }
-    goesOn(w, v, node)
-    return readField(
-      w,
-      plain(
-        as_,
-        if isBox(ts, v.ty) { eachWay(w, v, as_, (x) => w.run.restored(w, x.op, x.ty, as_)) } else { v.op },
-      ),
-      name,
-      node,
-    )
+  // A function that it holds may be given another one, as in `lookedAt`.
+  if isOpen(w.opens, own) && (w.looked != bare(node) || holdsFunc(ts, own)) {
+    return null
   }
   const isTaken = (n.form == "proved" || n.form == "seen")
     && isUnsaid(w, given(w.opens, own))

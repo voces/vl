@@ -14,11 +14,13 @@ test whose arm has no use decides nothing.
 - `values.vl:goesOn`: the value of an expression is used here, so what a test shows its containers to be is their type.
 - `Walk.looks`: the expression that the code around it only looks at. That code names it before it asks for the value.
 - `Walk.looked`: the innermost of those, while its own value is made.
+- `Walk.lent`: the last expression whose value is good for a look alone.
 - `free_names.vl:lookedAtBy`: the expression that a node only looks at. The walk and `usesWhole` both ask it.
 - `opens.vl:usedIn`: notes a use, with the arm that it stands in or as one outside every arm.
 - `opens.vl:untold`: what a test on one of two paths leaves known where they meet.
 - `build_lists.vl:lookedAt`: another container, as empty, for code that only looks into one. `lookedField`
-  reads one in a field of a record, or of one of several records.
+  reads one in a field of a record, or of one of several records, and `asUsed` makes the record ready for any other read.
+- `calls.vl:onlyLooks`: whether the method that a call means only looks at its receiver.
 - `generics.vl:toldByBounds`: what the bounds of a function say of the open parts of its arguments.
 
 ## The problem
@@ -45,7 +47,9 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
    (`maps.vl:mapMethod`, `list_methods.vl:listMethod`). For `push` the value that goes in decides. To stand beside null
    or a value made of another kind is no use (`values.vl:used`): they say no type.
    The object of a field that is itself only looked at is a look too, at any depth: `b.p.v.length` uses neither `b` nor
-   `b.p`. The receiver of a std method is a look. Where the method's body only reads it (`bodies.vl:looksIn`), or takes it as a
+   `b.p`. The receiver of a method is walked as a look. Once its type
+   says which method is called, `onlyLooks` tells whether that one writes or is the program's own, and then the receiver is
+   walked again as a use. A std method is a look. Where the method's body only reads it (`bodies.vl:looksIn`), or takes it as a
    `readonly` list, map or set (`calls.vl:onlyRead`), it gets another container. Else what the call's types meet decides.
 4. **What a look gets.** Another container, as empty, of the tested type or else of what the code asks for (`lookedAt`),
    whose parts go by the parts they stand for (`opens.vl:apartFrom`). In a record that stands beside another with the
@@ -88,7 +92,9 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
   (`calls.vl:run`). What may be a type parameter itself, as in `{ v: X }` and `X | string[]`, says nothing
   (`opens.vl:saidByText`).
 - A test and its arm that disagree about an undecided nominal type: both ask `isUndecidedOf`.
-- A use of a record that has none of the open fields which decides them: what is told is what `saidOf` finds at the part.
+- A use that meets none of a record's open fields, and decides one of them: what is told is what `saidOf` finds at the part.
+- A method that is a look for a list alone and a use for one in a field, or that goes by its name: both ask the resolved one.
+- Two arms that disagree and aren't refused, where the value is one of several: `usedIn` takes each member by its own type.
 
 ## How it is checked
 
@@ -154,5 +160,6 @@ in records, are compared with outputs worked out from the rule.
   With `new` types too.
 - A type parameter that a function in the record takes, `{ f: (x: T) => i32 }`, fits no test while nothing says it.
 - A test of one field says nothing of another whose type names the same type parameter: `if b.kids is R<i32>[] { b.v }`.
+- `b!.v.length` and `b?.v?.length` use `b`. The step that removes it: `free_names.vl:lookedAtBy` goes through both.
 - For a std function that only reads, `xs.includes(3)` is a look and `includes(xs, 3)` a use.
 - A pattern counts as a use of the whole record, also where it takes other fields: `const { n } = r`.

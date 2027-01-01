@@ -209,6 +209,7 @@ import {
   passedTo,
   takesAlong,
 } from "./functions"
+import { WRITERS } from "./kind_forms"
 import { isListCall, listCall } from "./list_calls"
 import { reached, reaches, toldIn } from "./reach"
 import {
@@ -508,8 +509,39 @@ function takesTypes(w: Walk, n: Call, f: Value, node: i32): boolean {
   return true
 }
 
-// The built-in methods that don't write to the list, map or set that they are called on.
-const LOOKS = ["map", "filter", "get", "has", "slice", "keys", "values"]
+// Whether method `name` of `x`, a function of `all` where one takes it, only looks at it: each of a list, a map or a set but
+// those that write, and one of std that only reads it.
+function onlyLooks(w: Walk, all: Answer[], x: Value, name: string): boolean {
+  const found = [all, byTypeName(w, x.ty, name)]
+    .map((some_) => takersOf(w, some_, x))
+    .find((fit) => fit.length > 0)
+  if found != null { return found.every((a) => isReader(w, a)) }
+  const isKeyed_ = isKeyed(w, x.ty) || isMaps(w, x.ty)
+  const isBuiltIn = isKeyed_
+    || (listNode(w, x.ty) != null || isAlikeLists(w, x.ty))
+    && (isListCall(name) || isListMethod(name))
+  if isBuiltIn { return !WRITERS.includes(name) }
+  const home = homeOf(w, x.ty)
+  const std = if home == "" { null } else { publicsOf(w, home, name).find((a) => takesSelf(w, a, x)) }
+  return std != null && isReader(w, std)
+}
+
+// Whether function `a` is one of std that only reads its first argument.
+function isReader(w: Walk, a: Answer): boolean {
+  const { sig } = a
+  return isStd(a.home)
+    && sig != null
+    && sig.params.length > 0
+    && (onlyRead(w.ts, sig, sig.params[0]) || looksInto(w, a))
+}
+
+// Whether the body of `a`, a function of std, only reads its first argument, which tells its type parameter.
+function looksInto(w: Walk, a: Answer): boolean {
+  const { sig } = a
+  return sig != null
+    && askBody(w, a).looksInto
+    && readThrough(w.ts, sig, sig) != 0
+}
 
 // `x.f(a)`: a function in scope whose `self` takes `x`, else a method that `x`'s type has (E11.6).
 function methodOf(
@@ -523,10 +555,16 @@ function methodOf(
   const own = bindingOf(w, name)
   const inner = if own == null || own.func == null || own.ahead { null } else { calledLocal(w, own, node) }
   const all = if inner != null { [inner] } else if own == null || own.ahead { meaningsOf(w, name) } else { [] }
-  if LOOKS.includes(name) && own == null && !all.some(isUsable) {
-    w.looks = bare(of)
+  const { passed } = w
+  w.looks = bare(of)
+  w.lent = -1
+  let x = w.run.expr(w, of, selfFor(w, all, of))
+  if w.lent == bare(of) && !onlyLooks(w, all, x, name) {
+    // Which method it is takes the type of `of`. One that uses the value gets it, and not what a look does.
+    w.passed = passed
+    w.looks = -1
+    x = w.run.expr(w, of, selfFor(w, all, of))
   }
-  const x = w.run.expr(w, of, selfFor(w, all, of))
   if x.open >= 0 { fault(w, of, { q: "unknown" }) }
   const g = if isGone(x.ty) { goneBy([x.ty]) } else { grantOf(w, x.ty, name, n.callFn) }
   if g != null {
@@ -928,11 +966,8 @@ export function callTo(
   if first != null { twinsMeet(w, first.ty, firstAt) }
   let on = first
   if first != null && isOpen(w.opens, first.ty) {
-    if !isStd(a.home) {
-      goesOn(w, first, firstAt)
-    } else if askBody(w, a).looksInto && readThrough(w.ts, a.sig, a.sig) != 0 {
-      on = lookedAt(w, first, node)
-    }
+    if !isStd(a.home) { goesOn(w, first, firstAt) }
+    else if looksInto(w, a) { on = lookedAt(w, first, node) }
   }
   const v = ran(w, a, n, on, firstAt, node, from, want, ended, by)
   callEnded(w, ended)
