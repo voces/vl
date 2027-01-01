@@ -1,0 +1,86 @@
+// A mistake in a module of ours stops the build of a program that runs it, also where only the compiler calls it.
+
+import { readTextFile } from "std:fs"
+import { expect, fail, it, toEqual } from "std:test"
+import { endsWith, startsWith } from "std:str"
+import { SYSTEM_MODULE } from "../../../../compiler/check_intrinsics"
+import { FLOATS_MODULE, TESTS_MODULE } from "../../../../compiler/core/served"
+import {
+  HostModule,
+  compileSrc,
+  diagCount,
+  diagLine,
+  modCommitStr,
+  modPendingCount,
+  modPendingKeyAt,
+  modReset,
+  setHostModules,
+  srcReset,
+  vcDiagMsg,
+} from "../../../../compiler/driver"
+import { servedNatively } from "../../../../tools/vl/linux_target"
+
+// A program for each module that a native build adds, which has the compiler call it.
+const PROGRAMS: Map<string, string> = Map()
+PROGRAMS[SYSTEM_MODULE] = "import { pathExists } from \"std:fs\"\nif pathExists(\"a\") == true { print(1) }\n"
+PROGRAMS[FLOATS_MODULE] = "print(2.5)\n"
+PROGRAMS[TESTS_MODULE] = "import { it } from \"std:test\"\nit(\"a\", () => {})\nextern function vltServe(): void\nvltServe()\n"
+
+const MISTAKE = " const planted: i32 = \"\";"
+const SAYS = "`planted`: expected i32, got \"\""
+
+function textOf(key: string): string {
+  const name = key.slice("std:".length, key.length)
+  const path = if name.startsWith("native/") { "compiler/\{name}.vl" } else { "std/\{name}.vl" }
+  const text = readTextFile(path)
+  if !(text is string) { fail("can't read \{path}") }
+  return text
+}
+
+// Builds `src` with a mistake in the first line of function `name` of `key`, or of each that it exports for "", and expects to
+// hear of it at that line.
+function hears(src: string, key: string, name: string = "") {
+  const head = if name == "" { "export function " } else { "export function \{name}(" }
+  const lines = textOf(key).split("\n")
+  const at: i32[] = []
+  for l, i in lines {
+    const body = if l.endsWith("{") { l.length - 2 } else { l.indexOf(" {") }
+    if !l.startsWith(head) || body < 0 { continue }
+    lines[i] = l.slice(0, body + 2) + MISTAKE + l.slice(body + 2, l.length)
+    at.push(i + 1)
+  }
+  srcReset()
+  modReset()
+  modCommitStr("main.vl", src, 1)
+  while modPendingCount() > 0 {
+    const k = modPendingKeyAt(0)
+    modCommitStr(k, if k == key { lines.join("\n") } else { textOf(k) }, 1)
+  }
+  const code = compileSrc()
+  if code != 2 { fail("\{key}: \{code}, \{vcDiagMsg(0)}") }
+  for i in 0 until diagCount() {
+    expect(vcDiagMsg(i)).toEqual(SAYS)
+    expect(at.includes(diagLine(i))).toEqual(true)
+  }
+}
+
+it("a mistake in a module that a native build adds is an error", () => {
+  const all: HostModule[] = [
+    ...servedNatively,
+    {
+      key: TESTS_MODULE,
+      serves: (name) => name == "vltServe",
+    },
+  ]
+  setHostModules(all)
+  for m in all {
+    const src = PROGRAMS[m.key]
+    if src == null { fail("no program here has the compiler call \{m.key}") }
+    hears(src, m.key)
+  }
+  setHostModules([])
+})
+
+it("so is one in a function of std that the compiler calls by itself", () => {
+  hears("for n in [1, 2] { print(\"a\\{n}\") }\n", "std:fmt", "toStringI64Into")
+})
