@@ -1,0 +1,260 @@
+// `std:debug` — any value as text for whoever writes the program, not for who uses it.
+//
+//     import { debug, inspect } from "std:debug"
+//
+// Both show all that the type of a value names, except where it has a `toString(self: T)` in its own module: that one
+// writes it, also inside another value, so a `Password` can show `***`. The text may change from one release to
+// the next: compare values with `==` and store them with `std:json`. Text for users is what `"\{x}"` gives.
+// NOT here: more than one line, colours, a depth or length to choose.
+
+import { some } from "std:array"
+import { stderr, writeLine } from "std:io"
+import { max, min } from "std:math"
+import { join } from "std:str"
+
+// Where a `debug` was called and the source text of what it was called on, filled in by the compiler at the call.
+// `debug` doesn't write `col`.
+type DebugSite = { file: string, line: i32, col: i32, arg: string }
+
+// How deep lists, maps, sets and records are shown inside one another, and after how many bytes no further one is begun.
+const MAX_DEPTH = 100
+const MAX_BYTES = 1000000
+
+// How many bytes of a value `debug` writes.
+const MAX_LINE = 4000
+
+// What stands for the rest.
+const CUT = "…"
+
+// The text so far, the bytes left for it, and the records around the value that is shown now.
+type Shown = { parts: string[], left: i32, around: ({})[] }
+
+function put(s: Shown, text: string) {
+  s.parts.push(text)
+  s.left = s.left - text.length
+}
+
+// Whether a value with parts may begin at `depth`. Else it is cut off.
+function opens(s: Shown, depth: i32, bracket: string): boolean {
+  const may = depth < MAX_DEPTH && s.left > 0
+  put(s, if may { bracket } else { CUT })
+  return may
+}
+
+// What goes before part `i`, or false where the rest is cut off.
+function goesOn(s: Shown, i: i32, isWord: boolean): boolean {
+  if i > 0 { put(s, ", ") } else if isWord { put(s, " ") }
+  if s.left <= 0 { put(s, CUT) }
+  return s.left > 0
+}
+
+// The start of `text` that `room` bytes hold, whole characters only.
+function fitting(text: string, room: i32): string {
+  let n = min(text.length, max(room, 0))
+  while n < text.length && n > 0 && (text[n] & 0xC0) == 0x80 { n = n - 1 }
+  return text.slice(0, n)
+}
+
+// The text that a `toString` gave, on one line.
+function putOwn(s: Shown, own: string) {
+  const text = fitting(own, s.left)
+  put(
+    s,
+    escaped(text, false) + (if text.length < own.length { CUT } else { "" }),
+  )
+}
+
+function quoted(whole: string, room: i32): string {
+  const text = fitting(whole, room)
+  return "\""
+    + escaped(text, true)
+    + (if text.length < whole.length { "\"" + CUT } else { "\"" })
+}
+
+// `text` with an escape for each control character, and where it `isQuoted` for `"` and `\` too.
+function escaped(text: string, isQuoted: boolean): string {
+  let out = ""
+  let from = 0
+  for i in 0 until text.length {
+    const c = text[i]
+    const escape = if isQuoted || c < 32 || c == 127 { escapeOf(c) } else { "" }
+    if escape != "" {
+      out += text.slice(from, i) + escape
+      from = i + 1
+    }
+  }
+  return if from == 0 { text } else { out + text.slice(from, text.length) }
+}
+
+// How byte `c` is written in a string literal, or "" where it stands for itself.
+function escapeOf(c: i32): string {
+  return if c == '"' { "\\\"" } else if c == '\\' { "\\\\" } else if c == '\n' { "\\n" } else if c == '\r' { "\\r" } else if c == '\t' { "\\t" } else if c < 32 || c == 127 { "\\u{" + hex(c) + "}" } else { "" }
+}
+
+function hex(c: i32): string {
+  const digits = "0123456789abcdef"
+  return digits.slice(c >> 4, (c >> 4) + 1) + digits.slice(c & 15, (c & 15) + 1)
+}
+
+// Record `x` with the fields of `M`, which `x` is one of. Each field has its own test, since a call may end one.
+function putRecord<M, T>(s: Shown, x: T, depth: i32) {
+  let n = 0
+  if x is M {
+    const one: M = x
+    const own = __own_text__<T>(one)
+    if own != null {
+      putOwn(s, own)
+      return
+    }
+    const me: {} = x
+    const isAround = s.around.some((up) => up === me)
+    if isAround { put(s, CUT) }
+    if isAround || !opens(s, depth, "{") { return }
+    s.around.push(me)
+  }
+  for field f: F in M {
+    if n >= 0 && x is M {
+      const v = x.[f]
+      if goesOn(s, n, true) {
+        n = n + 1
+        put(s, f.name + ": ")
+        putValue(s, v, depth + 1)
+      } else {
+        n = -1
+      }
+    }
+  }
+  s.around.pop()
+  put(s, if n != 0 { " }" } else { "}" })
+}
+
+// The values of list or set `xs`, between `bracket` and `end`.
+function putItems<C>(
+  s: Shown,
+  xs: C,
+  bracket: string,
+  end: string,
+  depth: i32,
+) {
+  if !opens(s, depth, bracket) { return }
+  const isWord = end == "}"
+  let n = 0
+  for x in xs {
+    if !goesOn(s, n, isWord) { break }
+    putValue(s, x, depth + 1)
+    n = n + 1
+  }
+  put(s, if isWord && n > 0 { " }" } else { end })
+}
+
+function putEntries<C>(s: Shown, m: C, bracket: string, depth: i32) {
+  if !opens(s, depth, bracket) { return }
+  let n = 0
+  for k, v in m {
+    if !goesOn(s, n, true) { break }
+    putValue(s, k, depth + 1)
+    put(s, ": ")
+    putValue(s, v, depth + 1)
+    n = n + 1
+  }
+  put(s, if n > 0 { " }" } else { "}" })
+}
+
+// Whether union `T` has a record that `x` is too and that has more fields than `M`.
+function isMore<M, T>(x: T): boolean {
+  for member N in T {
+    match N {
+      record => if N is M {
+        if M is N {
+        } else {
+          if x is N { return true }
+        }
+      } else {}
+      _ => {}
+    }
+  }
+  return false
+}
+
+function putMember<T>(s: Shown, x: T, depth: i32) {
+  for member M in T {
+    match M {
+      record => if x is M && !isMore<M, T>(x) {
+        putRecord<M, T>(s, x, depth)
+        return
+      }
+      _ => if x is M {
+        const own = __own_text__<T>(x)
+        if own != null { putOwn(s, own) } else { putValue<M>(s, x, depth) }
+        return
+      }
+    }
+  }
+}
+
+// A union goes by its members before all else, since one of them may be of a union with a `toString`.
+function putValue<T>(s: Shown, x: T, depth: i32) {
+  const own = __own_text__<T>(x)
+  if own != null {
+    putOwn(s, own)
+    return
+  }
+  match T {
+    union => putMember<T>(s, x, depth)
+    string => put(s, quoted(x, s.left))
+    boolean => put(s, "\{x}")
+    null => put(s, "null")
+    i32 | i64 | u32 | u64 | f64 | f32 => put(s, "\{x}")
+    (infer _E)[] => putItems(s, x, "[", "]", depth)
+    Set<infer _E> => putItems(s, x, "Set {", "}", depth)
+    IdentitySet<infer _E> => putItems(s, x, "IdentitySet {", "}", depth)
+    Map<infer _K, infer _V> => putEntries(s, x, "Map {", depth)
+    IdentityMap<infer _K, infer _V> => putEntries(s, x, "IdentityMap {", depth)
+    record => putRecord<T, T>(s, x, depth)
+    function => put(s, "<function>")
+    _ => {
+      const base = __without_new__(x)
+      if base is T { put(s, "<vector>") } else { putValue(s, base, depth) }
+    }
+  }
+}
+
+function shown<T>(x: T): string {
+  const s: Shown = { parts: [], left: MAX_BYTES, around: [] }
+  putValue(s, x, 0)
+  return join(s.parts, "")
+}
+
+// `self` as text, always on one line: `{ hp: 3, name: "Ann" }`, `[1, 2]`, `Map { "a": 1 }`, `null`, `<function>`.
+// Only a `toString` that it calls can fail. A record inside itself is `…`, and so is what is past 100 levels or about
+// a million bytes. In a `toString` of `self`, call it on the fields, since on `self` it would call that again.
+export function inspect<T>(self: T): string {
+  return match T {
+    union => shown(self)
+    string => quoted(self, MAX_BYTES)
+    i32 | i64 | u32 | u64 | f64 | f32 | boolean => "\{self}"
+    _ => shown(self)
+  }
+}
+
+// The start of `text`, and how much more there is.
+function shortened(text: string): string {
+  if text.length <= MAX_LINE { return text }
+  const start = fitting(text, MAX_LINE)
+  // `inspect` may have left out more.
+  const least = if text.length < MAX_BYTES { "" } else { "at least " }
+  return "\{start}\{CUT} (\{least}\{text.length - start.length} more bytes)"
+}
+
+// Writes the line `file:line: source text = inspect(self)` to stderr and gives `self` back, so it can go around any
+// expression: `total(debug(xs))` or `xs.debug()`. Of a long text it writes the first 4,000 bytes and how many more
+// there are. Leave out `at`. A call that is left in the program is warned about.
+export function debug<T>(self: T, at: DebugSite = __callsite__): T {
+  const text = inspect(self)
+  const said = match T {
+    i32 | i64 | u32 | u64 | f64 | f32 | boolean => text
+    _ => shortened(text)
+  }
+  stderr.writeLine("\{at.file}:\{at.line}: \{at.arg} = \{said}")
+  return self
+}

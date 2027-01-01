@@ -1,9 +1,23 @@
-// A static ELF file for x86-64 Linux: a header and the parts of memory that it fills, with no sections, symbols or
-// linker behind it. The system loads it where it likes: addresses here count from there.
+// A static ELF file for x86-64 Linux: a header, the parts of memory that it fills, and sections for the tools that ask for
+// them, with no linker behind it. The system loads it where it likes: addresses here count from there.
 
 // `size` bytes of memory at address `at`, a multiple of `PAGE`: `bytes`, no more than `size`, then zeros. `mode` adds up `READ`,
 // `WRITE` and `RUN`.
 export type Segment = { at: i64, mode: i32, bytes: u8[], size: i64 }
+
+// A part of the file by name, for tools. `bytes` is null where it is the `size` bytes of memory at `at`. `kind`, `flags`,
+// `link`, `info` and `each`, the size of an entry, are those of the format.
+export type Section = {
+  name: string,
+  kind: i32,
+  flags: i32,
+  at: i64,
+  size: i32,
+  bytes: u8[] | null,
+  link: i32,
+  info: i32,
+  each: i32,
+}
 
 export const RUN = 1
 export const WRITE = 2
@@ -16,18 +30,30 @@ const PT_LOAD = 1
 const PT_GNU_STACK = 0x6474e551
 const HEADER = 64
 const ENTRY = 56
+const SECTION = 64
+const SHT_STRTAB = 3
+// The section with the names of all.
+const NAMES = ".shstrtab"
 
 function put(out: u8[], x: i64, size: i32) {
   for k in 0 until size { out.push((x >> (8 * k) as i64) as% u8) }
 }
 
-function putEntry(out: u8[], kind: i32, mode: i32, from: i32, s: Segment) {
+// `size` bytes of the file are for it, which begin at byte `from`.
+function putEntry(
+  out: u8[],
+  kind: i32,
+  mode: i32,
+  from: i32,
+  size: i64,
+  s: Segment,
+) {
   put(out, kind as i64, 4)
   put(out, mode as i64, 4)
   put(out, from as i64, 8)
   put(out, s.at, 8)
   put(out, s.at, 8)
-  put(out, s.bytes.length as i64, 8)
+  put(out, size, 8)
   put(out, s.size, 8)
   put(out, PAGE as i64, 8)
 }
@@ -35,8 +61,15 @@ function putEntry(out: u8[], kind: i32, mode: i32, from: i32, s: Segment) {
 function pageUp(n: i32): i32 { return (n + PAGE - 1) & -PAGE }
 
 // The file of a program whose first instruction is at `start`. Each segment's bytes begin on a page of the file, as the
-// system maps them. One that breaks the rules of `Segment` traps.
-export function elfFile(start: i64, segments: Segment[]): u8[] {
+// system maps them. One that breaks the rules of `Segment` traps. Where the first segment leaves the first page free, the
+// headers are mapped there.
+export function elfFile(
+  start: i64,
+  segments: Segment[],
+  sections: Section[] | null = null,
+): u8[] {
+  const hasPage = segments.length > 0 && segments[0].at >= PAGE as i64
+  const entries = segments.length + (if hasPage { 2 } else { 1 })
   // 64 bits, low byte first, version 1, System V
   const out: u8[] = [0x7f, 'E', 'L', 'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]
   // A program for any address.
@@ -45,24 +78,105 @@ export function elfFile(start: i64, segments: Segment[]): u8[] {
   put(out, 1, 4)
   put(out, start, 8)
   put(out, HEADER as i64, 8)
-  // No table of sections, and no flags.
+  // Where the table of sections is, and no flags.
   put(out, 0, 12)
   put(out, HEADER as i64, 2)
   put(out, ENTRY as i64, 2)
-  put(out, (segments.length + 1) as i64, 2)
+  put(out, entries as i64, 2)
   put(out, 0, 6)
-  let from = pageUp(HEADER + ENTRY * (segments.length + 1))
+  const head = HEADER + ENTRY * entries
+  if hasPage {
+    const size = head as i64
+    putEntry(
+      out,
+      PT_LOAD,
+      READ,
+      0,
+      size,
+      { at: 0, mode: READ, bytes: [], size },
+    )
+  }
+  let from = pageUp(head)
   for s in segments {
     if s.at % PAGE as i64 != 0 || s.size < s.bytes.length as i64 { __trap__() }
-    putEntry(out, PT_LOAD, s.mode, from, s)
+    putEntry(out, PT_LOAD, s.mode, from, s.bytes.length as i64, s)
     from = pageUp(from + s.bytes.length)
   }
   const stack: Segment = { at: 0, mode: READ | WRITE, bytes: [], size: 0 }
-  putEntry(out, PT_GNU_STACK, stack.mode, 0, stack)
+  putEntry(out, PT_GNU_STACK, stack.mode, 0, 0, stack)
   for s in segments {
     if s.bytes.length == 0 { continue }
     while out.length % PAGE != 0 { out.push(0) }
     for x in s.bytes { out.push(x) }
   }
+  if sections != null { putSections(out, segments, sections) }
   return out
+}
+
+// Overwrites `size` bytes of `out` at `at`.
+function set(out: u8[], at: i32, x: i64, size: i32) {
+  for k in 0 until size { out[at + k] = (x >> (8 * k) as i64) as% u8 }
+}
+
+// Puts the sections and their table behind the segments, and says so in the header. The first is none, as the format has
+// it, and the last holds the names.
+function putSections(out: u8[], segments: Segment[], sections: Section[]) {
+  const names: u8[] = [0]
+  const table: u8[] = []
+  put(table, 0, SECTION)
+  const add = (s: Section) => {
+    put(table, names.length as i64, 4)
+    for x in s.name.bytes() { names.push(x) }
+    names.push(0)
+    let from = pageUp(out.length)
+    const bytes = s.bytes
+    if bytes == null {
+      // The segments' bytes stand in the file in their order.
+      from = pageUp(HEADER)
+      for p in segments {
+        if s.at >= p.at && s.at < p.at + p.size {
+          from += (s.at - p.at) as% i32
+          break
+        }
+        from = pageUp(from + p.bytes.length)
+      }
+    } else {
+      while out.length % 8 != 0 { out.push(0) }
+      from = out.length
+    }
+    put(table, s.kind as i64, 4)
+    put(table, s.flags as i64, 8)
+    put(table, s.at, 8)
+    put(table, from as i64, 8)
+    put(
+      table,
+      (if bytes == null { s.size } else if s.name == NAMES { names.length } else { bytes.length }) as i64,
+      8,
+    )
+    put(table, s.link as i64, 4)
+    put(table, s.info as i64, 4)
+    put(table, if s.each > 0 { 8 } else { 1 }, 8)
+    put(table, s.each as i64, 8)
+    for x in if s.name == NAMES { names } else { bytes ?? [] } { out.push(x) }
+  }
+  for s in sections { add(s) }
+  add(
+    {
+      name: NAMES,
+      kind: SHT_STRTAB,
+      flags: 0,
+      at: 0,
+      size: 0,
+      bytes: [],
+      link: 0,
+      info: 0,
+      each: 0,
+    },
+  )
+  while out.length % 8 != 0 { out.push(0) }
+  set(out, 40, out.length as i64, 8)
+  set(out, 58, SECTION as i64, 2)
+  set(out, 60, (sections.length + 2) as i64, 2)
+  set(out, 62, (sections.length + 1) as i64, 2)
+  for x in table { out.push(x) }
 }

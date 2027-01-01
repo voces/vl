@@ -122,7 +122,8 @@ print(v) // prints 4
 ```
 
 A list, map, record or function is refused, and so is a union with one. Print an element or a field,
-or join a list into a string:
+or join a list into a string. To see a whole value while you write the program, use `debug`
+([STD3.6c](#std3-6c)):
 
 ```vl
 print([1]) // refused: print expects one scalar or string value
@@ -142,7 +143,7 @@ and a function, and a record or `new` type without a `toString(self: T)` in the 
 it. It also refuses `null`, so for a `T | null` you write `e ?? "null"`. A union without a `toString`
 of its own is refused if one of its members is, and only then.
 
-> Why: VL does not say how a list or a record looks as text, so `print` would have to make something up. You
+> Why: VL has no text for a list or a record that is fit for users, only one for debugging, which may change. You
 > write what you want.
 
 ## <a id="std2"></a>STD2. What std promises
@@ -313,6 +314,7 @@ program's exports, on every host, also on one that you write.
 | `std:bytes` | a `u8[]` of zeros, reading integers from one, hex text, and bytes as text |
 | `std:compress` | compressing bytes and back: gzip, zlib and bare DEFLATE |
 | `std:date` | points in time, durations and calendar dates, conversion to and from UTC, and ISO 8601 text |
+| `std:debug` | any value as text, for whoever writes the program ([STD3.6c](#std3-6c)) |
 | `std:env` | the environment that the program started with |
 | `std:fmt` | numbers as text, and text as numbers |
 | `std:fs` | files and directories |
@@ -465,8 +467,9 @@ copies[0].hp = 1
 print(units[0].hp) // prints 90
 ```
 
-- **`T` says what is copied.** The records can have more fields, which are left out. A load always needs
-  `T`. If you leave it out of a store, it is the type of the argument, with all its fields.
+- **`T` says what is copied.** The records can have more fields, which are left out. `storeRows` and the loads
+  always need `T`. If you leave it out of `storeRow`, it is the type of the argument, with all its fields:
+  `storeRow` takes the row as a `T`, so that `storeRow<u8>(b, 0, 7)` can store a plain number.
 - **Read rows with the type that wrote them.** The bytes do not say what they are.
 - **`rowSize<T>()`** is the size of a row in bytes, and the rows follow each other without a gap. For a `flat` type
   it is `T.size`.
@@ -477,6 +480,7 @@ print(units[0].hp) // prints 90
   that is not a multiple of its size.
 - **A field** is a number type, a `new` type over one, or a record of such fields, which is laid out in place.
   Anything else is refused. `T` can also be a number type itself, so `storeRows<u16>` copies a list of them.
+  The list has to hold that type: an `i32[]` goes into `f64` rows as `xs.map((x): f64 => x)`.
 - **Rows that are not wholly inside the buffer** stop the program, and nothing is written.
 
 ```vl
@@ -485,13 +489,21 @@ import { rowSize } from "std:buffer"
 print(rowSize<{ x: f32, alive: boolean }>()) // refused: a row holds numbers, and records of numbers
 ```
 
+```vl
+import { Buffer, storeRows } from "std:buffer"
+
+const units = [{ x: 1.5, hp: 90 }]
+storeRows(Buffer(64), 0, units) // refused: cannot infer type parameter `T`
+```
+
 Rows are copies. Changing a record does not change its row, nor the other way around.
 
 > Why: A record and its bytes cannot be one thing, because records are shared, hold other records, and can have
 > types that not every byte pattern fits. So copying is a step that you can see.
 
 > Status: partial: a `new` type is refused, both for a field and as `T`, and so is loading a record that has no
-> fields or holds such a record.
+> fields or holds such a record. A list written in the call of `storeRows` is refused where an `f32` field has both
+> `1.5` and `2`: write `2.0`.
 
 ### <a id="std3-4"></a>**STD3.4** Names that may change
 
@@ -667,6 +679,105 @@ closed.
 > stops, so `vl run gen.vl | head` ends. 141 is what a shell reports in that case, and it is an exit code so
 > that every engine can give it. It replaces the code of `exit`, because without holding output back, the
 > program would have stopped at the write. It does not replace a trap, because a bug must not be hidden.
+
+### <a id="std3-6c"></a>**STD3.6c** Showing any value while you debug
+
+`inspect(x)` from `std:debug` gives the text of any value. `debug(x)` writes that text to standard error, with the
+place and the source text of `x`, and gives `x` back.
+
+```vl
+import { inspect } from "std:debug"
+
+type User = { name: string, hp: i32, items: string[] }
+const u: User = { name: "Ann", hp: 3, items: ["bow"] }
+print(inspect(u)) // prints { hp: 3, items: ["bow"], name: "Ann" }
+print(inspect("a\nb")) // prints "a\nb"
+```
+
+```vl
+import { debug } from "std:debug"
+
+function area(w: i32, h: i32): i32 { return debug(w * h) } // to standard error: main.vl:3: w * h = 12
+print(area(3, 4)) // prints 12
+```
+
+**Both take every value.** Only a `toString` that they call can fail ([STD3.6d](#std3-6d)).
+
+**Each call of `debug` writes one line**, always in the form `file:line: source text = value`. So `debug(1)` writes
+`1 = 1`. Of a value with a text of more than 4,000 bytes it writes the start, `…` and the rest's size, as in
+`… (8210 more bytes)`. `inspect` gives much more of it ([STD3.6d](#std3-6d)).
+
+```vl
+import { debug } from "std:debug"
+
+type Note = { text: string }
+function toString(self: Note): string { return self.text }
+const n: Note = { text: "a\nb" }
+print("\{debug(n)}".length) // to standard error: main.vl:6: n = a\nb
+// prints 3
+```
+
+**A call of `debug` is a warning** ([diagnostics.md §D3.1](diagnostics.md#d3-1)), so that it is not left in a finished
+program. A call of `inspect` is not.
+
+> Why: `\{x}` and `print` take only values whose text someone has decided on, so a record with a password does not end
+> up in a log by accident. While you look for a bug you want to see everything. That has a name of its own, so a reader
+> sees which of the two is meant.
+
+> Status: partial: an empty list, map or set is refused if nothing in the program says what it holds. Write its type.
+
+### <a id="std3-6d"></a>**STD3.6d** How `inspect` writes a value
+
+| value | text |
+| --- | --- |
+| a number, `boolean` or `null` | `3`, `NaN`, `true`, `null` |
+| a string | in quotes, with escapes: `"a\nb"` |
+| a list | `[1, 2]` |
+| a record | `{ hp: 3, name: "Ann" }`, with the fields in the order of a walk ([functions.md §T9.12](functions.md#t9-12)) |
+| a map or a set | `Map { "a": 1 }`, `Set { 1, 2 }`, and so for `IdentityMap` and `IdentitySet` |
+| a value of a `new` type | as the value it holds |
+| a function, or a vector | `<function>`, `<vector>` |
+
+**A type's own `toString` writes its values** ([lexical.md §L7.3a](lexical.md#l7-3a)), also inside another value. So what
+a type hides in a string is hidden here too:
+
+```vl
+import { inspect } from "std:debug"
+
+type Password = new string
+function toString(self: Password): string { return "***" }
+print(inspect({ user: "ann", pw: "secret" as Password })) // prints { pw: ***, user: "ann" }
+```
+
+- That of a declared union also writes its members in a wider union, as a `Secret` in a `Secret | null`.
+- A union that has no `toString` of its own is written by that of another union with the same members, or of one inside
+  it, if there is one. So `inspect` can use a `toString` that `\{x}` does not. If two fit, which one is not promised.
+- A `toString(self: T)` that calls `inspect(self)` calls itself without end. Call `inspect` on the fields there.
+
+**The type of `x` decides.** Fields that it does not name are not shown, and a value that you pass on as another type is
+written as that type. If a test rules out some of a union's own members, its `toString` no longer writes the value, and
+what it hides is shown. Ruling out a type beside the union changes nothing, nor does ruling out `null`, unless one member
+is all that is left.
+
+**The text is one line.** A line end or another control character that a `toString` gives is written as an escape, such
+as `\n`. A `\` in it stays as it is.
+
+**A long value is cut off with `…`:** a record inside itself, whatever is more than 100 levels deep, and the rest after
+about a million bytes, counted before escapes.
+
+```vl
+import { inspect } from "std:debug"
+
+type Node = { v: i32, next: Node | null }
+const n: Node = { v: 1, next: null }
+n.next = n
+print(inspect(n)) // prints { next: …, v: 1 }
+```
+
+**The text is for reading.** It may change with any release, so do not read it back or compare it. To store a value,
+use JSON ([STD3.10a](#std3-10a)).
+
+> Why: A string is in quotes also by itself, since `debug` would not show an empty one otherwise.
 
 ### <a id="std3-7"></a>**STD3.7** Reading standard input
 

@@ -146,6 +146,7 @@ import {
   bind,
   call as callTo,
   does,
+  enter,
   ins,
   insImm,
   jcc,
@@ -156,6 +157,7 @@ import {
   pop,
   push,
   ret,
+  stand,
   storeImm,
   ud2,
 } from "./x64"
@@ -539,7 +541,7 @@ function body(g: Gen, fn: Fn, ids: i32[]) {
     const n = fn.f.irNodes[ids[i]]
     fn.now = ids[i]
     // A statement that a later pass made stands where the one before it does.
-    if ids[i] < fn.ats.length { g.a.place = 2 * fn.ats[ids[i]] + fn.whole % 2 }
+    if ids[i] < fn.ats.length { stand(g.a, 2 * fn.ats[ids[i]] + fn.whole % 2) }
     const r = rhsOf(n)
     if r is RCall && fn.tails.has(ids[i]) {
       // The return behind it, if any, is the other function's.
@@ -683,13 +685,14 @@ const SAVES: Saves = {
 }
 
 // Writes the calls that `trapTo` gave labels to, behind the function.
-function writeStops(g: Gen) {
+function writeStops(g: Gen, whole: i32) {
   const stops = g.stops ?? []
   g.stops = null
   for s in stops {
-    g.a.place = s.at
+    stand(g.a, s.at, if s.at < 2 { whole } else { s.at })
     bind(g.a, s.label)
     callTo(g.a, trapLabel(g, s.text), 0)
+    does(g.a, "stop", NONE, NONE, 0)
   }
 }
 
@@ -728,14 +731,15 @@ export function writeFn(g: Gen, at: i32, f: IrFn) {
   if isMaker { makeSpill(fn) }
   fn.frame = 8 * (fn.slots + fn.saved.length) + fn.room
   fn.hasFrame = fn.calls || isMaker || fn.frame > 0 || chain.room > 0
-  bind(a, fnLabel(g, at))
   g.stops = []
-  // Before it has its frame, the function is not on the way back that the stack tells.
-  g.a.place = 1
-  openFrame(g, fn)
   fn.whole = 2 * wholePlace(g.lines, g.p.sources, at)
     + (if fn.hasFrame { 0 } else { 1 })
-  g.a.place = fn.whole
+  enter(a, fnLabel(g, at), f.irName, true, at, fn.whole ~/ 2)
+  // Before it has its frame, the function is not on the way back that the stack tells.
+  stand(a, 1, fn.whole)
+  openFrame(g, fn)
+  a.pieces[a.pieces.length - 1].body = a.code.length
+  stand(a, fn.whole)
   const kinds = f.irParams.map((v) => fn.varKinds[v])
   if kinds.includes("none") { refuse(g, "a parameter of no register") }
   const homes = argHomes(kinds)
@@ -782,5 +786,5 @@ export function writeFn(g: Gen, at: i32, f: IrFn) {
     const wrong = mistakeIn(a.steps, SAVES, came, chain.room, refs, lost)
     if wrong != null { g.wrong.push(f.irName + ": " + wrong) }
   }
-  writeStops(g)
+  writeStops(g, fn.whole)
 }
