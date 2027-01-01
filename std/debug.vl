@@ -20,6 +20,9 @@ export type DebugSite = { file: string, line: i32, col: i32, arg: string }
 const MAX_DEPTH = 100
 const MAX_BYTES = 1000000
 
+// How many bytes of a value `debug` writes.
+const MAX_LINE = 4000
+
 // What stands for the rest.
 const CUT = "…"
 
@@ -52,26 +55,35 @@ function fitting(text: string, room: i32): string {
   return text.slice(0, n)
 }
 
-// The text that a `toString` gave.
+// The text that a `toString` gave, on one line.
 function putOwn(s: Shown, own: string) {
   const text = fitting(own, s.left)
-  put(s, if text.length < own.length { text + CUT } else { text })
+  put(
+    s,
+    escaped(text, false) + (if text.length < own.length { CUT } else { "" }),
+  )
 }
 
 function quoted(whole: string, room: i32): string {
   const text = fitting(whole, room)
-  let out = "\""
+  return "\""
+    + escaped(text, true)
+    + (if text.length < whole.length { "\"" + CUT } else { "\"" })
+}
+
+// `text` with an escape for each control character, and where it `isQuoted` for `"` and `\` too.
+function escaped(text: string, isQuoted: boolean): string {
+  let out = ""
   let from = 0
   for i in 0 until text.length {
-    const escape = escapeOf(text[i])
+    const c = text[i]
+    const escape = if isQuoted || c < 32 || c == 127 { escapeOf(c) } else { "" }
     if escape != "" {
       out += text.slice(from, i) + escape
       from = i + 1
     }
   }
-  return out
-    + text.slice(from, text.length)
-    + (if text.length < whole.length { "\"" + CUT } else { "\"" })
+  return if from == 0 { text } else { out + text.slice(from, text.length) }
 }
 
 // How byte `c` is written in a string literal, or "" where it stands for itself.
@@ -213,8 +225,7 @@ function shown<T>(x: T): string {
   return join(s.parts, "")
 }
 
-// `self` as text, on one line but for a line end in a `toString`: `{ hp: 3, name: "Ann" }`, `[1, 2]`, `Map { "a": 1 }`,
-// `null`, `<function>`. It takes every value, and only a `toString` it calls can fail. Cut off with `…` are a record
+// `self` as text, always on one line: `{ hp: 3, name: "Ann" }`, `[1, 2]`, `Map { "a": 1 }`, `null`, `<function>`. It takes every value, and only a `toString` it calls can fail. Cut off with `…` are a record
 // inside itself and what is past 100 levels or about a million bytes. In a `toString` of `self`, call it on the
 // fields, since on `self` it would call that `toString` again.
 export function inspect<T>(self: T): string {
@@ -226,10 +237,19 @@ export function inspect<T>(self: T): string {
   }
 }
 
-// Writes `file:line: source text = inspect(self)` to stderr and gives `self` back, so it can go around any expression:
-// `total(debug(xs))` or `xs.debug()`. Leave out `at`, or pass on your own `at: DebugSite = __callsite__` to tell your
-// caller's place. A call that is left in the program is warned about.
+// The start of `text`, and how much more there is.
+function shortened(text: string): string {
+  if text.length <= MAX_LINE { return text }
+  const start = fitting(text, MAX_LINE)
+  return "\{start}\{CUT} (\{text.length - start.length} more bytes)"
+}
+
+// Writes the line `file:line: source text = inspect(self)` to stderr and gives `self` back, so it can go around any
+// expression: `total(debug(xs))` or `xs.debug()`. Of a long text it writes the first 4,000 bytes and how many more
+// there are. Leave out `at`. A call that is left in the program is warned about.
 export function debug<T>(self: T, at: DebugSite = __callsite__): T {
-  stderr.writeLine("\{at.file}:\{at.line}: \{at.arg} = \{inspect(self)}")
+  stderr.writeLine(
+    "\{at.file}:\{at.line}: \{shortened(at.arg)} = \{shortened(inspect(self))}",
+  )
   return self
 }

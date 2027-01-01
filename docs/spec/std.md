@@ -640,14 +640,18 @@ print(area(3, 4)) // prints 12
 
 **Both take every value.** Only a `toString` that they call can fail ([STD3.6d](#std3-6d)).
 
-**`debug` writes the source text as it stands**, also a literal in it. A function of your own can pass its caller's
-place on:
+**Each call of `debug` writes one line**, always in the form `file:line: source text = value`. So `debug(1)` writes
+`1 = 1`. Of a value with a text of more than 4,000 bytes it writes the start, `…` and the rest's size, as in
+`… (8210 more bytes)`. `inspect` gives the whole text.
 
 ```vl
-import { DebugSite, debug } from "std:debug"
+import { debug } from "std:debug"
 
-function step(n: i32, at: DebugSite = __callsite__) { debug(n, at) }
-step(7) // to standard error: main.vl:4: 7 = 7
+type Note = { text: string }
+function toString(self: Note): string { return self.text }
+const n: Note = { text: "a\nb" }
+print("\{debug(n)}".length) // to standard error: main.vl:6: n = a\nb
+// prints 3
 ```
 
 **A call of `debug` is a warning** ([diagnostics.md §D3.1](diagnostics.md#d3-1)), so that it is not left in a finished
@@ -656,6 +660,8 @@ program. A call of `inspect` is not.
 > Why: `\{x}` and `print` take only values whose text someone has decided on, so a record with a password does not end
 > up in a log by accident. While you look for a bug you want to see everything. That has a name of its own, so a reader
 > sees which of the two is meant.
+
+> Status: partial: an empty list, map or set is refused if nothing in the program says what it holds. Write its type.
 
 ### <a id="std3-6d"></a>**STD3.6d** How `inspect` writes a value
 
@@ -680,19 +686,20 @@ function toString(self: Password): string { return "***" }
 print(inspect({ user: "ann", pw: "secret" as Password })) // prints { pw: ***, user: "ann" }
 ```
 
-- That of a declared union also writes its members in a wider union, as a `Secret` in a `Secret | null`. `inspect` knows a
-  union by its members, whatever name it was written with, so it can also write one that `\{x}` writes member by member.
-  If the `toString`s of two unions fit, which one writes the value is not promised.
+- That of a declared union also writes its members in a wider union, as a `Secret` in a `Secret | null`. Inside the wider
+  one, `inspect` knows a union by its members, whatever name it was written with. If the `toString`s of two unions fit
+  there, which one writes the value is not promised.
 - A `toString(self: T)` that calls `inspect(self)` calls itself without end. Call `inspect` on the fields there.
 
 **The type of `x` decides.** Fields that it does not name are not shown, and a value that you pass on as another type is
 written as that type. If a test leaves only some members of a union, the union's `toString` no longer writes the value.
-Only `null` can be ruled out without that.
+Only `null` can be ruled out without that, if the union has two or more other members.
 
-**The text is one line**, unless a `toString` puts a line end in it.
+**The text is one line.** A line end or another control character that a `toString` gives is written as an escape, such
+as `\n`.
 
 **A long value is cut off with `…`:** a record inside itself, whatever is more than 100 levels deep, and the rest after
-about a million bytes.
+about a million bytes, counted before escapes.
 
 ```vl
 import { inspect } from "std:debug"
@@ -707,8 +714,6 @@ print(inspect(n)) // prints { next: …, v: 1 }
 use JSON ([STD3.10a](#std3-10a)).
 
 > Why: A string is in quotes also by itself, since `debug` would not show an empty one otherwise.
-
-> Status: partial: an empty list, map or set is refused if nothing in the program says what it holds. Write its type.
 
 ### <a id="std3-7"></a>**STD3.7** Reading standard input
 
