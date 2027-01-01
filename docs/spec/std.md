@@ -355,7 +355,7 @@ std calls once the top-level code has ended, one call at a time.
 | `std:str` | string operations that are not built in |
 | `std:task` | `Task`, work that runs already and gives its answer later; you import it only to write the type ([statements.md §S1.2a](statements.md#s1-2a)) |
 | `std:test` | writing tests in VL, run by `vl test` |
-| `std:thread` | loops whose calls may run on several threads at once ([STD3.16](#std3-16)) |
+| `std:thread` | loops whose calls may run on several threads at once, and long calls in the background ([STD3.16](#std3-16)) |
 | `std:time` | the host's clock, and one that never goes back |
 | `std:timer` | functions that are called later |
 | `std:utf16` | strings as UTF-16 code units, and back |
@@ -563,8 +563,8 @@ The changes can also be a variable or a parameter without a type.
 
 ### <a id="std3-16"></a>**STD3.16** What a job of `std:thread` may do
 
-`parallel` and `parallelInto` call a function, the job, which may run on another thread. The result of
-a job rests only on its input, its number and constants. So neither it nor a function that it calls may:
+`parallel`, `parallelInto` and `background` call a function, the job, which may run on another thread. The result of
+a job rests only on its input, its number in a loop, and constants. So neither it nor a function that it calls may:
 
 - write to the input, or to a variable outside the job;
 - read a `let` of a module, or a `const` with a list, map, set or record that other code could write to;

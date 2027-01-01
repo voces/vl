@@ -169,6 +169,23 @@ until its time or the number of items has changed much. Without the two headers 
 **Results that go into items** wait as bytes (`sentInto`), also when the loader has the call run without helpers, so that
 they leave no objects for the collector.
 
+## Jobs in the background
+
+`background` gives a helper one job with a copy of its input, and a `Task` ends with what comes back. The compiler asks the same
+questions about the job. `std/thread.vl:given` is the program's side, `serveAlone` the helper's, and `runtime/loader.js:hostJobs` has
+the workers, which are others than those of the loops.
+
+- **Nothing is shared.** The input and the result go as messages. So a page needs no headers for it, and a job that is
+  cancelled ends with its worker. The next one in line gets a new worker.
+- **One job each.** The loader keeps the other jobs in line, so a job behind one that is cancelled still runs.
+- **The program runs what no helper brings back:** a job that stopped, one whose worker is gone, and a result with an object in two
+  places, which the helper looks for (`std/parcel.vl:isInTwo`). The loader keeps the input for that. So a job that stops the program
+  does so on the program's own thread, with its reason, and `canBeSent` may let results with objects inside go.
+- **A result comes as an event** (`hostThings`), which the program takes in a turn (`std/loop.vl:eachTurn`).
+- **Without helpers** the job waits in a line of its own (`std/thread.vl:here`), and one runs a turn, so that the host gets its time between two.
+
+A worker that doesn't begin, as under a page's policy against workers, sends all jobs to the program's thread from then on.
+
 ## Interface
 
 | Question | Answered by | Asked by |
@@ -197,13 +214,17 @@ they leave no objects for the collector.
 generic function and a list of functions that the job makes. It has the honest jobs beside them, and twenty loops of `bench/`
 and of this compiler written as jobs (`tests/vl/support/job_loops.vl`). The cases `tests/cases/std/thread-*.vl` run programs that
 would print something else if an input or a result were shared. `tests/node/thread_helpers.ts` compares calls on 0 to 7 helpers that
-are late at random, stop or are ended, with a `Buffer` read after each. `tests/vl/support/job_programs.vl` makes random
+are late at random, stop or are ended, with a `Buffer` read after each. `tests/node/thread_background.ts` compares jobs in the background with
+and without helpers, among them cancelled ones and results that hold one object in two places. `tests/vl/support/job_programs.vl` makes random
 jobs and plants one act at a random place in what they run; the check has to find it, and to pass the program without it.
 
 ## Gaps
 
 - A job that reads a constant list or record has no helpers, nor has one that reads a constant which is
-  computed, clones a list, or has a result with a record in it or an input that compares objects. Nothing tells the author.
+  computed, clones a list, or compares objects, nor a loop whose results have a record in them. Nothing tells the author.
+- A type that holds itself has no bytes, so a job with linked records runs on the program's thread. In the background the page stands
+  still for it.
+- Bun can't end a worker that is in an endless loop of a module. `cancel()` works, but the process doesn't end by itself.
 - Nothing checks that the modules of `HELPS` start without other modules' variables.
 - A helper reads the whole input, also the fields that the job doesn't look at.
 - `vl run` and native programs have no helpers.

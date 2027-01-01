@@ -243,4 +243,83 @@ export function getParcelAt<T, R>(items: T[], i: i32) {
   }
 }
 
+// Whether `x` holds a record, list, map or set in two places, which the bytes don't say. Nobody may use `x` for more than reading
+// it afterwards, since each list that was met keeps a mark in the place of its room.
+export function isInTwo<T>(x: T): boolean {
+  const met = __copies__(x)
+  return if met == null { false } else { isMet(x, met) }
+}
+
+const MARK = -3
+
+// Whether `x`, or something in it, was met before.
+function isMet<T, Met>(x: T, met: Met): boolean {
+  match T {
+    string | boolean | null | f64 | f32 | i32 | i64 | u32 | u64 | u8 | i8 | u16 | i16 => {}
+    (infer U) | null => {
+      return if x == null { false } else { isMet<U, Met>(x, met) }
+    }
+    (infer E)[] => {
+      if isMarked(x, __copies_of__<T>(met)) { return true }
+      for v in x {
+        if isMet<E, Met>(v, met) { return true }
+      }
+    }
+    Map<infer K, infer V> => {
+      if isNoted(x, __copies_of__<T>(met)) { return true }
+      for k, v in x {
+        if isMet<K, Met>(k, met) || isMet<V, Met>(v, met) { return true }
+      }
+    }
+    Set<infer E> => {
+      if isNoted(x, __copies_of__<T>(met)) { return true }
+      for v in x {
+        if isMet<E, Met>(v, met) { return true }
+      }
+    }
+    record => {
+      if isNoted(x, __copies_of__<T>(met)) { return true }
+      for field f: F in T {
+        if isMet<F, Met>(x.[f], met) { return true }
+      }
+    }
+    union => {
+      for member M in T {
+        if x is M { return isMet<M, Met>(x, met) }
+      }
+    }
+    _ => {
+      const base = __without_new__(x)
+      if base is T {} else { return isMet(base, met) }
+    }
+  }
+  return false
+}
+
+// The same for list `x`, which is marked where nothing says that no two places can hold it.
+function isMarked<T, Copies>(x: T, _copies: Copies): boolean {
+  return match Copies {
+    null => false
+    _ => {
+      if __room__(x) == MARK { return true }
+      __set_room__(x, MARK)
+      false
+    }
+  }
+}
+
+// Whether `x` is among `copies`, where it is from now on.
+function isNoted<T, Copies>(x: T, copies: Copies): boolean {
+  return match Copies {
+    null => false
+    _ => {
+      if copies.get(x) != null { return true }
+      noteIn(x, copies)
+      false
+    }
+  }
+}
+
+function noteIn<T, Copies>(x: T, copies: Copies) { copies.set(x, x) }
+
 function lost(): never { panic("std:parcel read what it didn't write") }

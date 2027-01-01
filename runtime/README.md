@@ -89,7 +89,7 @@ With a bundler you don't need the import map.
 | `externs` | The functions the program declares with `extern function`, by name | The clock and random numbers that `std:time` and `std:random` use |
 | `print` | Receives each line the program prints | `console.log` |
 | `trap` | Receives the reason when a run-time check fails, just before the call throws | `console.error` |
-| `helpers` | How many threads may help with `parallel` and `parallelInto` of `std:thread`, and 0 for none, or `{ count, always }` | One less than the computer has cores, at most 4 |
+| `helpers` | How many threads may help with `parallel`, `parallelInto` and `background` of `std:thread`, and 0 for none, or `{ count, always }` | One less than the computer has cores, at most 4 |
 | `makeWorker` | Makes the worker of such a thread, for a page that forbids `blob:` scripts | A worker from a `blob:` address |
 | `stdin`, `stderr` | Input and error output of `std:io` | Empty, `console.error` |
 
@@ -150,20 +150,22 @@ Cross-Origin-Opener-Policy: same-origin
 Cross-Origin-Embedder-Policy: require-corp
 ```
 
-There is nothing else to set up. Without the headers the results are the same, on one thread. So they are where one thread is
+There is nothing else to set up. `background` needs no headers: it gives a whole job to a worker, in any page. Without the headers the results of the loops are the same, on one thread. So they are where one thread is
 faster: the loader times both, and short loops stay on the page's thread.
 
-- The threads are workers that the loader makes at the first loop that is long enough, from a `blob:` address. If your page has
+- The threads are workers that the loader makes at the first loop that is long enough, or the first `background`, from a `blob:` address. If your page has
   a Content-Security-Policy without `worker-src blob:`, pass `makeWorker: () => new Worker(url, { type: "module" })`, for a
   script of yours that holds `import { runThreadHelper } from "@voces/vl-runtime"` and `runThreadHelper()`.
 - A loop may make the program's memory larger, and then a `Uint8Array` that you made over `vl.memory` is empty. Call
   `vl.memory.u8()` again after each call.
-- `helpers` is how many threads help the page's own. Without it there is one less than the computer has cores, and at most 4.
-  `helpers: 0` has all loops run on the page's thread.
+- `helpers` is how many threads help the page's own, for loops and as many again for `background`. Without it there is one less than
+  the computer has cores, and at most 4. `helpers: 0` has everything run on the page's thread.
+- A `background` that no worker can run stops the page while it runs. `vl.ended` waits for the jobs in the background, too.
 - For a test that should always use them, pass `helpers: { count: 3, always: true }`. `load` then waits until they are ready, and
   fails with a `VlLoadError` if they can't be had.
 - Some functions always run on the page's thread: those that compare objects with `===` or look them up by identity, clone a list, read a list,
-  record or other changeable variable at the top of the program, or give a record with another one inside. So do all loops of a program that
+  record or other changeable variable at the top of the program, or take or give a type that holds itself. In a loop, so do those that
+  give a record with another one inside. And so does everything in a program that
   gets a memory or a variable from the page, or that is loaded with `deferStart: false`.
 
 ## TypeScript
