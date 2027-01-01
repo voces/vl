@@ -561,10 +561,10 @@ function looksInto(w: Walk, a: Answer): boolean {
     && readThrough(w.ts, sig, sig) != 0
 }
 
-// What call `n` of built-in method `name`, which writes nothing, takes out of its receiver and uses, where `ways` is what is
-// used of what it gives.
+// What call `n` of built-in method `name` takes out of its receiver and uses, where `ways` is what is used of what it gives.
 function takenByCall(n: Call, name: string, ways: Path[]): Path[] {
   const out: Path[] = []
+  if isWriter(name) { return ITSELF }
   if isListCall(name) {
     for arg in n.callArgs {
       const f = nodeAt(bare(arg))
@@ -578,7 +578,11 @@ function takenByCall(n: Call, name: string, ways: Path[]): Path[] {
   if gives == "one" {
     out.push(...ways.map((way) => ["[]"].concat(way)))
   } else if gives == "each" {
-    out.push(...ways.map((way) => if way.length == 0 { ["[]"] } else { way }))
+    // The second variable of a loop over a list is an index, and the first is what the container holds.
+    for way in ways {
+      if way.length == 0 { out.push(["[]"]) }
+      else if way[0] != "2" { out.push(["[]"].concat(way.slice(1))) }
+    }
   }
   return out
 }
@@ -603,6 +607,16 @@ function methodOf(
   const uses = (taken: Path[]) => {
     usesOut(w, r, taken)
     x = r.x
+  }
+  // What a built-in method hands out of a receiver that is good for a look alone is good for no more.
+  const usesBuiltIn = () => {
+    if !r.isLent { return }
+    uses(takenByCall(n, name, ways))
+    if r.isLent
+      && w.looked == bare(node)
+      && ["one", "each"].includes(yieldOf(name)) {
+      w.lent = bare(node)
+    }
   }
   // What a test showed of a part, read as it is, may be of several types of container that no one method takes.
   if r.isLent
@@ -766,7 +780,7 @@ function methodOf(
     return if isBare(w, n, name, node) { method(w, x, name, n.callArgs, of, node) } else { noValue() }
   }
   if listNode(w, x.ty) != null && isListCall(name) {
-    if r.isLent { uses(takenByCall(n, name, ways)) }
+    usesBuiltIn()
     if n.callArgs.length > 0 {
       handElements(w, of, elementOf(w.ts, x.ty), n.callArgs[0])
     }
@@ -779,24 +793,13 @@ function methodOf(
   }
   if (listNode(w, x.ty) != null || isAlikeLists(w, x.ty))
     && isListMethod(name) {
-    // The built-in ones take a box of lists of lists apart only where those are decided.
-    if r.isLent {
-      const isNested = membersOf(w.ts, elementOf(w.ts, x.ty)).some(
-        (m) => elementOf(w.ts, m) >= 0,
-      )
-      if isWriter(name) || isNested && isBox(w.ts, x.ty) {
-        uses(ITSELF)
-      } else {
-        uses(takenByCall(n, name, ways))
-      }
-    }
+    // It takes a list of one layout alone.
+    if r.isLent && isBox(w.ts, x.ty) { uses(ITSELF) } else { usesBuiltIn() }
     mayWrite(w, elementOf(w.ts, x.ty))
     noteBuilt(w, node, of, name, -1)
     return listMethod(w, x, of, name, n, node)
   }
-  if r.isLent && (isKeyed(w, x.ty) || isMaps(w, x.ty)) {
-    if isWriter(name) { uses(ITSELF) } else { uses(takenByCall(n, name, ways)) }
-  }
+  if isKeyed(w, x.ty) || isMaps(w, x.ty) { usesBuiltIn() }
   // One of several that a test left is asked which of them it is.
   if isKeyed(w, x.ty) && !(isMaps(w, x.ty) && isBox(w.ts, x.ty)) {
     // An entry that is taken out reads as null. A map is never another type's, so only entries of this type change.

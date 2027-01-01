@@ -70,13 +70,6 @@ export function methodsIn(run: Run, decl: i32): string[] {
   return out
 }
 
-// Whether function `decl` uses variable `name` of those around it: names it whole, for more than a look.
-export function usesWhole(decl: i32, name: string): boolean {
-  const out: string[] = []
-  addFree(decl, [], out, "uses")
-  return out.includes(name)
-}
-
 // What code under `node` takes out of variable `name` and uses for more than a look, each as the way to it from `way`.
 export function takenUnder(node: i32, name: string, way: Path): Path[] {
   const out: Path[] = []
@@ -113,7 +106,10 @@ function addTaken(node: i32, name: string, way: Path, out: Path[]) {
     addTaken(n.fiBody, n.fiVar, at.concat(["1"]), out)
     if n.fiVar2 != "" { addTaken(n.fiBody, n.fiVar2, at.concat(["2"]), out) }
   }
+  const written = if to is Ident && n is BinExpr { n.binLeft } else { -1 }
   for k in nodeChildren(node) {
+    // `x += 1` reads `x` on the right.
+    if k == written && k >= 0 { continue }
     if isHidden
       && (n is ForRange && k == n.frBody || n is ForIn && k == n.fiBody) {
       continue
@@ -173,12 +169,6 @@ export function assertedIn(node: i32): i32 {
   return if n is Unary && n.unOp == "p!" { bare(n.unArg) } else { -1 }
 }
 
-// Whether `node` is a name, or one with a `!` after it.
-function isNamed(node: i32): boolean {
-  const inner = assertedIn(node)
-  return if inner >= 0 { isNamed(inner) } else { nodeAt(node) is Ident }
-}
-
 // The expression that `node` only looks at, which gives an empty container no type (T6.1a), or -1.
 export function lookedAtBy(node: i32): i32 {
   const n = nodeAt(node)
@@ -216,12 +206,12 @@ export function declaresAround(node: i32, tok: i32, name: string): boolean {
     || nodeChildren(node).some((k) => declaresAround(k, tok, name))
 }
 
-type Which = "all" | "reads" | "uses" | "methods" | "typeof"
+type Which = "all" | "reads" | "methods" | "typeof"
 
 function addFree(node: i32, own: string[], out: string[], which: Which) {
   if node < 0 { return }
   const n = nodeAt(node)
-  if (which == "reads" || which == "uses")
+  if which == "reads"
     && n is BinExpr
     && n.binOp == "="
     && nodeAt(bare(n.binLeft)) is Ident {
@@ -281,14 +271,10 @@ function addFree(node: i32, own: string[], out: string[], which: Which) {
     for k in [n.frFrom, n.frTo, n.frStep] { addFree(k, own, out, which) }
     return addFree(n.frBody, inner, out, which)
   } else if n is ForIn {
-    if which != "uses" || !isNamed(lookedAtBy(node)) {
-      addFree(n.fiIter, own, out, which)
-    }
+    addFree(n.fiIter, own, out, which)
     return addFree(n.fiBody, inner, out, which)
   }
-  const looked = if which == "uses" { lookedAtBy(node) } else { -1 }
   for k in nodeChildren(node) {
-    if looked >= 0 && bare(k) == looked && isNamed(looked) { continue }
     const arm = if n is MatchExpr { n.matchBodies.indexOf(k) } else { -1 }
     const names = if arm >= 0 && n is MatchExpr { boundIn(n, arm) } else { [] }
     addFree(
