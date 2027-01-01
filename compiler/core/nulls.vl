@@ -86,6 +86,7 @@ import {
   unfolded,
   writtenType,
 } from "./tests"
+import { asksTag } from "./tags"
 import { KEYS, keysName, looksIn, looksWithin, stillPasses } from "./looked"
 import { givesEmpty, lengthIn } from "./nonempty"
 import { ownRecords } from "./own_records"
@@ -2431,20 +2432,23 @@ function show(w: Walk, node: i32, yes: boolean, out: Fact[]) {
     if g != null && g.at >= 0 && (g.exact || g.some == yes) {
       showSplit(w, g.at, NULL, g.some != yes, out)
     }
-  } else if tellsByTruth(w, node) {
+  } else if tellsByTruth(w, node, recordTested(w, node)) {
     showSplit(w, node, boolLit(w.ts, true), yes, out)
   }
 }
 
-// Whether `node` is a field written `true` or `false` in the type of a member of its record (N2.4).
-function tellsByTruth(w: Walk, node: i32): boolean {
+// The type of the record that field `node` is read from, as far as the tests before say it, or -1.
+function recordTested(w: Walk, node: i32): i32 {
+  const of = if partName(w, nodeAt(node)) == "" { null } else { spotOf(w, objectOf(node)) }
+  return if of == null { -1 } else { typeOf(w, of) }
+}
+
+// Whether `node`, a field of a record of type `of`, is written `true` or `false` in the type of a member of that (N2.4).
+function tellsByTruth(w: Walk, node: i32, of: i32): boolean {
   const n = nodeAt(node)
-  if n is OptMember { return false }
+  if of < 0 || n is OptMember { return false }
   const name = partName(w, n)
-  const p = if name == "" { null } else { spotOf(w, objectOf(node)) }
-  const t = if p == null { -1 } else { typeOf(w, p) }
-  return t >= 0
-    && membersOf(w.ts, t).some((m) => {
+  return membersOf(w.ts, of).some((m) => {
     const f = fieldOf(w.ts, m, name)
     return f >= 0 && typeNode(w.ts, shapeOf(w.ts, f)).form == "boolLit"
   })
@@ -2663,6 +2667,7 @@ function showPart(w: Walk, node: i32, x: i32, yes: boolean, out: Fact[]) {
     keyed: "",
   }
   const o = typeOf(w, of)
+  asksTag(w, o, name, x, node)
   if o >= 0 && allMembers(w.ts, o).length > 1 && fieldOf(w.ts, o, name) >= 0 {
     add(of, splitByField(w.ts, o, name, x), NEVER)
   }
@@ -2915,10 +2920,12 @@ export function sawCall(w: Walk, node: i32) {
   if at < 0 { return }
   const n = nodeAt(at)
   if n is Unary && n.unOp == "!" { return sawCall(w, n.unArg) }
-  if tellsByTruth(w, at) {
+  const tested = recordTested(w, at)
+  if tellsByTruth(w, at, tested) {
     sawTest(w, at, BOOL)
     return
   }
+  if tested >= 0 { asksTag(w, tested, partName(w, n), boolLit(w.ts, true), at) }
   if !(n is Call) || n.callFn < 0 { return }
   w.guards[at] = { at: -1, some: false, exact: false, heard: false }
   const of = objectOf(n.callFn)

@@ -496,8 +496,9 @@ print(9223372036854775808) // refused: integer literal … overflows i64
 ```
 
 > Why: An unannotated number has a number type such as `i32`, not a literal type such as `3`. Literal
-> number types come only from an annotation such as `let x: 0 | 1`, or from `typeof` of a constant
-> ([T11.2](functions.md#t11-2)). Strings are the other way round ([T2.7](#t2-7)).
+> number types come from an annotation such as `let x: 0 | 1`, from `typeof` of a constant
+> ([T11.2](functions.md#t11-2)), or from a tested field of a new record ([T4.10](records.md#t4-10)). Strings
+> are the other way round ([T2.7](#t2-7)), except in a record's fields.
 
 ### <a id="t2-2"></a>**T2.2** Numbers with a fraction or an exponent
 
@@ -798,7 +799,8 @@ if mode() == "release" { print(1) } else { print(2) } // prints 2
 
 **Where it holds.** An unannotated variable or return, the branches of an `if` or another construct
 whose values meet ([T3.6](#t3-6), [expressions.md §E13.2a](expressions.md#e13-2a)), and the elements
-and fields of a list or record literal. Where a type is written, that type decides.
+of a list literal. Where a type is written, that type decides. A string in a field of a new record keeps
+its exact type only where [records.md §T4.10](records.md#t4-10) says so, and is a `string` otherwise.
 
 **An unannotated variable** gets the narrowest type that fits everything assigned to it and every
 place it is used ([statements.md §S2.2](statements.md#s2-2)). So `let s = "a"; s = "b"` has the type
@@ -984,7 +986,8 @@ go("e") // refused: argument 1: expected Dir ("n" | "s"), got "e"
 **`true` and `false`** can tell the records of a union apart, as other literals can
 ([narrowing.md §N2.4](narrowing.md#n2-4)). They can also be patterns in a `match`, and two arms,
 `true` and `false`, cover every `boolean` ([statements.md §S7.2](statements.md#s7-2)). Where no
-literal type is asked for, `true` and `false` are still `boolean`.
+literal type is asked for, `true` and `false` are `boolean`. In a field of a new record they can tell
+records apart all the same ([records.md §T4.10](records.md#t4-10)).
 
 ```vl
 type Sign = -1 | 0 | 1
