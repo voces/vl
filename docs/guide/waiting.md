@@ -46,6 +46,9 @@ forgotten `await`.
 
 If you write the result type, write `Task<string>`. An exported function that waits has to.
 
+Write a loop for work that goes deep: a function that waits for a call of itself, as in `1 + await deep(n - 1)`, runs out of stack in
+Node after about 1,500 calls if none of them has to pause.
+
 ## Several at once
 
 A task runs from the moment you make it. So make them first, then wait:

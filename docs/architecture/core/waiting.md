@@ -67,4 +67,6 @@ Everything after that, from storage to both targets, sees an ordinary function w
 - A read of what a call has just made, as in `text.split(",").length + await t`, or of a module's constant through some calls, is
   refused though nothing else can change it (E18.4).
 - A method of a task isn't found on another name for its type: with `type Page = Task<string>`, `page.cancel()` is refused.
+- A function that waits for a call of itself before its first pause, as in `1 + await deep(n - 1)`, runs out of stack in Node between
+  1,500 and 2,000 levels, where a plain function passes 10,000.
 - A helper that calls `bufferRelease` for a function that waits is not refused (E18.6).
