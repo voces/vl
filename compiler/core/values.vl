@@ -520,6 +520,10 @@ export type TypeTexts = {
   around: Map<i32, i32[]>,
   // The functions with a plain `as` inside whose value may be of a type that only a call says.
   casting: Set<i32>,
+  // The functions inside which a type text names a type parameter of a function around them.
+  naming: Set<i32>,
+  // The functions whose type parameters are named, one for each such name, as the texts are read.
+  found: i32[],
 }
 
 // A read that used a fact: the count then and where the fact began, its type, and the calls it stood over.
@@ -530,7 +534,15 @@ export type Held = { node: i32, of: i32 }
 
 // What the text says of calls by what tests left of their operands, by node as in `Walk.says`, or `LOST`. `on` while the
 // text is read so, and `lost` where that met a value of which it doesn't say what is left.
-export type Lefts = { says: Map<i32, i32>, on: boolean, lost: boolean }
+// `arms` has the same of what each arm of a choice gives, by its node. `written`: the calls of functions with a written
+// result.
+export type Lefts = {
+  says: Map<i32, i32>,
+  arms: Map<i32, i32>,
+  written: Set<i32>,
+  on: boolean,
+  lost: boolean,
+}
 
 // The walk of one function's body, or of a module's top level. `again` says that
 // what the instance keeps between rounds changed on this one.
@@ -794,6 +806,40 @@ export type Plain = {
   of: Instance,
   drops: Map<i32, boolean>,
   got: Map<i32, i32>,
+  // The names in the statements whose numbers their place may give another value, once one asks (`redundant.vl:filledIn`).
+  filled: Set<string> | null,
+}
+
+// Whether `d` is a `const` with no annotation, which a constant number makes a constant too.
+export function isLoose(d: LetDecl): boolean {
+  return d.letKw == "const" && d.letType < 0 && d.letInit >= 0
+}
+
+// A walk of `of` that reads the variables declared at the nodes of `exact` as the constants in `first`, where it puts what
+// each variable begins with, and what it notes.
+export type Exact = {
+  of: Instance,
+  first: Map<i32, Tree>,
+  exact: Set<i32>,
+  // Of each expression its type, and the constant that it is.
+  types: Map<i32, i32>,
+  trees: Map<i32, Tree>,
+  // The declaration of each name that is read as a constant.
+  reads: Map<i32, i32>,
+  // `Value.room` of each constant, and of each number that is shown to fit a small one, that goes to a place of several
+  // number types. Also, as `besideFact`, the first value of each variable that functions share if its numbers are written
+  // out, since a use may still choose a type for those.
+  places: Map<i32, i32>,
+  // The variables that are assigned to.
+  stored: Set<i32>,
+  // Each `let` that begins with no constant, and reads a variable that a use gave its type: as a `const` it takes none from a
+  // use, and may be what that use stores (`redundant.vl:readsByPlace`).
+  chosen: Set<i32>,
+  // Whether the body names a variable that functions share, whose type isn't written: no walk of one body makes that anew.
+  shares: boolean,
+  // Whether it reads a shared variable that one use made an `i64` and another an `i32` again: what the rounds before that
+  // found may stand in the program.
+  drifts: boolean,
 }
 
 export type Reached = { first: string, more: Map<string, boolean> | null }
@@ -826,6 +872,8 @@ export type Run = {
   keys: readonly string[],
   // The walk that asks which annotations are redundant (redundant.vl), or null.
   plain: Plain | null,
+  // The walk that asks which variables need what gives their number a type (typed_numbers.vl), or null.
+  exact: Exact | null,
   // How the numbers in a call's result came there, by its type, where every one is typed (`written_numbers.vl:numbersGiven`).
   typedResults: Map<i32, Numbers>,
   ts: Types,
@@ -1068,6 +1116,8 @@ export type Run = {
   // text (reuse.vl).
   askers: Map<string, Walk>,
   means: Map<string, string>,
+  // By the key of a module's variable, a `typeof` of it or of a part of it, at its operand (`module.vl:refuseRing`).
+  copied: Map<string, i32>,
 }
 
 // Whether the program is a native one, which holds the system's module.
@@ -1177,7 +1227,7 @@ function madeWalk(run: Run, i: Instance): Walk {
     loose: [],
     sits: Map(),
     says: Map(),
-    lefts: { says: Map(), on: false, lost: false },
+    lefts: { says: Map(), arms: Map(), written: Set(), on: false, lost: false },
     takes: Map(),
     handed: Map(),
     known: newKnown(),
@@ -2260,6 +2310,13 @@ export function isApart(b: Binding): boolean {
   return b.cell != "" || b.common >= 0
 }
 
+// Notes for the walk that `Run.exact` asks about that the body names `b`, if other code can write it and its type isn't
+// written.
+export function noteShared(w: Walk, b: Binding) {
+  const e = w.run.exact
+  if e != null && isApart(b) && !b.written { e.shares = true }
+}
+
 // The key of the module's constant that `b` is, or that a call passed on as `b`, or "".
 export function constantOf(b: Binding): string {
   return if b.cell != "" { b.cell } else { b.constant }
@@ -2959,6 +3016,19 @@ function maySuit(ts: Types, from: i32, to: i32): boolean {
   )
 }
 
+// Whether a place of type `to` takes numbers of several types, or, with `isFloat`, floats of several.
+function hasNumbers(ts: Types, to: i32, isFloat: boolean): boolean {
+  let count = 0
+  for m in shapeMembers(ts, shapeOf(ts, to)) {
+    if m < 0 { continue }
+    const base = literalBase(ts, m)
+    if base == F32 || base == F64 || !isFloat && (isNum(base) || isSmall(m)) {
+      count += 1
+    }
+  }
+  return count > 1
+}
+
 function deliveredNow(
   w: Walk,
   v: Value,
@@ -2975,6 +3045,13 @@ function deliveredNow(
     endAside(w.b, at)
   }
   if isGone(v.ty) || isGone(to) { return v.op }
+  const e = w.run.exact
+  if e != null
+    && e.of === w.i
+    && (v.tree != null || v.room >= 0)
+    && hasNumbers(w.ts, to, v.tree?.float ?? false) {
+    e.places[node] = v.room
+  }
   if v.words >= 0
     && deliver(w.ts, v.ty, to, slot).how == "refused"
     && deliver(w.ts, v.words, to, slot).how != "refused" {

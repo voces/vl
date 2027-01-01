@@ -174,7 +174,15 @@ import { findsDeep, findsZero, plainly, walksList } from "./costs"
 import { LOGIC, cutAt, findsCut, seesCut } from "./cuts"
 import { answersNull, findsApart, findsArms } from "./dead_tests"
 import { atWritten, throughAt } from "./generics"
-import { alsoSays, noteOperator, parameterOf, saidOf, wideAt } from "./says"
+import {
+  alsoSays,
+  noteArm,
+  noteDead,
+  noteOperator,
+  parameterOf,
+  saidOf,
+  wideAt,
+} from "./says"
 import { grantOf, isUnwritable } from "./grants"
 import { OImm, OStr, Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
 import {
@@ -189,6 +197,7 @@ import {
   isFixed,
   isZeroAt,
   literalTree,
+  namedTree,
   needsTwoWidths,
   noConstant,
   opTree,
@@ -309,6 +318,7 @@ import {
   isFirm,
   isFunction,
   isGone,
+  isLoose,
   isNum,
   isOfConstants,
   isTemp,
@@ -330,6 +340,7 @@ import {
   namesMeeting,
   narrowed,
   noValue,
+  noteShared,
   nothing,
   nullable,
   numberAt,
@@ -453,6 +464,7 @@ import {
   PartKnown,
   backAt,
   factsIn,
+  falling,
   fallsOut,
   forked,
   knowBeside,
@@ -527,6 +539,11 @@ export function expr(w: Walk, node: i32, want: i32): Value {
   if takesParts(node) && !isPassed { twinsMeet(w, v.ty, node) }
   if !isLooked { goesOn(w, v, node) }
   if v.tick < 0 { v.tick = w.tick }
+  const e = w.run.exact
+  if e != null && e.of === w.i {
+    e.types[node] = v.ty
+    if v.tree == null { e.trees.delete(node) } else { e.trees[node] = v.tree }
+  }
   const h = heard(w)
   if h != null {
     h.types[node] = ownType(v.tree, v.ty)
@@ -610,7 +627,13 @@ function valued(w: Walk, node: i32, want: i32): Value {
     ArrayLit => madeInside(w, want, node, (t) => listLiteral(w, n, node, t, armType))
     Spread => unbuilt(w, node, "a spread")
     IsExpr => isTest(w, n, node)
-    MatchExpr => matchValue(w, n, node, want, { of: armOf, given: armWith, choice })
+    MatchExpr => matchValue(
+      w,
+      n,
+      node,
+      want,
+      { of: armOf, given: armWith, choice, dead: noteDead },
+    )
     AsExpr => castOf(w, n, node)
     FuncDecl => madeInside(w, want, node, (t) => lambda(w, node, t))
     WhileStmt | ForRange | ForIn => w.run.loopValue(w, node, want)
@@ -702,6 +725,8 @@ function asMachine(w: Walk, a: Answer, name: string): Answer {
 function readName(w: Walk, n: Ident, node: i32): Value {
   hearNear(w, node)
   const b = bindingOf(w, n.identName)
+  const exact = asExact(w, n, node, b)
+  if exact != null { return nameOf(constant(exact, true)) }
   if b == null {
     if w.m.twice.has(n.identName) { return goneBy([UNKNOWN]) }
     const a = asMachine(w, answerOf(w, w.m, n.identName), n.identName)
@@ -741,6 +766,26 @@ function readName(w: Walk, n: Ident, node: i32): Value {
     if b.parts != null { return noValue() }
   }
   return atTypeArgs(w, readNamed(w, b, node), node)
+}
+
+// The constant as which the walk of `Run.exact` reads name `n` of variable `b`, or null.
+function asExact(w: Walk, n: Ident, node: i32, b: Binding | null): Tree | null {
+  const e = w.run.exact
+  if e == null || e.of !== w.i { return null }
+  const at = if b == null { answerOf(w, w.m, n.identName).node } else { b.node }
+  if w.run.cells[at]?.narrow[at] == true { e.drifts = true }
+  // A `const` with no annotation that begins with one of them is a constant too.
+  const d = if at < 0 { null } else { nodeAt(at) }
+  const t = if d is LetDecl && isLoose(d) || e.exact.has(at) { e.first[at] } else { null }
+  if t == null {
+    if b != null { noteShared(w, b) }
+    // One of the module that no name here stands for yet.
+    if b == null && d is LetDecl && d.letType < 0 { e.shares = true }
+    return null
+  }
+  if e.exact.length == 0 { return null }
+  e.reads[node] = at
+  return namedTree(t)
 }
 
 // `v`, which a name stands for.
@@ -901,6 +946,11 @@ function addsNull(w: Walk, b: Binding, v: Value, node: i32): boolean {
 // Stores `v`, the value of `node`, in binding `b`; the value of the assignment where it is `used`.
 function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
   if v.ty == VOID { fault(w, node, { q: "novalue" }) }
+  const e = w.run.exact
+  if e != null {
+    e.stored.add(b.node)
+    noteShared(w, b)
+  }
   if !b.written { asOwn(w, v, node) }
   // A null out of a variable has the parts of the record that the variable may hold later.
   if v.named >= 0 && isOpen(w.opens, b.ty) {
@@ -1724,7 +1774,7 @@ function shortcut(w: Walk, n: BinExpr, node: i32): Value {
       true,
     ),
   )
-  knowPast(w, fork, skip, rulesOut(skip), ran, over)
+  knowPast(w, fork, skip, rulesOut(skip), ran, over, true)
   return plain(BOOL, ovOf(out))
 }
 
@@ -3388,9 +3438,11 @@ function armOf(w: Walk, node: i32, want: i32): Arm {
     w.run.block(w, list, (s) => {
       if leaves(s) {
         w.run.statement(w, s)
+        noteArm(w, node, s, NEVER)
       } else {
         arm.node = s
         arm.value = armValue(w, s, want)
+        noteArm(w, node, s, arm.value.ty)
       }
     })
   })
@@ -3432,6 +3484,7 @@ function ifValue(w: Walk, n: IfStmt, node: i32, want: i32): Value {
   if rulesOut(yes) {
     hearDead(w, n.ifThen, yes)
     ruledOut(w, yes, () => { armOf(w, n.ifThen, want) })
+    noteDead(w, [n.ifThen], n.ifCond, true, () => {})
   }
   const a = if rulesOut(yes) { noArm(w, n.ifThen) } else { armOf(w, n.ifThen, want) }
   const thenKnown = knownSince(w, fork)
@@ -3443,6 +3496,7 @@ function ifValue(w: Walk, n: IfStmt, node: i32, want: i32): Value {
   if rulesOut(no) && n.ifElse >= 0 {
     hearDead(w, n.ifElse, no)
     ruledOut(w, no, () => { armOf(w, n.ifElse, want) })
+    noteDead(w, [n.ifElse], n.ifCond, true, () => {})
   }
   // With no `else` the value is null (E13.2).
   const b = if rulesOut(no) { noArm(w, node) } else if n.ifElse < 0 { armWith(w, node, () => nullValue()) } else { armOf(w, n.ifElse, want) }
@@ -3459,7 +3513,7 @@ function ifValue(w: Walk, n: IfStmt, node: i32, want: i32): Value {
       fork,
       thenKnown,
       elseKnown,
-      () => rulesOut(no) && fallsOut(n.ifElse),
+      () => if rulesOut(no) { falling(n.ifElse) } else { [] },
     )
   } else if elseEnds {
     knowBeside(
@@ -3467,7 +3521,7 @@ function ifValue(w: Walk, n: IfStmt, node: i32, want: i32): Value {
       fork,
       elseKnown,
       thenKnown,
-      () => rulesOut(yes) && fallsOut(n.ifThen),
+      () => if rulesOut(yes) { falling(n.ifThen) } else { [] },
     )
   }
   if rulesOut(yes) != rulesOut(no) {
@@ -3620,7 +3674,7 @@ function firstOf(
   }
   const out = choice(w, has, a, b, node, want, outer)
   // Past it, the first way gave something or the others ran.
-  knowPast(w, fork, some, rulesOut(some), ran, !b.live)
+  knowPast(w, fork, some, rulesOut(some), ran, !b.live, fallsOut(ways[0]))
   return out
 }
 

@@ -3,7 +3,9 @@
 // paths parted is looked at: any other fact stays where it is in `Walk.known`.
 
 import {
+  AS_WRITTEN,
   Fact,
+  NOT_KNOWN,
   isNewest,
   isNewestBelow,
   isPassed,
@@ -14,6 +16,7 @@ import {
   Left,
   again,
   asOfNow,
+  bothTold,
   endingNow,
   foundWhole,
   inEither,
@@ -24,9 +27,27 @@ import {
   rulesOut,
   writesOf,
 } from "./nulls"
-import { Block, BreakStmt, ContinueStmt, IfStmt, RetStmt } from "../ast"
-import { nodeAt } from "./tree"
-import { Walk } from "./values"
+import {
+  BinExpr,
+  Block,
+  BoolLit,
+  BreakStmt,
+  Call,
+  ContinueStmt,
+  Ident,
+  IfStmt,
+  Index,
+  LetDecl,
+  Member,
+  NullLit,
+  NumLit,
+  Paren,
+  RetStmt,
+  StrLit,
+  Unary,
+} from "../ast"
+import { nodeAt, nodeChildren } from "./tree"
+import { Walk, bindingOf } from "./values"
 import { maySayBase, pastTest } from "./joins"
 import { unproved } from "./types"
 import { NEVER } from "./table"
@@ -205,22 +226,108 @@ export function knowBoth(w: Walk, fork: Fork, a: PartKnown[], b: PartKnown[]) {
 
 // Has hold what is known past an arm that knows `ran` at its end, and another that `out`, known in it, rules out. Where
 // only a type that a call left open does that, the other arm, unless it leaves (`falls`), is one like any other: a use
-// further on may say the type. One that leaves makes the test a guard, and what it showed goes on. `falls` reads the
-// text of the arm, all the rest of a long chain, so it is asked last.
+// further on may say the type. One that leaves makes the test a guard, and what it showed goes on. `falls` gives the arms
+// that don't, and reads the text of all the rest of a long chain, so it is asked last.
 export function knowBeside(
   w: Walk,
   fork: Fork,
   ran: PartKnown[],
   out: PartKnown[],
-  falls: () => boolean,
+  falls: () => i32[],
 ) {
   const gone = out.filter((p) => p.f?.ty == NEVER)
-  if gone.length > 0 && gone.every((p) => p.f?.byOpen ?? false) && falls() {
+  if gone.length > 0
+    && gone.every((p) => p.f?.byOpen ?? false)
+    && falls().length > 0 {
     knowBoth(w, fork, ran, out.filter((p) => p.f?.ty != NEVER))
-  } else {
-    const past = pastArm(w, fork, ran)
-    knowOnly(w, fork, if past != null && falls() { past } else { ran })
+    return
   }
+  const past = pastArm(w, fork, ran)
+  const isCast = w.run.isCasting(w) && ran.some((p) => p.f?.told != null)
+  const arms = if past != null || isCast { falls() } else { [] }
+  knowOnly(
+    w,
+    fork,
+    toldBeside(
+      w,
+      fork,
+      if past != null && arms.length > 0 { past } else { ran },
+      out,
+      arms,
+    ),
+  )
+}
+
+// `ran` with what is told of each part where the arms `arms` come to their end too, which the types of this call rule out
+// and the text doesn't. They know `out` as they begin; -1 is an arm in which nothing runs. Only a cast asks.
+function toldBeside(
+  w: Walk,
+  fork: Fork,
+  ran: PartKnown[],
+  out: PartKnown[],
+  arms: i32[],
+): PartKnown[] {
+  if arms.length == 0 || !w.run.isCasting(w) { return ran }
+  const of = byPart(out)
+  return ran.map((p) => {
+    if p.f == null || p.f.told == null { return p }
+    const q = partIn(of, out, p.slot, p.path)
+    const at = if q == null { newestOf(w.known, p.slot, p.path, fork.mark) } else { -1 }
+    const g = if q != null { q.f } else if at < 0 { null } else { leftOf(w, w.known.facts[at]) }
+    const other = if arms.some((a) => mayTell(w, a, p.slot, p.path != "")) { NOT_KNOWN } else if q == null && at < 0 { AS_WRITTEN } else { g?.told ?? null }
+    const told = bothTold(p.f.told, other)
+    if told === p.f.told { return p }
+    const f = again(w, p.f, p.f.over)
+    f.told = told
+    return { slot: p.slot, path: p.path, f }
+  })
+}
+
+// Whether what runs in `node` may change what is told of the variable of slot
+// `slot`, or with `isPart` of a part of it. Code that has no
+// test, no write and for a part no call doesn't.
+function mayTell(w: Walk, node: i32, slot: i32, isPart: boolean): boolean {
+  if node < 0 { return false }
+  const n = nodeAt(node)
+  const isKnown = n is BinExpr
+    || n is IfStmt
+    || n is Call
+    || n is Block
+    || n is LetDecl
+    || n is Unary
+    || n is Member
+    || n is Index
+    || isPlain(node)
+    || leaves(node)
+    || n is StrLit
+    || n is NullLit
+    || n is Paren
+  return !isKnown
+    || isPart && n is Call
+    || n is IfStmt && !isPlain(n.ifCond)
+    || n is BinExpr && ["==", "!="].includes(n.binOp)
+    || n is BinExpr && n.binOp == "=" && mayWrite(w, n.binLeft, slot)
+    || n is BinExpr && ["&&", "||", "??"].includes(n.binOp) && !isPlain(node)
+    || nodeChildren(node).some((c) => mayTell(w, c, slot, isPart))
+}
+
+// Whether a write to `node` may be one to the variable of slot `slot`, or to what it holds.
+function mayWrite(w: Walk, node: i32, slot: i32): boolean {
+  const n = nodeAt(node)
+  const b = if n is Ident { bindingOf(w, n.identName) } else { null }
+  return b == null || b.slot < 0 || b.slot == slot
+}
+
+// Whether condition `node` tells nothing: it asks of names, numbers and their order alone.
+function isPlain(node: i32): boolean {
+  const n = nodeAt(node)
+  return n is Ident
+    || n is NumLit
+    || n is BoolLit
+    || n is BinExpr
+    && !["=", "==", "!=", "??"].includes(n.binOp)
+    && nodeChildren(node).every(isPlain)
+    || (n is Paren || n is Unary) && nodeChildren(node).every(isPlain)
 }
 
 // What an arm knows at its end, past it, or null where that is all the same.
@@ -261,6 +368,11 @@ export function fallsOut(node: i32): boolean {
   return !leaves(node)
 }
 
+// Arm `node` where it may come to its end, else nothing.
+export function falling(node: i32): i32[] {
+  return if fallsOut(node) { [node] } else { [] }
+}
+
 // Whether `node` is a statement that leaves the code around it.
 export function leaves(node: i32): boolean {
   const n = nodeAt(node)
@@ -290,7 +402,8 @@ function partIn(
 }
 
 // Has hold from here what is known where two paths meet that parted at `fork`: one that `skip` holds on, and one that
-// ran more and knows `ran` at its end, unless it never ends (`over`). `never` says that no value takes the first.
+// ran more and knows `ran` at its end, unless it never ends (`over`). `never` says that no value takes the first, and
+// `falls` that the other ends by the text.
 export function knowPast(
   w: Walk,
   fork: Fork,
@@ -298,6 +411,7 @@ export function knowPast(
   never: boolean,
   ran: PartKnown[],
   over: boolean,
+  falls: boolean,
 ) {
   const mark = w.known.facts.length
   // What the other path wrote did not run on this one.
@@ -306,14 +420,16 @@ export function knowPast(
   const other = knownSince(w, fork)
   unlearn(w.known, mark)
   if never {
-    if !over { knowBeside(w, fork, ran, other, () => true) }
+    if !over { knowBeside(w, fork, ran, other, () => [-1]) }
     return
   }
   if over {
+    const isOut = rulesOut(factsIn(ran))
+    const past = if isOut { pastArm(w, fork, other) ?? other } else { other }
     knowOnly(
       w,
       fork,
-      if rulesOut(factsIn(ran)) { pastArm(w, fork, other) ?? other } else { other },
+      toldBeside(w, fork, past, ran, if isOut && falls { [-1] } else { [] }),
     )
   } else {
     knowBoth(w, fork, ran, other)

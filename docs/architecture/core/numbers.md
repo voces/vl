@@ -55,6 +55,10 @@ the operator that brings the two together refuses it (`needsTwoWidths`), and so 
 both (`hasLowWay`), a short one with a `>>>` by an unknown count too. A place of several types takes it at the member
 that takes a short one (`unions.vl:longAt`).
 
+**What a constant keeps.** A named constant, or one of more than 16 parts, keeps what it comes to by how it is read
+(`consts.vl:keptOf`), so a long sum is worked out once. That holds because nothing that a value rests on changes once it has
+been asked for.
+
 **A float cast to a whole type.** `consts.vl:wholeFloat` alone takes a constant float as a whole number, for the test
 whether the type holds it and for the value. It makes an integer of it first (`const_exact.vl:cexWhole`): a float keeps
 the sign of zero and an integer has none, and what reads the bits or the sign of a number takes integers only.
