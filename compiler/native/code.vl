@@ -71,7 +71,14 @@ import {
 } from "./homes"
 import { callFn, goOnIn, isVar, mostRoom } from "./chains"
 import { Mem, NONE, Place, Saves, mistakeIn, tagPlace } from "./machine"
-import { deliver, intrinsic, prim, testNonZero, testOf } from "./numbers"
+import {
+  deliver,
+  intrinsic,
+  isTest,
+  prim,
+  testNonZero,
+  testOf,
+} from "./numbers"
 import { FULL } from "./collect"
 import { isRare, makes, readsOf, rhsOf } from "./frames"
 import { effArray, rawArray } from "./arrays"
@@ -415,14 +422,17 @@ function onlyBranch(fn: Fn, body: i32[]): i32 | null {
   return if n is SBr && !n.brHas { openAt(fn, n.brLabel)?.to } else { null }
 }
 
-// The test that loop `n` starts with, where it leaves unless that holds.
+// The test that loop `n` starts with, where it leaves unless that holds and the flags can say so.
 function turnOf(g: Gen, fn: Fn, n: SLoop): Turn | null {
   if n.lpBody.length < 2 { return null }
   const x = fn.f.irNodes[n.lpBody[0]]
   const y = fn.f.irNodes[n.lpBody[1]]
   if !(x is SLet) || !(y is SIf) || !isVar(y.siCond, x.lDst) { return null }
   const leave = onlyBranch(fn, y.siElse)
-  if leave == null || y.siThen.length > 0 || fn.uses[x.lDst] != 1 {
+  if leave == null
+    || y.siThen.length > 0
+    || fn.uses[x.lDst] != 1
+    || !isTest(x.lRhs) {
     return null
   }
   return { asks: x.lRhs, inside: newLabel(g.a), leave }
@@ -599,14 +609,14 @@ function statement(g: Gen, fn: Fn, n: IrNode) {
     SLoop => {
       const top = newLabel(a)
       const turn = turnOf(g, fn, n)
-      if turn == null { a.m.alignLoop(a) }
+      if turn == null { a.m.toLine(a) }
       bind(a, top)
       fn.open.push({ of: n.lpLabel, to: top, out: -1, turn })
       if turn == null {
         body(g, fn, n.lpBody)
       } else {
         body(g, fn, n.lpBody.slice(0, 2))
-        a.m.alignLoop(a)
+        a.m.toLine(a)
         bind(a, turn.inside)
         body(g, fn, n.lpBody.slice(2, n.lpBody.length))
       }
@@ -616,9 +626,9 @@ function statement(g: Gen, fn: Fn, n: IrNode) {
       const x = openAt(fn, n.brLabel)
       if x == null { return refuse(g, "a branch out of its frames") }
       if n.brHas { assign(g, fn, x.out, n.brVal) }
-      const t = if x.turn == null { null } else { testOf(g, fn, x.turn.asks) }
-      if x.turn == null || t == null { return a.m.jump(a, x.to) }
-      g.a.m.goIf(g.a, t, true, x.turn.inside)
+      if x.turn == null { return a.m.jump(a, x.to) }
+      const t = testOf(g, fn, x.turn.asks) ?? __trap__()
+      a.m.goIf(a, t, true, x.turn.inside)
       a.m.jump(a, x.turn.leave)
     }
     SReturn => {
@@ -705,6 +715,7 @@ export function writeFn(g: Gen, at: i32, f: IrFn) {
   g.a.stops = []
   fn.whole = 2 * wholePlace(g.lines, g.p.sources, at)
     + (if fn.hasFrame { 0 } else { 1 })
+  a.m.toLine(a)
   enter(a, fnLabel(g, at), f.irName, true, at, fn.whole ~/ 2)
   // Before it has its frame, the function is not on the way back that the stack tells.
   stand(a, 1, fn.whole)
