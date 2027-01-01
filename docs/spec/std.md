@@ -468,9 +468,6 @@ told.
   exit code 141.
 - Otherwise, as with a full disk, it gives the reason on standard error, with the exit code 1.
 
-**If reading standard input fails,** the program also ends with the reason on standard error and the exit
-code 1. A read never traps, and never gives you an error.
-
 ```vl
 let i = 0
 while i < 1000000 {
@@ -488,6 +485,9 @@ closed.
 - If it shows at `exit`, the code 141 or 1 replaces the one that you gave.
 - If it shows before the reason of a trap, it is dropped, and the trap is reported as usual
   ([diagnostics.md §D6.1](diagnostics.md#d6-1)).
+
+**If reading standard input fails,** the program ends with the reason on standard error and the exit
+code 1. A read never traps, and never gives you an error.
 
 > Why: A failed message must not become a failure itself. When nobody reads the output any more, the program
 > stops, so `vl run gen.vl | head` ends. 141 is what a shell reports in that case, and it is an exit code so
