@@ -53,7 +53,7 @@ In a ring that is still walked nothing is certain. `calls.vl:nearest` takes its 
 (`Solve.firm`). What is wrong and no number's fault is refused as it is outside a ring.
 
 Each number asked for by itself is one more function to walk, whose calls ask the same, so their count multiplies with the
-numbers of each call. A ring that has more than `solve.vl:MOST_TRIES` at once is refused with a message that asks for the
+numbers of each call. Where the rings being walked have more than `solve.vl:MOST_TRIES` at once, the program is refused with a message that asks for the
 types of the parameters (`Solve.crowded`), and nothing more is asked in that program. So no number stays an `i32` because
 the search ended early.
 
@@ -100,4 +100,5 @@ once the program's instances are filled.
   field needs a conversion: `r = v` for `let r = { fs: [() => 1], n: 0.5 as f32 }`.
 - A long chain or ring of functions that hand a literal on takes more than linear time. A ring whose calls each give many
   whole numbers, some of them refused as `i64`s, takes seconds: 6 functions with 8 numbers in each of 3 calls take 6.
-  Past `MOST_TRIES` it is refused, though the types can be found.
+  Past `MOST_TRIES` it is refused, though the types can be found. Near that, the order of the functions can decide
+  whether it is. A ring that only functions that nothing calls reach may pass it without a message.
