@@ -89,6 +89,8 @@ With a bundler you don't need the import map.
 | `externs` | The functions the program declares with `extern function`, by name | The clock and random numbers that `std:time` and `std:random` use |
 | `print` | Receives each line the program prints | `console.log` |
 | `trap` | Receives the reason when a run-time check fails, just before the call throws | `console.error` |
+| `helpers` | How many threads may help with `parallel` and `parallelInto` of `std:thread`, and 0 for none, or `{ count, always }` | One less than the computer has cores, at most 4 |
+| `makeWorker` | Makes the worker of such a thread, for a page that forbids `blob:` scripts | A worker from a `blob:` address |
 | `stdin`, `stderr` | Input and error output of `std:io` | Empty, `console.error` |
 
 ## Values
@@ -135,6 +137,32 @@ vl.ended.catch(showError);
 An error in an export that you call goes to you, and the timers go on. Text that the program writes without a line end
 waits for the end of its line, or until no timer is left.
 
+## Threads
+
+`parallel` and `parallelInto` from `std:thread` use several threads in Node and Bun, and in a page that is served with these two
+headers:
+
+```
+Cross-Origin-Opener-Policy: same-origin
+Cross-Origin-Embedder-Policy: require-corp
+```
+
+There is nothing else to set up. Without the headers the results are the same, on one thread. So they are where one thread is
+faster: the loader times both, and short loops stay on the page's thread.
+
+- The threads are workers that the loader makes at the first loop that is long enough, from a `blob:` address. If your page has
+  a Content-Security-Policy without `worker-src blob:`, pass `makeWorker: () => new Worker(url, { type: "module" })`, for a
+  script of yours that holds `import { runThreadHelper } from "@voces/vl-runtime"` and `runThreadHelper()`.
+- A loop may make the program's memory larger, and then a `Uint8Array` that you made over `vl.memory` is empty. Call
+  `vl.memory.u8()` again after each call.
+- `helpers` is how many threads help the page's own. Without it there is one less than the computer has cores, and at most 4.
+  `helpers: 0` has all loops run on the page's thread.
+- For a test that should always use them, pass `helpers: { count: 3, always: true }`. `load` then waits until they are ready, and
+  fails with a `VlLoadError` if they can't be had.
+- Some functions always run on the page's thread: those that compare objects with `===` or look them up by identity, clone a list, read a list,
+  record or other changeable variable at the top of the program, or give a record with another one inside. So do all loops of a program that
+  gets a memory or a variable from the page, or that is loaded with `deferStart: false`.
+
 ## TypeScript
 
 `vl build` can write the types of your program:
@@ -178,7 +206,7 @@ Use the newest version of this package: it also loads modules from older compile
 return records or lists, or whose externs take strings, among others. Its error is `built by a vl whose vl-abi generation
 is 2; this loader reads generation 1`. Update to 0.2.
 
-Programs with timers or WebSockets need version 0.3. Version 0.2.1 says ``the module imports `std:timer`, which this host does
+Programs with timers, WebSockets or `std:thread` need version 0.3. Version 0.2.1 says ``the module imports `std:timer`, which this host does
 not provide``, and earlier ones ``the module imports `__timer_next__`, which this loader does not know``. Update the
 package: you don't need the native build that 0.2.1 names.
 

@@ -2,7 +2,7 @@
 
 [Architecture](../README.md) › [`core`](README.md) › `core-jobs`
 
-**Status:** partial. `std:thread` asks for it, and runs all jobs on the thread of the caller.
+**Status:** partial. `std:thread` asks for it. Helpers run jobs in pages and in Node; everywhere else the caller's thread runs all.
 
 A job is a function that may run on another thread, with a copy of its input, and that gives back a copy of its result. So it
 may only calculate: its result has to rest on its input alone, or it would depend on when and where the job ran.
@@ -93,7 +93,7 @@ of its own: what ends a task runs on the thread that made it.
 
 **The calls that ask.** `std:thread` asks with `__job__(f)`, for a function that the asking function calls itself. The walk
 leaves a stand-in variable for the answer (`code.vl:JOB_FACT`), since what `f` runs is known only when the whole program is
-walked. Then `job_calls.vl:jobFaults` finds the calls outside std that lead there, and from each the function that it hands on:
+walked. Then `job_calls.vl:jobAnswers` finds the calls outside std that lead there, and from each the function that it hands on:
 by the type of the argument, which says which function it is, or, where the argument is a name or a lambda, by what the call
 notes there. Where the type doesn't say it, any other argument is refused, as it may be one of several functions. Each fault is told at the program's own call. A
 job that asks for jobs itself is judged once its own questions are answered (`settle`).
@@ -118,13 +118,66 @@ is stored rests on all code that is reached, also on an arm that never runs. Eac
 that one that nobody needs isn't reached at all. What is saved for the next build was written before, with the question in it,
 and `answer` empties the digest, so generated code is found by the code with its answer.
 
+## Helpers
+
+A call gives the same results, the same stop and the same raw memory on any number of helpers, whichever parts they finish. Only
+the size of the memory may differ, which the message of a failed `Buffer` names.
+
+In a page, in Node and in Bun, workers help with a call. `std/thread.vl:sent` and `sentInto` are the caller's side, `serve` is the helper's,
+`std/parcel.vl` writes values as bytes and reads them, and `runtime/loader.js:helpersFor` has the workers and the shared bytes.
+
+**The caller is the plain loop.** It goes through the parts of the loop from the first to the last, and runs each, unless a
+helper has finished it. Helpers take parts from the end. So:
+
+- the caller never waits, and a helper that is late, stuck or gone costs nothing but its help;
+- a job that stops the program stops it where the plain loop does, with the same reason, since a helper that stopped hasn't
+  finished its part, and the caller comes to it;
+- nothing is written into a list before the caller is past the last part.
+
+**Bytes in raw memory** stand above all that the program ever had (`std/thread.vl:scratch`), and are wiped before any code of the program
+runs. So no `Buffer` holds any of them, `bufferPeak` doesn't count them, and a job that stops leaves nothing behind. Results
+that wait for the last part are with the loader (`KEEP`).
+
+**Who may go to a helper** is settled by `canBeSent`, and `__job_sent__(f)` asks. The bytes are of the types alone, and one object that
+stands in two places becomes two. So it takes more than `__job__`: no operation that the job reaches tells objects apart or marks them, as `clone` does
+with lists, the result holds no object in
+another, neither type holds itself, a function or a `new` type, and the job reads only variables that are written into the code as numbers and texts, or are of a module that `isSilent` names.
+A call inside a job is the plain loop (`inJobs`), so a job asks the host for nothing. Any other job runs on the caller's thread.
+
+**The entry.** Each job that may be sent has a number, which `__job_entry__(f)` gives, and an export `__vl_job<number>__`
+(`host_entries.vl:jobHelpers`) that calls `serve`. A helper is a second instance of the module, and its top level never runs. In its place
+`__vl_ready__` (`unit.vl:fileOf`) fills the texts that the code is too long for, and starts the modules that serve jobs (`HELPS`) and those that
+`isSilent` names. The top level of such a module reads no variable of a module that isn't started too.
+
+**A type that nothing says**, as in a generic function that nothing calls, has no bytes. Where `std:parcel` chooses by one, the code stops, and reads the
+variable `UNTOLD` there (`kinds.vl:toldAt`). A job whose sender reaches that isn't sent. Only `std:parcel` has this rule: the
+code that reads and writes bytes is the one that runs for sent jobs alone.
+
+**The shared bytes** hold a few slots, with a head and the input each, and one room per helper for results. All of a head that
+both sides use goes through `Atomics`:
+
+1. The caller writes a slot only if nobody reads it, and the number of its call last.
+2. A helper counts itself among the readers first, and then goes on only if the number is still that of the call it came for.
+3. A part is done when its state says so, which is stored after the bytes.
+4. At the end the caller takes the number out. A helper that comes later finds none, and one that is still there keeps the
+   slot from being used.
+5. Where a helper is ended, or more room is needed, there are new shared bytes for all. The old ones are never written again.
+
+**Whether it pays** is timed: each entry runs without helpers first, and from 0.3 ms on with them, and the faster way stays
+until its time or the number of items has changed much. Without the two headers of a page there are no shared bytes, and no helpers.
+
+**Results that go into items** wait as bytes (`sentInto`), also when the loader has the call run without helpers, so that
+they leave no objects for the collector.
+
 ## Interface
 
 | Question | Answered by | Asked by |
 |---|---|---|
 | why can't this instance be a job | `compiler/core/jobs.vl:findingsOf`, `compiler/core/jobs.vl:jobWords` | `job_calls.vl`, tests |
-| which calls ask for a job | `compiler/core/job_calls.vl:jobFaults` | `program.vl` |
+| which calls ask for a job | `compiler/core/job_calls.vl:jobAnswers` | `program.vl` |
 | does the job need a copy | `compiler/core/job_copies.vl:readsAlike`, `compiler/core/job_copies.vl:givesNew` | `job_calls.vl` |
+| may a helper run the job | `compiler/core/job_copies.vl:canBeSent` | `job_calls.vl` |
+| where is the function of a type declared | `compiler/core/functions.vl:placeOf` | `job_calls.vl`, `jobs.vl`, `program.vl` |
 | may a job read this variable | `compiler/core/job_constants.vl:whyNotRead` | `jobs.vl` |
 | what runs | `compiler/core/job_reach.vl:reachedBy` | `jobs.vl`, `job_constants.vl` |
 | what does it change, which objects does it compare, and what did the module keep to itself | `compiler/core/effects.vl:changeOf`, `compiler/core/effects.vl:meetOf`, `compiler/core/effects.vl:keptAlone` | `jobs.vl`, `job_constants.vl` |
@@ -136,17 +189,24 @@ and `answer` empties the digest, so generated code is found by the code with its
 - An importer that makes a library's function stop being a job.
 - A new kind of statement that is let through because nobody thought of it.
 - A new kind of operation that can tell a copy from the original, and is run without one.
+- A job sent to a helper that can tell its bytes from its input.
 
 ## How it is checked
 
 `tests/vl/core/linked/jobs.vl` has each forbidden act by six ways: at once, through a function, a closure, a method, a
 generic function and a list of functions that the job makes. It has the honest jobs beside them, and twenty loops of `bench/`
 and of this compiler written as jobs (`tests/vl/support/job_loops.vl`). The cases `tests/cases/std/thread-*.vl` run programs that
-would print something else if an input or a result were shared. `tests/vl/support/job_programs.vl` makes random
+would print something else if an input or a result were shared. `tests/node/thread_helpers.ts` compares calls on 0 to 7 helpers that
+are late at random, stop or are ended, with a `Buffer` read after each. `tests/vl/support/job_programs.vl` makes random
 jobs and plants one act at a random place in what they run; the check has to find it, and to pass the program without it.
 
 ## Gaps
 
+- A job that reads a constant list or record has no helpers, nor has one that reads a constant which is
+  computed, clones a list, or has a result with a record in it or an input that compares objects. Nothing tells the author.
+- Nothing checks that the modules of `HELPS` start without other modules' variables.
+- A helper reads the whole input, also the fields that the job doesn't look at.
+- `vl run` and native programs have no helpers.
 - A call through a wrapper whose parameter has no type is told at the call in the wrapper, and doesn't say which use of the
   wrapper is at fault.
 - A job that compares objects, where an object of the input could stand at two types, gets a copy of all of its input.

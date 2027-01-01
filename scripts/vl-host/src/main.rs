@@ -3565,6 +3565,7 @@ const HOST_FLOOR: &[(&str, FloorFn)] = &[
     ("__io_write__", floor_io_write),
     ("__io_read__", floor_io_read),
     ("__io_terminal__", floor_io_terminal),
+    ("__thread_jobs__", floor_thread_jobs),
     ("__wasm_compile__", floor_wasm_compile),
     ("__wasm_instantiate__", floor_wasm_instantiate),
     ("__wasm_call__", floor_wasm_call),
@@ -4058,6 +4059,11 @@ fn floor_io_terminal(_f: &Floor, c: &mut Caller<'_, ()>, a: &[Val]) -> Result<An
             _ => false,
         };
     Ok(Ans::Quiet(Val::I32(t as i32)))
+}
+
+/// `__thread_jobs__` under `vl run`: no helpers, so every call of `std:thread` runs on its own thread.
+fn floor_thread_jobs(_f: &Floor, _c: &mut Caller<'_, ()>, _a: &[Val]) -> Result<Ans> {
+    Ok(Ans::Quiet(Val::I32(0)))
 }
 
 /// A `__wasm_*__` row: `req` served by the embed thread, which sets the cell `__wasm_error__`
