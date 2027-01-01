@@ -53,7 +53,7 @@ Read before the first build of a chapter. [`worker.md`](../worker.md) says which
 
 ## Generated programs
 
-Random programs find most faults when they aim at the change; uniform ones find little. What the ones that worked had in common:
+Random programs find most faults when they aim at the change; uniform ones find little. Generators to run or copy from, and a script that makes a failing program small, are in [issue 14566](https://github.com/voces/vl/issues/14566). What the ones that worked had in common:
 
 - **The expected output is worked out in the generator**, by a small model. Comparing two compilers misses what both get wrong. A model must treat `p = q` as a second name for one record.
 - **Write the same program twice** and compare: with an alias in place of `new`, with the type written and left out, directly and through a variable or a function, with one caller more.
