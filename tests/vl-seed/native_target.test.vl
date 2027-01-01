@@ -275,10 +275,26 @@ it("a program asks servers as Node does, and checks their certificates", () => {
   expect(text(r)).toEqual("0 " + want)
   // Without the system's loader there is no TLS, and all else goes on. Not every system lets a user have another root folder.
   if runIn(dir, ["unshare", "-r", "true"]).code != 0 { return }
-  const bare = "mkdir bare && cp fetch/fetch bare && unshare -r chroot bare /fetch 1 1 1 1 1 1"
+  const bare = "unshare -r chroot bare /fetch 1 1 1 1 1 1 1 1"
   expect(
-    text(runIn(dir, ["bash", "-c", bare])).includes(
+    text(
+      runIn(dir, ["bash", "-c", "mkdir bare && cp fetch/fetch bare && \{bare}"]),
+    ).includes(
       "secure: 29 `https:` needs the system's C library and OpenSSL, which aren't here\n",
+    ),
+  ).toEqual(
+    true,
+  )
+  // A loader that has no C library to load ends the program that it runs in, which isn't this one.
+  const loader = "/lib64/ld-linux-x86-64.so.2"
+  expect(
+    text(
+      runIn(
+        dir,
+        ["bash", "-c", "mkdir bare/lib64 && cp \{loader} bare/lib64 && \{bare}"],
+      ),
+    ).includes(
+      "secure: 29 `https:` needs the system's C library and OpenSSL, which `\{loader}` can't load: /fetch: error while loading shared libraries: libc.so.6",
     ),
   ).toEqual(
     true,
@@ -328,6 +344,24 @@ it(
     expect(text(r)).toEqual("0 " + want)
   },
 )
+
+it("a job that opens a connection is refused, and soon", () => {
+  for call in ["background(j, 3).detach()", "print(parallel(2, 3, (n, _i) => j(n)).length)"] {
+    writeIn(
+      dir,
+      "job.vl",
+      "import { background, parallel } from \"std:thread\"\nimport { connect } from \"std:net\"\n"
+        + "function j(n: i32): i32 {\n  connect({ port: 80 }, (_c) => ({ data: (_b) => {} }))\n  return n\n}\n"
+        + call
+        + "\n",
+    )
+    const r = ran(["build", "job.vl", TARGET, "-o", "job"])
+    expect(r.code).toEqual(1)
+    expect(text(r).includes("calls `connect`, which reads `HERE`")).toEqual(
+      true,
+    )
+  }
+})
 
 it("addresses are numbers, and a Unix socket is a file", () => {
   expect(net("addr")).toEqual(

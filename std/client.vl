@@ -7,6 +7,7 @@ import { EFBIG, EINVAL, EIO, IoError } from "std:fs"
 import { Site, Wire, dial, siteOf } from "std:secure"
 import {
   Chunks,
+  MOST_HEADERS,
   Reading,
   RequestError,
   chunksInto,
@@ -372,25 +373,29 @@ function readHead(a: Asking, b: u8[], from: i32, end: i32): Head | IoError {
   const stop = find(b, '\r', start, end)
   // `HTTP/1.1 200`, and perhaps a space and words.
   const first = decodeUtf8Unchecked(b, start, stop - start)
-  let status = 0
-  if first.length >= 12 && (first.length == 12 || first[12] == ' ') {
-    for c in first.slice(9, 12).bytes() {
-      status = if c < '0' || c > '9' { -1000 } else { status * 10 + (c - '0') }
-    }
-  }
-  if !first.startsWith("HTTP/1.")
+  if first.length < 12
+    || !first.startsWith("HTTP/1.")
     || first[7] < '0'
     || first[7] > '9'
     || first[8] != ' '
-    || status < 100
-    || status > 599 {
+    || first.length > 12 && first[12] != ' ' {
     return wrong("it isn't HTTP/1.1")
   }
+  let status = 0
+  for c in first.slice(9, 12).bytes() {
+    status = if c < '0' || c > '9' { -1000 } else { status * 10 + (c - '0') }
+  }
+  if status < 100 || status > 599 { return wrong("it isn't HTTP/1.1") }
   if status == 101 { return wrong("it changes to another protocol") }
   const headers = Map<string, string>()
   const cookies: string[] = []
+  let count = 0
   let i = stop + 2
   while b[i] != '\r' {
+    count += 1
+    if count > MOST_HEADERS {
+      return wrong("more than \{MOST_HEADERS} headers")
+    }
     const lineEnd = find(b, '\r', i, end)
     let colon = i
     while tokens[b[colon]] != 0 { colon += 1 }
@@ -482,11 +487,32 @@ function isMove(a: Asking, site: Site, r: Answer): boolean {
       a.headers.delete(name)
     }
   }
+  const open = if site.isSecure && !next.isSecure { ownOf(a) } else { null }
+  if open != null {
+    lost(
+      a,
+      "the server sends on to `\{to}`, which would send the \{open} without TLS",
+    )
+    return true
+  }
   const old = a.wire
   a.wire = null
   old?.drop()
   begin(a, next)
   return true
+}
+
+// What of the request is the program's, beyond what it can take as an answer, or null.
+function ownOf(a: Asking): string | null {
+  if a.body.length > 0 { return "request's body" }
+  for name, _ in a.headers {
+    if !["accept", "accept-encoding", "accept-language", "user-agent"].includes(
+        name,
+      ) {
+      return "header `\{name}`"
+    }
+  }
+  return null
 }
 
 // The whole address that `to` means at `site`.

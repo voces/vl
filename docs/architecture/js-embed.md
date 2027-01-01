@@ -204,7 +204,7 @@ exports. The helpers are:
 - `__vl_u8_of_str__`, which gives a string's bytes as a `u8[]`;
 - `__vl_turn__`, in a module with timers, sockets or requests, which calls what is due;
 - `__vl_ready__` and `__vl_job0__` and on, in a module with jobs that helpers may run, for a helper to call
-  ([`core-jobs`](core/jobs.md#helpers));
+  ([`core-jobs`](core/jobs.md#helpers)), and `__vl_make0__` and on, which `__vl_ready__` calls;
 - `__vl_some_T__` and `__vl_value_T__` for each number type `T` and `boolean` that crosses beside `null`, which make the
   object of one that isn't `null` and read it. `compiler/core/host_entries.vl:nullHelpers` writes these as functions
   of the program, so they follow however it stores such a number.

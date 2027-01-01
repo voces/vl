@@ -10,17 +10,28 @@
 
 import { decodeUtf8Lossy } from "std:utf8"
 import {
+  CLONE,
+  DUP3,
+  EXIT_GROUP,
+  LSEEK,
   MMAP,
+  PREAD,
   PROCESSOR,
   READ,
   WRITE,
   close,
+  endBeside,
+  endWithStarter,
+  endsWithin,
+  fileInMemory,
   fs_read_range,
+  keepExitCodes,
   long,
   longAt,
   openFile,
   pipe,
   putLong,
+  stateOf,
   sys,
   textAt,
   zeros,
@@ -45,16 +56,16 @@ const TOLD_LOADER = 7
 const TOLD_ENTRY = 9
 
 const PART_BYTES = 56
-const STACK_BYTES = 1048576
-// The most that a page has on any of these systems.
+// A guard of the largest page that these systems have.
 const GUARD_BYTES = 65536
 
-// The stack for C, or 0 before there is one; where the functions are that `names` lists; and what every connection shares.
+// Where C's stack begins, or 0 before there is one; the addresses of `dlopen`, `dlsym` and `dlerror` once the loader has run; where
+// the functions are that `names` lists; and what every connection shares.
 let stack: i64 = 0
+let loaded: i64[] = []
 let found: i64[] = []
 let context: i64 = 0
-// Why there is no library, once that is known, and what went wrong last.
-let lacking: string | null = null
+// What went wrong last.
 let fault = ""
 
 function half(b: u8[], at: i32): i32 {
@@ -139,8 +150,9 @@ function loaderPath(): u8[] | null {
 // Maps the loader at `path` as the system does, and gives the address of its first byte and that of its first code.
 function mapLoader(path: u8[], page: i64): { at: i64, entry: i64 } | null {
   const b = fileHead(path)
+  if b == null { return null }
   const fd = openFile(path, 0)
-  if b == null || fd < 0 { return null }
+  if fd < 0 { return null }
   const parts = partsOf(b).filter((p) => word32(b, p) == LOAD)
   let size: i64 = 0
   for p in parts {
@@ -158,7 +170,7 @@ function mapLoader(path: u8[], page: i64): { at: i64, entry: i64 } | null {
     const ofFile = long(b, p + 32)
     isDone = mapAt(
       at + from - skip,
-      ofFile + skip,
+      (ofFile + skip + page - 1) & ~(page - 1),
       rights,
       AT_PLACE,
       fd,
@@ -188,18 +200,21 @@ function mapLoader(path: u8[], page: i64): { at: i64, entry: i64 } | null {
   return if isDone { { at, entry: at + long(b, 24) } } else { null }
 }
 
-// A program for the loader, to stand at `at`: it needs the C library, and has `dlopen` and `dlsym` put at `SLOTS`. It is the
+// A program for the loader, to stand at `at`: it needs the C library, and has three functions of it put at `SLOTS`. It is the
 // least that both loaders take, with a name `loader` of who is to load it, which one of them looks for.
 const SLOTS = 280
-const SYMBOLS = 296
-const FIXES = 368
-const HASHES = 416
-const NEEDS = 440
-const TEXTS = 632
+const SYMBOLS = 304
+const FIXES = 400
+const HASHES = 472
+const NEEDS = 504
+const TEXTS = 696
 const PROGRAM_BYTES = 1024
 
-function programAt(loader: u8[]): u8[] | null {
-  const texts: u8[] = [..."\0libc.so.6\0libdl.so.2\0dlopen\0dlsym\0".bytes()]
+// With `isOld`, it needs the library too that had these functions in older systems.
+function programAt(loader: u8[], isOld: boolean): u8[] | null {
+  const texts: u8[] = [
+    ..."\0libc.so.6\0libdl.so.2\0dlopen\0dlsym\0dlerror\0".bytes(),
+  ]
   const name = TEXTS + texts.length
   texts.push(...loader, 0)
   if TEXTS + texts.length > PROGRAM_BYTES { return null }
@@ -216,19 +231,21 @@ function programAt(loader: u8[]): u8[] | null {
       ...part(LOAD, 6, 0, PROGRAM_BYTES, GUARD_BYTES),
       ...part(DYNAMIC, 6, NEEDS, TEXTS - NEEDS, 8),
       ...part(STACK_PART, 6, 0, 0, 16),
-      0, 0,
+      0, 0, 0,
       // The symbols, of which the first is none.
       0, 0, 0,
       22 | weak, 0, 0,
       29 | weak, 0, 0,
+      35 | weak, 0, 0,
       SLOTS, 1 as i64 << 32 | fix, 0,
       SLOTS + 8, 2 as i64 << 32 | fix, 0,
-      // One bucket, three symbols, and no way to any.
-      1 | 3 as i64 << 32, 0, 0,
-      // What it needs, each a kind and a value: two libraries, and where the tables are.
-      1, 1, 1, 11,
+      SLOTS + 16, 3 as i64 << 32 | fix, 0,
+      // One bucket, four symbols, and no way to any.
+      1 | 4 as i64 << 32, 0, 0, 0,
+      // What it needs, each a kind and a value: the libraries, of which one may be named twice, and where the tables are.
+      1, 1, 1, if isOld { 11 } else { 1 },
       4, HASHES, 5, TEXTS, 6, SYMBOLS, 10, texts.length, 11, 24,
-      7, FIXES, 8, 48, 9, 24,
+      7, FIXES, 8, 72, 9, 24,
       30, 8, 0, 0,
     ],
   )
@@ -236,19 +253,16 @@ function programAt(loader: u8[]): u8[] | null {
   return out
 }
 
-// Starts the loader with that program, and gives the addresses of `dlopen` and `dlsym`, or null. What C keeps of its start, as the
-// environment, stays above `stack`.
-function load(): i64[] | null {
-  const loader = loaderPath()
-  if loader == null { return null }
-  const file = programAt(loader)
+// Starts the loader with that program, and gives the addresses of its functions, or null. What C keeps of its start, as the
+// environment, stays above `stack`. What the loader can't do ends the program.
+function load(loader: u8[], isOld: boolean): i64[] | null {
+  const file = programAt(loader, isOld)
   if file == null { return null }
   // What the system gave this program: its name, the environment, and pairs of a kind and a value.
   let from = __start_address__()
   const name = longAt(from + 8)
   from += 8 * (longAt(from) + 2)
-  // Two arguments: the way back to the program stands in place of the second (`system.vl:writeOutside`).
-  const start: i64[] = [2, name, 0, 0]
+  const start: i64[] = [1, name, 0]
   while longAt(from) != 0 {
     start.push(longAt(from))
     from += 8
@@ -269,17 +283,21 @@ function load(): i64[] | null {
   }
   const l = mapLoader(loader, page)
   if l == null { return null }
-  const room = 8 * (start.length + told.length + 16) as i64
-  const size = (GUARD_BYTES + STACK_BYTES + PROGRAM_BYTES) as i64 + room
+  const room = 8 * (start.length + told.length + 12) as i64
+  const past = (room + page - 1) & ~(page - 1)
+  // From below: the page for the way back to the program, the guard, C's stack, and what C is told at its start.
+  const below = __way_back__()
+  const size = below + past + PROGRAM_BYTES
   const whole = mapAt(0, size, 0, WRITE_ONLY_HERE, -1, 0)
   if whole < 0 { return null }
-  const first = whole + GUARD_BYTES
-  if mapAt(first, size - GUARD_BYTES, 3, WRITE_ONLY_HERE | AT_PLACE, -1, 0)
-    < 0 {
+  const top = whole + below
+  const program = top + past
+  const own = WRITE_ONLY_HERE | AT_PLACE
+  const first = whole + 2 * GUARD_BYTES
+  if mapAt(whole, GUARD_BYTES, 3, own, -1, 0) < 0
+    || mapAt(first, whole + size - first, 3, own, -1, 0) < 0 {
     return null
   }
-  const program = (whole + size - PROGRAM_BYTES) & ~4095
-  const top = (program - room) & ~15
   told.push(
     TOLD_PARTS,
     program,
@@ -298,10 +316,80 @@ function load(): i64[] | null {
     return null
   }
   __start_loader__(l.entry, entry, top)
-  // Room for the way back above each call's own.
-  stack = top - 64
-  const two = [longAt(program + SLOTS), longAt(program + SLOTS + 8)]
-  return if two.includes(0) { null } else { two }
+  stack = top
+  const all = [0, 8, 16].map((k) => longAt(program + SLOTS + k))
+  return if all.includes(0) { null } else { all }
+}
+
+// What a copy of this program ends with in which the loader has run as it should, and one in which only `dlopen` is missing.
+const DONE = 77
+const BARE = 78
+// What the system sends where a copy ends, and how many milliseconds one may take.
+const SIGCHLD = 17
+const MOST_MILLIS = 5000
+
+// Starts the loader, and gives why that can't be, or null. A loader ends the program where something is missing or wrong, and so may
+// a library, so a copy of the program tries it all first.
+function start(): string | null {
+  if loaded.length > 0 { return null }
+  const loader = loaderPath()
+  if loader == null {
+    return "`https:` needs the system's C library and OpenSSL, which aren't here"
+  }
+  let why = ""
+  for isOld in [false, true] {
+    if why != "" { break }
+    const said = tried(loader, isOld)
+    if said == null {
+      loaded = load(loader, isOld) ?? []
+      if loaded.length > 0 { return null }
+    }
+    why = said ?? ""
+  }
+  return "`https:` needs the system's C library and OpenSSL, which `\{decodeUtf8Lossy(loader)}` can't load: "
+    + if why == "" { "there is no `dlopen`" } else { why }
+}
+
+// What goes wrong in a copy of this program that loads and starts OpenSSL, nothing if only `dlopen` is missing, or null if the
+// loader runs as it should. Where there can be no copy, or nothing is known of its end, that counts as well.
+function tried(loader: u8[], isOld: boolean): string | null {
+  const said = fileInMemory()
+  keepExitCodes()
+  const copy = __system__(CLONE, SIGCHLD, 0, 0, 0, 0, 0)
+  if copy == 0 {
+    endWithStarter()
+    const streams: i64[] = [1, 2]
+    for fd in streams {
+      if said < 0 { close(fd) } else { sys(DUP3, said, fd) }
+    }
+    loaded = load(loader, isOld) ?? []
+    // What is wrong with OpenSSL itself is told later.
+    if loaded.length > 0 { begin(true) }
+    const code: i64 = if loaded.length == 0 { BARE } else { DONE }
+    __system__(EXIT_GROUP, code, 0, 0, 0, 0, 0)
+  }
+  const isLate = copy > 0 && endsWithin(copy, MOST_MILLIS) == 0
+  if isLate { endBeside(copy) }
+  const how = if copy < 0 || isLate { -1 } else { stateOf(copy, true) }
+  // Of much, the end tells why.
+  const b = zeros(4096)
+  const length = if said < 0 { 0 } else { sys(LSEEK, said, 0, 2) }
+  const from: i64 = if length > 4096 { length - 4096 } else { 0 }
+  const n = if length <= 0 { 0 } else { sys(PREAD, said, __bytes_address__(b), 4096, from) as% i32 }
+  close(said)
+  if isLate { return "it takes longer than \{MOST_MILLIS ~/ 1000} seconds" }
+  if how < 0 || how == DONE << 8 { return null }
+  if how == BARE << 8 { return "" }
+  if (how & 127) != 0 { return "it crashes" }
+  // It ends well where it is only asked to tell something.
+  if how == 0 {
+    return "it only reports, as the environment asks with `LD_TRACE_LOADED_OBJECTS` or `LD_DEBUG`"
+  }
+  let last = ""
+  for line in decodeUtf8Lossy(b.slice(0, if n > 0 { n } else { 0 })).split("\n") {
+    if line != "" { last = line }
+  }
+  return if last == "" { "it ends with code \{how >> 8 & 255}" } else { last }
 }
 
 // ── OpenSSL ──────────────────────────────────────────────────────────────────
@@ -339,6 +427,7 @@ const names = [
   "ERR_get_error",
   "ERR_reason_error_string",
   "SSL_CTX_set_options",
+  "BIO_free",
 ]
 const METHOD = 0
 const NEW_CONTEXT = 1
@@ -371,6 +460,7 @@ const FORGET_ERRORS = 27
 const NEXT_ERROR = 28
 const ERROR_TEXT = 29
 const SET_OPTIONS = 30
+const FREE_MEMORY = 31
 
 // What `SSL_get_error` says: more has to come first, or the other side has said goodbye.
 const WANTS_MORE = 2
@@ -388,60 +478,38 @@ function at(f: i64, a: i64 = 0, b: i64 = 0, c: i64 = 0, d: i64 = 0): i64 {
   return __call_c__(f, a, b, c, d, 0, stack)
 }
 
-let pair: i64[] | null = null
-// The addresses of `all` in the first of `files` that is there, or why there are none.
-export function libraryOf(
-  files: readonly string[],
-  all: readonly string[],
-): i64[] | string {
-  if pair == null { pair = load() }
-  const two = pair
-  if two == null { return "no C library" }
-  let library: i64 = 0
-  for file in files {
+// Opens the library, and gives the system's number for it, or why that can't be.
+function library(): i64 | string {
+  // Of a file that is there and can't be used, why.
+  let said: string | null = null
+  for file in ["libssl.so.3", "libssl.so.4", "libssl.so.1.1"] {
     const b: u8[] = [...file.bytes(), 0]
-    if library == 0 { library = at(two[0], __bytes_address__(b), 2) }
+    const ssl = at(loaded[0], __bytes_address__(b), 2)
+    if ssl != 0 { return ssl }
+    const t = at(loaded[2])
+    const text = if t == 0 { "no reason given" } else { decodeUtf8Lossy(textAt(t)) }
+    const isAbsent = text.includes(file)
+      && text.includes("No such file")
+      && !text.includes("needed by")
+    if !isAbsent { said = said ?? text }
   }
-  if library == 0 { return "not there" }
-  const out: i64[] = []
-  for n in all {
-    const b: u8[] = [...n.bytes(), 0]
-    let f = at(two[1], library, __bytes_address__(b))
-    for more in ["libpthread.so.0", "librt.so.1"] {
-      if f != 0 { break }
-      const m: u8[] = [...more.bytes(), 0]
-      const other = at(two[0], __bytes_address__(m), 2)
-      if other != 0 { f = at(two[1], other, __bytes_address__(b)) }
-    }
-    if f == 0 { return "no `\{n}`" }
-    out.push(f)
-  }
-  return out
+  return if said == null { "`https:` needs the system's OpenSSL, which isn't there: \{HINT}" } else { "the system's OpenSSL can't be loaded: \{said}" }
 }
-export function stackOf(): i64 { return stack }
 
 // Opens the library and what its connections share. Null, or why that can't be.
 function open(): string | null {
   if context != 0 { return null }
-  if pair == null { pair = load() }
-  const two = pair
-  if two == null {
-    return "`https:` needs the system's C library and OpenSSL, which aren't here"
-  }
-  const find = two[0]
-  const name = two[1]
-  let library: i64 = 0
-  for file in ["libssl.so.3", "libssl.so.4", "libssl.so.1.1"] {
-    const b: u8[] = [...file.bytes(), 0]
-    if library == 0 { library = at(find, __bytes_address__(b), 2) }
-  }
-  if library == 0 {
-    return "`https:` needs the system's OpenSSL, which isn't there: \{HINT}"
-  }
+  return start() ?? begin(false)
+}
+
+// The same once the loader has run. Where it is only tried, no issuers are read, which takes longest.
+function begin(isTrial: boolean): string | null {
+  const ssl = library()
+  if ssl is string { return ssl }
   const all: i64[] = []
   for n in names {
     const b: u8[] = [...n.bytes(), 0]
-    const f = at(name, library, __bytes_address__(b))
+    const f = at(loaded[1], ssl, __bytes_address__(b))
     if f == 0 { return "the system's OpenSSL has no `\{n}`" }
     all.push(f)
   }
@@ -449,12 +517,14 @@ function open(): string | null {
   const c = at(found[NEW_CONTEXT], at(found[METHOD]))
   if c == 0 { return "the system's OpenSSL doesn't start: \{errorText()}" }
   // From TLS 1.2 on; connections that wait keep no room; and each certificate is checked.
-  at(found[SET_IN_CONTEXT], c, 123, 0x0303)
+  if at(found[SET_IN_CONTEXT], c, 123, 0x0303) as% i32 != 1 {
+    return "the system's OpenSSL has no TLS 1.2: \{errorText()}"
+  }
   at(found[SET_IN_CONTEXT], c, 33, 16)
   // No server may begin to agree anew, which would hold up what is sent.
   at(found[SET_OPTIONS], c, 0x40000000)
   at(found[CHECK], c, 1)
-  at(found[USUAL_CERTIFICATES], c)
+  if !isTrial { at(found[USUAL_CERTIFICATES], c) }
   const http: u8[] = [8, ..."http/1.1".bytes()]
   at(found[SPEAK], c, __bytes_address__(http), 9)
   // What of it failed isn't the next connection's.
@@ -475,18 +545,18 @@ function isAddress(b: u8[]): boolean {
 }
 
 export function tls_open(server: u8[]): i32 {
-  if lacking == null && context == 0 {
-    // The loader needs two files at a time. That there is no room for them may pass, so it isn't kept.
+  if context == 0 {
+    // The loader and what tries it need up to four files at a time. Without them OpenSSL could find no issuers, and keep that.
     const p = pipe()
-    if p is i64 {
-      fault = "`https:` needs to open the system's OpenSSL, and too many files are open"
-      return -1
+    const q = pipe()
+    for two in [p, q] {
+      if !(two is i64) {
+        for fd in two { close(fd) }
+      }
     }
-    for fd in p { close(fd) }
+    fault = if p is i64 || q is i64 { "`https:` needs to open the system's OpenSSL, and too many files are open" } else { open() ?? "" }
+    if fault != "" { return -1 }
   }
-  lacking = lacking ?? open()
-  fault = lacking ?? ""
-  if lacking != null { return -1 }
   // OpenSSL takes no name for any name, and a dot before one for all that end so.
   if server.length == 0 || server[0] == '.' {
     fault = "no name for a certificate"
@@ -495,7 +565,13 @@ export function tls_open(server: u8[]): i32 {
   const ssl = at(found[NEW], context)
   const came = at(found[NEW_MEMORY], at(found[MEMORY]))
   const goes = at(found[NEW_MEMORY], at(found[MEMORY]))
-  if ssl == 0 || came == 0 || goes == 0 { __trap__("out of memory for TLS") }
+  if ssl == 0 || came == 0 || goes == 0 {
+    fault = "no memory for TLS"
+    at(found[FREE_MEMORY], came)
+    at(found[FREE_MEMORY], goes)
+    at(found[FREE], ssl)
+    return -1
+  }
   at(found[SET_MEMORY], ssl, came, goes)
   const b: u8[] = [...server, 0]
   let isRight = false
@@ -503,8 +579,9 @@ export function tls_open(server: u8[]): i32 {
     const checked = at(found[CHECKED], ssl)
     isRight = at(found[SET_ADDRESS], checked, __bytes_address__(b)) as% i32 == 1
   } else {
-    // No part of a name may be a `*` in the certificate. The server learns the name too, as it may have several.
-    at(found[NAME_FLAGS], ssl, 4)
+    // In the certificate, `*` stands only for a whole part of a name, and only the list of names counts, not the name of its
+    // holder. The server learns the name too, as it may have several.
+    at(found[NAME_FLAGS], ssl, 4 | 32)
     isRight = at(found[SET_NAME], ssl, __bytes_address__(b)) as% i32 == 1
       && at(found[SET], ssl, 55, 0, __bytes_address__(b)) as% i32 == 1
   }
@@ -541,8 +618,11 @@ function whyNot(l: Link, r: i64): i32 {
 
 export function tls_take(id: i32, from: readonly u8[]): i32 {
   const l = linkOf(id)
-  if from.length > 0 {
-    at(found[TO_MEMORY], l.came, __bytes_address__(from), from.length as i64)
+  if from.length > 0
+    && at(found[TO_MEMORY], l.came, __bytes_address__(from), from.length as i64) as% i32
+      != from.length {
+    fault = "no memory for TLS"
+    return -1
   }
   if l.isOpen { return 1 }
   at(found[FORGET_ERRORS])
@@ -596,11 +676,3 @@ export function tls_end(id: i32, isGoodbye: i32): i32 {
 }
 
 export function tls_fault(): u8[] { return fault.bytes() }
-
-// Trial: the address of a copy of machine code `b` that C may call, or 0. It reads the clock and is no vl function.
-export function codeAt(b: readonly u8[]): i64 {
-  const at = mapAt(0, 4096, 3, WRITE_ONLY_HERE, -1, 0)
-  if at < 0 || !put(at, [...b]) { return 0 }
-  return if __system__(if PROCESSOR == 62 { 10 } else { 226 }, at, 4096, 5, 0, 0, 0) == 0 { at } else { 0 }
-}
-export const IS_X64 = PROCESSOR == 62
