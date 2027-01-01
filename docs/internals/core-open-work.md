@@ -86,6 +86,8 @@ the owner, who may change the rule instead.
   written or its own parameter is generic: `g(add)` with `function add(n: i32, by = 3) { return n + by }`, or `function
   a<A>(n: A, by: i32 = 3): A`. `function add(n: i32, by: i32 = 3): i32` works. For a `T | ((n: i32) => T)` such a function is a
   `T` as a whole, and so is a function without a written result for a `T | ((x: T) => T)`.
+- A call at a `T | (() => T)` whose place is a function type with a type parameter of another call takes what the function
+  gives, not the function: `take(3, st(() => 4))` for `take<U>(a: U, b: () => U)`. `take<i32>(3, st(() => 4))` works.
 - In a function without a written result, a call of itself inside a function that stands in a list or in two fields of a
   record at a `T | (() => T)`: `first([() => rec(n - 1)]) + 1` in `rec(n: i32)`. With `rec(n: i32): i32` it works.
 - `x is F<T>` for a record with a function field, in a program that calls the function with two such records whose
