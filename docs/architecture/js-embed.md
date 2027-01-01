@@ -274,7 +274,7 @@ vl.instance;               // the raw instance
 - **Later calls.** In a module with timers, sockets or requests the loader calls `__vl_turn__` from `setTimeout` and when something comes of its `WebSocket`s and requests
   ([host-floor](host-floor.md)), first after `load` has resolved. `vl.ended` is a promise for the timers, sockets and requests of the moment: it
   resolves once none is left and rejects with the error that ended a call. An export that makes one where none is left starts a new one.
-- **Helpers of `std:thread`.** `helpersFor` serves `__thread_jobs__` and makes the workers
+- **Helpers of `std:thread`.** `helpersFor` serves `__thread_jobs__` for loops and `hostJobs` for `background`, and both make workers
   ([`core-jobs`](core/jobs.md#helpers)). Each has an instance of the same module, with imports that do nothing.
 - **Default externs.** The clock and entropy externs are the native host's `EXTERN_FNS`
   registry. A test asserts that the loader's default names equal that list.
@@ -333,6 +333,7 @@ vl.instance;               // the raw instance
   value by name, an unknown generation, a module with no section, memory after growth, and timers with `ended` and
   an error in a call.
 - `tests/node/thread_helpers.ts`: calls of `std:thread` on 0 to 7 helpers that are late, stop or are ended.
+- `tests/node/thread_background.ts`: `background` with 0, 1 and 3 helpers, cancelled, stopped and lost ones.
 - `tests/vl-scripts/runtime_sites.test.vl` refuses a JS or TS file outside the loader that instantiates a
   module, unless `tests/vl-scripts/wasm-instantiate-sites.txt` lists it with its reason.
 - `tests/vl/engine.test.vl`: the Node shim on the loader.

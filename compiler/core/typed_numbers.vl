@@ -1,0 +1,395 @@
+// Which variables are to keep the `let` or the annotation that gives their number a type (diagnostics.md D3.3a). As a
+// `const` with no annotation each would be an exact constant, which is read at the type of its place.
+//
+// Each function that reads one is walked twice more: as it is, and with each of them read as the constant that it would
+// be. Every expression has to have the same type and the same number in both, and every call the same function. A
+// variable read in one that doesn't is kept, and the rest are walked again.
+
+import {
+  AsExpr,
+  BinExpr,
+  Block,
+  Ident,
+  IfStmt,
+  IsExpr,
+  LetDecl,
+  MatchExpr,
+  NumLit,
+  Unary,
+  declExported,
+} from "../ast"
+import { Said } from "./asked"
+import { Tree, aloneType } from "./consts"
+import { plainly } from "./costs"
+import {
+  addNames,
+  againOf,
+  asksToo,
+  callsOf,
+  isAlike,
+  isSameSet,
+  isWideRadix,
+  ownsStatements,
+} from "./redundant"
+import { Instance, Module } from "./record"
+import { isLiteral, literalBase, same } from "./shapes"
+import { settle } from "./solve"
+import { F32, F64, I32 } from "./table"
+import { namesOf, nodeAt, nodeChildren } from "./tree"
+import { Exact, Run, bare, besideFact, isLoose } from "./values"
+
+// How often the variables that are left are tried again. What is left after that is kept as it is.
+const TURNS = 8
+
+// What a walk came to: the type of each expression, the constant that it is, which variables it read as a constant, by the
+// expression, the function of each call, and `Exact.places`, `stored`, `chosen` and `shares`.
+type Seen = {
+  types: Map<i32, i32>,
+  trees: Map<i32, Tree>,
+  reads: Map<i32, i32>,
+  places: Map<i32, i32>,
+  stored: Set<i32>,
+  chosen: Set<i32>,
+  shares: boolean,
+  // Whether this walk, which starts with nothing known, has other calls or types of uses than the one that the program has:
+  // that one went on from what its earlier rounds had found.
+  drifts: boolean,
+  calls: Set<string>,
+  faults: i32,
+  result: i32,
+}
+
+// The variables of module `home` that are to keep their type, as findings. `all` are the walks that the program has of it.
+export function typedNumbers(run: Run, home: Module, all: Instance[]): Said[] {
+  const names: Map<i32, string> = Map()
+  const wide: Set<string> = Set()
+  const out: Said[] = []
+  addNumbers(home.root, names, wide)
+  const dropped = if names.length == 0 { [] } else { dropAssigned(home.root, names) }
+  if names.length == 0 { return out }
+  const left: Set<i32> = Set()
+  for node in names.keys() { left.add(node) }
+  // What a radix number is read as rests on what stands beside it, which no expression shows.
+  const spelled: Set<string> = Set()
+  const _ = besideRadix(home.root, wide, spelled)
+  for node, name in names {
+    if spelled.has(name) { keep(node, left, out) }
+  }
+  spelled.clear()
+  for node in left { spelled.add(names[node] ?? "") }
+  // What reads those says which numbers there are.
+  for name in dropped { spelled.add(name) }
+  addLoose(home.root, spelled)
+  const first: Map<i32, Tree> = Map()
+  const walked: { i: Instance, as: Seen }[] = []
+  // The module's own walk says what the variables that functions share begin with.
+  const its = all.filter((i) => i.home === home)
+  const among = its.filter((i) => i.decl >= 0 && mentions(i.decl, spelled))
+  for i in [...its.filter((i) => i.decl < 0), ...among] {
+    walked.push({ i, as: seenOf(run, i, first, Set(), FIRST) })
+  }
+  // One that is assigned to can't be a `const`.
+  for x in walked {
+    for node in x.as.stored { left.delete(node) }
+    for node in x.as.chosen { keep(node, left, out) }
+  }
+  // One that a use made an `i64` and another use an `i32` again may have left that type elsewhere.
+  for node in names.keys() {
+    if run.cells[node]?.narrow[node] == true
+      || its.some((i) => i.narrow[node] == true) {
+      keep(node, left, out)
+    }
+  }
+  const reads: Map<i32, i32> = Map()
+  const floats = walked.some((x) => x.as.types.values().some((t) => t == F32))
+  for turn in 0 until TURNS {
+    // What begins with another of them is a constant too once that is one.
+    const from = first.length
+    const bad: Set<i32> = Set()
+    for x in walked {
+      if left.length == 0 { return out }
+      const as = seenOf(run, x.i, first, left, AGAIN + AGAINS.slice(0, turn))
+      for node, at in as.reads { reads[node] = at }
+      addUnlike(run, x.as, as, reads, floats, bad)
+    }
+    if bad.length == 0 && first.length == from { return out }
+    const had = left.length
+    for node in bad { keep(node, left, out) }
+    if bad.length > 0 && left.length == had { break }
+  }
+  // Those that no walk agreed on.
+  for node in [...left.values()] { keep(node, left, out) }
+  return out
+}
+
+// What the walks of `seenOf` add to an instance's key.
+const FIRST = "~0"
+const AGAIN = "~1"
+const AGAINS = "~~~~~~~~"
+
+function keep(node: i32, left: Set<i32>, out: Said[]) {
+  if left.delete(node) { out.push(keeps(node)) }
+}
+
+// Adds to `names` the variables under `node` whose first value may be a constant number: each `const` with an annotation, and
+// each `let`. `wide` takes the names of all those that begin with a radix number.
+function addNumbers(node: i32, names: Map<i32, string>, wide: Set<string>) {
+  if node < 0 { return }
+  const n = nodeAt(node)
+  if n is LetDecl
+    && n.letInit >= 0
+    && maybeNumber(n.letInit)
+    && !declExported(node) {
+    if holdsRadix(n.letInit, wide) { wide.add(n.letName) }
+    if !isLoose(n) { names[node] = n.letName }
+  }
+  for k in nodeChildren(node) { addNumbers(k, names, wide) }
+}
+
+// Takes out of `names` each `let` with no annotation that something under `root` is seen to assign to, which spares a walk: it
+// can't be a `const`. Only a name that is declared once is sure to be the one meant; `Exact.stored` has the others. Answers their names.
+function dropAssigned(root: i32, names: Map<i32, string>): string[] {
+  const declared: Map<string, i32> = Map()
+  const assigned: Set<string> = Set()
+  addAssigned(root, declared, assigned)
+  const out: string[] = []
+  for node, name in names {
+    const d = nodeAt(node)
+    if d is LetDecl
+      && d.letType < 0
+      && assigned.has(name)
+      && declared[name] == 1 {
+      names.delete(node)
+      out.push(name)
+    }
+  }
+  return out
+}
+
+// Adds to `declared` how often each name under `node` is declared, and to `assigned` those that are assigned to.
+function addAssigned(
+  node: i32,
+  declared: Map<string, i32>,
+  assigned: Set<string>,
+) {
+  if node < 0 { return }
+  const n = nodeAt(node)
+  const own = if n is LetDecl { [n.letName] } else if n is Block { [] } else { namesOf(n) }
+  for name in own { declared[name] = (declared[name] ?? 0) + 1 }
+  if n is BinExpr && n.binOp == "=" {
+    const to = nodeAt(bare(n.binLeft))
+    if to is Ident { assigned.add(to.identName) }
+  }
+  for k in nodeChildren(node) { addAssigned(k, declared, assigned) }
+}
+
+// Whether the value at `node` is written as a constant number may be.
+function maybeNumber(node: i32): boolean {
+  const n = nodeAt(bare(node))
+  return n is NumLit
+    || n is Unary
+    || n is BinExpr
+    || n is Ident
+    || n is IfStmt
+    || n is MatchExpr
+}
+
+// Adds to `names` each `const` with no annotation under `node` that begins with one of them, as it is a constant if that is.
+function addLoose(node: i32, names: Set<string>) {
+  if node < 0 { return }
+  const n = nodeAt(node)
+  if n is LetDecl
+    && isLoose(n)
+    && maybeNumber(n.letInit)
+    && mentions(n.letInit, names) {
+    names.add(n.letName)
+  }
+  for k in nodeChildren(node) { addLoose(k, names) }
+}
+
+// Whether something under `node` is a radix number that an `i32` and an `i64` read otherwise, or one of `wide`.
+function holdsRadix(node: i32, wide: Set<string>): boolean {
+  if node < 0 { return false }
+  const n = nodeAt(node)
+  if n is NumLit { return isWideRadix(n) }
+  if n is Ident { return wide.has(n.identName) }
+  // A cast says how what is in it is read.
+  if n is AsExpr { return false }
+  return nodeChildren(node).some((k) => holdsRadix(k, wide))
+}
+
+// Adds to `out` every name in the statements under `node` that hold such a number. What is in a cast is as one of its own.
+// Answers whether `node` holds one.
+function besideRadix(node: i32, wide: Set<string>, out: Set<string>): boolean {
+  if node < 0 { return false }
+  const n = nodeAt(node)
+  const isOwner = ownsStatements(node)
+  let holds = n is NumLit && isWideRadix(n)
+    || n is Ident && wide.has(n.identName)
+  for k in nodeChildren(node) {
+    const does = besideRadix(k, wide, out)
+    if does && (isOwner || n is AsExpr) && !ownsStatements(k) {
+      addNames(k, out)
+    }
+    holds = holds || does
+  }
+  return holds && !(n is AsExpr)
+}
+
+// Whether something under `node` reads one of `names`.
+function mentions(node: i32, names: Set<string>): boolean {
+  if node < 0 { return false }
+  const n = nodeAt(node)
+  return if n is Ident { names.has(n.identName) } else { nodeChildren(node).some((k) => mentions(k, names)) }
+}
+
+// That the variable declared at `node` keeps what gives its number a type.
+function keeps(node: i32): Said {
+  const d = nodeAt(node)
+  const isLet = d is LetDecl && d.letType < 0
+  const name = if d is LetDecl { d.letName } else { "" }
+  return {
+    node,
+    what: plainly(
+      if isLet { "reads typed" } else { "redundant-type" },
+      I32,
+      node,
+      name,
+    ),
+    holds: isLet,
+  }
+}
+
+// What a walk of `i` comes to where the variables of `exact` are read as the constants in `first`. Adds to `first` what each
+// variable begins with that this walk declares.
+function seenOf(
+  run: Run,
+  i: Instance,
+  first: Map<i32, Tree>,
+  exact: Set<i32>,
+  key: string,
+): Seen {
+  const of = againOf(i, key)
+  const now: Exact = {
+    of,
+    first,
+    exact,
+    types: Map(),
+    trees: Map(),
+    reads: Map(),
+    places: Map(),
+    stored: Set(),
+    chosen: Set(),
+    shares: false,
+    drifts: false,
+  }
+  run.exact = now
+  settle(run.solve, of, null, run.walk)
+  run.exact = null
+  asksToo(i, of)
+  const calls = callsOf(of, key)
+  const own = callsOf(i, key)
+  const drifts = now.drifts
+    || i.narrow.values().some((x) => x)
+    || !isSameSet(own, calls)
+    || i.raised.length != of.raised.length
+    || [...i.raised.keys()].some((k) => i.raised[k] != of.raised[k])
+  const { types, trees, reads, places, stored, shares } = now
+  return {
+    types,
+    trees,
+    reads,
+    places,
+    stored,
+    chosen: now.chosen,
+    shares,
+    drifts,
+    calls,
+    faults: of.faults.length,
+    result: of.result,
+  }
+}
+
+// Adds to `bad` the variables that make walk `b`, which read them as constants, give something else than walk `a`. `reads` are
+// the reads of every walk, and `floats` says that one of them has an `f32`.
+function addUnlike(
+  run: Run,
+  a: Seen,
+  b: Seen,
+  reads: Map<i32, i32>,
+  floats: boolean,
+  bad: Set<i32>,
+) {
+  const isSame = (x: i32, y: i32) => x == y || x >= 0 && y >= 0 && same(run.ts, x, y)
+  // After `x == 1`, a typed `x` is of type `1`.
+  const isLike = (node: i32, ty: i32) => {
+    const t = b.trees[node]
+    const was = a.types[node]
+    if was == null { return false }
+    return if t == null || a.trees[node] != null { isSame(was, ty) } else if b.reads.has(node) && t.float { was == F64 } else { isAlike(t, if isLiteral(run.ts, was) { literalBase(run.ts, was) } else { was }) }
+  }
+  let isOther = a.drifts
+    || a.faults != b.faults
+    || a.types.length != b.types.length
+    || !isSameSet(a.calls, b.calls)
+    || !isSame(a.result, b.result)
+  const tell = (node: i32) => {
+    const from = bad.length
+    addReads(node, reads, bad)
+    if bad.length == from { isOther = true }
+  }
+  // Where a whole constant is alike, each part of it is too.
+  const parts: Set<i32> = Set()
+  for node in b.trees.keys() {
+    if b.reads.has(node) { continue }
+    for k in nodeChildren(node) { parts.add(bare(k)) }
+  }
+  for node, ty in b.types {
+    if !(parts.has(node) && b.trees.has(node)) && !isLike(node, ty) {
+      tell(node)
+    }
+  }
+  for node, room in b.places {
+    if a.places[node] != room {
+      tell(if node < -1 { besideFact(node) } else { node })
+    }
+  }
+  // A constant has the type that it has alone where a test asks for its type.
+  const isOwn = (node: i32) => {
+    const t = b.trees[node]
+    const ty = a.types[node]
+    return t == null
+      || ty == null
+      || a.trees[node] != null
+      || isSame(aloneType(t), ty)
+  }
+  for node in b.types.keys() {
+    const n = nodeAt(node)
+    if n is IsExpr && !isOwn(bare(n.isObj)) { tell(node) }
+  }
+  // A use can make one an `i64`, and a shared variable may have that type of it. Where there is an `f32`, one may be an `f64`
+  // only because of what is stored there.
+  if a.shares || b.shares {
+    for node in b.reads.keys() {
+      if !isOwn(node) || floats && a.types[node] == F64 {
+        addReads(node, reads, bad)
+      }
+    }
+  }
+  // What no expression shows may come from each.
+  if isOther {
+    for node in b.reads.keys() { addReads(node, reads, bad) }
+  }
+}
+
+// Adds to `out` the variables that the expression at `node` reads as constants, and those that one of them begins with.
+function addReads(node: i32, reads: Map<i32, i32>, out: Set<i32>) {
+  if node < 0 { return }
+  const d = reads[node]
+  if d != null && !out.has(d) {
+    out.add(d)
+    const n = nodeAt(d)
+    if n is LetDecl && isLoose(n) { addReads(n.letInit, reads, out) }
+  }
+  for k in nodeChildren(node) { addReads(k, reads, out) }
+}

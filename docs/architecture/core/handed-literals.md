@@ -79,7 +79,7 @@ arguments have (`opens.vl:isPlainBeside`). `Instance.bent` marks a function in w
 nothing that a call reaches is bent, near walks would say what these say, so none are made.
 
 The annotation of a `const` keeps its number from being an `i64`, so it is never told redundant where a call would take
-the number as one (`redundant.vl:notesTyped`).
+the number as one (`redundant.vl:readsByPlace`).
 
 A record of a build has the questions about near instances and not the instances, so `reuse.vl:nearStands` asks them again
 once the program's instances are filled.
