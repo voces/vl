@@ -4196,8 +4196,9 @@ export class Interp {
     // A constant takes its typed peer's type only if it fits; one that does not fit an
     // `i32` peer is read with no context, and `arith` widens the peer to i64.
     const peerCtx = (x: Expr, kTy: Ty | null): Ty | null => {
-      if (!kTy || kTy.k !== "name" || kTy.name !== "i32" || !isConstTree(x)) return kTy;
-      const v = this.eval(x, env, null);
+      const c = constShift(x) && isConstTree((x as Extract<Expr, { k: "bin" }>).l) ? (x as Extract<Expr, { k: "bin" }>).l : x;
+      if (!kTy || kTy.k !== "name" || kTy.name !== "i32" || !isConstTree(c)) return kTy;
+      const v = this.eval(c, env, null);
       return v instanceof Lit && v.i !== null && !litHolds(v, "i32") ? null : kTy;
     };
     const cmpOp = ["<", "<=", ">", ">=", "==", "!="].includes(op);
@@ -5224,7 +5225,7 @@ export class Interp {
       // E8.2: a cast of a constant that can never succeed is refused.
       // A join of constants is no constant: its miss is the cast's own failure.
       const never = (why: string): Val => {
-        if ((v as Lit).join) return this.castFail(e, "not exact");
+        if ((v as Lit).join || !isConstTree(e.e, env)) return this.castFail(e, "not exact");
         throw new TypeFault(`a constant cast that never succeeds: ${why}`);
       };
       try { r = litTo(v, k in SUBWORD ? "i32" : k, true); } catch (x) { if (!(x instanceof LitFault)) throw x; return never(x.message); }
