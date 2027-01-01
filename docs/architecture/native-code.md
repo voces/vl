@@ -183,7 +183,7 @@ made, or that a call of one of those made, is still open.
   hole with the room from the list for that size or the next ones, of which 64 each are looked at, then fresh blocks. Arrays without references and what is larger than 8 KiB take
   only the last two. An object of more than an eighth of a block, which only an array can be, has pages for itself, counts as old at once, and wastes less than one page; its first live bit speaks for it.
 - **Short pauses.** With `Shape.short` the marking is done in steps (`STEP_ON`), between which the program goes on, so that most
-  pauses are as long as 512 KiB of new objects take to copy and one step to do. `vl build` doesn't set it. The steps clear the
+  pauses are as long as 512 KiB of new objects take to copy and one step to do. Programs have it unless `--gc=throughput` asks for the other, and `vl` itself doesn't. The steps clear the
   live bits, mark, and then free. One is due for each 16 KiB that became old, and an object for which `ROOM` finds room does as many of them as it is
   large by the same measure, one at least. A large array counts as old at once: it does its own too, but for eight that may wait. An object is kept by these rules:
   1. Marking begins right behind a collection of new objects, so there are none (`ROOTS`), with the frames and variables.
