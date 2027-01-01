@@ -172,8 +172,8 @@ made, or that a call of one of those made, is still open.
   to the old ones, so the area is empty after each. It starts from the frames, the variables and the marks, and follows
   the first reference of a record first and then those of what it refers to, so what a program reads in that order lies in
   it. What an array refers to is copied all at once and lies side by side. Texts and other arrays without references go to
-  blocks of their own, as records are often read without them. Of the stack it reads only the frames that ran since the last one, as no other can refer to a new object:
-  it leaves a watch 64 frames up, where the return address becomes that of `Runtime.left`, which moves the watch on and goes where the program wanted to (`WATCH_AT`, `LEFT`).
+  blocks of their own, as records are often read without them. Of the stack it reads only the frames up to
+  a watch that the last one left 64 frames up, where the return address is that of `Runtime.left`, which moves the watch on and goes where the program wanted to (`WATCH_AT`, `LEFT`). No frame beyond the watch has run since the last collection, so none refers to a new object, which would be lost there. Whoever reads a return address, in a frame or behind a function without one, takes `BACK_AT` where it finds the watch (`CHECK`, `start.vl:writeStopped`, `profile.vl:stackOf`), or a list of calls would end or go wrong there.
 - **Old objects** never move. When those that came since the last time take half as many steps as it left (without `Shape.short` as many, up to 128 MiB), and 16 blocks at
   least, `collect.vl:MARK` runs right behind a collection of new objects, while there are none. From the frames, the
   variables and the constants it sets a live bit for each step (8 bytes) of what is reachable. Then it frees each block
@@ -343,7 +343,7 @@ one doesn't, a trap names the statement around it. A function that finds no room
 can't be written, that ends the program and not the trap. A program that begins without a standard stream may get a file
 in its place. A debugger shows no values of variables. Under `--profile`, a program that a
 signal ends gives 128 and the signal's number. A profile has the innermost 1,000 functions of a stack, so in a deeper
-recursion the outermost ones have too few samples under `incl%`. While the watch is in the stack, a debugger shows only the calls up to it. With `Shape.short` a pause is longer where thousands of calls were made since the last one (2 ms for 20,000), where a large array is made
+recursion the outermost ones have too few samples under `incl%`. While the watch is in the stack, a debugger shows only the calls up to it, and a sample inside `Runtime.left` has no callers. With `Shape.short` a pause is longer where thousands of calls were made since the last one (2 ms for 20,000), where a large array is made
 (8 ms for 8 MB), and near the heap's end. A program that keeps replacing lists of some KB takes up to four times what is alive, most of it what dies while the marking is under way. Memory that a collection
 freed is kept for the program and not given back to the system. A recursion goes deeper than under wasmtime before it traps. The
 stages are in [`native-backend-design.md`](../internals/native-backend-design.md).
