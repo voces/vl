@@ -293,7 +293,7 @@ but the one of `std:wasm`, with the same results.
 | `vl check --codegen`, `--fix` | a verdict on a module: the first stops, the second changes nothing | 25 |
 | `vl run` | arguments of the program that are not UTF-8, `$VL_ENGINE_DIR` | 1 |
 | `vl run`, `vl test` | `--extern`, also for a module on an engine, a test file that declares a host function, `std:wasm` | 3 |
-| `vl run`, `vl test` | `--shared-memory`, `--initial-memory`, `--max-memory`, `--profile` | 5 |
+| `vl run`, `vl test` | `--shared-memory`, `--initial-memory`, `--max-memory`, `--profile=perf` and `=jitdump`, `--profile` of a module | 5 |
 | all | `--compiler`, `--version`, `vl seed --precompile` and the two like it, the counters (`$VL_FUEL`, `$VL_GC_STATS`) and planted faults (`$VL_FAULT_INJECT`) | 25 |
 
 A trap's report begins with its reason and has no trace of an engine's. `-O` and `-O3` change nothing for a program that
@@ -307,8 +307,8 @@ A test file can have no function `vltServe` of its own.
 
 1. The verdict. `--fix` can rest on the native build and its checker. `--codegen` asks about the wasm module, so it needs
    a validator in VL or an engine.
-2. `--extern`, functions that a host doesn't have, and the memory flags. What `std:wasm` and `--profile` do natively is
-   the owner's decision.
+2. `--extern`, functions that a host doesn't have, and the memory flags. What `std:wasm` does natively is the
+   owner's decision.
 3. `--compiler` in the gate: each row names a seed, and the driver is its own compiler. The rows that grade a wasm seed
    keep an engine; the others leave the flag out.
 4. The compile cache. By the times above it saves 10 ms on one line, 100 ms on 1,400, and nearly all of a repeated

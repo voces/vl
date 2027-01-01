@@ -7,7 +7,8 @@
 **Invariant.** A program becomes a native file only if every part of its closed Logical IR has code, and
 `compiler/native/x64.vl` alone writes the bytes, each operand exactly. Whenever a collection of new objects starts, every place in an old object
 or a constant that refers to a new one has its mark. Every address behind a call has the place of the statement that the call was written for, so a pass
-that copies, replaces or drops a statement moves its spans.
+that copies, replaces or drops a statement moves its spans. Every byte of code has one place, and one way back to its caller
+whatever way the code came there.
 
 ## Prevents by construction
 
@@ -19,7 +20,9 @@ neither makes marks nor says that the object is new is a mistake (`putPart`). A 
 holds only an object whose every use it knows and that is made above each. Code tied to one address: a `Mem` always has a base register, and a label is a distance. A program that
 runs with a part left out: whatever has no code adds its name to `Gen.refused`, and a file is made only where that is
 empty. A call without the place
-of the statement being written.
+of the statement being written. A byte of code whose function has two ways back to its caller, by where the code came
+from: `x64.vl:follow` works the way out from the same steps that the checker reads, over every branch, and a program with
+a place that has two is not made (`Asm.torn`).
 
 ## Interface
 
@@ -168,6 +171,22 @@ of the statement being written.
   program always stands behind a call too. `start.vl:writeStopped` goes over the frames by rbp. The last bit of a row
   says that rbp is not that function's frame, and then the caller's address is at the stack's top. It makes no object, since
   the heap or the stack may be full. The tables are a third of the size of the code, and are read only by a trap.
+- **Tools.** A program written to a file can be read by gdb, LLDB, `perf` and the like: `dwarf.vl` writes each function as
+  an ELF symbol, and in version 4 of DWARF its lines, the functions copied into it, and how to find its caller at every
+  byte. Variables have no values there. None of it is loaded when the program runs, `strip` removes it, and it adds a
+  quarter to a third to the file. A program that `vl run` starts has none. Two tables come with the code: `Asm.runs`, the place of
+  every byte (`x64.vl:stand`), and `Asm.rules`, how each byte's function is left. `Asm.pieces` names the functions, of the
+  runtime too, each by the text given where its code is made (`x64.vl:enter`, `ir_build.vl:begin`).
+  `map.vl:mapOf` joins them with the names, for `dwarf.vl` and for `--profile`. The code stands one page into memory
+  (`program.vl:CODE_PAGE`) behind the file's headers, since gdb compares those with the file to learn where the system
+  put the program. A stop on a line whose whole code is a copied function lands in that function under gdb, and on the
+  next line under LLDB.
+- **Profiles.** `vl run --profile` starts the program beside the driver, which stops it once in a millisecond by `ptrace`,
+  reads its registers and walks its stack by `Asm.rules` (`tools/vl/profile.vl`). A program that waits is left alone, and one
+  that a signal stops goes on at once, without a sample. The exit code is the program's own, also where it was over before
+  the driver could look or the system lets nobody look. The
+  program is the same one as without `--profile`; the collector counts its runs in the thread's block (`collect.vl:DONE_AT`)
+  in every program, and the driver reads that before the program ends.
 - **The system.** `compiler/native/linux.vl` is the module `std:native/linux`, vl code that does what a host does for
   std: files, programs, arguments, environment, streams, clocks and random bytes, with WASI's numbers for errors.
   `driver.vl:setHostModules` adds it to each program that names one of these. `core/served.vl:servedHere` alone turns a
@@ -226,6 +245,8 @@ report comes also where stdout is full. A frame's line and column are those of t
 around it, and a function that only hands another on has no frame here. Nothing checks that a pass moves its spans; where
 one doesn't, a trap names the statement around it. A function that finds no room for its frame has no line, as under wasmtime. Where the text of a `__trap__` finds output waiting that
 can't be written, that ends the program and not the trap. A program that begins without a standard stream may get a file
-in its place. Memory that a collection
-freed is kept for the program and not given back to the system. A recursion goes deeper than under wasmtime before it traps. `vl build` has no flag for it. The
+in its place. A debugger shows no values of variables. Under `--profile`, a program that a
+signal ends gives 128 and the signal's number. A profile has the innermost 1,000 functions of a stack, so in a deeper
+recursion the outermost ones have too few samples under `incl%`. Memory that a collection
+freed is kept for the program and not given back to the system. A recursion goes deeper than under wasmtime before it traps. The
 stages are in [`native-backend-design.md`](../internals/native-backend-design.md).

@@ -49,6 +49,10 @@ with the same flags and `--source-map`, which moves no code, and give the trap's
 file that needs nothing else installed. It works from every system that runs `vl`. Copy the file to the Linux machine and run it;
 where it was written on Windows or copied without its rights, `chmod +x app` first.
 
+The file names its functions and source lines, so gdb, LLDB, `perf` and editors that use them can stop at a line, step and show
+callers, but not the values of variables. That is a quarter to a third of the file, with the path of your source folder in
+it, and the program never loads it. `strip app` takes it out.
+
 A native program has no host, so
 one that uses `std:wasm` or declares an `extern` of its own is refused with a message that names it. So are the flags
 about a module (`--wat`, `--source-map`, `--dts`, the memory layout and others). Native programs are always optimized, so
