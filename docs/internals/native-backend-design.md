@@ -54,7 +54,7 @@ closed Logical IR ──► machine form per function ──► x86-64 / aarch64
 | VL code run by the collector | none | trap door |
 | calls | the caller reserves and frees the space for arguments; every function ends in a plain return | trap door |
 | heap | 16 GB and a start address per thread, made of blocks | medium |
-| collector | an area for new objects; old ones copied when half as many again | medium |
+| collector | an area for new objects; old ones marked when half as many again | medium |
 | raw memory (`std:buffer`) | apart from objects, one budget for both; positions stay `i32` | medium |
 | references over a call | in the frame; numbers may stay in registers | medium |
 | input and output | calls that wait first, an event loop under tasks later | medium |
@@ -71,8 +71,7 @@ type Node = { value: i32, next: Node | null }
 ```
 
 With 8-byte references and header a `Node` takes 24 bytes, with 4 and 4 it takes 16. A reference is a distance from
-the start of the thread's heap in steps of 8 bytes. That reaches 32 GB, of which half stays free for a collection's
-copies.
+the start of the thread's heap in steps of 8 bytes. That reaches 32 GB.
 
 | header + reference | allocated in a self-build | in use |
 |---|---|---|
@@ -115,14 +114,12 @@ What lists, texts and maps keep their elements in:
 - **What the collector knows of a type.** For a record its size and where its references are; for an array how wide an
   element is, where the first one stands, and whether they are references. The length is right behind the header, where
   a moved object says its new place, so it is read before that is written.
-- **Arrays without references** are copied to a chain of blocks of their own, which nothing reads for references. In a
-  self-build they are 83 of 108 million arrays, and half of the bytes in use.
-- **Arrays over 128 KiB** get pages of 32 KiB of their own and don't move. An entry in the table of pages says whether a
-  collection reached one, and its pages are free otherwise. They need no room for copies, but count for when the next
-  collection comes. A self-build makes 1,124 of them, and they are 103 of the 341 MB in use. Whole blocks of 1 MiB for
+- **Arrays without references** are marked by their header alone. In a self-build they are 83 of 108 million arrays, and
+  half of the bytes in use.
+- **Arrays over 128 KiB** get pages of 32 KiB of their own and don't move. The first live bit says whether a
+  marking reached one, and its pages are free otherwise. They count for when the next marking comes. A self-build makes 1,124 of them, and they are 103 of the 341 MB in use. Whole blocks of 1 MiB for
   each took half as much memory again where 550 lists of 256 KB are in use. Every other object is at most an eighth of a block,
-  so the copies of seven full blocks fit in eight, and 7/16 of a heap can be in use whatever their sizes, less a few blocks
-  and the constants.
+  so what a full area leaves fits in eight sevenths as many blocks, which stay free for it.
 - **Growth of a list** is code behind the function, like a new object that finds no room. So a `push` that finds room is
   no call, and the list stays in its register.
 - **Several references at once** (`array.copy` into an array that the program had) are one write, told the array and the
@@ -185,8 +182,8 @@ depends on its callees, which a kept result has to record. Up to four results ma
 
 ## Runtime in VL
 
-- **Collector.** An area of 4 MB for new objects. What survives it goes to the old objects, which are all copied to new
-  blocks once there are half as many again as the last time. Large lists and texts don't move (see "Arrays"). How it works
+- **Collector.** An area of 4 MB for new objects. What survives it goes to the old objects, which don't
+  move: they are marked once there are half as many again as the last time, and new old ones fill the holes. How it works
   is in [`native-code`](../architecture/native-code.md), and what each size costs in "Measurements".
 - **Constants** are copied from the file into a part of the heap that doesn't move, because a 4-byte reference can't
   point into the file.

@@ -33,9 +33,9 @@ import {
   CONSTANTS_END_AT,
   FIRST_LIMIT,
   FRESH_AT,
-  HALF_AT,
   LIMIT_AT,
   LISTS_AT,
+  LIVE_AT,
   MARKS_AT,
   NOTED_AT,
   NOTED_END_AT,
@@ -45,10 +45,12 @@ import {
   SITES_AT,
   SITES_END_AT,
   START_AT,
+  TODO_AT,
+  TODO_END_AT,
+  TOP_AT,
   TYPES_AT,
   WALKED_END_AT,
   constantsFrom,
-  spareBlocks,
 } from "./collect"
 import { BLOCK, BLOCK_PAGES, PAGE, PAGE_BITS, STEP, STEP_BITS } from "./layout"
 import {
@@ -594,10 +596,14 @@ function makeHeap(g: Gen) {
   const hasRaw = g.p.memory != null
   movImm(a, RSI, if hasRaw { RAW_BYTES } else { 0 })
   ins(a, ADD, true, RSI, RBX)
-  // The marks behind it, a bit for each four bytes, and as much for their list.
+  // The marks behind it, a bit for each four bytes, and as much for their list; a bit for each step; and as much as the heap
+  // itself for the objects to read, which take a step at least and eight bytes each there.
   mov(a, RCX, RBX)
   shift(a, SHR, true, RCX, 4)
   ins(a, ADD, true, RSI, RCX)
+  shift(a, SHR, true, RCX, 2)
+  ins(a, ADD, true, RSI, RCX)
+  ins(a, ADD, true, RSI, RBX)
   mapMemory(a)
   ins(a, TEST, true, RAX, RAX)
   jcc(a, CC_GE, mapped)
@@ -619,6 +625,11 @@ function makeHeap(g: Gen) {
   shift(a, SHR, true, RCX, 5)
   ins(a, ADD, true, RAX, RCX)
   for at in [NOTED_AT, NOTED_END_AT] { mov(a, memAt(R15, at), RAX) }
+  ins(a, ADD, true, RAX, RCX)
+  mov(a, memAt(R15, LIVE_AT), RAX)
+  shift(a, SHR, true, RCX, 1)
+  ins(a, ADD, true, RAX, RCX)
+  for at in [TODO_AT, TODO_END_AT] { mov(a, memAt(R15, at), RAX) }
   storeImm(a, true, NEXT, 1)
   storeImm(
     a,
@@ -637,19 +648,12 @@ function makeHeap(g: Gen) {
   if fresh > (LEAST_BLOCKS - 64) * BLOCK_PAGES {
     return refuse(g, "so many constants")
   }
-  for at in [FRESH_AT, SEARCH_AT] {
+  for at in [FRESH_AT, SEARCH_AT, TOP_AT] {
     storeImm(a, true, memAt(R15, at), max(fresh, g.shape.skips * BLOCK_PAGES))
   }
   shift(a, SHR, true, RBX, STEP_BITS + PAGE_BITS)
   mov(a, memAt(R15, PAGES_AT), RBX)
-  // Half of them for a collection's copies, which may stand less closely.
-  insImm(a, SUB, true, RBX, fresh + spareBlocks(g.shape) * BLOCK_PAGES)
-  shift(a, SHR, true, RBX, 1)
-  mov(a, memAt(R15, HALF_AT), RBX)
-  movImm(a, RAX, FIRST_LIMIT)
-  ins(a, CMP, true, RAX, RBX)
-  cmov(a, CC_G, true, RAX, RBX)
-  mov(a, memAt(R15, LIMIT_AT), RAX)
+  storeImm(a, true, memAt(R15, LIMIT_AT), FIRST_LIMIT)
   const t = g.tables
   const tables = [
     { at: TYPES_AT, label: t.types },

@@ -125,16 +125,23 @@ made, or that a call of one of those made, is still open.
   times what the stack takes, since each collection reads the whole stack, or eight times what the last one copied,
   but never more than half of what old objects may still take. Then come the constants, and
   then the old objects in blocks of 32 pages of 32 KiB. A collection of new objects copies all of them that are reachable
-  to the old ones, so the area is empty after each. It starts from the frames, the variables and the marks. One of all
-  objects runs when old ones take half as many pages again as the last such collection left, and 16 blocks at least,
-  but at just under half the heap at the latest, which leaves room for the copies. It copies to new blocks what the
-  frames, the variables and the constants reach, and frees the old ones. Arrays without references go to blocks that nothing
-  reads for references. An object of more than an eighth of a block, which only an array can be, has pages for itself,
-  counts as old and doesn't move: a collection of all marks it, and it wastes less than one page. So 7/16 of the heap can be
-  alive whatever the sizes of what moves, less some 60 blocks and the constants: almost 14 GB, and almost 16 GB of small
-  objects. Large arrays that lie scattered, dead or alive, can leave no place for a block before that, which ends the
-  program. Where the system has fewer addresses the heap is smaller, and 160 blocks at least.
-  It finds a frame's list by its return address, the frames by rbp, and the variables by what the code reads or writes
+  to the old ones, so the area is empty after each. It starts from the frames, the variables and the marks, and follows
+  the first reference of a record first and then those of what it refers to, so what a program reads in that order lies in
+  it. What an array refers to is copied all at once and lies side by side.
+- **Old objects** never move. When those that came since the last time take half as many steps as it left, and 16 blocks at
+  least, `collect.vl:MARK` runs right behind a collection of new objects, while there are none. From the frames, the
+  variables and the constants it sets a live bit for each step (8 bytes) of what is reachable. Then it frees each block
+  without such a bit and lists the others that are an eighth empty or more. Objects that become old fill the holes of those
+  from 128 bytes on, and fresh blocks when there are none. One of more than 8 KiB takes the first block whose widest hole has
+  room for it, so that it doesn't pass by the small ones. An object of more than an eighth of a block, which only an array
+  can be, has pages for itself, counts as old at once, and wastes less than one page; its first live bit speaks for it. Live
+  bits are only read while nothing but the collector runs, so an object can't become reachable behind its back.
+- **The heap's end.** A collection can't stop halfway, so before the program goes on, as many blocks must be free as all that
+  the area holds may need (`FITS`, asked in `ROOM`). Where they aren't, old objects are marked, then the area shrinks to its
+  smallest, and only then is the heap full. A large array that would take those blocks has the same done first. So almost
+  all of the heap can be alive. Since old objects stay, one that lives in each block can leave no place for a large array or
+  a full area, which ends the program. Where the system has fewer addresses the heap is smaller, and 160 blocks at least.
+- **Roots.** The collector finds a frame's list by its return address, the frames by rbp, and the variables by what the code reads or writes
   there as references.
 - **Marks.** A collection of new objects doesn't read the old ones, so it has to know which refer to new ones. `putRef`
   asks behind each write whether the reference is one to a new object and the object written to an old one or a constant:
@@ -142,7 +149,8 @@ made, or that a call of one of those made, is still open.
   of the array and then of each reference. Only then
   `arrays.vl:writeNote` sets a bit for that very place, and adds the bit's word to a list where it had none. So a place
   counts once however often it is written, the list can't overflow, and a large array costs what was written and not its
-  length. Bits and list lie behind the heap and take a sixteenth of its addresses, and memory only where they are used.
+  length. Bits and list lie behind the heap, as do the live bits and the list of what a marking still has to read. They take
+  memory only where they are used.
 - **Calls.** Arguments come in rdi, rsi, r8, r9, r10 and xmm2 to xmm7, vectors before floats, the rest on the stack, and
   results in rax or xmm0, or, for a record given back as its fields, in up to six and seven registers
   (`homes.vl:resultHomes`). rbx, r12, r13 and xmm8 to xmm14 are kept over a call. A caller keeps the space for stack
