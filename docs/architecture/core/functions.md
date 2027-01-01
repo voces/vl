@@ -184,22 +184,22 @@ is a part that nothing gave a type yet, as in `sel((x) => dbl(x))(4)`, it takes 
 **A union of function types.** Members that only their function types tell apart have the one storage, so each has a
 numbered arm of the union (`shapes.vl:placesIn`) and a box of that arm's own type, a record too, and `is` and `match` read
 which box it is. An arm belongs to one union: a value that goes to another gets the box it has there. The function that goes
-to `F | G` is put at the one it fits. Where it fits both, it takes the one with
-its parameters, then the one with its result (`deliver.vl:agreeing`, `ofResult`). One with an unwritten parameter goes
-where what is written allows several only if it gives the same at each (`stands.vl:oneResult`,
-[T8.3](../../spec/functions.md#t8-3)). A lambda in place that could go to several is one like any other, and gets no types
-from them. Function types that meet stay several, so a choice keeps what each came
-as (`joins.vl:meets`), with the function that a `const` is known to hold (`values.vl:oneOf`). At a place of several function
-types each is of the one that it goes to there (`exprs.vl:choiceOfFunctions`). Every call, a method's such as `map` too, and
-a type parameter that its result says go through one type of them (`values.vl:calledAs`): the one that takes the others, or
-with the same parameters one that gives any result. Out of a variable of no written type the number says which it is
-(`unions.vl:byFunction`), and one that fits two types there is refused. A test asks whether the member fits the tested type,
-so a function put at `F` is a `G` too where `F` fits `G`. A function in a place of one function type has no such box: a test
-for another type compares its number with those of the program's functions that come to such places, also through a place of
-a third function type, and fit the tested type (`looks.vl:byNumber`). A tested type parameter that is one function in the
-call is refused, since it stands for the type that function is written with. Where the types rule that out and the program
-has such a function, the test is refused. A read of such a field out of one of several records stored alike tests the record
-first (`records.vl:storedApart`).
+to `F | G` is put at the one it fits. Where it fits both, it takes the one with its parameters, then the one with its result
+(`deliver.vl:agreeing`, `ofResult`). One with an unwritten parameter goes where what is written allows several only if it
+gives the same at each (`stands.vl:oneResult`, [T8.3](../../spec/functions.md#t8-3)). A lambda in place that could go to
+several is one like any other, and gets no types from them. Function types that meet stay several, so a choice keeps what
+each came as (`joins.vl:meets`), with the function that a `const` is known to hold (`values.vl:oneOf`). At a place of
+several function types each is of the one that it goes to there (`exprs.vl:choiceOfFunctions`). Every call, a method's such
+as `map` too, and a type parameter that its result says go through one type of them (`values.vl:calledAs`): the one that
+takes the others, or with the same parameters one that gives any result. Out of a variable of no written type the number
+says which it is (`unions.vl:byFunction`), and one that fits two types there is refused. A test asks whether the member fits
+the tested type, so a function put at `F` is a `G` too where `F` fits `G`. A function that came as a wider type than the
+tested one, which no member of its union is (`fits.vl:testsIn`), is told by its number: is it one of the program's functions
+that come to such places, also through a place of a third function type, and fit the tested type (`looks.vl:byNumber`)? A
+second test for a member that a test or an assignment took away is refused (`joins.vl:inParts`). Past a test that passed it is called as
+its place says (`calls.vl:asCallee`). A function inside a record or a list is tested by its written type. A tested type
+parameter that is one function in the call is refused, since it stands for the type that function is written with. A read of
+such a field out of one of several records stored alike tests the record first (`records.vl:storedApart`).
 
 **Known functions beside a written type.** A function written into a list, map or record is known to every name that calls
 out of it, or the program is refused. A variable or list that takes functions of the module and a value of type `F` holds the

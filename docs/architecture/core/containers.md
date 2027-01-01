@@ -207,7 +207,7 @@ maps that are stored alike, or that hold numbers of one type at most (`equals.vl
 stored, unless their places link empty ones (`linkEmpty`). A value written out beside one that has a type is made at
 that type first. `beside.vl:besideMade` is one walk over the two, which says for each part the type to make it at, or
 why the two can't be compared: numbers of two types, a number that the narrow width does not have, or several members of
-a union that it could be. What comes from elsewhere keeps its type (`Made.parts`, `Made.named`). A constant with a name
+a union that it could be. What comes from elsewhere keeps its type (`Made.named`), in its own arm or element alone (`Made.parts`, a tree). A constant with a name
 or in a choice is made at the base, and compared as the `new` type that is beside it (`Beside.told`): only that member
 becomes its base, and the others are as the place has them (`beside.vl:placed`). Beside a `new` type and another number
 type, a number is of the other type, as when it is stored. The round that makes the value notes what it is compared at

@@ -19,6 +19,7 @@ export interface VlImports {
     drawRect(x: number, y: number, w: number, h: number): void;
     /** The result is a VL boolean: the raw ABI passes 0 or 1. */
     isReady(): number;
+    caption(text: unknown, icon: unknown): unknown;
     /** An immutable `i32` global (`extern const`). */
     frameBudget: WebAssembly.Global;
     /** A mutable `i64` global (`extern let`). */
@@ -58,4 +59,18 @@ export interface VlApi {
   label(n: number): string;
   scratch(bytes: number): void;
   readonly score: number;
+}
+
+/** The `externs` that `load` takes. It has functions of its own for the optional ones. */
+export interface VlExterns {
+  nowMillis?(): bigint;
+  setVisible(on: boolean, layer: number): void;
+  jitter(amount: bigint): number;
+  drawRect(x: number, y: number, w: number, h: number): void;
+  isReady(): boolean;
+  caption(text: string, icon: Uint8Array): string;
+  /** An immutable `i32` global (`extern const`). */
+  frameBudget: WebAssembly.Global;
+  /** A mutable `i64` global (`extern let`). */
+  ticks: WebAssembly.Global;
 }
