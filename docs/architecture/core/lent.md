@@ -26,8 +26,9 @@ without a written type keeps what they left of the text (`record.vl:Binding.left
 methods. What is made of such values by a call, a literal or an operator is read out of the text twice, by one code: as
 written, and with `Walk.lefts.on`, where `saysIn` gives of a name or a step what `leftSays` has of it. One value inside
 of which that isn't known makes it unknown of the whole. So it is of a new list or record that gets a name, as something
-else may be put into it. One of a function around knows its tests only if it holds all that the text says of it
-(`isWhole`).
+else may be put into it. A function inside another is handed what the tests left of each variable around it where it is
+called, or where it is declared if it is read as a value (`says.vl:handsLeft`, in the types and the key of its instance,
+`functions.vl:leftsFor`): a fact that reaches it has lost its tests.
 
 **Class prevented.** A failed cast whose result changes because a call made a type parameter a union, or because a test
 took the type of a type argument off the value. A bound met by one function and a body that calls another, or that calls
@@ -164,9 +165,9 @@ the caller's for a value of its own, and a function value that does what another
   module below has a public name, whatever that takes.
 - A plain `as` in a function with type parameters, or with a parameter without a type, is refused where the tests aren't
   known and the types of the call leave more than one answer (`handsBack`): after an assignment of the value, or a write
-  to a field of its name that the tests still hold for by the types of the call (`nulls.vl:stillTold`), for a lambda
-  that reads a tested one, a new name of it that is assigned, or a named new list or record that holds it, and past a test of
-  the record that has it, if the value can no longer be what the call gave a type parameter, or if two types of the text
+  to a field of its name that the tests still hold for by the types of the call (`nulls.vl:stillTold`), for a field
+  tested itself that a lambda reads, in a function read as a value by an inner one that is called below the test, for a new name of a tested value that is assigned, a named new list or record that holds
+  one, or the result of a call that takes a type argument from one, and past a test of the record that has it, if the value can no longer be what the call gave a type parameter, or if two types of the text
   are one in the call; and, where a type argument is a union, if nothing is said of the value. So is one of a value of
   which nothing is said in a lambda inside a function or lambda that has a parameter without a type.
 - A failed plain `as` of a field of a `new` type with type arguments, or of a variable without a type that holds a

@@ -64,7 +64,7 @@ import { namedParts } from "./kinds"
 import { given, isOpen } from "./opens"
 import { fieldOf, split } from "./joins"
 import { Told } from "./known"
-import { isRewritten, testedTo, toldOf } from "./nulls"
+import { isRewritten, testedTo, toldOf, toldOfName } from "./nulls"
 import { meaningsOf } from "./overloads"
 import { Answer, Holes, LOST, UNLOST, withTold } from "./record"
 import {
@@ -545,7 +545,10 @@ function holdsShape(node: i32): boolean {
 
 // What the text says of the variable `name`.
 function nameSays(w: Walk, name: string): i32 {
-  const b = bindingOf(w, name)
+  return bindingSays(w, bindingOf(w, name))
+}
+
+function bindingSays(w: Walk, b: Binding | null): i32 {
   // A module's variable is outside every type parameter, and so is a constant.
   if b == null || b.cell != "" || b.tree != null || b.text != null {
     return ownMark(w)
@@ -1265,6 +1268,24 @@ function mayChange(w: Walk, name: string): boolean {
   return w.i.decl < 0 || isAssigned(w, w.i.decl, name)
 }
 
+// `Binding.left` of variable `b`, as a function that stands here or is called here has it.
+export function handsLeft(w: Walk, b: Binding): i32 {
+  const told = toldOfName(w, b)
+  if told != null && !takesOff(told, []) { return b.left }
+  const says = if b.left == UNLOST { bindingSays(w, b) } else { b.left }
+  if says >= 0 && !hasMark(w, says) && !same(w.ts, says, unsaid(w)) {
+    return b.left
+  }
+  if says < 0 || told == null || mayChange(w, b.name) { return LOST }
+  const all = membersOf(w.ts, says)
+  const left = leftBy(w, told, all, IdentityMap()) ?? []
+  // A field may be written between the test and the read, so what a test says of one doesn't go along.
+  const isSure = left.every(
+    (m) => !hasParts(w, m) || all.some((x) => same(w.ts, x, m)),
+  )
+  return if left.length == 0 || !isSure { LOST } else { unionOf(w.ts, left) }
+}
+
 function isRead(node: i32): boolean {
   return nodeAt(bare(node)) is Ident || stepOf(node) != null
 }
@@ -1576,8 +1597,7 @@ function isKnownIn(w: Walk, m: i32): boolean {
 // less, and so does one that a lambda reads past a test around it.
 function isWhole(w: Walk, b: Binding, all: i32[]): boolean {
   const d = if b.node < 0 { null } else { nodeAt(b.node) }
-  if b.brought < 0
-    && (d is Param && d.parType >= 0 || d is LetDecl && d.letType >= 0) {
+  if d is Param && d.parType >= 0 || d is LetDecl && d.letType >= 0 {
     return true
   }
   const own = walkedFunction(w)
