@@ -214,7 +214,14 @@ fn note_ignored_sibling_std() {
     let is_same = |(name, src): &(&str, &str)| {
         std::fs::read(dir.join(format!("{name}.vl"))).is_ok_and(|b| b == src.as_bytes())
     };
-    if std_embedded::STD_MODULES.iter().all(is_same) {
+    let is_ours = |e: std::fs::DirEntry| {
+        let file = e.file_name();
+        let module = file.to_str().and_then(|f| f.strip_suffix(".vl"));
+        module.is_none_or(|m| std_embedded::STD_MODULES.iter().any(|(name, _)| *name == m))
+    };
+    if std_embedded::STD_MODULES.iter().all(is_same)
+        && std::fs::read_dir(&dir).is_ok_and(|mut files| files.all(|e| e.is_ok_and(is_ours)))
+    {
         return;
     }
     eprintln!(

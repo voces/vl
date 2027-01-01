@@ -166,8 +166,10 @@ An error that `vl check --fix` or an editor repairs carries its `Repair`: the co
 the facts that they read (`repairs.vl:repairOf`). `driver.vl:reportWrong` writes them beside the text.
 A repair is given only where the text says the same thing to do: an import where one module has the name and
 nothing in the file is called so, a variable's type where what it begins with can be held at it, and `~/` for `/` where
-the result, or a variable that holds it, goes to a place that takes integers alone (`repairs.vl:goesWhole`).
-An import of what std had stops the check before the walk, so its repair is made from the tokens (`std_respell.vl`).
+the walk wanted an integer of it (`exprs.vl:asksWhole`). Invariant: the types that the walk found, and not the spelling of
+what stands around, say that a repair means what its message offers.
+An import of what std had stops the check before the walk, so its repair is made from the tokens, by the same rows that give
+the message (`std_removed.vl:REMOVED`, `std_respell.vl:stdRespellings`).
 
 **A task that nothing keeps** is a fault, told where the value is lost. Invariant: a value whose type may be a task, and that
 no variable, field or element holds, never reaches a place that drops it, and the core alone decides both halves. The first is
@@ -224,6 +226,8 @@ The cases of `tests/cases/` name theirs with `@hint`, `@info` and `@warning`.
 
 ## Gaps
 
+- The repair of a name that std had knows no types. So it leaves a method call alone where a file of the program declares
+  the name, whatever it is called on. The rows, and with them this, go at v1.
 - `unused-field` goes by the name alone: a field `name` that `x.name` or a walk reads in one record is told in none.
 - `b ?? n` for a boolean `b` offers an "or" also for an `n` that is no boolean, since the type of a default that is never
   used is not known. It offers none for `x!`, `(x ?? c)`, an `if` or a cast, which may be booleans too.

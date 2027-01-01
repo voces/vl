@@ -157,7 +157,7 @@ mkdir -p .vl && cp "$(command -v vl)" .vl/vl
 
 `vl std --dump .vl/std` writes the std sources out if you want to read or diff them, with
 `language.md`, the language on one page. They are
-not needed to run anything, and a `std/` beside the binary is ignored. `vl` says so on each run if that `std/` differs from its own.
+not needed to run anything, and a `std/` beside the binary is ignored. `vl` says so on each run if the modules in it differ from its own.
 `vl std --list` and `vl std --hash` say what is inside. Set `$VL_STD` only when you are working
 on std itself; `vl` tells you it is in effect, and `vl --version` prints the digest of the std
 in use beside the one the binary was built with.

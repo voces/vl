@@ -3,7 +3,6 @@
 // where its sentence says to do just that.
 
 import {
-  ArrayLit,
   AsExpr,
   BinExpr,
   Block,
@@ -13,17 +12,13 @@ import {
   FuncDecl,
   Ident,
   IfStmt,
-  Index,
   LetDecl,
   MatchExpr,
   Member,
   OptMember,
   Param,
   Paren,
-  RetStmt,
   STRICT_EQ_CODE,
-  StrLit,
-  Unary,
   WhileStmt,
   tokStreamLen,
 } from "../ast"
@@ -39,7 +34,7 @@ import {
   unreturned,
 } from "./advice"
 import { paramName } from "./name_words"
-import { nameIn, signBefore, textOf } from "./place_words"
+import { nameIn, signBefore } from "./place_words"
 import {
   Asked,
   AskedBound,
@@ -107,7 +102,7 @@ export function repairOf(
     )
   }
   if asked is AskedPair {
-    return if text.startsWith("`/") { wholeAt(ix, a) } else { null }
+    return if asked.q == "whole" { wholeAt(ix, a) } else { null }
   }
   if !(asked is AskedPart) { return null }
   if asked.q == "identity" {
@@ -145,98 +140,24 @@ function edit(from: i32, at: i32, to: i32, end: i32, text: string): string[][] {
   ]
 }
 
-// The `/` or `/=` at `ix` between two integers as `~/`, where keeping the fraction is no choice: the result goes where only an
-// integer may.
+// The `/` or `/=` at `ix` between two integers as `~/`. It stays in what is stored in a variable without a written type, which
+// could hold the fraction too.
 function wholeAt(ix: i32, a: Around): Repair | null {
   const n = nodeOr(ix)
   if !(n is BinExpr) { return null }
+  let up = a.up[ix]
+  while nodeOr(up) is Paren { up = a.up[up] }
+  const h = nodeOr(up)
+  const d = if h is BinExpr && h.binOp == "=" { nodeOr(a.uses.get(h.binLeft) ?? -1) } else { null }
+  if d is LetDecl && d.letType < 0 { return null }
   const t = signBefore(n.binRight)
   const op = tokText(t)
-  const assigns = op == "/="
-  if op != "/" && !assigns { return null }
-  if !(if assigns { isWholeVar(a.uses.get(n.binLeft) ?? -1, a, Set()) } else { goesWhole(ix, a, Set()) }) {
-    return null
-  }
+  if op != "/" && op != "/=" { return null }
   return {
     code: "whole-division",
     tok: -1,
     fields: edit(t, 0, t, op.length, "~" + op),
   }
-}
-
-const INTEGERS = ["i32", "i64", "u32", "u64", "u8", "i8", "u16", "i16"]
-
-// Whether `ty`, a node or -1, is written as an integer's.
-function isWholeType(ty: i32): boolean {
-  return ty >= 0 && INTEGERS.includes(textOf(ty))
-}
-
-// Whether the value of `ix` goes to a place that takes integers alone, as the program is written. `seen` holds the variables
-// that are asked already.
-function goesWhole(ix: i32, a: Around, seen: Set<i32>): boolean {
-  let at = ix
-  while nodeOr(a.up[at]) is Paren { at = a.up[at] }
-  const h = a.up[at]
-  const n = nodeOr(h)
-  if n is LetDecl { return isWholeVar(h, a, seen) }
-  if n is RetStmt {
-    let f = h
-    while f >= 0 && !(nodeAt(f) is FuncDecl) { f = a.up[f] }
-    const d = nodeOr(f)
-    return d is FuncDecl && isWholeType(d.fnRet)
-  }
-  if n is ForRange { return true }
-  if n is Unary {
-    return n.unOp == "~" || n.unOp == "-" && goesWhole(h, a, seen)
-  }
-  if n is Index { return n.idxIndex == at && isListed(n.idxArr, a) }
-  if n is Call { return isWholeType(takerOf(n, at, a)) }
-  if !(n is BinExpr) { return false }
-  if n.binOp == "=" || n.binCompound != "" {
-    return at == n.binRight && isWholeVar(a.uses.get(n.binLeft) ?? -1, a, seen)
-  }
-  if ["~/", "&", "|", "^", "<<", ">>", ">>>"].includes(n.binOp) { return true }
-  // With a float on one side, these give a float.
-  return ["+", "-", "*", "/", "%"].includes(n.binOp) && goesWhole(h, a, seen)
-}
-
-// Whether the variable that `decl` declares holds integers alone: by its type, or where it has none by a use.
-function isWholeVar(decl: i32, a: Around, seen: Set<i32>): boolean {
-  const d = nodeOr(decl)
-  if d is Param { return isWholeType(d.parType) }
-  if !(d is LetDecl) { return false }
-  if d.letType >= 0 { return isWholeType(d.letType) }
-  if seen.has(decl) { return false }
-  seen.add(decl)
-  for to, k in a.uses {
-    if to == decl && goesWhole(k, a, seen) { return true }
-  }
-  return false
-}
-
-// Whether the name at `ix` is a list's or a string's, as its declaration is written.
-function isListed(ix: i32, a: Around): boolean {
-  const d = nodeOr(a.uses.get(ix) ?? -1)
-  const ty = if d is LetDecl { d.letType } else if d is Param { d.parType } else { -1 }
-  if ty >= 0 {
-    const text = textOf(ty)
-    return text == "string" || text.endsWith("[]") && !text.includes("|")
-  }
-  const from = if d is LetDecl { nodeOr(d.letInit) } else { null }
-  return from is ArrayLit || from is StrLit
-}
-
-// The written type of the parameter that argument `at` of `n` goes to, or -1.
-function takerOf(n: Call, at: i32, a: Around): i32 {
-  const f = nodeOr(n.callFn)
-  const name = if f is Ident { f.identName } else if f is Member { f.memProp } else { "" }
-  const d = nodeOr(a.declared(n.callFn, name))
-  const k = n.callArgs.indexOf(at)
-  if !(d is FuncDecl) || k < 0 { return -1 }
-  const label = n.callArgNames[k]
-  const to = if label == "" { d.fnParams.get(k + (if f is Member { 1 } else { 0 })) ?? -1 } else { d.fnParams.find((p) => paramName(p) == label) ?? -1 }
-  const p = nodeOr(to)
-  return if p is Param && p.parRest == 0 { p.parType } else { -1 }
 }
 
 // What the `await` at `ix` stands before, or -1.
