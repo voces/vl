@@ -20,12 +20,12 @@ type that it is read from or the written result of a function called, and else `
 ([E8.6](../../spec/expressions.md#e8-6)). Past a test the text gives it what the types that the test names leave of that
 union, and a type parameter that none of them names stays. A parameter without a type is as one of a type parameter. So
 a fact keeps the tests that showed it (`known.vl:Fact.told`), and `says.vl:leftSays` takes them off the text in order,
-and off what has the value first, whatever the types of the call say. Where the text leaves it open the cast is refused.
+and off what has the value first, whatever the types of the call say. Where the text doesn't say which tests a value
+passed, the types of the call decide if they leave one answer, and else the cast is refused.
 
 **Class prevented.** A failed cast whose result changes because a call made a type parameter a union, or because a test
-took the type of a type argument off the value: once the value is tested, nothing but `leftSays` answers. A bound met by
-one function and a body that calls another, or that calls the caller's for a value of its own, and a function value that
-does what another module than the one that names it says.
+took the type of a type argument off the value. A bound met by one function and a body that calls another, or that calls
+the caller's for a value of its own, and a function value that does what another module than the one that names it says.
 
 ## Interface
 
@@ -154,11 +154,11 @@ does what another module than the one that names it says.
 - A function with `self` that the calling function declares inside itself doesn't meet a bound.
 - Refused: a part of a list, a map or a set without a written type after a call of a method of the language for which a
   module below has a public name, whatever that takes.
-- A plain `as` in a function with type parameters, or with a parameter without a type, is refused where a type argument
-  that is a union may have made the value one and the text leaves that open (`handsBack`): after an assignment of the
-  value, and where nothing is said of it. So is one past a new name for what a test left and past a test of the record
-  that has the value, whatever the type argument is. The types alone show a test before a copy: they lack a member that
-  the text has. So is one of a value of which nothing is said in a lambda inside a function or lambda that has a
+- A plain `as` in a function with type parameters, or with a parameter without a type, is refused where more than one
+  answer is left (`handsBack`): past an assignment, a new name for what a test left or a test of the record that has the
+  value, if the value can no longer be what the call gave a type parameter of its text, or if two types of the text are
+  one in the call, or if its variable lost a type that is not null; and, where a type argument is a union, if nothing is
+  said of the value. So is one of a value of which nothing is said in a lambda inside a function or lambda that has a
   parameter without a type.
 - A lambda without parameter types whose place says no function type or has a type parameter that may take it has them
   from its calls, so such an `as` in it is refused too, though each call may give one type. The key of an instance says
