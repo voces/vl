@@ -1,9 +1,10 @@
 // How an `IdentityMap` or an `IdentitySet` finds a key: two keys are one where `===` says so, and the hash of a record
 // is a number that the record is given the first time it is asked for. The file writer adds the field for that number
 // to the layouts in `Layouts.counted` alone (`unit.vl:mintedRecord`), as the last one, and nothing in the program has a
-// name for it. Every other object hashes to one number, so that a look for one goes through all entries.
+// name for it. Every map and set has a place for one (`MF_NUMBER`). Every other object hashes to one number, so that a
+// look for one goes through all entries.
 
-import { Opnd, ovOf } from "../ir"
+import { Opnd, Rhs, ovOf } from "../ir"
 import { asEach, folded, give, kindsAt, nullOr } from "./by_layout"
 import {
   assign,
@@ -88,21 +89,29 @@ function hashed(w: Walk, ls: Layouts, v: Value): Opnd {
   assign(w.b, out, imm(I32, 0))
   const from = plain(v.ty, lasting(w, v.op))
   asEach(w, from, kindsAt(w.ts, ls, v.ty), (one) => {
-    if isCounted(w.ts, ls, one.ty) { assign(w.b, out, countOf(w, one)) }
+    if isCounted(w.ts, ls, one.ty) {
+      const at = kindOf(w.ts, one.ty).kids.length
+      const to = (n: Opnd) => { stmt(w.b, { sfV: one.op, sfIx: at, sfSrc: n }) }
+      assign(w.b, out, countOf(w, { gfV: one.op, gfIx: at }, to))
+    } else if ["map", "set"].includes(kindOf(w.ts, one.ty).form) {
+      const to = (n: Opnd) => {
+        stmt(w.b, { efRhs: { hnV: one.op, hnTo: [n] } })
+      }
+      assign(w.b, out, countOf(w, { hnV: one.op, hnTo: [] }, to))
+    }
   })
   return folded(w, imm(I32, 1), ovOf(out))
 }
 
-// The number of record `v`, which is stored as its type says. It is odd, since a new record has 0.
-function countOf(w: Walk, v: Value): Opnd {
-  const at = kindOf(w.ts, v.ty).kids.length
+// The number that `read` reads of an object and `write` gives it. It is odd, since a new object has 0.
+function countOf(w: Walk, read: Rhs, write: (n: Opnd) => void): Opnd {
   const n = local(w.b, I32)
-  assign(w.b, n, let_(w.b, I32, { gfV: v.op, gfIx: at }))
+  assign(w.b, n, let_(w.b, I32, read))
   when(w.b, binary(w.b, BOOL, "eq", ovOf(n), imm(I32, 0)), () => {
     const last = lasting(w, readGlobal(w.b, COUNT, I32))
     assign(w.b, n, binary(w.b, I32, "or", last, imm(I32, 1)))
     writeGlobal(w.b, COUNT, I32, binary(w.b, I32, "add", last, imm(I32, 2)))
-    stmt(w.b, { sfV: v.op, sfIx: at, sfSrc: ovOf(n) })
+    write(ovOf(n))
   })
   return ovOf(n)
 }
