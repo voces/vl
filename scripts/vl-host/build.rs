@@ -91,7 +91,7 @@ fn stage_floor_sigs() {
         quoted += 1;
         let cells: Vec<&str> = rest.trim_end_matches(',').split("\", \"").collect();
         if cells.len() != 3 {
-            panic!("floor signatures: not a row `\"name\", \"sig\", \"\" | \"memory\",`: {line}");
+            panic!("floor signatures: not a row `\"name\", \"sig\", \"\" | \"memory\" | \"native\",`: {line}");
         }
         rows.push((cells[0].to_string(), cells[1].to_string()));
     }

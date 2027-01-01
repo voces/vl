@@ -392,9 +392,9 @@ for (const { pos, hp } of units) draw(pos.x, pos.y, hp);
 * **Copies:** `{ ...u }`, `JSON.stringify(units)` and `structuredClone(u)` work. `structuredClone` throws for a list, and
   for a record that holds a list or an opaque value; `structuredClone([...units])` works where the records hold none.
 * **Arguments:** a parameter takes an object that the same instance returned. A plain object or a copy throws.
-* **Opaque:** maps, sets, unions of records and `flat type` records. A host can keep one, compare it with `===` and pass
-  it back. A function, a number of a `new` type and a choice such as `1 | "a"` are opaque too, and each read gives another
-  object, so `===` does not work on them. Export a function that gives the plain number or compares two.
+* **Opaque:** maps, sets, `flat type` records and unions of several types, such as `Unit | string` or `i32 | string`.
+  A host can keep one, compare it with `===` and pass it back. A function, a number of a `new` type and a choice such as
+  `1 | "a"` are opaque too, and each read may give another object, so `===` does not work on them. Export a function that gives the plain number or compares two.
 * **Only results of functions** are read in place. An `export const` that holds a record isn't on `vl.exports`.
 
 Reading a field calls the module, which takes about 30 ns. To give the host many numbers each frame, or records that the

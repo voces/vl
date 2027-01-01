@@ -875,8 +875,10 @@ function copierFor(raw) {
 
 // A host-floor row's prefix and the std module it belongs to (host-floor's prefix convention), so a
 // refusal names the module the program imported, not a row it never wrote (STD2.7).
-const FLOOR = /^__(fs|args|env|proc|io|wasm)_/;
-const FLOOR_MODULE = { fs: "std:fs", args: "std:args", env: "std:env", proc: "std:process", io: "std:io", wasm: "std:wasm" };
+const FLOOR_MODULE = { fs: "std:fs", args: "std:args", env: "std:env", proc: "std:process", io: "std:io", wasm: "std:wasm", net: "std:net", timer: "std:timer" };
+// Those that only a native program has.
+const FLOOR_NATIVE = ["net", "timer"];
+const FLOOR = new RegExp(`^__(${Object.keys(FLOOR_MODULE).join("|")})_`);
 
 /**
  * Loads a module `vl build` wrote and runs its program body.
@@ -1070,9 +1072,14 @@ export async function load(source, options = {}) {
       else if (imp.name === "__io_read__") imports.imports[imp.name] = ioRead;
       else if (imp.name === "__io_terminal__") imports.imports[imp.name] = () => 0;
       else if (FLOOR.test(imp.name)) {
-        const mod = FLOOR_MODULE[/** @type {keyof typeof FLOOR_MODULE} */ (FLOOR.exec(imp.name)?.[1])];
+        const prefix = FLOOR.exec(imp.name)?.[1] ?? "";
+        const mod = FLOOR_MODULE[/** @type {keyof typeof FLOOR_MODULE} */ (prefix)];
         throw new VlLoadError(
-          `the module imports \`${mod}\`, which this host does not provide; run it with \`vl run\``,
+          `the module imports \`${mod}\`, which this host does not provide; ${
+            FLOOR_NATIVE.includes(prefix)
+              ? "build it with `vl build --target=linux-x64`"
+              : "run it with `vl run`"
+          }`,
         );
       } else throw new VlLoadError(`the module imports \`${imp.name}\`, which this loader does not know`);
     } else if (imp.module === "extern") {
