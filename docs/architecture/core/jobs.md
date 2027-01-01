@@ -105,8 +105,8 @@ the job runs, and every type that its result is read at, gives the same for a va
 fields that its type names, a list that is read at another type of number is stored at that type, and an object that stands at
 two types is one copy for each. The check refuses a job that compares its input
 with what it has from elsewhere (`effects.vl:meetOf`). But a job can put an object of the input and one of a constant into a new value, and then a clone of that, or the
-caller, can tell whether they are one. So a job gets a copy if it reads a constant that may have an object in common with the input (`sharesWithConstant`), and its result holds
-objects or it asks which ones are one. Else the types are asked, with the records that the program makes: can a record have more fields than its place names, or a
+caller, can tell whether they are one. So a job gets a copy if it reads a constant that may have an object in common with the input (`sharesWithConstant`), and its result may have
+such an object in it (`givesNoPart`) or it asks which ones are one. Else the types are asked, with the records that the program makes: can a record have more fields than its place names, or a
 `readonly` list other numbers (`canBeOther`), and can one object stand at two types
 (`hasTwoTypes`)?
 
