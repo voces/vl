@@ -156,7 +156,7 @@ faster: the loader times both, and short loops stay on the page's thread.
   `helpers: 0` has all loops run on the page's thread.
 - For a test that should always use them, pass `helpers: { count: 3, always: true }`. `load` then waits until they are ready, and
   fails with a `VlLoadError` if they can't be had.
-- Some functions always run on the page's thread: those that compare objects with `===` or look them up by identity, read a list,
+- Some functions always run on the page's thread: those that compare objects with `===` or look them up by identity, clone a list, read a list,
   record or other changeable variable at the top of the program, or give a record with another one inside. So do all loops of a program that
   gets a memory or a variable from the page, or that is loaded with `deferStart: false`.
 

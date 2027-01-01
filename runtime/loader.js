@@ -50,7 +50,7 @@ export class VlLoadError extends Error {
  *   imports?: Record<string, Function> | ((vl: Handle) => Record<string, Function>),
  *   memory?: WebAssembly.Memory,
  *   deferStart?: boolean,
- *   helpers?: number | { count?: number, always?: boolean },
+ *   helpers?: number | { count?: number, always?: boolean } | null,
  *   makeWorker?: () => any,
  * }} LoadOptions
  * @typedef {Record<string, any>} Externs
@@ -985,6 +985,8 @@ const [CALL, READERS, NEXT, FRONT, PARTS, ITEMS, SIZE, ENTRY, STATES, PLACES] = 
 const [SLOTS, MOST_PARTS, HEAD] = [4, 32, 1024];
 // Work of less than so many milliseconds stays on the page's thread.
 const WORTH = 0.3;
+// So many milliseconds may pass until the helpers that `always` asks for are there.
+const LONGEST_START = 20000;
 
 /** @param {number[]} xs */
 const middle = (xs) => [...xs].sort((a, b) => a - b)[xs.length >> 1];
@@ -1050,7 +1052,10 @@ function helpersFor(module, memory, options) {
         // A program ends though its helpers wait.
         w.unref?.();
         // The calls go on without it.
-        if (w.on) w.on("error", (/** @type {unknown} */ e) => (why = e));
+        if (w.on) {
+          w.on("error", (/** @type {unknown} */ e) => (why = e));
+          w.on("exit", () => (why ??= "its script has ended"));
+        }
         else w.onerror = (/** @type {ErrorEvent} */ e) => {
           e.preventDefault();
           why = e.message || "its script didn't load";
@@ -1207,7 +1212,11 @@ function helpersFor(module, memory, options) {
       if (!isAlways || given.count === 0) return;
       const wanted = count;
       if (count > 0) start();
-      while (why === null && shared && Atomics.load(wake, 2) < count) await new Promise((go) => setTimeout(go, 1));
+      const since = performance.now();
+      while (why === null && shared && Atomics.load(wake, 2) < count) {
+        await new Promise((go) => setTimeout(go, 1));
+        if (performance.now() - since > LONGEST_START) why = "its script doesn't call `runThreadHelper()`";
+      }
       if (why === null && wanted > 0) return;
       end();
       const none = isAble ? "this computer has one core" : "this needs shared memory, workers and `deferStart`, and a program that gets no memory or variable from the page";

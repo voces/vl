@@ -250,6 +250,10 @@ export function all(): i32 {
       const module = new WebAssembly.Module(readFileSync(buildFile(join(dir, "t.vl"), join(dir, "t.wasm"))));
       assert(WebAssembly.Module.exports(module).some((e) => e.name === "__vl_job0__"), `build ${k}`);
     }
+    for (const flags of [["--max-memory=1MiB"], []]) {
+      const module = new WebAssembly.Module(readFileSync(buildFile(join(dir, "jobs.vl"), join(dir, "t.wasm"), flags)));
+      assert(WebAssembly.Module.exports(module).some((e) => e.name === "__vl_job0__"), `with ${flags}`);
+    }
   }));
 
 test("std:thread: calls that no helper can have", { skip: SKIP }, async () => {
@@ -258,6 +262,7 @@ test("std:thread: calls that no helper can have", { skip: SKIP }, async () => {
   for (const text of [
     "function unused(): i32 { return parallel(3, 1, (n, i) => n + i).length }\n",
     "function unused<I>(x: I, f: (x: I, i: i32) => i32): i32 { return parallel(40, x, f).length }\n",
+    "import { parallelInto } from \"std:thread\"\nfunction unused<T, I>(self: T[], x: I, f) { self.parallelInto(x, f) }\n",
     'function stops(): i32 { return parallel(3, 1, (_n, _i) => panic("x")).length }\nexport function other() { stops() }\n',
   ]) assertEq((await loaded(build(head + text + end), 1, false)).call("run"), "7", text);
 });
@@ -269,6 +274,7 @@ test("std:thread: loading fails without the helpers that `always` asks for", { s
   const broken = () => new Worker("throw new Error('no such luck')", { eval: true });
   await fails({ helpers: { count: 2, always: true }, makeWorker: broken }, /no such luck/);
   await fails({ helpers: { count: 2, always: true }, makeWorker: () => { throw new Error("not here"); } }, /not here/);
+  await fails({ helpers: { count: 2, always: true }, makeWorker: () => new Worker("0", { eval: true }) }, /has ended/);
   await fails({ helpers: { count: 2, always: true }, deferStart: false }, /deferStart/);
   for (const helpers of [null, 0, { count: 0, always: true }]) await load(bytes, { helpers } as object);
 });

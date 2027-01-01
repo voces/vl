@@ -117,7 +117,8 @@ and `answer` empties the digest, so generated code is found by the code with its
 
 ## Helpers
 
-A call gives the same results, the same stop and the same raw memory on any number of helpers, whichever parts they finish.
+A call gives the same results, the same stop and the same raw memory on any number of helpers, whichever parts they finish. Only
+the size of the memory may differ, which the message of a failed `Buffer` names.
 
 In a page, in Node and in Bun, workers help with a call. `std/thread.vl:sent` and `sentInto` are the caller's side, `serve` is the helper's,
 `std/parcel.vl` writes values as bytes and reads them, and `runtime/loader.js:helpersFor` has the workers and the shared bytes.
@@ -144,6 +145,10 @@ A call inside a job is the plain loop (`inJobs`), so a job asks the host for not
 (`host_entries.vl:jobHelpers`) that calls `serve`. A helper is a second instance of the module, and its top level never runs. In its place
 `__vl_ready__` (`unit.vl:fileOf`) fills the texts that the code is too long for, and starts the modules that serve jobs (`HELPS`) and those that
 `isSilent` names. The top level of such a module reads no variable of a module that isn't started too.
+
+**A type that nothing says**, as in a generic function that nothing calls, has no bytes. Where `std:parcel` chooses by one, the code stops, and reads the
+variable `UNTOLD` there (`kinds.vl:toldAt`). A job whose sender reaches that isn't sent. Only `std:parcel` has this rule: the
+code that reads and writes bytes is the one that runs for sent jobs alone.
 
 **The shared bytes** hold a few slots, with a head and the input each, and one room per helper for results. All of a head that
 both sides use goes through `Atomics`:
@@ -193,8 +198,9 @@ jobs and plants one act at a random place in what they run; the check has to fin
 
 ## Gaps
 
-- A job that reads a constant list or record has no helpers, nor has one whose result has a record in it or whose input compares
-  objects. Nothing tells the author.
+- A job that reads a constant list or record has no helpers, nor has one that reads a constant which is
+  computed, clones a list, or has a result with a record in it or an input that compares objects. Nothing tells the author.
+- Nothing checks that the modules of `HELPS` start without other modules' variables.
 - A helper reads the whole input, also the fields that the job doesn't look at.
 - `vl run` and native programs have no helpers.
 - A call through a wrapper whose parameter has no type is told at the call in the wrapper, and doesn't say which use of the
