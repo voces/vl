@@ -3,7 +3,16 @@
 
 import { every, find, includes, mapIndexed, some } from "std:array"
 import { join as joinText } from "std:str"
-import { Call } from "../ast"
+import {
+  ArrayLit,
+  Call,
+  FieldInit,
+  Ident,
+  LetDecl,
+  ObjLit,
+  Paren,
+} from "../ast"
+import { nodeOr } from "./around"
 import {
   Tree,
   aloneType,
@@ -64,7 +73,7 @@ import {
   typeAt,
 } from "./table"
 import { Field, kindsOf, listOf, numeralOf, recordOf, slotType } from "./types"
-import { nodeAt } from "./tree"
+import { callHasTyArgs, nodeAt } from "./tree"
 
 // A list, map or record that only the expression at hand holds. `at` are the literals and calls that made
 // it, and `ty` is its type with a numeral for every number written out in it.
@@ -887,11 +896,81 @@ function withRest(ts: Types, t: i32, to: i32): i32 {
   return if rest { recordOf(ts, fields) } else { to }
 }
 
-// Container type `t` without its own `readonly`, where one made at that goes to a `want` too: a place that only
-// reads it says nothing of who else writes it.
-function writableFor(ts: Types, t: i32, want: i32): i32 {
-  const own = writableOf(ts, t)
-  return if own == t || deliver(ts, own, want, true).how == "refused" { t } else { own }
+// `t`, which `m`, a `have` so far, is made at for a place of type `want`, with the lists, maps and sets in it that are writable in `have`
+// still so, where that goes to a `want` too: a place that only reads one says nothing of who else writes it. One that isn't
+// made again has to go there as it is.
+function writableFor(ts: Types, m: Made, t: i32, have: i32, want: i32): i32 {
+  const at = if m.at.length == 1 { m.at[0] } else { -1 }
+  const own = writableIn(ts, writableOf(ts, t), have, at, [])
+  if own != t && deliver(ts, own, want, true).how != "refused" { return own }
+  const outer = writableOf(ts, t)
+  return if outer == t || deliver(ts, outer, want, true).how == "refused" { t } else { outer }
+}
+
+// `t` with the containers in its fields writable that are in those of `have`, which has been made so far. Not past a container
+// in a field, whose own type says what goes in. `at` is the node that it is written at, or declared, and `seen` are the types
+// around it.
+function writableIn(ts: Types, t: i32, have: i32, at: i32, seen: i32[]): i32 {
+  const n = asWritten(ts, t)
+  const h = asWritten(ts, have)
+  if n.form != "record"
+    || h.form != "record"
+    || n.name != ""
+    || seen.includes(t) {
+    return t
+  }
+  const around = seen.concat([t])
+  const kids = n.kids.mapIndexed((k, i) => {
+    const j = h.names.indexOf(n.names[i])
+    if j < 0 { return k }
+    const value = fieldAt(at, n.names[i])
+    const own = membersOf(ts, h.kids[j])
+    const was = membersOf(ts, k)
+    const all = was.map((m) => {
+      const x = asWritten(ts, m)
+      const isOwn = isContainer(x)
+        && x.marks[0]
+        && own.some((o) => {
+        const y = asWritten(ts, o)
+        return isContainer(y)
+          && !y.marks[0]
+          && isOneForm(x, y)
+          && (isNewAt(value)
+          || deliver(ts, o, writableOf(ts, m), false).how != "refused")
+      })
+      return if isOwn { writableOf(ts, m) } else if own.length == 1 { writableIn(ts, m, own[0], value, around) } else { m }
+    })
+    if was.mapIndexed((m, j) => m == all[j]).every((x) => x) { return k }
+    return if all.length == 1 { all[0] } else { unionOf(ts, all) }
+  })
+  return if n.kids.mapIndexed((k, i) => k == kids[i]).every((x) => x) { t } else { node(ts, n.form, n.name, n.names, n.marks, kids) }
+}
+
+// What is written at `node`, past a declaration and parentheses, or -1 for no node of the program.
+function writtenAt(node: i32): i32 {
+  const n = nodeOr(node)
+  return if n == null { -1 } else if n is LetDecl { writtenAt(n.letInit) } else if n is Paren { writtenAt(n.parInner) } else { node }
+}
+
+// The value of field `name` of the record that is written out at `node`, or -1.
+function fieldAt(node: i32, name: string): i32 {
+  const n = nodeOr(writtenAt(node))
+  if !(n is ObjLit) { return -1 }
+  for f in n.objFields {
+    const x = nodeAt(f)
+    if x is FieldInit && x.fiName == name { return x.fiValue }
+  }
+  return -1
+}
+
+// Whether the expression at `node` is a new list, map or set with no type written, which is made at any type that takes what
+// goes in.
+function isNewAt(node: i32): boolean {
+  const at = writtenAt(node)
+  const n = nodeOr(at)
+  if n is ArrayLit { return true }
+  const f = if n is Call && n.callArgs.length == 0 && !callHasTyArgs(at) { nodeOr(n.callFn) } else { null }
+  return f is Ident && (f.identName == "Map" || f.identName == "Set")
 }
 
 // Container type `t` without its own `readonly`, or another `t` itself.
@@ -973,7 +1052,7 @@ function madeFor(ts: Types, m: Made, have: i32, want: i32): i32 {
   // One that several members of `want` take is built as what they say of it together.
   const at = if d.how == "build" && sortOf(ts, d.at) == "seen" { settled(ts, ownOf(ts, d.at)) } else { slotType(ts, d.at) }
   if meetsNew(ts, ty, at, m.parts) { return -1 }
-  const to = writableFor(ts, withRest(ts, ty, at), want)
+  const to = writableFor(ts, m, withRest(ts, ty, at), ty, want)
   if same(ts, to, have)
     || to != at && deliver(ts, to, want, true).how == "refused"
     || m.held.some((h) => !staysAt(ts, h, to)) {
