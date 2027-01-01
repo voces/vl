@@ -1185,9 +1185,11 @@ const b = base.clone({ hp: 0, pos: { x: 5 }, target: null })
 print("\{b.hp} \{b.pos.x} \{b.pos.y} \{b.target == null}") // prints 0 5 2 true
 ```
 
-**Changes.** Where a field has one record type, the changes to it are merged: a field that they do not name keeps its
-value. Any other value is replaced, also a list, a map, a union and a record that may be `null`, so the changes give
-it whole. Each value has to fit its field, and an error is at the field:
+**Changes.** They are a value of one record type. Where a field of `x` has one record type too, a record with only some of
+its fields is merged into the one that is there: a field that it does not name keeps its value. Any other value replaces
+the old one and goes in as it is, also a whole record, so `world.clone({ player: world.units[1] })` has that very unit as
+its player. A list, a map, a union and a record that may be `null` are always given whole. Each value has to fit its field,
+and an error is at the field, or at the argument where the changes are a variable:
 
 ```vl
 import { clone } from "std:copy"
@@ -1210,10 +1212,10 @@ print(unit({ hp: 3 }).hp) // prints 3
 ```
 
 **What `clone` copies.** Every record, list, map and set that `x` holds, and the keys of maps, however far away: a unit
-that refers to another is copied with that one. A value that replaces another goes in as it is, and what it replaces is not
-copied, so the changes can say where the copy ends. A function is shared, with the variables that it uses, and a `Buf` is an
+that refers to another is copied with that one. A value in the changes is not copied, and what it replaces is not copied in
+that place, so the changes can say where the copy ends. A function is shared, with the variables that it uses, and a `Buf` is an
 address, so its bytes are shared. A record has the fields that its type names: one that only the value has is left out,
-as in `toJson` ([STD3.10a](#std3-10a)).
+as in `toJson` ([STD3.10a](#std3-10a)), and then the copy is not `==` to `x`.
 
 ```vl
 import { clone } from "std:copy"
@@ -1241,18 +1243,17 @@ print(copy.units[0].target === copy.units[1]) // prints true
 print(copy.units[1] === b) // prints false
 ```
 
-- A change to a record that is in two places shows in both. Of two changes to one field, the one in the later field
-  of the type counts.
-- A value that two places give different types is copied once for each type.
+- A change to a record that is in two places shows in both. If the changes give one field of it two values, either may
+  count.
+- A value that two places give different types is copied once for each type. `i32[]` and `readonly i32[]` are two types here.
 - An `IdentityMap` or `IdentitySet` finds the copies of its keys, and not the keys of the original.
 - A chain of many thousand records, each in the one before, stops the program, as other functions that call themselves do.
 
 > Why: Records are shared and can be written, so a copy of one level would still share what is inside it. Merging stops at a
-> union and at `null`, because there may be no record to merge into. The changes have no type that you could write, since
-> the compiler sees which fields a call names.
+> union and at `null`, because there may be no record to merge into. A whole record is not merged, so that a place can be
+> made to refer to another record. No type says "any of these fields", so the compiler looks at which fields a call names.
 
-> Status: partial: `clone` refuses a union of records without a tag in which a field that both have is narrower in one, such
-> as `{ n: i32 | null }` and `{ n: i32, m: i32 }`. A record that is two members of a union of records, neither of which has all
+> Status: partial: a union of a list and a `readonly` list of the same elements is refused. A record that is two members of a union of records, neither of which has all
 > fields of the other, is copied as the first.
 
 ### <a id="std3-11a"></a>**STD3.11a** A value with changes, sharing the rest
@@ -1270,7 +1271,7 @@ print(next.pos === state.pos) // prints false
 print(next.tags === state.tags) // prints true
 ```
 
-- The result is a new record, also if no field gets another value.
+- If `x` has one record type, the result is a new record, also if no field gets another value.
 - A record that `x` holds in two places changes only in the place that the changes name.
 
 > Why: `with` is for state that is replaced and never written, where `===` then finds what may have changed.

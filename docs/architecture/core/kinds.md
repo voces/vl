@@ -23,7 +23,8 @@ calls a type parameter whose bound lists nothing has no type, so every arm is re
 | the types that a bound lists | `compiler/core/listed_bounds.vl:listedIn`, `listsOf` | `generics.vl`, `module.vl` |
 | the functions that a variable or a result keeps with a type open | `compiler/core/open_values.vl:keepsOpen` (`Instance.keeps`), `resultOf` | `open_values.vl:refuseOpen` |
 | a walk's copies | `compiler/core/walks.vl:partWalk`, `walkedRecord`, `copyFor` | `stmts.vl`, `exprs.vl` |
-| the changes of a call of `std:copy`, and the record of what a copy remembers | `compiler/core/records.vl:changesFor`, `noCopies`, over `repeats.vl:repeatedParts` | `calls.vl` |
+| the changes of a call of `std:copy`, and the record of what a copy remembers | `compiler/core/records.vl:changesFor`, `noCopies`, over `repeats.vl:repeatedParts` | `calls.vl`, `std/copy.vl` |
+| the field of that record which is for a type | `compiler/core/records.vl:copiesOf`, over `repeats.vl:partKey` | `calls.vl`, `std/copy.vl` |
 | whether a variable passed a test for the record walked, and that still holds | `compiler/core/nulls.vl:hasPassed` | `walks.vl:walkedField` |
 
 ## How it works
@@ -101,11 +102,13 @@ the spec leaves free to change (STD3.10a).
 **The changes that a call of `std:copy` writes** (`records.vl:changesFor`): the second argument of `clone` or `with` is
 read at the type of the first. A record written out for one record type is made of the fields that it names, each at the
 type it has there, and any other value goes to the whole type. So the record that std merges by a walk already has the
-right types, and an error is told at its field (STD3.11).
+right types, and an error is told at its field (STD3.11). Only these two exports are read so, because no type says "any of
+these fields".
 
 **What a copy remembers** (`repeats.vl:repeatedParts`): `__copies__` gives `clone` an empty record with one field for each
 type of record, list, map or set of which the type of the value can hold one in two places: below a list, map or set, or
-where the type comes twice. For another type `clone` keeps nothing, and its records get no number. The copies of records, maps
+where the type comes twice. For another type `clone` keeps nothing, and its records get no number. `__copies_of__<T>` gives
+the field for `T`, so std never looks for it by comparing types. The copies of records, maps
 and sets are in an `IdentityMap`, whose key is a record with every field `readonly`, as it is only looked for. A list has no
 number, so `std:copy` writes one over its room (`__set_room__`), where nothing else runs, and gives it back. The number is
 negative, so a list whose clone was stopped grows at its next push, and no clone gives one twice, so a later clone does not take it
@@ -134,6 +137,8 @@ write through a value of a type parameter that its function looks at is refused 
 - `x.[f]` of a value that no test showed to be the record walked, or that no longer is it: `hasPassed` reads a fact, which
   ends as any other.
 - A wrong change of a call of `std:copy` told inside std: `changesFor` checks each at its field, literal or not.
+- A type that the record of copies has a field for and `std:copy` looks up under another: `repeatedParts` and `copiesOf` ask
+  the same `partKey`.
 - One field's or member's facts read for another: a table keyed by a syntax node takes `factAt`'s number.
 
 ## How it is checked

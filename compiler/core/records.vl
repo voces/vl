@@ -83,7 +83,7 @@ import {
 } from "./table"
 import { isPlace } from "./tops"
 import { tokOf } from "./record"
-import { repeatedParts } from "./repeats"
+import { partKey, repeatedParts } from "./repeats"
 import { listOf, mapOf, recordOf, slotType } from "./types"
 import {
   Value,
@@ -393,32 +393,68 @@ export function saysType(w: Walk, t: i32): boolean {
 export function noCopies(w: Walk, t: i32, node: i32): Value {
   const of = repeatedParts(w.ts, t)
   if of.length == 0 { return nullValue() }
-  const ty = recordOf(
-    w.ts,
-    of.mapIndexed((r, i) => {
-      const name = "of" + intText(i)
-      if kindOf(w.ts, r).form == "list" {
-        return {
-          name,
-          ty: nullable(w.ts, listOf(w.ts, r, false)),
-          readonly_: false,
-        }
-      }
-      const n = recordNode(w, r)
-      // The key is only looked for, so it can be a record whose fields hold less than those of `r`.
-      const key = if n == null { r } else { recordOf(
-        w.ts,
-        n.names.mapIndexed((name, k) => ({ name, ty: n.kids[k], readonly_: true })),
-      ) }
-      const copies = mapOf(w.ts, key, r, false, BY_IDENTITY)
-      return { name, ty: nullable(w.ts, copies), readonly_: false }
-    }),
-  )
-  const own = recordNode(w, ty)
-  if own == null { return noValue() }
-  const fields = own.kids.map((k) => intoSlot(w, nullValue(), k, node))
+  const fields: NewField[] = []
+  const vs: Opnd[] = []
+  for r, i in of {
+    const made = if kindOf(w.ts, r).form == "list" { noLists(w, r, i) } else { noneOf(w, r) }
+    fields.push({ name: "of" + intText(i), ty: made.ty, readonly_: false })
+    vs.push(made.op)
+  }
   w.b.node = node
-  return plain(ty, let_(w.b, ty, newRecord(fields)))
+  return newOf(w, fields, vs)
+}
+
+type NewField = { name: string, ty: i32, readonly_: boolean }
+
+// A new record of `fields`, each with its one of `vs`.
+function newOf(w: Walk, fields: NewField[], vs: Opnd[]): Value {
+  const ty = recordOf(w.ts, fields)
+  const names = recordNode(w, ty)?.names ?? []
+  const all = fields.map((f) => f.name)
+  return plain(
+    ty,
+    let_(w.b, ty, newRecord(names.map((name) => vs[all.indexOf(name)]))),
+  )
+}
+
+function noLists(w: Walk, r: i32, at: i32): Value {
+  const ty = listOf(w.ts, r, false)
+  const kept = let_(w.b, ty, { mlElems: [], mlIter: false })
+  return newOf(
+    w,
+    [
+      { name: "at", ty: I32, readonly_: false },
+      { name: "kept", ty, readonly_: false },
+    ],
+    [imm(I32, at), kept],
+  )
+}
+
+function noneOf(w: Walk, r: i32): Value {
+  const n = recordNode(w, r)
+  // The key is only looked for, so it can be a record whose fields hold less than those of `r`.
+  const key = if n == null { r } else { recordOf(
+    w.ts,
+    n.names.mapIndexed((name, k) => ({ name, ty: n.kids[k], readonly_: true })),
+  ) }
+  const ty = mapOf(w.ts, key, r, false, BY_IDENTITY)
+  return plain(ty, let_(w.b, ty, { mnEmpty: true }))
+}
+
+// What `__copies_of__` gives for type `t` of `copies`, which `noCopies` made: the field for the values that
+// `repeatedParts` counts as of one type with `t`.
+export function copiesOf(w: Walk, copies: Value, t: i32): Value {
+  const n = recordNode(w, copies.ty)
+  if n == null { return nullValue() }
+  for k, i in n.kids {
+    const f = kindOf(w.ts, k)
+    const at = f.names.indexOf("kept")
+    const of = if f.form == "map" { f.kids[1] } else if at >= 0 { kindOf(w.ts, f.kids[at]).kids[0] } else { -1 }
+    if of >= 0 && partKey(w.ts, of) == partKey(w.ts, t) {
+      return plain(k, let_(w.b, k, { gfV: copies.op, gfIx: i }))
+    }
+  }
+  return nullValue()
 }
 
 // Whether the changes for a value of type `t` are fields of it, and no whole `t`.
@@ -899,10 +935,10 @@ export function writeField(
     return wrote
   }
   const known = recordNode(w, o.ty)
-  // `r.[f] = v` on a finished record is only in `std:copy`, whose record nobody else has yet.
-  if known != null
-    && known.marks[known.names.indexOf(to.memProp)]
-    && !(nodeAt(n.binLeft) is ShapeForm) {
+  // `r.[f] = v` on a finished record is only in `std:copy`, which made the record of this very type, and nobody else
+  // has it yet.
+  const isNew = nodeAt(n.binLeft) is ShapeForm
+  if known != null && known.marks[known.names.indexOf(to.memProp)] && !isNew {
     fault(w, n.binLeft, { q: "read-only", on: o.ty, name: to.memProp })
     return noValue()
   }
@@ -910,7 +946,7 @@ export function writeField(
   if own == null || known == null { return noValue() }
   const slot = known.kids[known.names.indexOf(to.memProp)]
   v = rightSide(w, v, p.seen, n.binRight, used)
-  const s = intoPart(w, v, o.ty, slot, own.kids[p.at], to.memProp, n.binRight)
+  const s = if isNew { intoSlot(w, v, slot, n.binRight) } else { intoPart(w, v, o.ty, slot, own.kids[p.at], to.memProp, n.binRight) }
   if s == null { return noValue() }
   const y = writtenPart(
     w,
