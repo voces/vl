@@ -21,9 +21,17 @@ null included. The function is written once the storage is known, so two members
 fields need no code (`equals.vl:neverMeet`), nor does an arm that is never equal, unless a record may be of two arms
 (`by_layout.vl:sharesLayout`).
 
-A record that fits two members is taken as the first that the other side has too (`unions.vl:waysFrom`), else as the first
-one, so the order of the members is a part of the function's name,
+A record may be stored in a way that two members have: one with an `i32` in `n` is stored alike as a
+`{ k: "a", readonly n: i64 }` and as a `{ k: "b", readonly n: f64 }`. Where two members read a number as two types, their
+literals tell which one it is (`unions.vl:isOfWay`, `tagsOf`), for everything that a union does by member. A record that
+fits two members is taken as the first that the other side has too (`unions.vl:waysFrom`), else as the first one, so the
+order of the members is a part of the function's name,
 as are the own type of each side and, where it differs, the type that its place knows it as (`glance.vl:equalKey`).
+
+The keys of a set or a map are hashed and compared by what is stored, which has no literals. So two keys of such a union
+are compared as each member that both may be (`unions.vl:someWay`): their literals are parts like others, and only the
+right member has those of both. The hash takes each number that the members read apart as an `f64`
+(`equals.vl:hashOfShared`).
 
 These stay in place: a side that its place, its variable or a test knows as another type or in another order, or whose
 parts a test told something of (`isAsIs`), one written out, one of a `new` type or of one that is still open, two
@@ -44,6 +52,8 @@ many members at many places.
 
 ## Gaps
 
+- Two keys of a union such as `{ k: string, readonly n: i64 } | { k: string, readonly n: f64 }`, whose literals tell
+  nothing, are equal where they are as either member. `==` takes such a record as one of them.
 - The code of a large union with two lists that are stored alike, such as `K[]` and `string[]` or `T[]` and `readonly T[]`,
   grows with each place. The function would have to give such a list the layout for both, as `lists.vl:asOne` does.
 - A record that fits two members of a union goes by its box, which names one: `{ x: 3, y: 4 }` that went in as an

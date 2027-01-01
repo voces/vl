@@ -19,13 +19,17 @@ import {
   isNumbered,
   joinVar,
   let_,
+  local,
   openBody,
   stmt,
+  when,
 } from "./code"
 import { agrees, arrive, deliver } from "./deliver"
 import {
   NO,
+  areReadApart,
   holdsFunc,
+  holdsName,
   isAny,
   isKnown,
   isRecord,
@@ -53,6 +57,7 @@ import {
   layoutsIn,
   literalBase,
   membersOf,
+  nameless,
   placesIn,
   rootOf,
   same,
@@ -380,7 +385,8 @@ function waysTo(ts: Types, from: i32, to: i32): Way[] {
 
 // The member of union `to` that takes a record, list or map of type `own`, the type of a storage, which has neither
 // literals nor nominal types: `to` itself where the types alone say it, else the one that would take it without those of
-// its own. NEVER where there is none, and -1 where the storage doesn't say which it came as.
+// its own. Several that `to` stores alike are all given, since their literals tell them apart there as in any value. NEVER
+// where there is none, and -1 where the storage doesn't say which it came as.
 export function memberFor(ts: Types, own: i32, to: i32): i32 {
   const goes = (a: i32, b: i32) => deliver(ts, a, b, false).how != "refused"
   const all = membersOf(ts, to)
@@ -390,7 +396,11 @@ export function memberFor(ts: Types, own: i32, to: i32): i32 {
   if all.every((x) => goes(own, x)) { return to }
   if all.some((x) => goes(own, x)) { return -1 }
   // One that goes to each of the others is where its values go.
-  return all.find((x) => all.every((y) => x == y || goes(x, y))) ?? -1
+  const one = all.find((x) => all.every((y) => x == y || goes(x, y)))
+  if one != null { return one }
+  const places = all.map((x) => placesIn(ts, to, x))
+  const isOnePlace = places.every((p) => p.length == 1 && p[0] == places[0][0])
+  return if isOnePlace && all.every((x) => !holdsName(ts, x)) { unionOf(ts, all) } else { -1 }
 }
 
 // Whether a value of type `t` is a record, a list, a map or a set.
@@ -1003,6 +1013,80 @@ export function anyWay(w: Walk, v: Value, build: (x: Value) => Opnd): Opnd {
   return rest.gives
 }
 
+// Whether `build` gives yes for what `v`, in a box, is by one of the ways that it is stored in, each asked in turn.
+export function someWay(w: Walk, v: Value, build: (x: Value) => Opnd): Opnd {
+  const o = lasting(w, v.op)
+  const out = local(w.b, BOOL)
+  assign(w.b, out, imm(BOOL, 0))
+  for x in waysIn(w.ts, v.ty) {
+    when(w.b, step(w, BOOL, BOX_IS, o, x.from), () => {
+      const gives = build(plain(x.ty, take(w, o, v.ty, x)))
+      assign(
+        w.b,
+        out,
+        let_(w.b, BOOL, { poOp: "or", poArgs: [ovOf(out), gives] }),
+      )
+    })
+  }
+  return ovOf(out)
+}
+
+// Whether `o`, in a box, is the first of `ways`, `x`. A record may be stored in a way that its own member and another one
+// have, as one with an `i32` is for two `readonly` fields of wider numbers. Only its literals then say which it is.
+function isOfWay(w: Walk, o: Opnd, x: Way, ways: Way[]): Opnd {
+  const others: i32[] = []
+  if isOwnRecord(w.ts, x.from) {
+    for y in ways {
+      if y.from != x.from
+        && isOwnRecord(w.ts, y.from)
+        && areReadApart(w.ts, x.ty, y.ty) {
+        others.push(...membersOf(w.ts, y.ty))
+      }
+    }
+  }
+  const told = if others.length == 0 { NEVER } else { tagsOf(w.ts, membersOf(w.ts, x.ty), others, []) }
+  return if told == NEVER { step(w, BOOL, BOX_IS, o, x.from) } else { step(w, BOOL, BOX_LOOK, o, told) }
+}
+
+// The fields of records `ms`, at any depth, whose literals may tell one of them from `others`, as a record type, or
+// `NEVER` where there are none. `around` are the types that this one is in.
+function tagsOf(ts: Types, ms: i32[], others: i32[], around: i32[]): i32 {
+  const recordIn = (m: i32) => typeAt(ts, structure(ts, slotType(ts, ownOf(ts, m))))
+  const first = recordIn(ms[0])
+  if first.form != "record" { return NEVER }
+  const typesAt = (all: i32[], name: string) => all
+    .map(recordIn)
+    .filter((n) => n.names.includes(name))
+    .map((n) => n.kids[n.names.indexOf(name)])
+  const out: { name: string, ty: i32, readonly_: boolean }[] = []
+  for name in first.names {
+    const kids = typesAt(ms, name)
+    const beside = typesAt(others, name)
+    if kids.length < ms.length
+      || beside.every((k) => kids.every((t) => same(ts, t, k))) {
+      continue
+    }
+    const t = nameless(ts, unionOf(ts, kids))
+    const parts = membersOf(ts, t).filter((m) => m != NULL)
+    let ty = NEVER
+    if parts.length > 0 && parts.every((m) => isLiteral(ts, shapeOf(ts, m))) {
+      ty = t
+    } else if parts.length > 0
+      && parts.every((m) => isRecord(ts, m))
+      && !around.includes(t) {
+      const records = beside.filter((k) => isRecord(ts, k))
+      if records.length > 0 {
+        ty = tagsOf(ts, parts, records, around.concat([t]))
+      }
+      if ty != NEVER && parts.length < membersOf(ts, t).length {
+        ty = unionOf(ts, [ty, NULL])
+      }
+    }
+    if ty != NEVER { out.push({ name, ty, readonly_: true }) }
+  }
+  return if out.length == 0 { NEVER } else { recordOf(ts, out) }
+}
+
 // What `build` gives, of type `ty`, where value `o` of type `from` is one of `ways`, and `other` where it is
 // none of them. The last way needs no test where there is no other.
 function oneOfWays(
@@ -1016,7 +1100,7 @@ function oneOfWays(
 ): Opnd {
   const x = ways[0]
   if ways.length == 1 && other == null { return build(x) }
-  const is_ = if isBox(w.ts, from) { step(w, BOOL, BOX_IS, o, x.from) } else { isNull(w, o, from) }
+  const is_ = if isBox(w.ts, from) { isOfWay(w, o, x, ways) } else { isNull(w, o, from) }
   const out = if ty == VOID { -1 } else { joinVar(w.b, ty) }
   const give = (v: Opnd) => {
     if out >= 0 { assign(w.b, out, v) }

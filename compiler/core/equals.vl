@@ -39,6 +39,7 @@ import {
   sharesLayout,
 } from "./by_layout"
 import {
+  areReadApart,
   hasOwnHash,
   holdsRecord,
   kindOf,
@@ -46,6 +47,7 @@ import {
   madeAs,
   madeKind,
   ownOf,
+  readTwoWays,
 } from "./fits"
 import { elementOf, fieldOf, keyOf } from "./joins"
 import { inside, lengthOf, readOf } from "./lists"
@@ -131,7 +133,7 @@ import {
   showAlike,
   somethingOf,
 } from "./overlaps"
-import { eachWay, inSlotOf, isNull, present, step } from "./unions"
+import { eachWay, inSlotOf, isNull, present, step, toldApart } from "./unions"
 import { compared } from "./strings"
 import {
   BOOL,
@@ -631,7 +633,6 @@ function equalOf(
   const isShown = isShownApart(run.ts, a, b, how, xs, ys)
   const p = if xs.length == 1 && !isParted(run.ts, a) && !isShown { xs[0] } else { a }
   const q = if ys.length == 1 && !isParted(run.ts, b) && !isShown { ys[0] } else { b }
-  const isRecord = xs.concat(ys).some((t) => kindOf(run.ts, t).form == "record")
   const ring = if group == null { null } else { group.ring }
   const i = if ring == null { newReader(key, by, [p, q], BOOL) } else { deepInstance(key, [p, q], BOOL, by) }
   const w = settledWalk(run, i)
@@ -675,11 +676,9 @@ function equalOf(
       )
       asEach(w, y, near, (other) => {
         if isShown {
-          // Two maps that are stored alike hold the same numbers whatever their places show, but maybe not equal empty ones.
-          const isAlike = !isRecord
-            && one.ty == other.ty
+          const isAlike = one.ty == other.ty
             && !how.placed
-            && !linkEmpty(run.ts, [a, b])
+            && areAsStored(run.ts, [one.ty], [a, b])
           sameParts(
             w,
             ls,
@@ -850,7 +849,7 @@ export function bothAre(
         )
       },
       apart,
-      all != null && ![a, b].some((v) => sharesLayout(w.ts, all.ls, v.ty)),
+      if all != null && ![a, b].some((v) => sharesLayout(w.ts, all.ls, v.ty)) { "alone" } else if how.keys && [a, b].some((v) => readApart(w.ts, v.ty).length > 0) { "each" } else { "first" },
     ).op
   }
   const one = alikeBase(w.ts, a.ty)
@@ -1405,7 +1404,15 @@ function hashed(w: Walk, v: Value, code: Opnd): Opnd {
   // There is no such value to tell from others, or it is equal to none, as a function is.
   if isVacant(w.ts, v.ty) || !canBeEqual(w.ts, v.ty, v.ty) { return code }
   if s == NULL { return folded(w, code, imm(I32, NULL_HASH)) }
-  if isBox(w.ts, v.ty) { return eachWay(w, v, I32, (x) => hashed(w, x, code)) }
+  if isBox(w.ts, v.ty) {
+    const twice = readApart(w.ts, v.ty)
+    return eachWay(
+      w,
+      v,
+      I32,
+      (x) => if twice.includes(x.ty) { hashOfShared(w, x, twice, code) } else { hashed(w, x, code) },
+    )
+  }
   if mayBeNull(w.ts, v.ty) {
     const none = () => folded(w, code, imm(I32, NULL_HASH))
     return nullOr(w, v, none, (x) => hashed(w, x, code))
@@ -1425,6 +1432,44 @@ function hashed(w: Walk, v: Value, code: Opnd): Opnd {
     },
   )
   return if leaf { folded(w, code, h) } else { h }
+}
+
+// The records of union `t` that read a field as a number of another type than another record of it does, and have a field
+// that may tell the two apart. One that stores a narrower number may be each of them. A map's keys are stored without the
+// literals that tell which, so two keys are compared as each record that both may be: only the right one has their
+// literals.
+function readApart(ts: Types, t: i32): i32[] {
+  if !isBox(ts, t) { return [] }
+  const all = toldApart(ts, t).filter(
+    (x) => membersOf(ts, x).every((m) => kindOf(ts, m).form == "record"),
+  )
+  const mayTell = (x: i32, y: i32) => kindOf(ts, membersOf(ts, x)[0]).names.some((name) => {
+    const f = fieldOf(ts, x, name)
+    const g = fieldOf(ts, y, name)
+    return f >= 0 && g >= 0 && !readTwoWays(ts, f, g)
+  })
+  return all.filter(
+    (x) => all.some((y) => x != y && areReadApart(ts, x, y) && mayTell(x, y)),
+  )
+}
+
+// `hashed` for `v`, one of the records `all` of `readApart`: one hash whichever of them a key is taken as. So it is of the
+// fields that they all have, with each number as an `f64`, and without those that hold numbers of two types further in.
+function hashOfShared(w: Walk, v: Value, all: i32[], code: Opnd): Opnd {
+  const h = local(w.b, I32)
+  assign(w.b, h, folded(w, code, imm(I32, 0)))
+  const from = inPlace(w, v)
+  for name, k in inOrder(kindOf(w.ts, membersOf(w.ts, all[0])[0]).names) {
+    const ts = all.map((t) => fieldOf(w.ts, t, name))
+    if ts.some((t) => t < 0) { continue }
+    const isNumber = ts.every((t) => isNum(shapeOf(w.ts, t)))
+    if !isNumber && ts.some((t) => readTwoWays(w.ts, t, ts[0])) { continue }
+    const part = readField(w, from, name, -1)
+    const x = if isNumber { widest(w, part) } else { part }
+    const at = lasting(w, folded(w, code, imm(I32, k + 1)))
+    assign(w.b, h, binary(w.b, I32, "add", hashed(w, x, at), ovOf(h)))
+  }
+  return ovOf(h)
 }
 
 // The only layout that a `t` has, or `t`.
