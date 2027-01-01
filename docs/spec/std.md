@@ -38,8 +38,9 @@ import { x } from "std:nope" // refused: Cannot resolve import "std:nope"
 **What is not std.** What VL code cannot express is built into the compiler, as intrinsics with
 names like `__name__`. Their module is `vl:intrinsics`, today with only those for numbers, and it is
 not stable. std is where the promises are: it puts a function around an intrinsic where it promises
-more, and re-exports it where it does not. Fewer names are planned to be there without an import
-([modules.md §M5.3a](modules.md#m5-3a)).
+more, and re-exports it where it does not. A number intrinsic that does what an operator does is not
+re-exported. Fewer names are planned to be there without an import ([modules.md
+§M5.3a](modules.md#m5-3a)).
 
 > Why: You can see in a file's imports every std name that it calls. Each import stays small, with one module
 > for each subject. Code that you do not use is left out, so there is no reason to put more in one module.
@@ -321,7 +322,7 @@ program's exports, on every host, also on one that you write.
 | `std:io` | the program's standard streams, to write to ([STD3.6](#std3-6)) and read from ([STD3.7](#std3-7)) |
 | `std:json` | JSON as in RFC 8259: as a tree of values, the value at a path in it ([STD3.9](#std3-9)), read as a type ([STD3.10](#std3-10)), and written from a value ([STD3.10a](#std3-10a)) |
 | `std:map` | changing a map entry in place |
-| `std:math` | trigonometric and hyperbolic functions, length, cube root, exp, log and pow, with the same results on every host; the numeric intrinsics by their plain names (the bits of a NaN from one depend on the engine). `PI`, `INFINITY` and `NAN` are constants with the size of the place where they are used ([expressions.md §E9.1](expressions.md#e9-1)), and its functions take `f64` and `f32` |
+| `std:math` | trigonometric and hyperbolic functions, length, cube root, exp, log and pow, with the same results on every host; the number operations of [modules.md §M5.3](modules.md#m5-3) by their plain names (the bits of a NaN from one depend on the engine). `PI`, `INFINITY` and `NAN` are constants with the size of the place where they are used ([expressions.md §E9.1](expressions.md#e9-1)), and its functions take `f64` and `f32` |
 | `std:options` | long command-line options, read from a list of arguments |
 | `std:panic` | stopping the program on a bug |
 | `std:path` | POSIX-style paths as text: directory, file name, extension, joining |

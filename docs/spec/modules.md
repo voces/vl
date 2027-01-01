@@ -664,18 +664,20 @@ a list, a string or a number is found in its std module.
 **Number operations of the processor** come from `std:math`:
 
 ```vl
-import { divU, popcnt, sqrt } from "std:math"
+import { popcnt, sqrt } from "std:math"
 
 print(sqrt(9.0)) // prints 3
 print(popcnt(7)) // prints 3
-print(divU(-2, 2)) // prints 2147483647
 ```
 
 - **For floats:** `abs`, `min`, `max`, `sqrt`, `floor`, `ceil`, `trunc`, `nearest`, `copysign`. The
   first three also take integers ([expressions.md §E2.7](expressions.md#e2-7)).
-- **For integers:** `clz`, `ctz`, `popcnt`, `rotl`, `rotr`, `divU`, `remU`, `ltU`, `leU`, `gtU`, `geU`.
+- **For integers:** `clz`, `ctz`, `popcnt`, `rotl`, `rotr`.
 - **Between a float and its bits,** as an integer of the same size: `f32bits`, `f32fromBits`,
   `f64bits`, `f64fromBits`.
+
+To divide or compare without a sign, use `u32` or `u64` with the ordinary `~/`, `%` and `<`
+([types.md §T1.8](types.md#t1-8)).
 
 `std:math` re-exports each from `vl:intrinsics` under this plain name ([M4](#m4)), so it is the
 operation itself and not a function around it. If you use one of these names without an import or a
@@ -719,7 +721,7 @@ is not.
 > Why: Every intrinsic then has one home and one spelling. If only std may use them later, there is one place
 > to close.
 
-> Status: partial: only the 24 numeric intrinsics are in `vl:intrinsics`; the compiler intrinsics and the other moves are not built.
+> Status: partial: only the 24 numeric intrinsics are in `vl:intrinsics`; the compiler intrinsics and the other moves are not built. Six of the 24 (`__divU__`, `__remU__`, `__ltU__`, `__leU__`, `__gtU__`, `__geU__`) do what `u32` and `u64` do, and go once std uses those types.
 
 ### <a id="m5-3b"></a>**M5.3b** Using such a name for something else
 
