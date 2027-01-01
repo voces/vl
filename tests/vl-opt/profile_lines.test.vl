@@ -1,0 +1,234 @@
+// `vl run --profile=lines`: a report by source line of the objects that the program makes, and with `-O` of why a list
+// is not stored flat. `tests/vl/run_profile.test.vl` holds the other kinds of `--profile`.
+
+import { fail, it } from "std:test"
+import { split } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import {
+  binaryen,
+  env,
+  scratchDir,
+  vlEnv,
+  writeIn,
+} from "../vl/support/harness"
+
+type Ran = { code: i32, out: string, err: string }
+
+function runVl(args: string[]): Ran {
+  const r = vlEnv(
+    [...args, "--compiler", env("VL_COMPILER_WASM")],
+    [{ name: "VL_WASM_OPT", value: binaryen("wasm-opt") }],
+  )
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout),
+    err: decodeUtf8Lossy(r.stderr),
+  }
+}
+
+// Line 5 makes 1,000 records of 24 bytes that line 6 writes to, line 8 as many that a flat list holds.
+const LISTS = "type P = { x: i32, y: i32 }\n"
+  + "type Q = { x: i32, y: i32, z: i32 }\n"
+  + "function main() {\n"
+  + "  const ps: P[] = []\n"
+  + "  for i in 0 until 1000 { ps.push({ x: i, y: i }) }\n"
+  + "  for p in ps { p.x += 1 }\n"
+  + "  const qs: Q[] = []\n"
+  + "  for i in 0 until 1000 { qs.push({ x: i, y: i, z: 1 }) }\n"
+  + "  let s = ps[3].x\n"
+  + "  for q in qs { s = s ^ q.x ^ q.y ^ q.z }\n"
+  + "  print(s)\n"
+  + "}\n"
+  + "main()\n"
+
+// The rows of the report under the line `at`, up to the next line.
+function rowsOf(err: string, at: string): string {
+  let out = ""
+  let on = false
+  for l in split(err, "\n") {
+    if l.includes(".vl:") && l.slice(0, 16).trim() != "-" {
+      on = l.includes(at + "  ")
+    }
+    if on { out += l + "\n" }
+  }
+  return out
+}
+
+it(
+  "run --profile=lines: counts the objects of each line, and says why a list is not flat",
+  () => {
+    const dir = scratchDir("run-profile-lines")
+    const src = writeIn(dir, "lists.vl", LISTS)
+    for opt in ["", "-O"] {
+      const args = ["run", src, "--profile=lines"]
+      if opt != "" { args.push(opt) }
+      const r = runVl(args)
+      if r.code != 0 || r.out != "4\n" {
+        fail("exit \{r.code}, printed " + r.out + "\nstderr: " + r.err)
+      }
+      const boxed = rowsOf(r.err, "lists.vl:5")
+      if !boxed.includes("1,000 objects of 24 bytes") {
+        fail("line 5 " + opt + ":\n" + r.err)
+      }
+      const said = "not stored flat: a field of its records is written"
+      if boxed.includes(said) != (opt == "-O") {
+        fail("the reason at line 5 " + opt + ":\n" + r.err)
+      }
+      const flat = rowsOf(r.err, "lists.vl:8")
+      if flat.includes("1,000 objects") != (opt == "") {
+        fail("line 8 " + opt + ":\n" + r.err)
+      }
+      if flat.includes("not stored flat") {
+        fail("line 8 is flat " + opt + ":\n" + r.err)
+      }
+    }
+  },
+)
+
+it("run --profile=lines: reports on a program that exits or traps", () => {
+  const dir = scratchDir("run-profile-lines-end")
+  const head = "import { exit } from \"std:process\"\ntype P = { x: i32 }\nconst ps: P[] = []\nfor i in 0 until 50 { ps.push({ x: i }) }\n"
+  const ends = [
+    { tail: "exit(3)\n", err: "" },
+    {
+      tail: "if ps.length > 99 { exit(1) }\nprint(ps[50].x)\n",
+      err: "end.vl:6",
+    },
+  ]
+  for e in ends {
+    const src = writeIn(dir, "end.vl", head + e.tail)
+    const r = runVl(["run", src, "--profile=lines"])
+    if r.code == 0 { fail("exit 0\nstderr: " + r.err) }
+    if !rowsOf(r.err, "end.vl:4").includes("50 objects")
+      || !r.err.includes(e.err) {
+      fail("no counts, or no place of the trap:\n" + r.err)
+    }
+  }
+})
+
+// `xs.mapIndexed` calls back a function that calls std itself, and `quiet` stands before it.
+const CALLBACKS = "import { mapIndexed } from \"std:array\"\n"
+  + "import { padStart } from \"std:str\"\n"
+  + "function noise(n: i32): i32 {\n"
+  + "  const xs: i32[] = []\n"
+  + "  for i in 0 until n { xs.push(i) }\n"
+  + "  return xs.mapIndexed((x, i) => x + i).length\n"
+  + "}\n"
+  + "function main() {\n"
+  + "  const xs: i32[] = []\n"
+  + "  for i in 0 until 100000 { xs.push(i) }\n"
+  + "  const quiet = noise(3)\n"
+  + "  const loud = xs.mapIndexed((x, i) => \"\\{x}\".padStart(3).length)\n"
+  + "  print(quiet + loud.length)\n"
+  + "}\n"
+  + "main()\n"
+
+it(
+  "run --profile=lines: what std makes counts for the line that called it",
+  () => {
+    const dir = scratchDir("run-profile-lines-std")
+    const src = writeIn(dir, "calls.vl", CALLBACKS)
+    const plain = runVl(["run", src, "--profile=lines"])
+    if !rowsOf(plain.err, "calls.vl:12").includes(
+        "- 100,617 objects made in std or the runtime for it, ",
+      )
+      || plain.err.includes("(no known line)") {
+      fail("the lists that `mapIndexed` makes:\n" + plain.err)
+    }
+    const opt = runVl(["run", src, "--profile=lines", "-O"])
+    if rowsOf(opt.err, "calls.vl:11").includes(" - ")
+      || opt.err.includes("(no known line)") {
+      fail("line 11 makes next to nothing:\n" + opt.err)
+    }
+    // A callback makes nothing, and what std's code copied beside it makes is not said of its line.
+    const sorts = writeIn(
+      dir,
+      "sorts.vl",
+      "import { sorted } from \"std:array\"\n"
+        + "type P = { x: i32 }\n"
+        + "function byX(a: P, b: P): boolean { return a.x < b.x }\n"
+        + "function main() {\n"
+        + "  const ps: P[] = []\n"
+        + "  for i in 0 until 1000 { ps.push({ x: 1000 - i }) }\n"
+        + "  print(ps.sorted(byX)[0].x)\n"
+        + "}\n"
+        + "main()\n",
+    )
+    const s = runVl(["run", sorts, "--profile=lines", "-O"])
+    if rowsOf(s.err, "sorts.vl:3").includes(" made ")
+      || !s.err.includes("(code of std that `-O` copied there") {
+      fail("line 3 makes nothing:\n" + s.err)
+    }
+    // In a program of two files, `wasm-opt` gives the start function another name.
+    writeIn(
+      dir,
+      "add.vl",
+      "export function add(a: i32, b: i32): i32 { return a + b }\n",
+    )
+    const files = writeIn(
+      dir,
+      "files.vl",
+      "import { mapIndexed } from \"std:array\"\n"
+        + "import { add } from \"./add\"\n"
+        + "const xs: i32[] = []\n"
+        + "for i in 0 until 100000 { xs.push(add(i, 1)) }\n"
+        + "const ys = xs.mapIndexed((v, i) => v + i)\n"
+        + "print(ys.length)\n",
+    )
+    const two = runVl(["run", files, "--profile=lines", "-O"])
+    if !two.err.includes("in the top-level code")
+      || two.err.includes("(no known line)") {
+      fail("the start function of two files:\n" + two.err)
+    }
+  },
+)
+
+it(
+  "run --profile=lines: says each reason, of a list that std fills or writes to as well",
+  () => {
+    const dir = scratchDir("run-profile-lines-why")
+    const src = writeIn(
+      dir,
+      "why.vl",
+      "import { Rng } from \"std:random\"\n"
+        + "type C = { n: i32, m: i32 }\n"
+        + "const small: C[] = [{ n: 1, m: 2 }]\n"
+        + "small[0].n = 5\n"
+        + "const big: C[] = []\n"
+        + "for i in 0 until 1000 { big.push({ n: i, m: 1 }) }\n"
+        + "print(\"\\{small[0] === big[0]}\")\n"
+        + "const rs: Rng[] = []\n"
+        + "for i in 0 until 1000 { rs.push(Rng(i)) }\n"
+        + "print(rs[3].nextBelow(10) < 10)\n",
+    )
+    const r = runVl(["run", src, "--profile=lines", "-O"])
+    const big = rowsOf(r.err, "why.vl:6")
+    if !big.includes("is written (why.vl:4)")
+      || !big.includes("compared by identity (why.vl:7)") {
+      fail("line 6 lacks a reason:\n" + r.err)
+    }
+    const rs = rowsOf(r.err, "why.vl:9")
+    if !rs.includes("is written (std:random:") || rs.includes("compared") {
+      fail("std writes to an `Rng`, and nothing compares one:\n" + r.err)
+    }
+  },
+)
+
+it(
+  "run --profile=lines: names the types of the fields that a flat list doesn't take",
+  () => {
+    const dir = scratchDir("run-profile-lines-types")
+    const src = writeIn(
+      dir,
+      "types.vl",
+      "type P = { a: f64, on: boolean, b: i32 }\n"
+        + "const ps: P[] = []\n"
+        + "for i in 0 until 1000 { ps.push({ a: 1.0, on: true, b: i }) }\n"
+        + "print(ps[3].b)\n",
+    )
+    const r = runVl(["run", src, "--profile=lines", "-O"])
+    if !rowsOf(r.err, "types.vl:3").includes("names they are f64, i32, boolean\n") {
+      fail("no types of the fields:\n" + r.err)
+    }
+  },
+)

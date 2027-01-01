@@ -4,10 +4,11 @@ import { i32ToStr } from "./ast"
 import { Closed, SourcePlace } from "./core/closed"
 import { BoxedWhy, IrPlace, Module } from "./gen_state"
 import { RListPush, RMakeList, SEffect, SLet, SListSet, irOpndRep } from "./ir"
-import { MAX_LANES, READS_PER_STORE, nonNull } from "./ir_flat"
+import { MAX_LANES, READS_PER_STORE, nonNull, numberName } from "./ir_flat"
 import { LineNote } from "./line_counts"
-import { newLines, placesIn } from "./native/lines"
+import { newLines, placesIn } from "./source_places"
 import { repStoreBack } from "./ir_rep_store"
+import { Reps, repNodeKids } from "./rep_table"
 import { srcIsOwn } from "./src_rows"
 import { some } from "std:array"
 import { join } from "std:str"
@@ -38,10 +39,11 @@ export function boxedNotes(
   const out: LineNote[] = []
   for back, all in fillsOf(p, gen, lineOf) {
     const own = all.filter((s) => srcIsOwn(s.file))
-    const why = (gen.boxed[back] ?? []).map((w) => {
+    const list = gen.boxed[back]
+    const why = (list?.bxWhy ?? []).map((w) => {
       const by = if w.bwAt == null { null } else { lineOf(w.bwAt) }
       const at = if by == null { "" } else { " (" + by.file + ":" + i32ToStr(by.line) + ")" }
-      return sentence(w) + at
+      return sentence(w, gen.reps, list?.bxRec ?? -1) + at
     })
     const text = "the list filled here is not stored flat: " + join(why, "; ")
     for s in if own.length > 0 { own } else { all.slice(0, 1) } {
@@ -75,12 +77,11 @@ function fillsOf(
   return fills
 }
 
-// `w` in words, which its line follows.
-function sentence(w: BoxedWhy): string {
+// `w` in words, which its line follows, for records at rep `rec`.
+function sentence(w: BoxedWhy, reps: Reps, rec: i32): string {
   return match w.bwWhy {
     "null" => "it may hold null"
-    "shape" => "its records have fields of different types, or more than "
-      + i32ToStr(MAX_LANES)
+    "shape" => shapeSaid(reps, rec)
     "written" => "a field of its records is written"
     "compared" => "its records are compared by identity"
     "host" => "the host gets its records, and may compare them"
@@ -92,4 +93,17 @@ function sentence(w: BoxedWhy): string {
       + " fields for each that it stores"
     "shared" => "a map, or a list of another type, has the same storage"
   }
+}
+
+// What of the fields of record rep `rec` a flat list doesn't take.
+function shapeSaid(reps: Reps, rec: i32): string {
+  const types = repNodeKids(reps, rec).map((k) => numberName(reps, k))
+  if types.length > MAX_LANES {
+    return "its records have "
+      + i32ToStr(types.length)
+      + " fields, and a flat list takes at most "
+      + i32ToStr(MAX_LANES)
+  }
+  return "its fields are not all of one number type; in the order of their names they are "
+    + join(types, ", ")
 }

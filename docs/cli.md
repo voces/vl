@@ -208,7 +208,7 @@ vl: profile: time is sampled where a loop or a function begins, so a loop's line
     4%     9%  main.vl:8  for i in 0 until 200000 { ps.push({ a: i as f64, b: i, c: 2.0, d: 3 }) }
                - 200,000 objects of 48 bytes (9.6 MB), 8 bytes of each lost between its fields
                - 17 arrays of list elements, 123,376 bytes on average (2.1 MB)
-               - the list filled here is not stored flat: its records have fields of different types, or more than 8
+               - the list filled here is not stored flat: its fields are not all of one number type; in the order of their names they are f64, i32, f64, i32
 ```
 
 - `time` is the line's share of the samples: the innermost line of your own files on the stack, so
@@ -219,7 +219,7 @@ vl: profile: time is sampled where a loop or a function begins, so a loop's line
   `in the top-level code` where `-O` copied the function there as well; run without
   `-O` to see the line. The sizes are
   those of wasmtime's default collector.
-- With `-O`, a list of records of numbers that is not stored flat has each reason, with the
+- With `-O`, a list of records of numbers and booleans that is not stored flat has each reason, with the
   line that causes it where one does. A flat list keeps the numbers side by side in one array.
 
 Counting makes the program somewhat slower, so compare run times without it. It needs the source: a

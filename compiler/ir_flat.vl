@@ -103,8 +103,19 @@ function unitOf(f: IrFn): Unit {
   return { fuFn: f, fuDu: irDuOf(f), fuHidden: hiddenVars(f) }
 }
 
+// What the source calls number or boolean rep `r`, or "" for any other.
+export function numberName(reps: Reps, r: i32): string {
+  const n = repNodeAt(reps, r)
+  if !(n is RPrim) { return "" }
+  return match n.rpK {
+    "bool" => "boolean"
+    "i32" | "i64" | "f32" | "f64" | "u8" => n.rpK
+    "null" | "str" | "v128" => ""
+  }
+}
+
 // The wasm type of number rep `r`, or -1.
-export function numByte(reps: Reps, r: i32): i32 {
+function numByte(reps: Reps, r: i32): i32 {
   const n = repNodeAt(reps, r)
   if !(n is RPrim) || n.rpPacked != 0 { return -1 }
   return match n.rpK {
@@ -385,10 +396,10 @@ export function flatDecideUnits(rs: Recs, of: Map<i32, IrFn>) {
     const rec = if n is RList && back >= 0 { nonNull(reps, n.rlsElem) } else { -1 }
     const e = if rec < 0 { null } else { repNodeAt(reps, rec) }
     if !(n is RList) || !(e is RRecord) || hasBack(rows, back) { continue }
-    if !e.rrFields.every((k) => numByte(reps, k) >= 0) { continue }
+    if !e.rrFields.every((k) => numberName(reps, k) != "") { continue }
     const why = whyBoxed(rs, sc, n.rlsElem, boxed[back] ?? false)
     if why.length > 0 {
-      rs.gen.boxed[back] = why
+      rs.gen.boxed[back] = { bxRec: rec, bxWhy: why }
       continue
     }
     const s = shapeOf(reps, n.rlsElem)
@@ -404,8 +415,8 @@ export function flatDecideUnits(rs: Recs, of: Map<i32, IrFn>) {
   return flatDecided(rs.gen, rows)
 }
 
-// Each reason why a list of records of numbers alone, at rep `rec` or null, stays boxed; none for one stored flat. `shared`:
-// something other than such a list names its backing.
+// Each reason why a list of records of numbers and booleans alone, at rep `rec` or null, stays boxed; none for one
+// stored flat. `shared`: something other than such a list names its backing.
 function whyBoxed(rs: Recs, sc: Scan, rec: i32, shared: boolean): BoxedWhy[] {
   if repNodeAt(rs.gen.reps, rec) is RNullable {
     return [{ bwWhy: "null", bwAt: null }]

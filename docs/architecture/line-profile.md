@@ -31,7 +31,7 @@ that makes an object. The reasons for a list that is not flat are those of [`fla
 
 ## How it is checked
 
-`tests/vl/run_profile.test.vl` holds the counts by line, plain and with `-O`, for std's callbacks, and at an exit and a trap, and which
+`tests/vl-opt/profile_lines.test.vl` holds the counts by line, plain and with `-O`, for std's callbacks, and at an exit and a trap, and which
 reasons a list has.
 
 ## Gaps
