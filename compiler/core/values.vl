@@ -940,7 +940,9 @@ export type Run = {
   // Whether a number grew since the places that functions share last forgot what they took, and whether they are to.
   grown: boolean,
   clears: boolean,
-  // How often a use that refused number `node` was put off for that.
+  // By `numberKey`, the numbers of variables that stay `i32`s since something is wrong with an `i64` (`module.vl:asksOwn`).
+  short: Set<string>,
+  // How often the use that refuses a number, by its node, has waited for that.
   doubted: Map<i32, i32>,
   waited: boolean,
   takes: Takes,
@@ -2172,6 +2174,12 @@ export function mayTell(w: Walk, h: Instance): boolean {
   return h === w.i || !w.i.near || h.near
 }
 
+// Whether `h` holds what functions need the numbers from around them as (`needsName`).
+export function holdsNeeds(h: Instance): boolean {
+  return startsWith(h.key, COMMON + NUMBER)
+    || startsWith(h.key, COMMON + NEAR + NUMBER)
+}
+
 // Has what read `h` walked again: this walk, those of `Run.readers` where none is over, or else the whole module.
 function changed(w: Walk, h: Instance) {
   if h === w.i {
@@ -2179,8 +2187,7 @@ function changed(w: Walk, h: Instance) {
     w.shortened = false
     return
   }
-  const isNeeds = startsWith(h.key, COMMON + NUMBER)
-    || startsWith(h.key, COMMON + NEAR + NUMBER)
+  const isNeeds = holdsNeeds(h)
   // What handed the numbers over reads the needs as its walk ends.
   if isNeeds && (w.run.readers[h.key] ?? []).every((i) => i.at >= 0) { return }
   const m = w.run.modules[w.run.open]
@@ -2212,7 +2219,7 @@ function resized(w: Walk, h: Instance) {
   const { run } = w
   if !h.near && !w.i.near { run.grown = true }
   if h !== w.i || (run.retold[ownerOf(h)] ?? 0) >= MOST_RETOLD { return }
-  const m = run.modules[run.open]
+  const m = w.run.modules[w.run.open]
   if h.near {
     run.anew.add(ownerOf(h))
   } else if run.begins && m != null {
@@ -3714,6 +3721,11 @@ export function raiseNumber(w: Walk, h: Instance, node: i32, to: i32) {
   if h.raised[node] != now { resized(w, h) }
 }
 
+// What `Run.short` calls the number of the `let` at `node`, which `h` keeps.
+export function numberKey(h: Instance, node: i32): string {
+  return h.key + " " + intText(node)
+}
+
 // Tells each variable whose number `v` may be that it goes to a place of type `at`.
 function goesTo(w: Walk, v: Value, at: i32) {
   widen(w, v.read, at)
@@ -3729,7 +3741,11 @@ export function widen(w: Walk, r: Binding | null, at: i32) {
   const to = if r.ty == I32 { I64 } else { F32 }
   const h = keeperOf(w, r, r.width)
   const had = h.raised[r.width]
-  if !canChange(w, h) || to == I64 && h.narrow[r.width] == true { return }
+  if !canChange(w, h)
+    || to == I64
+      && (h.narrow[r.width] == true || w.run.short.has(numberKey(h, r.width))) {
+    return
+  }
   if !(r.ty == I32 || r.ty == F64 && had == null) || had == to { return }
   const all = shapeMembers(w.ts, unnamed(w.ts, at))
   if all.includes(to) && !all.includes(r.ty) { raiseNumber(w, h, r.width, to) }

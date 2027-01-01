@@ -91,7 +91,6 @@ import {
   Types,
   UNKNOWN,
   intText,
-  isNumber,
 } from "./table"
 import { armType, choose, expr, innerAt } from "./exprs"
 import { judgeGetters } from "./contract"
@@ -132,7 +131,16 @@ import { listOf } from "./types"
 import { Decl, fieldTree, newReading, typeOfDecl } from "./annotations"
 import { literalInto, literalOf, narrowedTo, restored } from "./unions"
 import { writtenPast } from "./grants"
-import { Run, askAmong, funcAt, lambdaAt, newWalk } from "./values"
+import {
+  Run,
+  askAmong,
+  funcAt,
+  holdsNeeds,
+  lambdaAt,
+  mayBeNull,
+  newWalk,
+  numberKey,
+} from "./values"
 import {
   declNameTokOf,
   fnTpBoundOf,
@@ -276,6 +284,7 @@ export function newRun(
     drops: false,
     grown: false,
     clears: false,
+    short: Set(),
     doubted: Map(),
     waited: false,
     takes: { on: false, wanted: false },
@@ -614,6 +623,7 @@ function settleModule(
   let fills = 0
   let grows = 0
   const tells: Tells = { refused: 0, guessed: 0, mayTake: true }
+  const trial = newTrial()
   let own: Instance[] = []
   run.roundKnew = -1
   // Each round gives a variable or an open part another type, and none takes more than four, but that a part which gets
@@ -664,23 +674,33 @@ function settleModule(
       run.solve.crowded = -1
       break
     }
-    if !run.stale && isFilled && !tellsMore { break }
+    if !run.stale
+      && isFilled
+      && !tellsMore
+      && !asksOwn(run, trial, [start].concat(m.cells), own.concat(shown), commons) {
+      break
+    }
     if run.waited { waits += 1 } else { rounds += 1 }
-    const isReset = tellsMore || run.drops
+    const isReset = tellsMore || run.drops || trial.goes
     if isReset || run.clears || !isFilled {
       // The start and the variables may know functions that filled a list of another type, or what a call gave before
       // its place said more.
       const shared = [start]
         .concat(m.cells)
         .concat(run.commons.values().slice(commons, run.commons.length))
-      clearShared(run, shared, !isReset)
+      clearShared(shared, !isReset)
       if tellsMore {
         for i in shared { i.shorts = Set() }
       }
-      if run.clears {
+      if run.clears || trial.goes {
         run.filled = Map()
         run.grown = false
-        grows += 1
+        if run.clears { grows += 1 }
+      }
+      if trial.goes {
+        for i in shared { freshen(i) }
+        run.doubted = Map()
+        trial.goes = false
       }
       if tellsMore {
         run.dropped = Set()
@@ -745,12 +765,142 @@ function beginRound(run: Run, mayWait: boolean) {
   run.retold = Map()
 }
 
+// A search for the numbers that stay `i32`s (`asksOwn`).
+type Trial = {
+  // How much is wrong at best so far.
+  wrong: i32,
+  // Those that the round tries: all as `i32`s, or a group that gets its `i64` back.
+  now: string[],
+  // Those still to be given back, in groups.
+  left: string[][],
+  at: "before" | "all" | "some" | "over",
+  // Whether the next round begins from nothing.
+  goes: boolean,
+}
+
+function newTrial(): Trial {
+  return { wrong: 0, now: [], left: [], at: "before", goes: false }
+}
+
+// Whether another round follows, which has the numbers of variables that became `i64`s stay `i32`s where something is wrong
+// beside a place that began empty, or gives a group of them the `i64` back (core/numbers.md). `own` are the top level and
+// the variables of the module, and `others` the functions that it is asked for.
+function asksOwn(
+  run: Run,
+  t: Trial,
+  own: Instance[],
+  others: Instance[],
+  commons: i32,
+): boolean {
+  if t.at == "over" { return false }
+  const reached = withChecks(run, own.concat(others))
+  let wrong = 0
+  for i in reached { wrong += i.faults.length }
+  let back = false
+  if t.at == "before" {
+    t.now = if wrong == 0 { [] } else { suspects(run, own, reached, commons) }
+    if t.now.length == 0 {
+      t.at = "over"
+      return false
+    }
+    for k in t.now { run.short.add(k) }
+    t.wrong = wrong
+    t.at = "all"
+    t.goes = true
+    return true
+  }
+  if t.at == "all" {
+    if wrong < t.wrong {
+      t.wrong = wrong
+      splits(t, t.now)
+    } else {
+      for k in t.now { run.short.delete(k) }
+      back = true
+    }
+    t.at = "some"
+  } else if wrong > t.wrong {
+    for k in t.now { run.short.add(k) }
+    splits(t, t.now)
+    back = true
+  } else {
+    t.wrong = wrong
+  }
+  if t.left.length == 0 {
+    t.at = "over"
+  } else {
+    t.now = t.left.pop()
+    for k in t.now { run.short.delete(k) }
+    back = true
+  }
+  t.goes = back
+  return back
+}
+
+// Has both halves of `all`, which can't all be `i64`s, tried by themselves.
+function splits(t: Trial, all: string[]) {
+  if all.length < 2 { return }
+  const half = all.length ~/ 2
+  t.left.push(all.slice(0, half))
+  t.left.push(all.slice(half, all.length))
+}
+
+// The numbers that `asksOwn` tries: those that became `i64`s beside a place that began empty.
+function suspects(
+  run: Run,
+  own: Instance[],
+  reached: Instance[],
+  commons: i32,
+): string[] {
+  const out: string[] = []
+  const add = (i: Instance) => {
+    for node, ty in i.raised {
+      // A place may still have the `i64` of one that went back to an `i32`.
+      if node >= 0 && (ty == I64 || ty == I32 && i.narrow[node] == true) {
+        out.push(numberKey(i, node))
+      }
+    }
+  }
+  const began = (i: Instance) => {
+    return i.opens.values().some((o) => o.ty >= 0)
+      || i.raised.values().some((ty) => mayBeNull(run.ts, ty))
+  }
+  const shared = run.commons.values().slice(commons, run.commons.length)
+  const isShared = shared.some(began)
+  if isShared || own.some(began) {
+    for i in own { add(i) }
+  }
+  for h in shared {
+    if !holdsNeeds(h) { add(h) }
+  }
+  for i in reached {
+    if own.some((x) => x === i) || !isShared && !began(i) { continue }
+    if withChecks(run, [i]).some((x) => x.faults.length > 0) { add(i) }
+  }
+  return out
+}
+
+// The instances in `from`, and those that they call or only look into.
+function withChecks(run: Run, from: Instance[]): Instance[] {
+  const out = reachedFrom(run, from)
+  const seen: Set<string> = Set()
+  for i in out { seen.add(i.key) }
+  for i in out {
+    for key in i.code.checks.concat(i.calls.map((c) => c.key)) {
+      const at = run.all.byKey[key]
+      if at == null || seen.has(key) { continue }
+      seen.add(key)
+      out.push(run.all.list[at])
+    }
+  }
+  return out
+}
+
 // How many rounds of a module may each have its places forget what they took.
 const MOST_GROWS = 100
 
 // Has `shared`, places that outlive a round, forget what they took from numbers that had another size, but where it `keeps`
 // them for the sizes of their own numbers.
-function clearShared(run: Run, shared: Instance[], keeps: boolean) {
+function clearShared(shared: Instance[], keeps: boolean) {
   for i in shared {
     const widths = if keeps { widthsOf(i) } else { null }
     i.raised = Map()
@@ -758,6 +908,13 @@ function clearShared(run: Run, shared: Instance[], keeps: boolean) {
     i.compared = NO_COMPARED
     i.opens = Map()
   }
+}
+
+// Has `i`, a place that outlives a round, keep nothing that the numbers of the rounds before had it choose.
+function freshen(i: Instance) {
+  i.narrow = Map()
+  i.joins = Map()
+  i.shorts = Set()
 }
 
 // Lets go of the instances after the first `count` for another round, which begins with their `Widths`, or with none where
@@ -827,6 +984,7 @@ function askStill(
   let waits = 0
   let grows = 0
   const tells: Tells = { refused: 0, guessed: 0, mayTake }
+  const trial = newTrial()
   run.roundKnew = -1
   run.takes.on = false
   run.grown = false
@@ -847,27 +1005,33 @@ function askStill(
       rounds = 0
       keepMade(run, m, before)
     }
-    if run.clears {
-      clearShared(
-        run,
-        run.commons.values().slice(commons, run.commons.length),
-        true,
-      )
+    const isDone = !run.stale
+      && !tellsMore
+      && !asksOwn(run, trial, [], out, commons)
+    const isReset = tellsMore || trial.goes
+    if run.clears || trial.goes {
+      const shared = run.commons.values().slice(commons, run.commons.length)
+      clearShared(shared, !trial.goes)
       for name in run.filled.keys().slice(filled, run.filled.length) {
         run.filled.delete(name)
       }
       run.grown = false
-      grows += 1
+      if run.clears { grows += 1 }
+      if trial.goes {
+        for i in shared { freshen(i) }
+        run.doubted = Map()
+        trial.goes = false
+      }
       rounds = 0
     }
-    if !run.stale && !tellsMore || rounds > most() || grows > MOST_GROWS {
+    if isDone || rounds > most() || grows > MOST_GROWS {
       run.mayWait = false
       run.all.widths = Map()
       closeCommons(run)
       return out
     }
     if run.waited { waits += 1 } else { rounds += 1 }
-    goRound(run, before, tellsMore)
+    goRound(run, before, isReset)
   }
 }
 

@@ -101,6 +101,14 @@ So a use that would take back an `i64` after a number grew (`Run.grown`) asks fo
 where an `i32` would fit takes an `i64` back (`values.vl:arrive`): any other refuses the number at both sizes. A number
 grows once, and goes back once where a use refuses it (`Instance.narrow`), so this ends.
 
+**What an `i64` makes wrong keeps an `i32`.** A place that began empty takes the `i64` of a number and may go on to where only
+an `i32` or a float fits, where nothing tells of the number any more. So where something is wrong in a module that has
+settled, and a place began empty there, `module.vl:asksOwn` has all such numbers of the functions concerned stay `i32`s
+(`Run.short`) in a round that begins from nothing. If less is wrong then, each gets its `i64` back, a half of them at a
+time, unless more is wrong with it. If not, all get it back. Only a program with something wrong pays for these rounds.
+It is the rule of a call's argument (`solve.vl:asksFirm`) for a variable. One that a list or record was written with is
+refused, as [T9.5a](../../spec/functions.md#t9-5a) says for an argument.
+
 **Without a sign.** A `u32` or a `u64` ([T1.8](../../spec/types.md#t1-8)) is a type of its own in the checker and the
 machine's `i32` or `i64` in the program: `table.vl:machineOf` gives that one, and `unit.vl:mintedPrim` leaves the mark
 (`rep_node.vl:UNSIGNED`) out, so no list, map or helper is made twice. The machine's `i32` holds the low 32 bits of the
