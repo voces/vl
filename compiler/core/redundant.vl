@@ -2,7 +2,7 @@
 // D3.3): the body is walked once more without its annotations, and an annotation is redundant where
 // the binding has the same type then.
 
-import { F64, I32, I64, keyedNamed } from "./table"
+import { F64, I32, I64, intText, keyedNamed } from "./table"
 import {
   ArrayLit,
   AsExpr,
@@ -46,6 +46,7 @@ import {
   finds,
   holderOf,
   isGone,
+  isNum,
   newWalk,
 } from "./values"
 import { annTsWrittenOf, nodeAt, nodeChildren } from "./tree"
@@ -95,7 +96,7 @@ function isLent(w: Walk, p: Plain, node: i32, v: Value): boolean {
     return true
   }
   const d = nodeAt(node)
-  if v.read == null && d is LetDecl && d.letType >= 0 {
+  if d is LetDecl && d.letType >= 0 {
     const isWide = readsWider(w.ts, typeAt(w, d.letType))
     if readsByPlace(w, d.letInit, isWide, Set()) { return true }
     if isWide && startsEmpty(node) && filledIn(w, p).has(d.letName) {
@@ -277,6 +278,19 @@ function keptInAll(run: Run, all: Instance[]): Map<i32, boolean> {
   return out
 }
 
+// The calls in `i`, by node and function, without the `more` that `againOf` puts behind its key.
+export function callsOf(i: Instance, more: string): Set<string> {
+  const out: Set<string> = Set()
+  for c in i.calls {
+    out.add(intText(c.node) + " " + c.key.split(more).join(""))
+  }
+  return out
+}
+
+export function isSameSet(a: Set<string>, b: Set<string>): boolean {
+  return a.length == b.length && [...a.values()].every((x) => b.has(x))
+}
+
 // The bindings of `i` that keep their types without their annotations.
 function keptIn(run: Run, i: Instance): Map<i32, boolean> {
   const at: Map<i32, i32> = Map()
@@ -305,6 +319,17 @@ function keptIn(run: Run, i: Instance): Map<i32, boolean> {
       }
     }
     if same.length == drops.length {
+      // Without the annotation of a number, a call may take another function: one that it reads may be an `i64` then.
+      const key = "~~~~".slice(0, turn + 1)
+      const rest: Map<i32, boolean> = Map()
+      for node in drops.keys() {
+        if !isNum(shapeOf(run.ts, at[node] ?? -1)) { rest[node] = true }
+      }
+      if rest.length < drops.length
+        && !isSameSet(callsOf(i, key), callsOf(of, key)) {
+        drops = rest
+        continue
+      }
       return if of.faults.length <= i.faults.length && of.places.read == null { same } else { Map() }
     }
     drops = same

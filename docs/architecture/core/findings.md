@@ -142,7 +142,8 @@ passed over where a use, not its value, may have given it the type: one that a p
 widened list went to. An empty list, map or set takes its type of its uses, but not where functions share it,
 since their uses are not in the walk. A number literal keeps its annotation where some use would make it another
 number type. A function whose types a caller chooses is judged once, with nothing known of them.
-`driver.vl:reportRedundant` finds the text that `--fix` deletes.
+Where that walk calls another function than the body does, those of numbers stay, since a variable that one begins with may
+be an `i64` without it. `driver.vl:reportRedundant` finds the text that `--fix` deletes.
 
 A `const` with no annotation is an exact constant, so a `let` or an annotation can be all that gives a number its type
 (D3.3a). `typed_numbers.vl:typedNumbers` asks what the program would be without it. Each body of the entry module that reads
@@ -151,7 +152,8 @@ such a variable is walked twice more, once as it is and once with each of them r
 function. A number that goes to a place of several number types has to go there as the same kind of value in both
 (`Exact.places`), and so has the first value of a variable that functions share, since a use in another may give that its
 type. Where a body names such a variable, each variable that a use made an `i64` is kept, since the shared one may have its
-type of it (`Exact.shares`). The variables read in one that doesn't are kept, and so are all in a statement with a hexadecimal number that an
+type of it (`Exact.shares`). All are kept where a walk that starts with nothing known differs from the one that the program
+has, which went on from earlier rounds (`Seen.drifts`). The variables read in one that doesn't are kept, and so are all in a statement with a hexadecimal number that an
 `i32` and an `i64` read otherwise, since what stands beside it decides. The rest are walked again, until nothing differs. A
 kept `let` is a site for the linter (`reads typed`), which `prefer-const` passes over.
 
