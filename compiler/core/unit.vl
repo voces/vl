@@ -280,7 +280,7 @@ import {
   machineOf,
   typeAt,
 } from "./table"
-import { Layouts, canHold, repAt, repType, storageOf } from "./storage"
+import { Layouts, canHold, isMade, repAt, repType, storageOf } from "./storage"
 import { fixedLists } from "./fixed_lists"
 import { Fixed, readFixed } from "./fixed_records"
 import { opndText } from "./reuse"
@@ -363,6 +363,8 @@ type Build = {
   nullOf: Map<i32, i32>,
   // The reps of slots that hold records of several layouts.
   several: Map<i32, boolean>,
+  // The reps of records that the program never makes.
+  unmade: Set<i32>,
   // The reps whose values are on any struct type.
   structs: Map<i32, boolean>,
   // By rep: the reps of a list's elements or a record's fields.
@@ -749,6 +751,7 @@ export function buildProgram(
     nullOf: Map(),
     structs: Map(),
     several: Map(),
+    unmade: Set(),
     kids: Map(),
     later: [],
     maps: [],
@@ -1046,6 +1049,8 @@ function minted(p: Build, r: i32): i32 {
   const inner = p.minting
   p.minting = true
   const own = made(p, r, repAt(p.layouts, r))
+  const of = repType(p.layouts, r)
+  if of >= 0 && !isMade(p.ts, p.layouts, of) { p.unmade.add(own) }
   if !inner {
     p.minting = false
     setTypes(p)
@@ -1474,14 +1479,15 @@ function slid(p: Build, x: Opnd, a: i32, b: i32): Rhs {
 }
 
 // `x`, of rep `a` for a record in one of several layouts, at rep `b`, where that is of one layout: as a member of a
-// union whose records are read alike. Else null.
+// union whose records are read alike. The same for a record that the program never makes, which no slot has a layout
+// for (`storage.vl:layoutsOf`): no code gets there. Else null.
 function castTo(p: Build, x: Opnd, a: i32, b: i32): RRawOp | null {
   const inner = (r: i32) => {
     const n = repNodeAt(p.gen.reps, r)
     return if n is RNullable { n.rnInner } else { r }
   }
   const to = inner(b)
-  if !p.several.has(inner(a))
+  if !p.several.has(inner(a)) && !p.unmade.has(inner(a))
     || p.several.has(to)
     || !(repNodeAt(p.gen.reps, to) is RRecord) {
     return null
@@ -1775,7 +1781,7 @@ function irOf(p: Build, i: Instance, fit: Fitted | null): IrFn {
     for v in f.irVars.slice(vars) { p.kin[v.vRep] = true }
     placeSteps(s)
   }
-  if p.several.length > 0 || p.unions { addSteps(p, f) }
+  if p.several.length + p.unmade.length > 0 || p.unions { addSteps(p, f) }
   addMapReads(p, f)
   const vars = f.irVars.length
   splitNumbers(f, p.nullable, repOf(p, BOOL))
@@ -1972,7 +1978,9 @@ function addSteps(p: Build, f: IrFn) {
         && !p.structs.has(rep)
         && !(repNodeAt(f.reps, rep) is RBox) {
         const cast = if o is OVar && o.ov >= 0 { castTo(p, o, f.irVars[o.ov].vRep, rep) } else { null }
-        return if cast == null { o } else { atRep(s, o, rep, id, cast) }
+        if cast == null { return o }
+        p.kin[rep] = true
+        return atRep(s, o, rep, id, cast)
       }
       p.kin[rep] = true
       // A null written out there has no value that gets another rep.

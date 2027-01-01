@@ -43,7 +43,7 @@ them is, with no box, and a union of texts is a text.
 
 **Its text.** A string's hole asks for the `toString` of the value's own type (`overloads.vl:rendererOf`), and a type
 is that one by its declared name. A union of records keeps its name in a place, where each member may be a record
-of more fields (`types.vl:heldBy`). One without a name takes the `toString` of a union with its members, if one has, and a name for another declared type takes that one's.
+of more fields (`types.vl:heldBy`). One without a name takes the `toString` of a union with its members, if one has (`inspect` also of one inside it, `rendererWithin`), and a name for another declared type takes that one's.
 
 **From one type to another.** `unions.vl:restored` writes every step between two stored forms: into a box, out of one, or
 from one member's form to another's. A place written at several types holds what the type says, with the layouts that its

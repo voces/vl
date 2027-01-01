@@ -31,7 +31,8 @@ any other loop is refused. This runs on each build, since a callee in another mo
 the type, where no value has the name `T`. For a type parameter that is the type the instance has.
 
 **`__callsite__`.** `compiler/core/records.vl:callSite` builds the record of file, line and column at a
-call that leaves out a parameter with that default. Anywhere else the name is refused.
+call that leaves out a parameter with that default, and the source text of the first argument where the type has a field
+`arg`. Anywhere else the name is refused.
 
 **A `const` as a default.** One of another type than its parameter is wrong where the function is declared, whatever a test
 around it showed and whether or not a call leaves the argument out (`compiler/core/tops.vl:wrongDefaults`).

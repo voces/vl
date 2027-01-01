@@ -55,8 +55,8 @@ own sentinels (`lsp/src/moduleGraph.ts:WORKSPACE_SENTINELS`), a different fact.
 **`vl:intrinsics` is the compiler's own.** The one other scheme a specifier may name is the
 reserved module of the numeric intrinsics. `modResolveSpecifier` returns it verbatim, and the
 loader commits it itself, with no source, so no host reads it. Its exports are each numeric
-intrinsic spelled `__name__` (`compiler/driver.vl:intrOfExport`). `std:math` re-exports them
-under their plain names, which only an import or a declaration binds. The core gives an imported one its operation by
+intrinsic spelled `__name__` (`compiler/driver.vl:intrOfExport`). `std:math` re-exports those
+that no operator does under their plain names, which only an import or a declaration binds. The core gives an imported one its operation by
 its plain name.
 
 **The native host picks the root once per process.** `std_source` decides on first use and

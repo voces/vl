@@ -38,8 +38,9 @@ import { x } from "std:nope" // refused: Cannot resolve import "std:nope"
 **What is not std.** What VL code cannot express is built into the compiler, as intrinsics with
 names like `__name__`. Their module is `vl:intrinsics`, today with only those for numbers, and it is
 not stable. std is where the promises are: it puts a function around an intrinsic where it promises
-more, and re-exports it where it does not. Fewer names are planned to be there without an import
-([modules.md §M5.3a](modules.md#m5-3a)).
+more, and re-exports it where it does not. A number intrinsic that does what an operator does is not
+re-exported. Fewer names are planned to be there without an import ([modules.md
+§M5.3a](modules.md#m5-3a)).
 
 > Why: You can see in a file's imports every std name that it calls. Each import stays small, with one module
 > for each subject. Code that you do not use is left out, so there is no reason to put more in one module.
@@ -121,7 +122,8 @@ print(v) // prints 4
 ```
 
 A list, map, record or function is refused, and so is a union with one. Print an element or a field,
-or join a list into a string:
+or join a list into a string. To see a whole value while you write the program, use `debug`
+([STD3.6c](#std3-6c)):
 
 ```vl
 print([1]) // refused: print expects one scalar or string value
@@ -141,7 +143,7 @@ and a function, and a record or `new` type without a `toString(self: T)` in the 
 it. It also refuses `null`, so for a `T | null` you write `e ?? "null"`. A union without a `toString`
 of its own is refused if one of its members is, and only then.
 
-> Why: VL does not say how a list or a record looks as text, so `print` would have to make something up. You
+> Why: VL has no text for a list or a record that is fit for users, only one for debugging, which may change. You
 > write what you want.
 
 ## <a id="std2"></a>STD2. What std promises
@@ -313,6 +315,7 @@ program's exports, on every host, also on one that you write.
 | `std:compress` | compressing bytes and back: gzip, zlib and bare DEFLATE |
 | `std:copy` | copies of a value, as it is or with changes ([STD3.11](#std3-11), [STD3.11a](#std3-11a)) |
 | `std:date` | points in time, durations and calendar dates, conversion to and from UTC, and ISO 8601 text |
+| `std:debug` | any value as text, for whoever writes the program ([STD3.6c](#std3-6c)) |
 | `std:env` | the environment that the program started with |
 | `std:fmt` | numbers as text, and text as numbers |
 | `std:fs` | files and directories |
@@ -320,7 +323,7 @@ program's exports, on every host, also on one that you write.
 | `std:io` | the program's standard streams, to write to ([STD3.6](#std3-6)) and read from ([STD3.7](#std3-7)) |
 | `std:json` | JSON as in RFC 8259: as a tree of values, the value at a path in it ([STD3.9](#std3-9)), read as a type ([STD3.10](#std3-10)), and written from a value ([STD3.10a](#std3-10a)) |
 | `std:map` | changing a map entry in place |
-| `std:math` | trigonometric and hyperbolic functions, length, cube root, exp, log and pow, with the same results on every host; the numeric intrinsics by their plain names (the bits of a NaN from one depend on the engine). `PI`, `INFINITY` and `NAN` are constants with the size of the place where they are used ([expressions.md §E9.1](expressions.md#e9-1)), and its functions take `f64` and `f32` |
+| `std:math` | trigonometric and hyperbolic functions, length, cube root, exp, log and pow, with the same results on every host; the number operations of [modules.md §M5.3](modules.md#m5-3) by their plain names (the bits of a NaN from one depend on the engine). `PI`, `INFINITY` and `NAN` are constants with the size of the place where they are used ([expressions.md §E9.1](expressions.md#e9-1)), and its functions take `f64` and `f32` |
 | `std:options` | long command-line options, read from a list of arguments |
 | `std:panic` | stopping the program on a bug |
 | `std:path` | POSIX-style paths as text: directory, file name, extension, joining |
@@ -614,6 +617,95 @@ closed.
 > stops, so `vl run gen.vl | head` ends. 141 is what a shell reports in that case, and it is an exit code so
 > that every engine can give it. It replaces the code of `exit`, because without holding output back, the
 > program would have stopped at the write. It does not replace a trap, because a bug must not be hidden.
+
+### <a id="std3-6c"></a>**STD3.6c** Showing any value while you debug
+
+`inspect(x)` from `std:debug` gives the text of any value. `debug(x)` writes that text to standard error, with the
+place and the source text of `x`, and gives `x` back.
+
+```vl
+import { inspect } from "std:debug"
+
+type User = { name: string, hp: i32, items: string[] }
+const u: User = { name: "Ann", hp: 3, items: ["bow"] }
+print(inspect(u)) // prints { hp: 3, items: ["bow"], name: "Ann" }
+print(inspect("a\nb")) // prints "a\nb"
+```
+
+```vl
+import { debug } from "std:debug"
+
+function area(w: i32, h: i32): i32 { return debug(w * h) } // to standard error: main.vl:3: w * h = 12
+print(area(3, 4)) // prints 12
+```
+
+**Both take every value.** Only a `toString` that they call can fail ([STD3.6d](#std3-6d)).
+
+**`debug` writes the source text as it stands**, also a literal in it. A function of your own can pass its caller's
+place on:
+
+```vl
+import { DebugSite, debug } from "std:debug"
+
+function step(n: i32, at: DebugSite = __callsite__) { debug(n, at) }
+step(7) // to standard error: main.vl:4: 7 = 7
+```
+
+**A call of `debug` is a warning** ([diagnostics.md §D3.1](diagnostics.md#d3-1)), so that it is not left in a finished
+program. A call of `inspect` is not.
+
+> Why: `\{x}` and `print` take only values whose text someone has decided on, so a record with a password does not end
+> up in a log by accident. While you look for a bug you want to see everything. That has a name of its own, so a reader
+> sees which of the two is meant.
+
+### <a id="std3-6d"></a>**STD3.6d** How `inspect` writes a value
+
+| value | text |
+| --- | --- |
+| a number, `boolean` or `null` | `3`, `NaN`, `true`, `null` |
+| a string | in quotes, with escapes: `"a\nb"` |
+| a list | `[1, 2]` |
+| a record | `{ hp: 3, name: "Ann" }`, with the fields in the order of a walk ([functions.md §T9.12](functions.md#t9-12)) |
+| a map or a set | `Map { "a": 1 }`, `Set { 1, 2 }`, and so for `IdentityMap` and `IdentitySet` |
+| a value of a `new` type | as the value it holds |
+| a function, or a vector | `<function>`, `<vector>` |
+
+**A type's own `toString` writes its values** ([lexical.md §L7.3a](lexical.md#l7-3a)), also inside another value. So what
+a type hides in a string is hidden here too:
+
+```vl
+import { inspect } from "std:debug"
+
+type Password = new string
+function toString(self: Password): string { return "***" }
+print(inspect({ user: "ann", pw: "secret" as Password })) // prints { pw: ***, user: "ann" }
+```
+
+- That of a declared union also writes its members in a wider union, as a `Secret` in a `Secret | null`. A union is known
+  by its members there, whatever name it was written with.
+- A `toString(self: T)` that calls `inspect(self)` calls itself without end. Call `inspect` on the fields there.
+
+**The type of `x` decides.** Fields that it does not name are not shown, and a value that you pass on as another type is
+written as that type.
+
+**The text is one line**, unless a `toString` puts a line end in it.
+
+**A long value is cut off with `…`:** a record inside itself, whatever is more than 100 levels deep, and the rest after
+about a million bytes.
+
+```vl
+import { inspect } from "std:debug"
+
+type Node = { v: i32, next: Node | null }
+const n: Node = { v: 1, next: null }
+n.next = n
+print(inspect(n)) // prints { next: …, v: 1 }
+```
+
+**The text is for reading.** It may change with any release, so do not read it back or compare it. To store a value,
+use JSON ([STD3.10a](#std3-10a)).
+
+> Why: A string is in quotes also by itself, since `debug` would not show an empty one otherwise.
 
 ### <a id="std3-7"></a>**STD3.7** Reading standard input
 
