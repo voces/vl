@@ -67,11 +67,14 @@ generic call is. A value that a cast or a store makes says nothing of it. One th
 value (`lists.vl:named`, `values.vl:inVariable`) still says what it read. A `const` that the program begins with it is a
 variable of its own, whose uses say nothing of the first.
 
-**Who keeps the type.** One instance keeps what the uses said, and `values.vl:keeperOf` and `holderOf` alone name it: that
-of the function the variable is in, or, where a function inside reads it too, the one that stands for the shared variable
-(`values.vl:commonHolder`, `Binding.keeper`). Every function that reads it raises or narrows it there, and is walked
-again when another did. A parameter without a type that a function inside reads has one as well, and the function that
-has the parameter hands on to its caller what was asked there (`stmts.vl:asksCaller`).
+**Needs of functions inside.** A function that is handed a number from around it says what it needs the number as, and
+the function that hands it over takes that as a use of its own. The needs stand under the name of the one that has them
+and the types that it is handed (`values.vl:needsName`), which both sides know. `saysNeeds` writes them at the end of its
+walk: the `i64` that it, or a function that it hands the number on to, puts the number in, and the first place of another
+number type. `widen` and `narrowed` write there too where a `let` is used inside. The one that made or called it takes
+them at the end of its own walk (`hearsNeeds`), and is walked again if that is over. `handsNumbers` notes which functions
+it handed numbers to. So needs go outwards one function at a time, and no function's name tells of who made it, but that
+a number was widened and may go back. Where functions share the variable itself (`commonHolder`), its record keeps them.
 
 **Without a sign.** A `u32` or a `u64` ([T1.8](../../spec/types.md#t1-8)) is a type of its own in the checker and the
 machine's `i32` or `i64` in the program: `table.vl:machineOf` gives that one, and `unit.vl:mintedPrim` leaves the mark
@@ -91,7 +94,7 @@ operand; no literal type is one past an `i64`.
 
 - A `let` whose width depends on what else its place takes, or on the names in other functions.
 - A `let` that keeps its width because the type of the place of a choice is known only after the choice.
-- A `let` or a parameter that wraps because the use that needs an `i64` is in a function inside, or below a test of it.
+- A `let` or a parameter that wraps because the use that needs an `i64` is in a function inside, or below a test of it: `values.vl:variableOf` alone says which variable a value is.
 - A constant read one way by the estimate of a result and another by the code, but for the `>>>` in the gaps below: both
   take the one `Reading`.
 - An operator on a `u32` or a `u64` that works with a sign where its type is known: the type picks the instruction.
@@ -119,6 +122,8 @@ inside and below tests.
 
 ## Gaps
 
+- Nested functions that each widen a number of the one around them take about three times as long with each level: 12
+  levels take 8 seconds.
 - A pattern past the largest `i64` is refused beside a `u64`, since no literal type holds it.
 - At a place of several number types a constant beside a typed value takes the type that the two meet at: `~0` beside a
   `u32` is 4294967295 in an `i64 | f64`. So it does where the place is not known yet: as the argument of a generic
