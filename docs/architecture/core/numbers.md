@@ -4,20 +4,17 @@
 
 **Status:** partial. The gaps are below.
 
-**Invariant.** A number has the same value and the same type however many choices it goes through, whichever of their
-branches leave, and whether a use of it stands in its own function or in one inside that, or the program is refused. No
-function that neither reads the number nor hands it on has a say in it.
+**Invariant.** A number has the same value and the same type however many choices it goes through and whichever of their
+branches leave, and an `i64` that a function inside puts it in counts as one around that function, or else the program
+is refused or is what it is without the needs of functions inside.
 
 ## Interface
 
 | Asks | Of | Read by |
 |---|---|---|
+| what a function inside needs a number from around it as | the record of `compiler/core/values.vl:needsName`, written by `widen` and `saysNeeds` | `values.vl:hearsNeeds` |
+| whether these needs have a say in the function being walked | `compiler/core/values.vl:hears`, by `compiler/core/module.vl:hearsLess` | `values.vl:handsNumbers`, `functions.vl:bringAround`, `nulls.vl:goesAs` |
 | which variable a value is, as it was read or where a test showed its number | `compiler/core/values.vl:variableOf` | `values.vl:asked`, `calls.vl:handedOn`, `exprs.vl:begins`, `stmts.vl:commonDeclared` |
-| what a function inside needs a number from around it as | the record of `values.vl:needsName`, written by `widen`, `narrowed` and `saysNeeds` | `values.vl:hearsNeeds` |
-| the name that this record has | `values.vl:needsName` | `values.vl:handsNumbers`, `functions.vl:bringAround` |
-| whether a use keeps a parameter an `i32` | `compiler/core/calls.vl:isBlamed`, over `Code.calls` and `Code.checks` | `calls.vl:nearest` |
-| what a variable or a parameter is used as | `Instance.raised`, `Instance.narrow`, `Instance.uses` | `values.vl:holderOf`, `calls.vl:useOf` |
-| which size a number begins with where something is wrong with what the uses say | `compiler/core/number_search.vl:asksOwn`, in `Instances.sizes` and `Run.shortArgs` | `record.vl:beginsAs`, `values.vl:widen`, `calls.vl:nearest` |
 
 ## How it works
 
@@ -83,57 +80,33 @@ use asks for that by `values.vl:widen`, from the type of the place that the vari
 `i64` and no `i32`, or an `f32` and no `f64`, whatever else it takes. `goesTo` asks it for each value that is stored and
 for an arm of a choice whose place is known. A choice says itself which variables its arms read (`Value.reads`, which
 `namesMeeting` notes), for a place that is known only later, as the element type of a generic call is. A value that a
-cast or a store makes says nothing of it. One that a test made known does (`nulls.vl:readKnown`). A copy that the
-compiler makes of a value (`lists.vl:named`, `values.vl:inVariable`) still says what it read. A `const` that the program
-begins with it is a variable of its own, whose uses say nothing of the first.
+cast or a store makes says nothing of it. One that a test made known does (`nulls.vl:goesAs`). A copy that the compiler
+makes of a value (`lists.vl:named`, `values.vl:inVariable`) still says what it read. A `const` that the program begins
+with it is a variable of its own, whose uses say nothing of the first.
 
 **Needs of functions inside.** A function that is handed a number from around it says what it needs the number as, and
 the function that hands it over takes that as a use of its own. The needs stand under the name of the one that has them
 and the types of the places that it is handed them in. `values.vl:needsName` alone forms it: both sides ask it, the one
-with the types of the values that it hands over, the other with those that it has them at. A `let` is made larger by a
-place that says a type ([T2.5](../../spec/types.md#t2-5)): `widen` writes that, and `narrowed` that it has to stay. A
-parameter also by what it is handed on to ([T9.5a](../../spec/functions.md#t9-5a)): `saysNeeds` writes the `i64` that
-the function, or one that it hands the number on to, puts it in, the first place of another number type, and its
-`Use.least`, at the end of its walk. Each has a place of its own (`values.vl:wideAt`, `firstAt`, `leastAt`). The one
-that made or called the function takes them at the end of its own walk (`hearsNeeds`), and is walked again if that is
-over. It alone decides whether an `i64` goes back to an `i32`. Where it says no (`values.vl:isFirm`), it is walked again
-and hands the number over as a plain `i64` (`Binding.wide`), so that the use in the function inside is refused there.
-One that nothing in its block calls is asked too (`uncalled.vl:walkAlone`). `handsNumbers` notes which functions it
-handed numbers to. So needs go outwards one function at a time, and no function's name tells of who made it, but that a
-number was widened and may go back. Where functions share the variable itself (`commonHolder`), its record keeps them.
+with the types of the values that it hands over, the other with those that it has them at. What a place that says a type
+asks of a `let` ([T2.5](../../spec/types.md#t2-5)) is written by `widen`. What a function needs of a parameter, by
+itself or by what it hands it on to ([T9.5a](../../spec/functions.md#t9-5a)), is written by `saysNeeds` at the end of
+its walk: the `i64`, the first place of another number type, and its `Use.least`, each at a place of its own
+(`values.vl:wideAt`, `firstAt`, `leastAt`). The one that made or called the function (`handsNumbers`) takes them at the
+end of its own walk (`hearsNeeds`), and is walked again if that is over. One that nothing in its block calls is asked
+too (`uncalled.vl:walkAlone`). So needs go outwards one function at a time. Where functions share the variable itself
+(`commonHolder`), its record keeps them.
 
-**A new size begins the function again.** What a walk found before a number changed its size rests on a type that is no
-more: the element type of a list that began empty, or a function value that captured the number. So the function begins
-again (`values.vl:resized`) with nothing but the sizes of its numbers (`record.vl:widthsOf`), and a round of the whole
-module begins each function with those of the round before (`Instances.widths`). In a ring whose result others have read,
-that is so at once only for a result that is a number, which holds nothing of the old size; any other has the module go
-round again (`Run.stale`). A place that functions share, or a variable of the module, outlives the walk of the function.
-So a use that would take back an `i64` after a number grew (`Run.grown`) asks for a round that begins such places empty
-(`Run.clears`, `module.vl:clearShared`) and decides after it. All numbers with such a use wait for the same round, each
-at most `MOST_DOUBTS` times (`Run.doubted`), and a module has at most `MOST_FORGOT` such rounds (`Run.forgot`), where
-each of a chain of numbers waits for the one before. After those a use decides at once. So the rounds do not grow with
-the functions. Only a place where an `i32` would fit takes an `i64` back (`values.vl:arrive`): any other refuses the
-number at both sizes.
+**When they have no say.** An `i64` may go on to where only an `i32` or a float fits by a way that tells nothing of the
+number any more: through a list, a call, or a variable of another function. So where a module has settled and something
+in it is wrong, or had a call leave a number an `i32`, `module.vl:hearsLess` has it walked from the beginning. The needs
+of functions inside then have no say (`values.vl:hears`) in the functions of the program that run what is wrong, nor in
+those that these run. Where something is still wrong, they have none in any. What is left is what each function says by
+its own uses. So no program is refused for a need of a function inside, and a module settles at most three times.
 
-**An `i64` that is stored in a `let`** makes that one larger too (`exprs.vl:store`, a `false` in `Instance.narrow`). It
-may have come from another number that goes back to an `i32` in the same round or a later one. So a `let` goes back
-where a use needs it to although an `i64` was stored in it, at most `MOST_BACKS` times (`Run.retried`, counted alike for
-a function at either size of its parameters, since a call compares them). If the store then says it once more, the
-number stays an `i64` (`values.vl:isFirm`), and the use is refused. What a number went back to outlives the round, also
-for a function that the next one doesn't make (`Instances.widths`), so each changes its size a fixed number of times,
-and this ends. A walk that only tries a function (`Instance.near`) begins again too, and never has the module go round.
-A number that went back (`Run.back`) begins the next round as an `i32` (`module.vl:staysBack`), and once a round counts,
-however many uses take it back there: so a chain of numbers stored in each other goes back together and not one a round.
-Should a module forget its shared places more than `MOST_CLEARS` times, it is refused as one that does not settle.
-
-**Places that take numbers of two sizes.** A place that began empty or as `null` and got an `i32` and an `i64` is an
-`i64`, whichever came first, but for those under Gaps. Functions inside each say it for the place alone, so `opens.vl:fill` keeps the wider one,
-and `findAnew` keeps the number of a function that is not walked again. `exprs.vl:fills` does it for a `let` that began as
-`null`.
-
-**What an `i64` makes wrong keeps an `i32`.** A number may go on to where only an `i32` or a float fits by a way that
-tells nothing of it any more. So where a module that has settled has something wrong, or a use took a number back, the
-walks begin again with other sizes: [The search for the numbers that stay `i32`s](number-search.md).
+**What came of the old size.** A place that began empty may have its type from a number that grew since. So where a
+function is walked again for that (`Walk.reopens`), its places begin empty again, unless a function inside has something
+of it (`Walk.isLent`). And while a type may still change in the round, no use takes an `i64` back
+(`values.vl:narrowed`): the next round says what the place takes. This too goes with the needs of functions inside.
 
 **Without a sign.** A `u32` or a `u64` ([T1.8](../../spec/types.md#t1-8)) is a type of its own in the checker and the
 machine's `i32` or `i64` in the program: `table.vl:machineOf` gives that one, and `unit.vl:mintedPrim` leaves the mark
@@ -159,10 +132,8 @@ operand; no literal type is one past an `i64`.
 
 - A `let` whose width depends on what else its place takes, or on the names in other functions.
 - A `let` that keeps its width because the type of the place of a choice is known only after the choice.
-- A wrong use of an `i64` in a function inside that is taken as right because the number might have been an `i32`.
-- A `let` or a parameter that wraps because the use that needs an `i64` is in a function inside that is called or handed
-  over, or below a test of it: a tested number keeps its variable in `Value.reads` (`nulls.vl:goesAs`), which `widen`
-  and `variableOf` follow.
+- A program that is refused, or a number that wraps, because a function inside was asked what it needs: where that makes
+  something wrong, it isn't asked.
 - A constant read one way by the estimate of a result and another by the code, but for the `>>>` in the gaps below: both
   take the one `Reading`.
 - An operator on a `u32` or a `u64` that works with a sign where its type is known: the type picks the instruction.
@@ -190,38 +161,10 @@ forms of the same calculations side by side.
 `tests/cases/inference/number-begun-by-a-literal-goes-through-a-choice.vl` overflow an `i32` in each place, and
 `tests/cases/inference/number-begun-by-a-literal-goes-through-a-choice-to-a-generic-call.vl` where the place is known only
 once the call is. `tests/cases/inference/whole-number-that-a-function-inside-needs-as-an-i64.vl` has the uses in functions
-inside and below tests, and
-`tests/cases/inference/whole-number-to-blame-beside-others-that-are-stored-in-each-other.vl` has numbers that go back to an
-`i32` beside some that don't.
+inside, and `tests/cases/inference/whole-number-that-functions-inside-and-around-need-at-two-sizes.vl` those that have no say.
 
 ## Gaps
 
-- What a function value that nothing calls does with a number says nothing of it, of a `let` or a parameter: `{ add,
-  save: () => to64(total) }` leaves `total` an `i32` where only `add` is called. One that needs an `i32`
-  is refused where the number is an `i64`, also through a place that began empty. `uncalled.vl:walkStored` walks such a
-  function once all types stand.
-- A parameter that a test shows to be one number, and a function inside needs as a `u32`, stays an `i32` and is refused:
-  `if x == 1 { ap(() => toU32(x)) }`. `toU32(x)` right there makes it a `u32`.
-- A list, map or field that began empty and got an `i32` in a function inside before the code around puts a number in it
-  stays one of `i32`s: a list has the type that the functions inside gave it when its walk begins (`opens.vl:typeNow`).
-  So that number stays an `i32`: `const c = []`, `ap(() => { c.push(5) })`, `c.push(x)`, `to64(x)`. It is refused where a
-  generic call gives it, `c.push(id(x))`, and no other place that began empty has an `i64`.
-- The same holds for one that began empty and got an `i32` from the code around it, where a function inside puts the number
-  in it and is only called out of a record that a function without types was given, or as what another function gives:
-  `l.push(1)`, `rec({ f: () => { l.push(a) } })`. The walk of that function has the list as one of `i32`s, and the number
-  that it refuses stays an `i32`. Handed over by itself, `ap(() => { l.push(a) })`, it makes the list one of `i64`s.
-- A record or a list in a list, map or variable that began empty keeps the `i32` of the first one there:
-  `l.push({ v: 1 })`, `l.push({ v: a })` has `a` stay an `i32`, whatever `to64(a)` needs. Only a number by itself makes
-  such a place wider.
-- Of a chain of more than a dozen numbers, each of which goes to the next through a list, map or variable that began
-  empty and a function inside (`MOST_FORGOT`), the later ones stay `i32`s: `ap(() => { l.push(a) })`, `b = l[0]`.
-- A parameter that goes to an `i64` through a variable which something else began stays an `i32`: `let y = 0`, `y = x`,
-  `to64(y)`. A variable that is stored in a parameter, `x = y`, stays an `i32` too, whatever the parameter goes to.
-- A `let` of a module that only another module puts in an `i64` stays an `i32`, since a module settles alone.
-- A chain of `let`s that each begin with the one before, whose first is put in an `i64` by a function inside, takes a round
-  for each link: `b = a`, `c = b` and so on, with `ap(() => to64(a))`. 640 of them take eight seconds.
-- Functions nested in each other that each put the numbers of all those around them in an `i64` take about twice as long
-  with each level.
 - Two lists of an `i32 | null` and a `u32 | null`, or of an `i64` and an `i32 | string`, are not compared, though a
   value may be both, where two new records with such fields are. Lists join to a union of two list types, and records to
   one record.
@@ -241,10 +184,17 @@ inside and below tests, and
 - A `u8 | null` beside a `u32` in a new list becomes an `i32 | null`: `smallsWidened` looks at the whole type of the small one.
 - The range of `u32` and `u64` is spelled in `casts.vl:numberOf`, `shapes.vl:kindsWith`, `consts.vl` and `words.vl` each.
 - `std:json` refuses a `u32` and a `u64`, and `std` has no functions of its own for them.
+- Where the `i64` that a function inside needs would have something refused, that number stays an `i32` and may wrap,
+  and so do others of the functions that run with it that only functions inside need as `i64`s: `ap(() => to64(p))`
+  beside `ap(() => print(xs[p]))`. Something wrong at the top level does that to all functions of the module. No step
+  makes that finer yet.
+- A whole number that goes into a list, map or variable which began empty stays an `i32`, and may wrap, though a use puts
+  it in an `i64`, where a function inside has that place too: `c.push(x)`, `ap(() => print(c[0]))`, `to64(x)`.
+- What a function value that nothing calls does with a number says nothing of it: `{ add, save: () => to64(total) }`
+  where only `add` is called.
 - A `let` that one use makes an `i64` is refused where another needs an `i32` and `narrowed` can't take it back, which it
-  does only where the value itself is refused: a generic call with an `i32[]` (`l.fill(x)`, then `m.fill(x)`), a call of a
-  function without types that needs an `i32` (`function at(v) { return [5, 6][v] }`), what a callback gives `map`, a choice
-  of it that has a name, or a variable that it was stored in.
+  does only where the value itself is refused: a generic call with an `i32[]` (`l.fill(x)`, then `m.fill(x)`), a choice
+  of it that has a name, a variable that it was stored in, or a function inside its own (`const g = (): i32 => x`).
 - A `let` begun by a decimal is refused where a generic call gives it to an `f32[]`.
 - Beside a radix literal in another branch, a sum of more than 256 combinations with a number past 32 bits is an `i64`
   even where its sums all fit an `i32`: `3000000000 - 1500000000` is worked out first, `3000000000 + f - 1500000000` with

@@ -18,19 +18,7 @@ import { OImm, OStr, Opnd } from "../ir"
 import { Fault, Said } from "./asked"
 import { Tree } from "./consts"
 import { Names, Reading, newReading } from "./annotations"
-import {
-  F32,
-  F64,
-  I32,
-  I64,
-  NEVER,
-  Remade,
-  Types,
-  UNKNOWN,
-  VOID,
-  intText,
-  typeAt,
-} from "./table"
+import { NEVER, Remade, Types, UNKNOWN, VOID, intText, typeAt } from "./table"
 import { hasPart, namesKey, typeKey } from "./shapes"
 import { Puts, newPuts } from "./storage"
 import { varies } from "./types"
@@ -966,11 +954,6 @@ export type Instances = {
   asks: Map<string, Ask>,
   // `Instance.reaches` by the key of the instance, for those walked after it is let go of.
   reaches: Map<string, Set<i32>>,
-  // What uses made of the numbers of an instance, by its key, for the next round of its module.
-  widths: Map<string, Widths>,
-  // By `eitherKey` of an instance and the node of a variable, the size that `number_search.vl:asksOwn` has its number begin with.
-  // No use raises one that begins as an `I32`, but what is stored in it may.
-  sizes: Map<string, Map<i32, i32>>,
   // The same by `Ask.module`, then by `Ask.name`.
   asksOf: Map<string, Map<string, Ask[]>>,
   // How many instances the run has let go of.
@@ -995,7 +978,6 @@ export function noInstances(): Instances {
   const all = instancesOf(false)
   const near = instancesOf(true)
   near.reaches = all.reaches
-  near.sizes = all.sizes
   all.others = near
   near.others = all
   return all
@@ -1009,8 +991,6 @@ function instancesOf(near: boolean): Instances {
     walked: 0,
     asks: Map(),
     reaches: Map(),
-    widths: Map(),
-    sizes: Map(),
     asksOf: Map(),
     lost: 0,
     probes: false,
@@ -1421,56 +1401,6 @@ export function takeWalked(i: Instance, o: Walked) {
   i.ring = o.ring
 }
 
-// What uses made of the numbers of an instance: `Instance.raised` and `Instance.narrow`.
-export type Widths = { raised: Map<i32, i32>, narrow: Map<i32, boolean> }
-
-// What a walk of `i` that begins with nothing else keeps. The functions in `i` are made at these types, and one that
-// another holds would change its type back and forth without them.
-export function widthsOf(i: Instance): Widths | null {
-  if i.raised.length == 0 && i.narrow.length == 0 { return null }
-  const raised: Map<i32, i32> = Map()
-  for node, t in i.raised {
-    if t == I32 || t == I64 || t == F32 || t == F64 { raised[node] = t }
-  }
-  return { raised, narrow: i.narrow }
-}
-
-// What the code of `i` is called, at whatever types. That of a function inside begins with the name of the one around it.
-export function codeName(i: Instance): string {
-  return i.home.key + "#" + i.name
-}
-
-// Key `key` of an instance, or what begins with one, for whichever size its whole numbers have and whether it is `near`: which
-// of them a program runs changes as `Instances.sizes` does.
-export function eitherKey(ts: Types, key: string): string {
-  const whole = if key.endsWith("near") { key.slice(0, key.length - 4) } else { key }
-  return whole.replaceAll(typeKey(ts, I64), typeKey(ts, I32))
-}
-
-// Has the numbers of `i`, which no round made before, begin as `Instances.sizes` says.
-export function beginsAs(ts: Types, all: Instances, i: Instance) {
-  if all.sizes.length == 0 { return }
-  const sizes = all.sizes[eitherKey(ts, i.key)]
-  if sizes == null { return }
-  for node, t in sizes {
-    if t == I64 { i.raised[node] = t }
-  }
-}
-
-// Has the numbers of `i`, which the round has not walked or walks as if it had not, begin with what the round before left.
-export function beginsNew(ts: Types, all: Instances, i: Instance) {
-  const widths = all.widths[i.key]
-  if widths != null { keepWidths(i, widths) } else { beginsAs(ts, all, i) }
-}
-
-// Has the next walk of `i` begin with `all`, but for the `i64` of a number that `i` has as an `i32` already.
-export function keepWidths(i: Instance, all: Widths) {
-  for node, t in all.raised {
-    if t != I64 || i.narrow[node] != true { i.raised[node] = t }
-  }
-  for node, yes in all.narrow { i.narrow[node] = yes }
-}
-
 // The instance of `home`'s declaration `name` at `params`, its body still to be walked where it is
 // new. `result` is the type written for what it gives, or -1.
 export function instanceOf(
@@ -1529,7 +1459,6 @@ export function instanceOf(
   f.asked = asked
   const reaches = all.reaches[shared]
   if reaches != null { f.reaches = reaches }
-  beginsNew(ts, all, f)
   addInstance(all, f)
   return f
 }

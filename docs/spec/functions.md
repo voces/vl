@@ -756,14 +756,13 @@ To fix that, write the type where the value is stored, as in `const p: { a: i32 
 > parameter on counts as a use, so a function gives the same answer called directly or through one that
 > only passes the number on.
 
-> Status: partial: numbers whose types must agree with each other may all stay `i32`s. A number also
-> stays one if it, or what the call gives, is stored in an unannotated list, map or record field that
-> began with an `i32`, or that began empty and got one in a function inside before. Where the result
-> keeps a number an `i32`, an unannotated variable that the function stored it in may be an `i64` all
-> the same. A use in a function value that nothing calls does not count, nor one of a variable that
-> another number began and the parameter was assigned to, nor one as a `u32` in a function inside
-> below a test for one number. Functions that call one another and pass very many whole numbers (about
-> ten in each call) can be refused with a message that asks for the types of their parameters.
+> Status: partial: numbers whose types must agree with each other may all stay `i32`s. A number may also
+> stay one if the function stores it in an unannotated list, map or record field, even where the list then
+> holds `i64`s. So it does where only a function value that nothing calls needs the `i64`, or where a function
+> inside needs it and something else in the functions that run with it refuses one. Where the result keeps a
+> number an `i32`, an unannotated variable that the function stored it in may be an `i64` all the same.
+> Functions that call one another and pass very many whole numbers (about ten in each call) can be refused
+> with a message that asks for the types of their parameters.
 
 ### <a id="t9-5b"></a>**T9.5b** Other literal arguments take the type the body needs
 

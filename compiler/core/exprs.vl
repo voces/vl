@@ -316,7 +316,6 @@ import {
   isAt,
   isBool,
   isEmptyList,
-  isFirm,
   isFunction,
   isGone,
   isLoose,
@@ -345,7 +344,6 @@ import {
   nothing,
   nullable,
   numberAt,
-  numberKey,
   numberOf,
   numbered,
   oneOf,
@@ -861,9 +859,7 @@ export function begins(w: Walk, b: Binding, v: Value, at: i32) {
   // One that may be null too has a union for its type, which no use makes wider.
   const born = isBorn(v)
   b.width = if born && isNum(shapeOf(w.ts, b.ty)) { fact } else { -1 }
-  // One that a store needs as an `i64` can't go back, and no function inside is told that it may.
-  const isOwn = born && b.ty == I64 && v.ty == I32
-  b.wide = if !isOwn { v.wide } else if isFirm(w, fact) { -1 } else { fact }
+  b.wide = if born && b.ty == I64 && v.ty == I32 { fact } else { v.wide }
   b.open = v.open
   const r = variableOf(v)
   b.from = if r == null { -1 } else { r.from }
@@ -971,11 +967,7 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
         // A use needs the variable as an `i32`, and so what a literal made an `i64`.
         const isNarrow = h.narrow[b.width] == true
         if isNarrow && narrowed(w, v) { return plain(v.ty, o) }
-        if isNarrow || v.wide < 0 {
-          h.narrow[b.width] = false
-          if b.wide == b.width && isFirm(w, b.width) { b.wide = -1 }
-        }
-        w.run.tookWide.add(numberKey(w.ts, h, b.width))
+        if isNarrow || v.wide < 0 { h.narrow[b.width] = false }
         raiseNumber(w, h, b.width, I64)
       } else {
         widen(w, b, if v.beside === b { F32 } else { v.ty })
@@ -1125,39 +1117,23 @@ function addsLeft(ts: Types, to: i32, from: i32): boolean {
   return leftOut(ts, from).some((m) => !had.some((h) => same(ts, h, m)))
 }
 
-// Has `b`, a `let` that begins as `null` with no type written, be the type of `v` or null from the next round on, and gives
-// that type, where `v` is the first value stored in it, or an `i64` after an `i32`, whichever of these comes first. Else it
-// is `NEVER`. This round still refuses a first value, so a round that is not walked again leaves no store out.
+// Where `v` is the first value beside null that is stored in `b`, a `let` that begins as `null` with
+// no type written, the `let` is that value's type or null from the next round on. This round still
+// refuses the value, so a round that is not walked again leaves no store out. Gives that type where `v` is that first
+// one, else `NEVER`.
 function fills(w: Walk, b: Binding, v: Value, node: i32): i32 {
-  if b.written || b.fixed { return NEVER }
-  const isWider = v.ty == I64 && b.width < 0 && isNullOrShort(w, b.ty)
-  if !isWider && !isNullAlone(w.ts, b.ty) { return NEVER }
+  if b.written || b.fixed || !isNullAlone(w.ts, b.ty) { return NEVER }
   if isGone(v.ty)
     || v.ty == VOID
     || shapeOf(w.ts, v.ty) == NULL && !addsLeft(w.ts, b.ty, v.ty) {
     return NEVER
   }
   const h = keeperOf(w, b, b.node)
-  const gave = h.raised[factIn(w, h, b.node)]
-  if !canChange(w, h) || isWider == (gave == null) { return NEVER }
-  if isWider && gave != null && !isNullOrShort(w, gave) {
-    // Another store of this round made it wider.
-    if arrive(w.ts, I64, gave).how == "refused" { return NEVER }
-    fullFrom(w, b, gave)
-    return gave
-  }
+  if !canChange(w, h) || h.raised[factIn(w, h, b.node)] != null { return NEVER }
   const own = if v.tree == null { wideAt(w, takenType(w.ts, v), node) } else { aloneType(v.tree) }
   const full = nullable(w.ts, own)
   raise(w, h, b.node, full)
-  // A refusal of this round would make the number an `i32` again.
-  if isWider { fullFrom(w, b, full) }
   return full
-}
-
-// Whether type `t` is an `i32` that may be null, and nothing else.
-function isNullOrShort(w: Walk, t: i32): boolean {
-  const all = shapeMembers(w.ts, t)
-  return all.length == 2 && all.includes(NULL) && all.includes(I32)
 }
 
 // Has `b` be of type `ty` for the rest of a round whose code is dropped.

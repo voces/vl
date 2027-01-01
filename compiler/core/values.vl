@@ -100,7 +100,6 @@ import {
   UNLOST,
   Use,
   Write,
-  eitherKey,
   isStd,
   newInstance,
   noPlaces,
@@ -550,8 +549,6 @@ export type Walk = {
   // The call, as a node, whose binding asks what a function that it is given gives, or -1. Its type arguments are not
   // that function's (`typeArgsAt`).
   handedAt: i32,
-  // What calls give as if a search had left their numbers `i64`s, by node (`calls.vl:notesGiven`).
-  gave: Map<i32, i32>,
   // Whether a function that stands at a place is being called at the types that the place has.
   placed: boolean,
   // Its number among the walks of the run.
@@ -590,8 +587,6 @@ export type Walk = {
   left: i32,
   unset: Unset,
   again: boolean,
-  // Whether that is only because a use needs numbers of it as `i32`s.
-  shortened: boolean,
   // Of the operands that the expression under way has walked so far: `NEVER` if one gives nothing, or waits for what a call in
   // a ring gives, else `UNKNOWN` if nothing is known of one, else -1.
   gone: i32,
@@ -651,6 +646,10 @@ export type Walk = {
   // dropped, or -1 (cuts.vl).
   cut: Cut | null,
   dropped: i32,
+  // Whether a number of the function changed its size, so that what its open lists took is of the one before.
+  reopens: boolean,
+  // Whether a function inside has something from this one.
+  isLent: boolean,
   // The expression that is a statement, whose value nothing reads, or -1.
   unread: i32,
   // The literals inside one that takes its type from its uses: a variable's record may have more fields
@@ -700,8 +699,6 @@ export type Walk = {
   wroteLog: { slot: i32, was: i32 }[],
   // The declarations of records that nothing but their own name reaches (`nulls.vl:notesAlone`).
   alone: Map<i32, boolean>,
-  // By the `let` of a function around this one that a literal took as an `i64`: what keeps its type.
-  keepers: Map<i32, string>,
   // The functions that it handed numbers of its own to, by where they keep their needs (`hearsNeeds`).
   lends: { name: string, around: Binding[] }[],
   // The calls that made what they gave (`Instance.isMaker`), as `Made.at` names them.
@@ -1060,37 +1057,12 @@ export type Run = {
   // the try gave the variables that functions share goes then (`module.vl:settleModule`).
   dropped: Set<string>,
   drops: boolean,
-  // Whether a number grew since the places that functions share last forgot what they took, and whether they are to.
-  grown: boolean,
-  // Whether one did since calls last said which of their numbers stay `i32`s.
-  widened: boolean,
-  clears: boolean,
-  // How many rounds of the module had them do so.
-  forgot: i32,
-  // The arguments that the calls of the module have as `i64`s though a literal alone would be an `i32`, by `calls.vl:argKey`,
-  // each with the caller, with what it runs, and with the functions that the call hands over, by `record.vl:codeName`. And those
-  // that `number_search.vl:asksOwn` has stay `i32`s.
-  wideArgs: Map<string, { by: Instance, runs: Instance, hands: string[] }>,
-  shortArgs: Set<string>,
-  // Those that a call has as `i32`s for what is wrong with the `i64`, and those that the search has be `i64`s all the same, so
-  // that it finds which number is to blame.
-  blamedArgs: Set<string>,
-  longArgs: Set<string>,
-  // Whether calls with those give what they do with `i64`s (`calls.vl:notesGiven`).
-  asIfWide: boolean,
-  // How many rounds the uses that refuse a number, by its `numberKey`, have waited for that, and the numbers for which
-  // one waits in this round.
-  doubted: Map<string, i32>,
-  doubting: Set<string>,
-  // Whether one went back to an `i32` in this round.
-  shrank: boolean,
-  // The numbers of the module's variables, by `numberKey`, in which an `i64` was stored, and whether one went back to an `i32`.
-  tookWide: Set<string>,
-  wentBack: boolean,
-  // By `numberKey`, how often a number went back although an `i64` is stored in it.
-  retried: Map<string, i32>,
-  // Those that did in this round.
-  back: Set<string>,
+  // Whether a function inside had a number to say its needs of in this module, and the functions in which these have no say
+  // (`hears`): none as null, and all as an empty set.
+  heard: boolean,
+  deaf: Set<string> | null,
+  // The functions for which a call left a number an `i32`, since something in them refuses the `i64`.
+  doubted: Set<string>,
   // What the start finds of the variables that functions share and that their own walks didn't have, by the variable's key
   // (`handed_facts.vl:handToCell`).
   hands: Map<string, { cell: Instance, shown: Shown[] }>,
@@ -1171,7 +1143,6 @@ function madeWalk(run: Run, i: Instance): Walk {
     run,
     m: i.home,
     handedAt: -1,
-    gave: Map(),
     placed: false,
     b: newBuilder(i.result),
     head: null,
@@ -1191,7 +1162,6 @@ function madeWalk(run: Run, i: Instance): Walk {
     left: STAYED,
     unset: [],
     again: false,
-    shortened: false,
     gone: -1,
     faults: [],
     said: [],
@@ -1226,6 +1196,8 @@ function madeWalk(run: Run, i: Instance): Walk {
     asks: -1,
     cut: null,
     dropped: -1,
+    reopens: false,
+    isLent: false,
     unread: -1,
     loose: [],
     sits: Map(),
@@ -1254,7 +1226,6 @@ function madeWalk(run: Run, i: Instance): Walk {
     wroteLog: [],
     alone: Map(),
     makers: Map(),
-    keepers: Map(),
     lends: [],
     raw: Map(),
     guards: Map(),
@@ -2072,6 +2043,11 @@ export function asked(w: Walk, v: Value, at: i32) {
   if u.first < 0 { u.first = to }
 }
 
+// The one of two `Use.least` that converts to the other, or `b` where neither does.
+export function lesserOf(ts: Types, a: i32, b: i32): i32 {
+  return if b < 0 || a >= 0 && deliver(ts, a, b, false).how != "refused" { a } else { b }
+}
+
 // The variable that `v` is a read of, also where a test shows which number it is, or null.
 export function variableOf(v: Value): Binding | null {
   if v.read != null || v.reads == null { return v.read }
@@ -2112,6 +2088,21 @@ export function needsName(
     + all.join(";")
 }
 
+// Whether what functions inside need has a say on the numbers of the function being walked (`module.vl:hearsLess`).
+export function hears(w: Walk): boolean {
+  const { deaf } = w.run
+  return deaf == null || deaf.length > 0 && !deaf.has(outerName(w.i))
+}
+
+// The function of the program that `i` is, or that it is in.
+export function outerName(i: Instance): string {
+  let to = 0
+  while to < i.name.length && !"/(;! ".includes(i.name.slice(to, to + 1)) {
+    to += 1
+  }
+  return i.home.key + "#" + i.name.slice(0, to)
+}
+
 // Notes that function `a` is handed the variables `around` at the types `types`: what it needs of their numbers
 // (`hearsNeeds`) is a need of this function.
 export function handsNumbers(
@@ -2120,7 +2111,9 @@ export function handsNumbers(
   around: Binding[],
   types: i32[],
 ) {
-  if !around.some((b) => isHeard(w, b)) { return }
+  if around.length > 0 { w.isLent = true }
+  if !hears(w) || !around.some((b) => isHeard(w, b)) { return }
+  w.run.heard = true
   const name = needsName(w, a.home, a.name, types.concat(a.within?.args ?? []))
   if w.lends.some((h) => h.name == name) { return }
   w.lends.push({ name, around: around.filter((b) => isHeard(w, b)) })
@@ -2157,14 +2150,7 @@ export function hearsNeeds(
         }
       }
       if b.width < 0 { continue }
-      if h.narrow[b.node] == true {
-        const v = plain(b.ty, ovOf(-1))
-        v.wide = b.wide
-        // Its use is refused in the next walk, which hands the number over as one that stays an `i64`.
-        if !narrowed(w, v) && isFirm(w, v.wide) { w.again = true }
-      } else if to != null {
-        widen(w, b, to)
-      }
+      if to != null { widen(w, b, to) }
     }
   }
 }
@@ -2195,11 +2181,6 @@ export function saysNeeds(
       raise(w, h, firstAt(b.node), to)
     }
   }
-}
-
-// The one of two `Use.least` that converts to the other, or `b` where neither does.
-export function lesserOf(ts: Types, a: i32, b: i32): i32 {
-  return if b < 0 || a >= 0 && deliver(ts, a, b, false).how != "refused" { a } else { b }
 }
 
 // Notes that the annotation of `b`, which a constant number begins, keeps it from the type of a use.
@@ -2258,57 +2239,18 @@ function isClosed(w: Walk, t: i32): boolean {
 // round leaves an `i32`.
 export function narrowed(w: Walk, v: Value): boolean {
   if v.wide < 0 { return false }
-  // A place that a use gives a type in this very round has none to ask for yet, and one may have its type from a number
-  // that grew in it: the next round says what it takes. Each function takes back what it has to in the same round.
-  if w.again && !w.shortened { return true }
-  const h = holderOf(w, v.wide)
-  const at = numberKey(w.ts, h, v.wide)
-  const isDoubtful = w.run.forgot < MOST_FORGOT
-    && w.run.grown
-    && !w.i.near
-    && (w.run.doubted[at] ?? 0) < MOST_DOUBTS
-  if w.run.clears || isDoubtful {
-    w.run.doubting.add(at)
-    w.run.stale = true
-    w.run.clears = true
+  // A place that a use gives a type in this very round has none to ask for yet: the next round says what it takes.
+  if hears(w) && (w.again || w.run.stale) {
+    w.run.heard = true
     return true
   }
-  if h.narrow[v.wide] == true || isFirm(w, v.wide) || !canChange(w, h) {
-    return false
-  }
+  const h = holderOf(w, v.wide)
+  if h.narrow.has(v.wide) || !canChange(w, h) { return false }
   if !mayTell(w, h) { return true }
-  // A walk that only tries a number says nothing of what the others store.
-  const by = (if w.i.near { NEAR } else { "" }) + at
-  // The value that is stored in it may be an `i64` only for another number that goes back. If not, the store says so again.
-  if h.narrow.has(v.wide) {
-    if w.run.back.has(by) {
-      // That other number may have given it to a place which outlives the walk, so the next round says it.
-      w.run.stale = true
-      return true
-    }
-    const times = w.run.retried[at] ?? 0
-    w.run.retried[at] = times + 1
-    if times > 0 { w.run.doubting.add(at) }
-  }
-  w.run.back.add(by)
   h.narrow[v.wide] = true
   if h.raised.has(v.wide) { h.raised[v.wide] = I32 }
-  if !w.i.near {
-    w.run.shrank = true
-    w.run.wentBack = true
-  }
   changed(w, h)
-  resized(w, h, I32)
-  if h === w.i { w.shortened = true }
   return true
-}
-
-// Whether the number of the variable at `node` stays an `i64` for what is stored in it, whatever a use needs.
-export function isFirm(w: Walk, node: i32): boolean {
-  const h = holderOf(w, node)
-  if h.narrow[node] != false { return false }
-  const times = w.run.retried[numberKey(w.ts, h, node)] ?? 0
-  return times >= MOST_BACKS || times > 0 && w.run.forgot >= MOST_FORGOT
 }
 
 // Whether `b` lives apart from the code's own variables, so that other code can write it at a call.
@@ -2328,14 +2270,12 @@ export function constantOf(b: Binding): string {
   return if b.cell != "" { b.cell } else { b.constant }
 }
 
-// The constants of the module among `around`, and the numbers that uses made an `i64`, as the end of the name of a function
-// that is passed them: the same types at the same places may be those of others.
+// The constants of the module among `around`, as the end of the name of a function that is passed them: the same types
+// at the same places may be those of others.
 export function constantsIn(around: Binding[]): string {
   let s = ""
   for b in around {
     if constantOf(b) != "" { s = s + "?" + b.name }
-    // One that may go back to an `i32`.
-    if b.wide >= 0 && b.wide == b.width && b.common < 0 { s = s + "&" + b.name }
   }
   return s
 }
@@ -2406,9 +2346,7 @@ export function handed(w: Walk, b: Binding, node: i32): Value {
 
 // The instance that keeps the type of the `let` at `node`: its cell, or the one being walked.
 export function holderOf(w: Walk, node: i32): Instance {
-  const keeper = w.keepers[node]
-  return w.run.cells[node]
-    ?? (if keeper == null { w.i } else { commonHolder(w, keeper) })
+  return w.run.cells[node] ?? w.i
 }
 
 // Whether a variable that functions share holds `m`: only a use of its own name may make it anew.
@@ -2429,20 +2367,14 @@ export function mayTell(w: Walk, h: Instance): boolean {
   return h === w.i || !w.i.near || h.near
 }
 
-// Whether `h` holds what functions need the numbers from around them as (`needsName`).
-export function holdsNeeds(h: Instance): boolean {
-  return startsWith(h.key, COMMON + NUMBER)
-    || startsWith(h.key, COMMON + NEAR + NUMBER)
-}
-
 // Has what read `h` walked again: this walk, those of `Run.readers` where none is over, or else the whole module.
 function changed(w: Walk, h: Instance) {
   if h === w.i {
     w.again = true
-    w.shortened = false
     return
   }
-  const isNeeds = holdsNeeds(h)
+  const isNeeds = startsWith(h.key, COMMON + NUMBER)
+    || startsWith(h.key, COMMON + NEAR + NUMBER)
   // What handed the numbers over reads the needs as its walk ends.
   if isNeeds && (w.run.readers[h.key] ?? []).every((i) => i.at >= 0) { return }
   const m = w.run.modules[w.run.open]
@@ -2466,38 +2398,6 @@ function changed(w: Walk, h: Instance) {
   m.begun = true
   for i in live { w.run.anew.add(ownerOf(i)) }
 }
-
-// Notes that a number which `h` keeps has another size now: what the walk found until here came of the one which is no
-// more. The function being walked begins again if `h` is that, a few times. What places that functions share took goes at
-// the end of the round (`module.vl:clearShared`). One that is an `i32` now, which is type `to`, took nothing that another
-// number of the round has to fear.
-function resized(w: Walk, h: Instance, to: i32) {
-  const { run } = w
-  if to != I32 && !h.near && !w.i.near {
-    run.grown = true
-    run.widened = true
-  }
-  if h !== w.i || (run.retold[ownerOf(h)] ?? 0) >= MOST_RETOLD { return }
-  const m = w.run.modules[w.run.open]
-  if h.near {
-    run.anew.add(ownerOf(h))
-  } else if run.begins && m != null {
-    m.begun = true
-    run.anew.add(ownerOf(h))
-  } else {
-    run.stale = true
-  }
-}
-
-// How many rounds a use that refuses a number waits for the places that functions share to forget what they took.
-export const MOST_DOUBTS = 3
-
-// How often a number goes back to an `i32` although an `i64` is stored in it: one for each link of a chain of stores whose
-// uses show one after the other.
-const MOST_BACKS = 3
-
-// How many rounds of a module wait for that, whichever numbers do. Each of a chain of numbers may wait for the one before.
-const MOST_FORGOT = 12
 
 // How often one function is walked again for what is inside it before the whole module is.
 const MOST_RETOLD = 16
@@ -3161,9 +3061,7 @@ function deliveredNow(
       fault(w, node, { q: "several fit", on: to })
       return v.op
     }
-    // A place that has no type yet refuses whatever goes to it.
-    const isNarrow = v.wide >= 0 && arrive(w.ts, I32, to).how != "refused"
-    if isNarrow && narrowed(w, v) || remade(w, v, to) { return v.op }
+    if narrowed(w, v) || remade(w, v, to) { return v.op }
     const lacks = w.run.lacks(w, from, to)
     if lacks != "" {
       unbuilt(w, node, lacks)
@@ -4140,13 +4038,7 @@ export function raiseNumber(w: Walk, h: Instance, node: i32, to: i32) {
   const now = h.raised[node]
   const isNullable = now != null && now != to && mayBeNull(w.ts, now)
   raise(w, h, node, if isNullable { unionOf(w.ts, [to, NULL]) } else { to })
-  if h.raised[node] != now { resized(w, h, to) }
-}
-
-// What `Run.doubted` and `Run.retried` call the number of the `let` at `node`, which `h` keeps. It is the same at either size
-// of its parameters: a call that compares the two may not find one of them out of tries before the other.
-export function numberKey(ts: Types, h: Instance, node: i32): string {
-  return eitherKey(ts, h.key) + " " + intText(node)
+  if h === w.i && now != h.raised[node] { w.reopens = true }
 }
 
 // Tells each variable whose number `v` may be that it goes to a place of type `at`.
@@ -4164,20 +4056,10 @@ export function widen(w: Walk, r: Binding | null, at: i32) {
   const to = if r.ty == I32 { I64 } else { F32 }
   const h = keeperOf(w, r, r.width)
   const had = h.raised[r.width]
-  if !canChange(w, h)
-    || to == I64 && (h.narrow[r.width] == true || beginsAt(w, h, r.width) == I32) {
-    return
-  }
+  if !canChange(w, h) || to == I64 && h.narrow[r.width] == true { return }
   if !(r.ty == I32 || r.ty == F64 && had == null) || had == to { return }
   const all = shapeMembers(w.ts, unnamed(w.ts, at))
   if all.includes(to) && !all.includes(r.ty) { raiseNumber(w, h, r.width, to) }
-}
-
-// The size that `Instances.sizes` has the number of the variable at `node` begin with.
-function beginsAt(w: Walk, h: Instance, node: i32): i32 | null {
-  if w.run.all.sizes.length == 0 { return null }
-  const sizes = w.run.all.sizes[eitherKey(w.ts, h.key)]
-  return if sizes == null { null } else { sizes[node] }
 }
 
 export function isBool(w: Walk, t: i32): boolean {

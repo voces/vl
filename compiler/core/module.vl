@@ -6,7 +6,7 @@ import { LOOP_MODULE, stdFunction, unserved } from "./served"
 import { Foreknown } from "./through_writes"
 import { fillInside } from "./opens"
 import { fieldOf } from "./joins"
-import { hasPart, membersOf } from "./shapes"
+import { membersOf } from "./shapes"
 import { holdsAny, widens } from "./fits"
 import {
   fitsSeveral,
@@ -68,18 +68,13 @@ import {
   again,
   asideOf,
   beforeOf,
-  beginsAs,
-  beginsNew,
-  eitherKey,
   forget,
   holdNames,
   instanceOf,
   isStd,
-  keepWidths,
   newModule,
   noInstances,
   startOf,
-  widthsOf,
 } from "./record"
 import { callsBack, earlyIn, leftBelow } from "./early"
 import { handsOver } from "./handed_facts"
@@ -117,7 +112,6 @@ import { choices, listsOf } from "./listed_bounds"
 import { refuseOpen } from "./open_values"
 import { refuseStale } from "./stale"
 import { Growing, holdsItself, letGo, refuseGrowing } from "./growth"
-import { Trial, asksOwn, newTrial, sizesGo } from "./number_search"
 import { placeFaults, reached, reachedFrom, walkedAt } from "./place"
 import {
   fillShown,
@@ -145,9 +139,8 @@ import {
   funcAt,
   isForNative,
   lambdaAt,
-  mayBeNull,
   newWalk,
-  numberKey,
+  outerName,
 } from "./values"
 import {
   declNameTokOf,
@@ -300,22 +293,9 @@ export function newRun(
     mayWait: false,
     dropped: Set(),
     drops: false,
-    grown: false,
-    widened: false,
-    forgot: 0,
-    clears: false,
-    wideArgs: Map(),
-    shortArgs: Set(),
-    blamedArgs: Set(),
-    longArgs: Set(),
-    asIfWide: false,
-    doubted: Map(),
-    doubting: Set(),
-    shrank: false,
-    tookWide: Set(),
-    wentBack: false,
-    retried: Map(),
-    back: Set(),
+    heard: false,
+    deaf: null,
+    doubted: Set(),
     hands: Map(),
     waited: false,
     takes: { on: false, wanted: false },
@@ -352,7 +332,6 @@ export function newRun(
     walkInstance(run, i)
   }
   run.solve.isBlamed = (by, wide, own) => isBlamed(newWalk(run, by), wide, own, Set())
-  run.solve.begins = (i) => beginsNew(ts, run.all, i)
   run.remake = (i) => { walkInstance(run, remadeOf(i)) }
   const now = () => run.now ?? newWalk(run, asideOf(run.modules.values()[0]))
   const answered = (count: i32) => {
@@ -630,6 +609,43 @@ function filledText(run: Run): string {
   return s
 }
 
+// Whether the module has to be walked again as functions inside others had a say on the numbers of these, and something is
+// wrong in `top`, in `own` or in what they call, or keeps a number of a call an `i32`. They have none then in the functions
+// that run this or that these run, and where something is still wrong in none. So a program is only refused, and a number
+// only an `i32`, where it is so without them too.
+function hearsLess(run: Run, top: Instance[], own: Instance[]): boolean {
+  if !run.heard || run.deaf != null && run.deaf.length == 0 { return false }
+  const all = reachedFrom(run, top.concat(own))
+  const wrong = all.filter((i) => i.faults.length > 0)
+  const isFirst = run.deaf == null
+  const from = if isFirst { wrong.concat(all.filter((i) => run.doubted.has(outerName(i)))) } else { wrong }
+  if from.length == 0 { return false }
+  const deaf: Set<string> = Set()
+  if isFirst && !top.some((i) => i.faults.length > 0) {
+    // Those that run one of `from`, and then what all of these run.
+    const callers: Map<string, Instance[]> = Map()
+    for i in all {
+      for c in i.calls {
+        const by = callers[c.key] ?? []
+        by.push(i)
+        callers[c.key] = by
+      }
+    }
+    const bad: Set<string> = Set()
+    for i in top.concat(from) { bad.add(i.key) }
+    for i in from {
+      for by in callers[i.key] ?? [] {
+        if bad.has(by.key) { continue }
+        bad.add(by.key)
+        from.push(by)
+      }
+    }
+    for i in reachedFrom(run, from) { deaf.add(outerName(i)) }
+  }
+  run.deaf = deaf
+  return true
+}
+
 // Walks `start`, the top level of `m`, and what `m` calls, again until its variables keep their types.
 // Gives the functions of `m` that are walked though nothing calls them. `before` counts the
 // instances made until now.
@@ -644,18 +660,12 @@ function settleModule(
   run.takes.on = false
   run.tags = newTags(m.key, run.tags)
   m.begun = false
-  run.grown = false
-  run.forgot = 0
-  run.doubted = Map()
-  run.retried = Map()
-  run.tookWide = Set()
-  run.wentBack = false
-  run.wideArgs = Map()
-  run.blamedArgs = Set()
-  run.longArgs = Set()
   run.filled = Map()
   run.bases = Map()
   m.start = start
+  run.heard = false
+  run.deaf = null
+  run.doubted = Set()
   const kept = keptOf(run, m, start, before)
   if kept != null {
     closeCommons(run)
@@ -673,15 +683,47 @@ function settleModule(
   const lent = run.lent.length
   run.walked[m.key] = true
   const commons = run.commons.length
+  let own = settleWalks(run, m, start, before, commons)
+  while hearsLess(run, [start].concat(m.cells), own) {
+    for i in [start]
+      .concat(m.cells)
+      .concat(run.commons.values().slice(commons, run.commons.length)) {
+      i.raised = Map()
+      i.narrow = Map()
+      i.shorts = Set()
+      i.compared = NO_COMPARED
+      i.opens = Map()
+    }
+    run.dropped = Set()
+    run.solve.firm = Map()
+    run.filled = Map()
+    run.bases = Map()
+    keepAsks(run, m, start, before)
+    letGo(run, before)
+    forgetTyped(run, m)
+    own = settleWalks(run, m, start, before, commons)
+  }
+  run.mayWait = false
+  closeCommons(run)
+  lentBy(run, start, run.lent.slice(lent, run.lent.length))
+  return own
+}
+
+// Does so until nothing changes. The module has the variables that functions share after the first `commons`.
+function settleWalks(
+  run: Run,
+  m: Module,
+  start: Instance,
+  before: i32,
+  commons: i32,
+): Instance[] {
   let rounds = 0
   let waits = 0
-  let clears = 0
   let fills = 0
   let hands = 0
   let wasHanded = false
   const growing: Growing = { types: Map(), names: "", times: 0 }
   const tells: Tells = { refused: 0, guessed: 0, mayTake: true }
-  const trial = newTrial()
   let own: Instance[] = []
   run.roundKnew = -1
   // Each round gives a variable or an open part another type, and none takes more than four, but that a part which gets
@@ -738,53 +780,23 @@ function settleModule(
       run.solve.crowded = -1
       break
     }
-    if !run.stale
-      && isFilled
-      && !tellsMore
-      && !asksOwn(
-        run,
-        trial,
-        [start].concat(m.cells),
-        own.concat(shown),
-        commons,
-        m,
-      ) {
-      break
-    }
+    if !run.stale && isFilled && !tellsMore { break }
     const ring = holdsItself(run, m.cells, growing)
     if ring != null {
       refuseRing(run, m, ring)
       break
     }
     if run.waited { waits += 1 } else { rounds += 1 }
-    // A place may have the `i64` of a number that went back.
-    if run.shrank && run.stale { run.clears = true }
-    const isReset = tellsMore || run.drops || isHanded || trial.goes
-    if isReset || run.clears || !isFilled {
+    if !isFilled || tellsMore || run.drops || isHanded {
       // The start and the variables may know functions that filled a list of another type, what a call gave before its
       // place said more, or new values at a type that the facts handed over rule out.
-      const shared = [start]
+      for i in [start]
         .concat(m.cells)
-        .concat(run.commons.values().slice(commons, run.commons.length))
-      if trial.goes {
-        for i in shared { freshen(i) }
-      }
-      clearShared(run, shared, !isReset)
-      if tellsMore {
-        for i in shared { i.shorts = Set() }
-      }
-      if run.clears || trial.goes {
-        run.filled = Map()
-        fills = 0
-        forgets(run, trial)
-      }
-      if trial.goes {
-        run.doubted = Map()
-        run.retried = Map()
-        run.solve.firm = Map()
-        run.wideArgs = Map()
-        run.blamedArgs = Set()
-        trial.goes = false
+        .concat(run.commons.values().slice(commons, run.commons.length)) {
+        i.raised = Map()
+        i.compared = NO_COMPARED
+        i.opens = Map()
+        if tellsMore { i.shorts = Set() }
       }
       if tellsMore {
         run.dropped = Set()
@@ -798,23 +810,16 @@ function settleModule(
       for i in [start].concat(m.cells) { i.opens = Map() }
     }
     wasHanded = isHanded
-    clears = if isReset { 0 } else if run.clears { clears + 1 } else { clears }
-    if clears > MOST_CLEARS
-      || rounds > most()
+    if rounds > most()
       || hands > most()
       || fills > 4 * (run.filled.length + run.remade.length) + 4 {
       start.faults.push(unsettled(start))
       break
     }
     keepAsks(run, m, start, before)
-    goRound(run, before, isReset)
+    letGo(run, before)
     forgetTyped(run, m)
   }
-  run.all.widths = Map()
-  sizesGo(run)
-  run.mayWait = false
-  closeCommons(run)
-  lentBy(run, start, run.lent.slice(lent, run.lent.length))
   return own
 }
 
@@ -857,10 +862,6 @@ function beginRound(run: Run, mayWait: boolean) {
   run.roundKnew = knows
   run.waited = false
   run.drops = false
-  run.clears = false
-  run.doubting = Set()
-  run.shrank = false
-  run.back = Set()
   run.hands = Map()
   run.stale = false
   run.takes.wanted = false
@@ -869,70 +870,6 @@ function beginRound(run: Run, mayWait: boolean) {
   run.readers = Map()
   run.outdated = Set()
   run.retold = Map()
-}
-
-// How many rounds of a module have the places that functions share forget what they took. Numbers take far fewer to settle.
-const MOST_CLEARS = 100
-
-// Has `shared`, places that outlive a round, forget what they took from numbers that had another size, but where it `keeps`
-// them for the sizes of their own numbers.
-function clearShared(run: Run, shared: Instance[], keeps: boolean) {
-  for i in shared {
-    staysBack(run, i)
-    const widths = if keeps { widthsOf(i) } else { null }
-    i.raised = Map()
-    if widths != null { keepWidths(i, widths) }
-    if !keeps { beginsAs(run.ts, run.all, i) }
-    i.compared = NO_COMPARED
-    i.opens = Map()
-  }
-}
-
-// Notes that the places which functions share forgot what they took, and that the uses which waited for it did so once
-// more. All wait together, so the rounds do not grow with the numbers.
-function forgets(run: Run, trial: Trial) {
-  run.grown = false
-  if trial.goes { run.forgot = 0 }
-  else if run.doubting.length > 0 { run.forgot += 1 }
-  for at in run.doubting { run.doubted[at] = (run.doubted[at] ?? 0) + 1 }
-}
-
-// Has `i`, a place that outlives a round, keep nothing that the numbers of the rounds before had it choose.
-function freshen(i: Instance) {
-  i.narrow = Map()
-  i.joins = Map()
-  i.shorts = Set()
-}
-
-// Has the numbers of `i` that went back to an `i32` in this round begin the next as one, also where a store made them `i64`s
-// again after it: the value stored may be an `i64` only for another that went back. So do those that a search has begin as
-// `i32`s.
-function staysBack(run: Run, i: Instance) {
-  if !run.shrank { return }
-  for node, yes in i.narrow {
-    if !yes && run.back.has(numberKey(run.ts, i, node)) {
-      i.narrow[node] = true
-      i.raised[node] = I32
-    }
-  }
-  if run.all.sizes.length == 0 { return }
-  for node, t in run.all.sizes[eitherKey(run.ts, i.key)] ?? Map() {
-    if t == I32 && i.raised[node] == I64 { i.raised.delete(node) }
-  }
-}
-
-// Lets go of the instances after the first `count` for another round, which begins with their
-// `Widths`, and with those of the rounds before for what this one didn't make, or with none where it `isReset`.
-function goRound(run: Run, count: i32, isReset: boolean) {
-  const { list } = run.all
-  const { length } = list
-  if isReset { run.all.widths = Map() }
-  for k in (if isReset { length } else { count }) until length {
-    staysBack(run, list[k])
-    const widths = widthsOf(list[k])
-    if widths != null { run.all.widths[list[k].key] = widths }
-  }
-  letGo(run, count)
 }
 
 // Lets the variables of common_vars.vl made until now keep their types.
@@ -1008,23 +945,11 @@ function askStill(
 ): Instance[] {
   const before = run.all.list.length
   const commons = run.commons.length
-  const filled = run.filled.length
   let rounds = 0
   let waits = 0
-  let clears = 0
   const tells: Tells = { refused: 0, guessed: 0, mayTake }
-  const trial = newTrial()
   run.roundKnew = -1
   run.takes.on = false
-  run.grown = false
-  run.forgot = 0
-  run.doubted = Map()
-  run.retried = Map()
-  run.tookWide = Set()
-  run.wentBack = false
-  run.wideArgs = Map()
-  run.blamedArgs = Set()
-  run.longArgs = Set()
   // What `m` has of them already counts for these too.
   if run.tags.home != m.key { run.tags = newTags(m.key, run.tags) }
   const most = () => 4 * (run.commons.length - commons + run.remade.length) + 4
@@ -1044,42 +969,13 @@ function askStill(
       rounds = 0
       keepMade(run, m, before)
     }
-    const isDone = !run.stale
-      && !tellsMore
-      && !asksOwn(run, trial, [], out, commons, m)
-    // A place may have the `i64` of a number that went back.
-    if run.shrank && run.stale { run.clears = true }
-    const isReset = tellsMore || trial.goes
-    if run.clears || trial.goes {
-      const shared = run.commons.values().slice(commons, run.commons.length)
-      if trial.goes {
-        for i in shared { freshen(i) }
-      }
-      clearShared(run, shared, !trial.goes)
-      for name in run.filled.keys().slice(filled, run.filled.length) {
-        run.filled.delete(name)
-      }
-      forgets(run, trial)
-      if trial.goes {
-        run.doubted = Map()
-        run.retried = Map()
-        run.solve.firm = Map()
-        run.wideArgs = Map()
-        run.blamedArgs = Set()
-        trial.goes = false
-      }
-      rounds = 0
-    }
-    clears = if isReset { 0 } else if run.clears { clears + 1 } else { clears }
-    if isDone || rounds > most() || clears > MOST_CLEARS {
+    if !run.stale && !tellsMore || rounds > most() {
       run.mayWait = false
-      run.all.widths = Map()
-      sizesGo(run)
       closeCommons(run)
       return out
     }
     if run.waited { waits += 1 } else { rounds += 1 }
-    goRound(run, before, isReset)
+    letGo(run, before)
   }
 }
 
