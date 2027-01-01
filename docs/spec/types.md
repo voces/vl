@@ -688,8 +688,9 @@ print(sum([1.5, 2.5])) // refused: argument 1: `t`: expected i32, got f64
 > Why: If arithmetic could change a variable's type, a calculation on one line could be refused because of
 > another line, such as `b ~/ 3` beside `b * 0.5`.
 
-> Status: partial: a use in a function value that nothing calls does not make the variable larger. Neither does any use where
-> a list, map, field or variable that began empty took the number, and what it holds goes where an `i64` is refused.
+> Status: partial: a use in a function value that nothing calls, or in another module, does not make the variable larger.
+> Neither does any use where the number goes into a list, map or field that began empty and that a function inside gave an
+> `i32` before, or into any place that began empty whose content goes where an `i64` is refused.
 
 ### <a id="t2-6"></a>**T2.6** Automatic number conversions
 

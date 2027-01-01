@@ -102,11 +102,16 @@ module begins each function with those of the round before (`Instances.widths`).
 that is so at once only for a result that is a number, which holds nothing of the old size; any other has the module go
 round again (`Run.stale`). A place that functions share, or a variable of the module, outlives the walk of the function.
 So a use that would take back an `i64` after a number grew (`Run.grown`) asks for a round that begins such places empty
-(`Run.clears`, `module.vl:clearShared`) and decides after it, at most `MOST_DOUBTS` times for each number. Only a place
-where an `i32` would fit takes an `i64` back (`values.vl:arrive`): any other refuses the number at both sizes. A number
-grows once, and goes back once where a use refuses it (`Instance.narrow`), so this ends. All functions take back what
-they have to in one round. A walk that only tries a function (`Instance.near`) begins again too, and never has the module
-go round.
+(`Run.clears`, `module.vl:clearShared`) and decides after it. All numbers with such a use wait for the same round, each
+at most `MOST_DOUBTS` times (`Run.doubted`), so the rounds do not grow with the functions. Only a place where an `i32`
+would fit takes an `i64` back (`values.vl:arrive`): any other refuses the number at both sizes. A number grows once, and
+goes back once where a use refuses it (`Instance.narrow`), so this ends. A walk that only tries a function
+(`Instance.near`) begins again too, and never has the module go round.
+
+**Places that take numbers of two sizes.** A place that began empty or as `null` and got an `i32` and an `i64` is an
+`i64`, whichever came first. Functions inside each say it for the place alone, so `opens.vl:fill` keeps the wider one,
+and `findAnew` keeps the number of a function that is not walked again. `exprs.vl:fills` does it for a `let` that began as
+`null`.
 
 **What an `i64` makes wrong keeps an `i32`.** A place that began empty takes the `i64` of a number and may go on to where only
 an `i32` or a float fits, where nothing tells of the number any more. So where something is wrong in a module that has
@@ -174,6 +179,13 @@ inside and below tests.
   function once all types stand.
 - A parameter that a test shows to be one number, and a function inside needs as a `u32`, stays an `i32` and is refused:
   `if x == 1 { ap(() => toU32(x)) }`. `toU32(x)` right there makes it a `u32`.
+- A list, map or field that began empty and got an `i32` in a function inside before the code around puts a number in it
+  stays one of `i32`s: a list has the type that the functions inside gave it when its walk begins (`opens.vl:typeNow`).
+  So that number stays an `i32`: `const c = []`, `ap(() => { c.push(5) })`, `c.push(x)`, `to64(x)`.
+- A place that took an `i64` stays one where the number goes back to an `i32` after it.
+- Where faults each need two numbers together to be `i32`s, the work of `module.vl:asksOwn` grows with the square of such
+  pairs: a function with 40 of them takes about 14 times as long as one with 10.
+- A `let` of a module that only another module puts in an `i64` stays an `i32`, since a module settles alone.
 - Functions nested in each other that each put the numbers of all those around them in an `i64` take about twice as long
   with each level.
 - A pattern past the largest `i64` is refused beside a `u64`, since no literal type holds it.

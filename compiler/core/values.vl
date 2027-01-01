@@ -951,8 +951,10 @@ export type Run = {
   clears: boolean,
   // By `numberKey`, the numbers of variables that stay `i32`s since something is wrong with an `i64` (`module.vl:asksOwn`).
   short: Set<string>,
-  // How often the use that refuses a number, by its `numberKey`, has waited for that.
+  // How many rounds the uses that refuse a number, by its `numberKey`, have waited for that, and the numbers for which
+  // one waits in this round.
   doubted: Map<string, i32>,
+  doubting: Set<string>,
   waited: boolean,
   takes: Takes,
   walks: i32,
@@ -2054,25 +2056,24 @@ export function narrowed(w: Walk, v: Value): boolean {
   if v.wide < 0 { return false }
   // A place that a use gives a type in this very round has none to ask for yet, and one may have its type from a number
   // that grew in it: the next round says what it takes. Each function takes back what it has to in the same round.
-  if w.again && !w.shortened || w.run.clears { return true }
-  const at = numberKey(holderOf(w, v.wide), v.wide)
-  const doubts = w.run.doubted[at] ?? 0
-  if w.run.grown && !w.i.near && doubts < MOST_DOUBTS {
-    w.run.doubted[at] = doubts + 1
+  if w.again && !w.shortened { return true }
+  const h = holderOf(w, v.wide)
+  const at = numberKey(h, v.wide)
+  const isDoubtful = w.run.grown
+    && !w.i.near
+    && (w.run.doubted[at] ?? 0) < MOST_DOUBTS
+  if w.run.clears || isDoubtful {
+    w.run.doubting.add(at)
     w.run.stale = true
     w.run.clears = true
     return true
   }
-  const h = holderOf(w, v.wide)
   if h.narrow.has(v.wide) || !canChange(w, h) { return false }
   if !mayTell(w, h) { return true }
   h.narrow[v.wide] = true
   if h.raised.has(v.wide) { h.raised[v.wide] = I32 }
   changed(w, h)
-  const grown = w.run.grown
-  resized(w, h)
-  // It took nothing that another number of this round has to fear.
-  w.run.grown = grown
+  resized(w, h, I32)
   if h === w.i { w.shortened = true }
   return true
 }
@@ -2228,10 +2229,11 @@ function changed(w: Walk, h: Instance) {
 
 // Notes that a number which `h` keeps has another size now: what the walk found until here came of the one which is no
 // more. The function being walked begins again if `h` is that, a few times. What places that functions share took goes at
-// the end of the round (`module.vl:clearShared`).
-function resized(w: Walk, h: Instance) {
+// the end of the round (`module.vl:clearShared`). One that is an `i32` now, which is type `to`, took nothing that another
+// number of the round has to fear.
+function resized(w: Walk, h: Instance, to: i32) {
   const { run } = w
-  if !h.near && !w.i.near { run.grown = true }
+  if to != I32 && !h.near && !w.i.near { run.grown = true }
   if h !== w.i || (run.retold[ownerOf(h)] ?? 0) >= MOST_RETOLD { return }
   const m = w.run.modules[w.run.open]
   if h.near {
@@ -2244,7 +2246,7 @@ function resized(w: Walk, h: Instance) {
   }
 }
 
-// How often a use that refuses a number waits for the places that functions share to forget what they took.
+// How many rounds a use that refuses a number waits for the places that functions share to forget what they took.
 export const MOST_DOUBTS = 3
 
 // How often one function is walked again for what is inside it before the whole module is.
@@ -3733,7 +3735,7 @@ export function raiseNumber(w: Walk, h: Instance, node: i32, to: i32) {
   const now = h.raised[node]
   const isNullable = now != null && now != to && mayBeNull(w.ts, now)
   raise(w, h, node, if isNullable { unionOf(w.ts, [to, NULL]) } else { to })
-  if h.raised[node] != now { resized(w, h) }
+  if h.raised[node] != now { resized(w, h, to) }
 }
 
 // What `Run.short` calls the number of the `let` at `node`, which `h` keeps.
