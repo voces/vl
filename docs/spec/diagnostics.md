@@ -226,6 +226,7 @@ A warning, an info or a hint is called a finding. Each has a `code`, a name that
 | `test-cannot-tell` | warning | `x is T` or an arm `T`, where another member of the union is the same type as `T`, so that the test cannot tell them apart ([records.md §T4.1](records.md#t4-1)) |
 | `deep-record-compare` | warning | `==` or `!=` between records that hold a list, which can take long. See below the table |
 | `filled-shares-value` | warning | `filled(n, v)` or `xs.fill(v)` from `std:array` with a list, map, set or record `v` that can be changed: every slot holds the same one |
+| `debug-call` | warning | a call of `debug` from `std:debug`, which is for trying something out ([std.md §STD3.6c](std.md#std3-6c)) |
 | `non-home-to-string` | warning | a `toString(self: T)` outside the module that declares `T`, in a file that puts a `T` into a string, where the one of that module is used |
 | `prefer-const` | info | a `let` that is never assigned again |
 | `prefer-interpolation` | info | a string built with `+` that has three or more string literals among its pieces |

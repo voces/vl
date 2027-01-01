@@ -52,7 +52,9 @@ import {
   sharedErrors,
   startBeside,
   startHere,
+  startWatched,
 } from "../../compiler/native/linux"
+import { Native } from "../../compiler/native/program"
 import { spFold, spJoin, spParent } from "../../compiler/src_paths"
 import {
   colorFlag,
@@ -66,6 +68,10 @@ import {
 import { Engine, commandOf, engineOf, notProvided, trapOf } from "./engine"
 import { machineCode, servedNatively } from "./linux_target"
 import { carriedNative } from "./native_carried"
+import { newProfile, profileText, timesLine, topLines, watch } from "./profile"
+
+// When this program began.
+const started = monotonicNanos()
 
 // The name that this program starts itself by to compile one file, before the path of what it writes: the program
 // there, and beside it, where it made none, `.why`.
@@ -146,8 +152,8 @@ function unserved(flag: string): never {
 }
 
 // The program that was compiled, or why there is none.
-function program(): u8[] | NoProgram {
-  return machineCode(inColor, (names) => {
+function program(): Native | NoProgram {
+  return machineCode(inColor, null, (names) => {
     const x = names.find((x) => x.startsWith("extern "))
     return if x == null { null } else { notProvided(x.slice(7, x.length)) }
   })
@@ -155,26 +161,56 @@ function program(): u8[] | NoProgram {
 
 // Stops a `vl run` or a `--batch` for what its fields ask that no machine code serves.
 function refuseFields(fields: string[]) {
-  if fields[2] != "" { unserved("--profile") }
   if fields[4] != "0" { unserved("--extern") }
+}
+// Only one program of machine code has a profile.
+function refuseProfile(fields: string[]) {
+  if fields[2] != "" { unserved("--profile") }
 }
 
 // The program of a `vl run` whose fields are `fields` (`cli_build.vl:buildRunData`), and the arguments behind them.
 function run(fields: string[], given: readonly string[]) {
   refuseFields(fields)
-  if !isNative(fields[0]) { return }
+  if !isNative(fields[0]) {
+    refuseProfile(fields)
+    return
+  }
+  if fields[2] == "perfmap" || fields[2] == "jitdump" {
+    stop(
+      "`--profile=perf` and `--profile=jitdump` are for code that wasmtime makes; build this program for Linux, and `perf record -g` names its functions and lines",
+      2,
+    )
+  }
+  if fields[2] != "" && fields[2] != "json" {
+    unserved("--profile=\{fields[2]}")
+  }
   refuseMemory(given)
   if compilesTo != "" { compiled() }
-  const file = program()
-  if file is NoProgram {
-    stderr.writeLine("Error: \{file.why}")
-    finish(if file.isBug { 70 } else { 1 })
+  const made = program()
+  if made is NoProgram {
+    stderr.writeLine("Error: \{made.why}")
+    finish(if made.isBug { 70 } else { 1 })
   }
-  const bad = become(
-    file,
-    ["vl", ...fields.slice(5, fields.length)].map((a) => a.bytes()),
-  )
+  const argv = ["vl", ...fields.slice(5, fields.length)].map((a) => a.bytes())
+  if fields[2] != "" { profiled(made, argv, fields[3]) }
+  const bad = become(made.file, argv)
   stop("cannot start the program: os error \{-bad}")
+}
+
+// Runs a program beside this one, writes where its time went to `path`, and ends as it did.
+function profiled(made: Native, argv: u8[][], path: string): never {
+  const p = newProfile(made.map())
+  const compiled_ = monotonicNanos() - started
+  const process = startWatched(made.file, argv)
+  if process < 0 { stop("cannot start the program: os error \{-process}") }
+  const code = watch(p, process)
+  stderr.writeLine(timesLine(p, compiled_))
+  const bad = writeFile(path, profileText(p).bytes())
+  stderr.writeLine(
+    if bad == null { "vl: profile: wrote \{path} (open it at https://profiler.firefox.com)" } else { "vl: profile: not written: \{bad.msg}" },
+  )
+  for l in topLines(p) { stderr.writeLine(l) }
+  finish(code)
 }
 
 // ── wasm modules ─────────────────────────────────────────────────────────────
@@ -193,6 +229,7 @@ function engineFor(asks: string, path: string): Engine | string {
 
 function runModule(path: string, module: u8[], fields: string[]): never {
   refuseFields(fields)
+  refuseProfile(fields)
   if compilesTo != "" {
     const bad = writeFile(compilesTo + ".wasm", module)
     if bad != null { stop(bad.msg) }
@@ -340,13 +377,13 @@ function done() {
 
 // The one that compiles a file is done with it.
 function compiled(): never {
-  const file = program()
-  if file is NoProgram {
-    const why = if file.isBug { "\0" + file.why } else { file.why }
+  const made = program()
+  if made is NoProgram {
+    const why = if made.isBug { "\0" + made.why } else { made.why }
     writeFile(compilesTo + ".why", why.bytes())
     finish(1)
   }
-  const bad = writeFile(compilesTo, file)
+  const bad = writeFile(compilesTo, made.file)
   if bad != null { stop(bad.msg) }
   letRun(compilesTo.bytes())
   finish(0)
@@ -711,6 +748,7 @@ const BATCH_CHUNK = 64
 // is wall time, one compiles at a time.
 function runBatch(fields: string[]) {
   refuseFields(fields)
+  refuseProfile(fields)
   if isNative(fields[0]) {
     refuseMemory(line)
   } else {
