@@ -181,6 +181,11 @@ in the editor, which lints before it checks.
 A test against null of what a write just put in a variable is not found: a reader keeps it as a check
 (`Fact.wrote`).
 
+## Prevents by construction
+
+- A check that never ends because a stored function that nothing calls makes another at a larger type (but see Gaps).
+- A test told dead because one of its values is made from something unknown.
+
 ## How it is checked
 
 `tests/vl/core/linked/findings.vl` has programs with and without each finding.

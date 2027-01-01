@@ -121,8 +121,7 @@ instance that declares it (`Local.within`) and then its own, so its own calls an
 the same one. What a call leaves open (`first([], 1)`) is named by its place, as in a call of a function of the module, so
 a function that calls itself with an empty list has one instance, not one for each level. Its body ties such a type
 parameter to what its parameters have in that place (`generics.vl:bindTypes`). One that nothing calls is walked where it is declared, for what is wrong in it (`uncalled.vl:walkAlone`). Its type parameters, and the types that its parameters leave out, are unknown there. One that is only stored, and has a written type for each parameter, is called as itself
-once its module is walked (`uncalled.vl:walkStored`), unless it uses a variable without a written type that it assigns or that has parts. Nothing is known of
-its type parameters there. [Findings](findings.md) says how these walks end.
+once its module is walked (`uncalled.vl:walkStored`), unless it uses a variable without a written type that it assigns or that has parts. Nothing is known of its type parameters there. [Findings](findings.md) says how these walks end.
 
 A function that a call gives belongs to the instance that made it, so a module where a function inside another
 gets out, or shares a variable that changes, is walked anew in each build (`saved.vl:isTellable`).
@@ -293,8 +292,6 @@ that hands one over names both, and changes with neither the numbers nor the oth
 - A value given to one call of a function in an export's list, read by another as its own type (but see Gaps).
 - A `call_ref` that an engine can't inline: a call through a type is a branch to calls by name.
 - A function that takes one member of a union in place and another through a variable: `deliver.vl:agreeing` chooses for both.
-- A check that never ends because a stored function that nothing calls makes another at a larger type (but see
-  the gaps of [findings](findings.md)).
 - A type argument written for one function and read by another that the same call hands over.
 
 ## How it is checked
