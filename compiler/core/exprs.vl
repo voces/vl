@@ -223,7 +223,6 @@ import {
   intText,
   isInteger,
   isUnsigned,
-  machineOf,
   pairKey,
   sortOf,
 } from "./table"
@@ -264,6 +263,7 @@ import {
   asked,
   badConstant,
   bare,
+  besideUnsigned,
   bindingOf,
   canChange,
   commonPlace,
@@ -278,6 +278,7 @@ import {
   factIn,
   fault,
   finds,
+  fittingSide,
   found,
   goesOn,
   goneBy,
@@ -369,6 +370,7 @@ import { isMaps, mapField, putEach, putEntry, readEntry } from "./maps"
 import { bothAre, bothSides, isAsIs, modeBy, sidesOf, valuesOf } from "./equals"
 import {
   Overlap,
+  apartAt,
   areInOne,
   areNeverOne,
   between,
@@ -1118,8 +1120,7 @@ function assignment(
   const joinWith = (l: Value, r: Value, b: BinExpr) => {
     const x = if held == null { l } else { named(w, l) }
     if held != null { held.push(x) }
-    asPlain(w, x)
-    asPlain(w, r)
+    asOperands(w, b.binOp, x, r)
     return combined(w, b.binOp, x, r, node, b.binLeft, b.binRight)
   }
   if t is Index {
@@ -1564,8 +1565,7 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
     storedNone(w)
     return v
   }
-  asPlain(w, l)
-  asPlain(w, r)
+  asOperands(w, op, l, r)
   return match op {
     "<" | "<=" | ">" | ">=" => atBase(w, op, l, r, [node, n.binLeft, n.binRight], false, (a, b) => {
       const go = (x: Value, y: Value) => ordering(w, op, x, y, node, n)
@@ -1832,8 +1832,22 @@ function noMeeting(w: Walk, op: string, l: Value, r: Value, node: i32): Value {
     && isUnsigned(l.ty) == isUnsigned(r.ty) {
     return wrongOperands(w, op, l, r, node)
   }
-  fault(w, node, { q: "mixed", left: l.ty, right: r.ty, op })
+  fault(
+    w,
+    node,
+    { q: fittingSide(w.ts, l, r) ?? "mixed", left: l.ty, right: r.ty, op },
+  )
   return noValue()
+}
+
+// Makes `l` and `r` what operator `op` works on. A shift takes each by itself.
+function asOperands(w: Walk, op: string, l: Value, r: Value) {
+  if !isShift(op) {
+    besideUnsigned(w.ts, l, r)
+    besideUnsigned(w.ts, r, l)
+  }
+  asPlain(w, l)
+  asPlain(w, r)
 }
 
 // How many constants a calculation with several choices is worked out as, one for each way to combine them. Past that the
@@ -2522,6 +2536,15 @@ function besideWritten(
     && !((isTypedL || isTypedR) && holdsNew(w.ts, l.ty, r.ty)) {
     // Both are written out: they are made at the type that takes both.
     const t = armType(w, l, r, node)
+    const no = if t == NEVER { null } else { apartAt(w.ts, l.ty, r.ty, t, Set()) }
+    if no != null {
+      fault(
+        w,
+        node,
+        if no.how == "numbers" { { q: "part equality", left: no.a, right: no.b, op } } else { { q: "disjoint", left: l.ty, right: r.ty, op } },
+      )
+      return null
+    }
     if t != NEVER && overlap(w.ts, t, t).how != "unbuilt" {
       return {
         l: plain(t, deliverTo(w, l, t, n.binLeft)),
@@ -2874,20 +2897,18 @@ function equality(
   findsNullBeside(w, op, l, r, node, n)
   if !isNum(a) || !isNum(b) { return partsEqual(w, op, l, r, node, byValue) }
   const t = meeting(w, l, r)
-  // A number without a type of its own, or that is shown to fit the other's, goes there.
-  const isShown = isUnsigned(t) && isUnsigned(a) != isUnsigned(b)
-  if t == NEVER
-    || !isShown
-      && l.tree == null
-      && r.tree == null
-      && a != b
-      && machineOf(a) != machineOf(b) {
+  // A number without a type of its own goes there.
+  if t == NEVER || l.tree == null && r.tree == null && a != b {
     if !isUnsigned(a)
       && !isUnsigned(b)
       && (if a == I64 { narrowed(w, l) } else { b == I64 && narrowed(w, r) }) {
       return noValue()
     }
-    fault(w, node, { q: "equality", left: l.ty, right: r.ty, op })
+    fault(
+      w,
+      node,
+      { q: fittingSide(w.ts, l, r) ?? "equality", left: l.ty, right: r.ty, op },
+    )
     return noValue()
   }
   const y = numberAt(w, r, t, n.binRight)
@@ -3703,6 +3724,7 @@ function chosen(
     v.ways = ways
   }
   v.wide = if a.value.wide >= 0 { a.value.wide } else { b.value.wide }
+  v.ours = (!a.live || a.value.ours) && (!b.live || b.value.ours)
   if a.live && b.live { v.words = wordsAmong(w.ts, [a.value, b.value], ty) }
   v.typed = typedAmong(
     w.ts,

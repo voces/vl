@@ -9,10 +9,17 @@ import { i64le } from "std:bytes"
 import {
   EACCES,
   EEXIST,
+  EINVAL,
+  EIO,
   EISDIR,
   ENOENT,
+  ENOSPC,
   ENOTDIR,
+  ENOTEMPTY,
+  EPERM,
+  EXDEV,
   IoError,
+  IoResult,
   ensureDir,
   listDir,
   makeTempDir,
@@ -25,6 +32,7 @@ import {
   removeTree,
   stat,
   writeFile,
+  writeFileRange,
 } from "std:fs"
 import {
   readAll,
@@ -37,7 +45,7 @@ import {
 } from "std:io"
 import { min } from "std:math"
 import { dirname, joinPath } from "std:path"
-import { currentDir, exit, runProgram } from "std:process"
+import { EnvOverride, currentDir, exit, runProgram } from "std:process"
 import { endsWith, join, split, startsWith, trim } from "std:str"
 import { decodeUtf8, decodeUtf8Lossy } from "std:utf8"
 import {
@@ -53,7 +61,7 @@ import {
   cliValidateCommit,
 } from "../../compiler/cli"
 import { argsWantsHelp } from "../../compiler/cli_args"
-import { EMBEDDED_STD } from "../../compiler/cli_build"
+import { EMBEDDED_STD, LANGUAGE_PAGE } from "../../compiler/cli_build"
 import { coreIsNew } from "../../compiler/core_build"
 import {
   builtChunks,
@@ -65,6 +73,8 @@ import {
   vlRootCommit,
   vlRootPush,
 } from "../../compiler/driver"
+import { setNoHostImports } from "../../compiler/host_demand"
+import { testFaultByte } from "../../compiler/test_fault"
 import {
   ABSENT,
   Action,
@@ -77,6 +87,7 @@ import {
   digestOf,
   endReads,
   isReading,
+  jobsIn,
   keepsResults,
   lookUp,
   lose,
@@ -84,7 +95,7 @@ import {
   readsText,
   settle,
 } from "./compile_cache"
-import { carriedStd } from "./std_carried"
+import { carriedPage, carriedStd } from "./std_carried"
 import { stdHash, stdTree } from "./std_tree"
 import { COMMIT, VERSION } from "./version"
 import { invalid } from "./wasm_valid"
@@ -108,8 +119,14 @@ export type Programs = {
   start: (program: u8[], fields: string[]) => void,
   // Whether file `path` is none that can be read twice, such as a pipe.
   isPlain: (path: string) => boolean,
+  // What `path` itself names, a link not followed where it leads to nothing.
+  kindOf: (path: string) => "plain" | "none" | "other",
+  // Cuts or stretches plain file `path`.
+  setLength: (path: string, n: i32) => IoResult,
   // Whether it is a copy, which compiles for the one that started it.
   isCopy: boolean,
+  // How many processors there are.
+  processors: () => i32,
   // Serves command `cmd` for many files: a `CMD_TEST_*`, `CMD_DEFINE`, a `CMD_CHECK_*` or `CMD_RUN_BATCH`.
   serve: (cmd: i32, ask: CliAsk) => void,
   // The command is done: the next command line, or null where this program is about to end.
@@ -308,7 +325,12 @@ function answerFile(key: string) {
     return
   }
   if key.startsWith(EMBEDDED_STD) {
-    answerCarried(key.slice(EMBEDDED_STD.length, key.length))
+    const name = key.slice(EMBEDDED_STD.length, key.length)
+    if name == LANGUAGE_PAGE {
+      cliAnswer(true, carriedPage, [])
+    } else {
+      answerCarried(name)
+    }
     return
   }
   if key.startsWith("std:") {
@@ -356,14 +378,33 @@ function answerText(key: string) {
   )
 }
 
-// Why a file can't be read or made, as the native host says it.
+// Why a file can't be read or made, as the native host says it: Linux's text and number for `IoError.code`.
 export function osError(e: IoError): string {
   return match e.code {
-    ENOENT => "No such file or directory (os error 2)"
+    1 => "Argument list too long (os error 7)"
     EACCES => "Permission denied (os error 13)"
+    EBUSY => "Text file busy (os error 26)"
+    19 => "Disk quota exceeded (os error 122)"
     EEXIST => "File exists (os error 17)"
-    ENOTDIR => "Not a directory (os error 20)"
+    EFBIG => "File too large (os error 27)"
+    EINVAL => "Invalid argument (os error 22)"
+    EIO => "Input/output error (os error 5)"
     EISDIR => "Is a directory (os error 21)"
+    32 => "Too many levels of symbolic links (os error 40)"
+    33 => "Too many open files (os error 24)"
+    34 => "Too many links (os error 31)"
+    37 => "File name too long (os error 36)"
+    41 => "Too many open files in system (os error 23)"
+    ENOENT => "No such file or directory (os error 2)"
+    48 => "Cannot allocate memory (os error 12)"
+    ENOSPC => "No space left on device (os error 28)"
+    ENOTDIR => "Not a directory (os error 20)"
+    ENOTEMPTY => "Directory not empty (os error 39)"
+    EPERM => "Operation not permitted (os error 1)"
+    64 => "Broken pipe (os error 32)"
+    69 => "Read-only file system (os error 30)"
+    70 => "Illegal seek (os error 29)"
+    EXDEV => "Invalid cross-device link (os error 18)"
     _ => e.msg
   }
 }
@@ -406,7 +447,7 @@ function answerTool(tool: string, argv: string) {
   if args.length > 0 && args[args.length - 1] == "" { args.pop() }
   const exe = exeOf(tool)
   if isReading() { noteRead(TOOL + tool, digestOfTool(tool)) }
-  const ran = runProgram(exe, args)
+  const ran = runProgram(exe, args, env: coresFor())
   if ran is IoError {
     lose()
     cliAnswer(false, ran.msg, [])
@@ -417,6 +458,15 @@ function answerTool(tool: string, argv: string) {
   stdout.writeBytes(ran.stdout)
   stderr.writeBytes(ran.stderr)
   cliAnswer(true, "\{ran.code} \{exe}", [])
+}
+
+// Past four threads `wasm-opt` takes more processor time and memory and ends hardly sooner, so that is the most it gets
+// where neither `$BINARYEN_CORES` nor `$VL_JOBS` says.
+function coresFor(): EnvOverride[] {
+  if getEnv("BINARYEN_CORES") != null { return [] }
+  const here = if programs == null { 4 } else { programs.processors() }
+  const n = jobsIn(envOr("VL_JOBS", "")) ?? (if here < 4 { here } else { 4 })
+  return [{ name: "BINARYEN_CORES", value: "\{n}" }]
 }
 
 // The path of a new temporary file, which `finish` removes.
@@ -585,7 +635,7 @@ function serve(cmd: i32) {
       // A file that `vl check` changes is one that it read.
       if !isBuild { lose() }
       const bytes = ask.data.bytes()
-      must(writeFile(ask.path, bytes))
+      putFile(ask.path, bytes)
       keepWrite(WRITES, ask.path, bytes)
     }
     4 => {
@@ -640,7 +690,7 @@ function serve(cmd: i32) {
         writeProgram(ask.path, ask.bytes)
         keepWrite(WRITES_PROGRAM, ask.path, ask.bytes)
       } else {
-        must(writeFile(ask.path, ask.bytes))
+        putFile(ask.path, ask.bytes)
         keepWrite(WRITES, ask.path, ask.bytes)
       }
     }
@@ -653,19 +703,48 @@ function serve(cmd: i32) {
   }
 }
 
+// Writes `bytes` to `path`. Where that fails, as on a full disk, a plain file has again what it had, and a new one is gone.
+function write(path: string, bytes: u8[]): IoResult {
+  const by = programs
+  if by == null { return writeFile(path, bytes) }
+  const kind = by.kindOf(path)
+  // Over what is there and cut last, since the room of bytes once cut off may be gone.
+  const put = (b: u8[]) => writeFileRange(path, 0, b) ?? by.setLength(path, b.length)
+  const old = if kind == "plain" { readFile(path) } else { null }
+  // One too large to be kept is not written over.
+  if old is IoError && old.code == EFBIG { return old }
+  const bad = if kind == "plain" { put(bytes) } else { writeFile(path, bytes) }
+  if bad != null && old is u8[] { put(old) }
+  if bad != null && kind == "none" { removeFile(path) }
+  return bad
+}
+
+function orStopWriting(path: string, bad: IoResult) {
+  if bad == null { return }
+  stderr.writeLine(
+    "Error: writing `\{path}`\n\nCaused by:\n    \{osError(bad)}\n",
+  )
+  finish(1)
+}
+
+function putFile(path: string, bytes: u8[]) {
+  orStopWriting(path, write(path, bytes))
+}
+
 function writeProgram(path: string, bytes: u8[]) {
-  let bad = writeFile(path, bytes)
+  let bad = write(path, bytes)
   // A program that runs can't be written over, but its name can go to a new file.
   if bad != null && bad.code == EBUSY {
     must(removeFile(path))
-    bad = writeFile(path, bytes)
+    bad = write(path, bytes)
   }
-  must(bad)
+  orStopWriting(path, bad)
   letRun(path)
 }
 
-// What `IoError.code` says of a program that runs, which can't be written over.
+// What `IoError.code` says of a program that runs, which can't be written over, and of a file that is too large.
 const EBUSY = 10
+const EFBIG = 22
 
 // Lets file `path` be run. A device stays as it is, and so does a file that can be run already.
 function letRun(path: string) {
@@ -777,7 +856,7 @@ function again(did: u8[]): i32 {
       WARNS => stderr.writeLine(text())
       WRITES => {
         const path = text()
-        must(writeFile(path, field()))
+        putFile(path, field())
       }
       WRITES_PROGRAM => {
         const path = text()
@@ -841,6 +920,31 @@ export function colorFlag(): string {
   return if colors(1) { "--color=always" } else { "--color=never" }
 }
 
+// Whether the variable `name`, which measures or tests this program, is 1.
+export function isSwitchedOn(name: string): boolean {
+  return getEnv(name) == "1"
+}
+
+// The switches of the `-O` chain that the environment sets, as `compiler/opt_pipe.vl` numbers them.
+function chainFacts(): string {
+  const asked = envOr("VL_OPT_ROUNDTRIP", "")
+  const round = match asked {
+    "" => 0
+    "1" => 256
+    "fault" => 256 | 512
+    _ => stop("$VL_OPT_ROUNDTRIP=\{asked} — expected `1` or `fault`")
+  }
+  return "\{round | (if envOr("VL_OPT_NO_CHUNK", "") == "" { 0 } else { 262144 })}"
+}
+
+// Tells the compiler what only the environment says: the faults of `$VL_TEST_FAULT` (`compiler/test_fault.vl`), and that
+// a build must import nothing.
+function armCompiler() {
+  for b in envOr("VL_TEST_FAULT", "").bytes() { testFaultByte(b as i32) }
+  testFaultByte(0)
+  if isBuild && isSwitchedOn("VL_NO_HOST_IMPORTS") { setNoHostImports(1) }
+}
+
 // What `compiler/cli_build.vl:buildStd` is told.
 function stdFacts(): string[] {
   noteStd()
@@ -865,10 +969,10 @@ function argvOf(given: string[]): string[] {
   const rest = given.slice(1, given.length)
   if ["check", "fmt", "test", "addr2line"].includes(cmd) { return given }
   const facts = match cmd {
-    "build" => ["0"]
+    "build" => [chainFacts()]
     // The facts of a build that a run has none of are empty; then `--root` and whether stdin is a terminal.
     "run" => [
-      "0",
+      chainFacts(),
       "",
       "1",
       "",
@@ -1044,6 +1148,7 @@ function serveLine(by: Programs | null, all: string[]): i32 {
     const found = beginSession([...own, colorFlag()])
     if found != null { return again(found.bytes) }
   }
+  armCompiler()
   cliBegin([...argv, colorFlag()])
   if by != null { by.begin(all) }
   if stdDir != "" {

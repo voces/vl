@@ -203,7 +203,12 @@ depends on its callees, which a kept result has to record. Up to four results ma
 - **System calls.** Direct on Linux, `libSystem` on macOS, `kernel32` on Windows, all through one kind of crossing.
   Each says whether it may wait and which memory it uses until when. Programs are started without plain `fork`. Native
   code has the user's full rights.
-- **Counters.** A build that counts executed operations and allocations replaces wasmtime's fuel in the gates.
+- **Counters.** A build that counts what it executes replaces wasmtime's fuel in the gates. The unit is a byte of machine
+  code: each body of statements adds its own length, known once it is written, to a word of the thread's block. Of 156
+  tests of how compile time grows (`tests/vl-scaling`), 152 pass with such a compiler and the limits set for fuel, and
+  the other four measure memory, which needs a counter of its own. It gives the same number on every run with the same
+  arguments, and costs no time that shows. What a wasm module costs is for a count inside the module, as
+  `scripts/alloc-census.vl` has for allocations, so that any engine gives it.
 
 ## Host tool logic in VL (stage H)
 
@@ -312,15 +317,21 @@ median of 3 to 9 runs on 4 cores:
 | `vl run --batch`, the same 40 files | 0.16 s | 0.04 s | 0.55 s | 0.06 s |
 | `vl check tests/cases/maps` | 1.31 s | 0.05 s | 1.87 s | 0.02 s |
 
-**What the driver lacks**, of what the commands do under the Rust host. As a runner of the tests under `tests/vl`, the
-driver runs all of those files but the one of `std:wasm`, with the same results.
+**What the driver lacks**, of what the commands do under the Rust host. The driver runs every test file with the same
+results but those that use `std:wasm`. As the `vl` that the tests start it serves three files in four:
+`scripts/rust-host-files.txt` names the others, each with what it waits for, and `scripts/vl-test.sh` runs all but those
+natively where `$VL_NATIVE` names a driver (`scripts/build-native.vl` builds one). The files by what they wait for:
 
-| command | lacks |
-|---|---|
-| `vl run`, `vl test` | `std:wasm` |
-| `vl run` | `--profile=perf`, `=jitdump` and `=lines`, `--profile` of a module |
-| `vl --version` | the host's ABI and hash and the seed, of which it has none |
-| all | `--compiler`, `vl seed --precompile` and the two like it, the counters (`$VL_FUEL`, `$VL_GC_STATS`) and `$VL_CHECK_KEEP_MODULES` |
+| command | lacks | files |
+|---|---|---|
+| `vl run`, `vl test` | `std:wasm` | 10 |
+| `vl run` | `--profile=perf`, `=jitdump` and `=lines`, `--profile` of a module | 2 |
+| `vl run` | a module to plant `$VL_FAULT_INJECT`'s fault in, as the program is machine code | 3 |
+| `vl --version` | the host's ABI and hash, and the seed, of which it has none | 3 |
+| all | `--compiler`, `vl seed --precompile` and the two like it | 15 |
+| all | `$VL_CHECK_KEEP_MODULES` and other looks at a module | 3 |
+| all | the counters (`$VL_FUEL`, `$VL_GC_STATS`), the Rust host's collectors, stacks, phases, traces and cache of machine code, and wasmtime | 21 |
+| `vl run` | nothing: a trap has its reason where `-O` leaves wasm none, and the place of the call at the top level | 5 |
 
 A trap's report begins with its reason and has no trace of an engine's. `-O` and `-O3` change nothing for a program that
 runs as machine code, which is always optimized. `--no-capture` runs

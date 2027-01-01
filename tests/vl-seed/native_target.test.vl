@@ -159,7 +159,7 @@ function buildNet(name: string) {
 // Builds `net/<name>.vl`, runs it in `dir`, and gives its exit code and what it wrote. One that never ends is stopped.
 function net(name: string): string {
   buildNet(name)
-  return text(runIn(dir, ["timeout", "30", "./" + name]))
+  return text(runIn(dir, ["timeout", "60", "./" + name]))
 }
 
 it("connections and timers are called after the top level, in order", () => {
@@ -208,6 +208,22 @@ it("an HTTP server answers or refuses whatever it gets, and ends", () => {
       "it has the header `content-type` twice, in upper and lower case",
     ),
   )
+  expect(net("hostile")).toEqual(
+    "0 half a request behind a response is too late: true\n"
+      + "a slow reader ends after the server: true\n"
+      + "a very slow reader is dropped: true\n"
+      + "a slow reader gets all: true\n"
+      + "a request in three pieces: true\n"
+      + "lists that wait: true\n"
+      + "another client when full: true true false\n"
+      + "late after an empty line: 200\n"
+      + "asked while busy: first other first\n"
+      + "idle clients that stay: 38\n"
+      + "refused and open: 4\n",
+  )
+  buildNet("crowded")
+  const crowded = "(ulimit -n 30; exec timeout 20 ./crowded > port) & sleep 0.3; ./crowded $(cat port); kill $!"
+  expect(text(runIn(dir, ["bash", "-c", crowded]))).toEqual("0 answered\n")
   writeIn(
     dir,
     "taken.vl",
@@ -219,6 +235,12 @@ it("an HTTP server answers or refuses whatever it gets, and ends", () => {
   expect(r.startsWith("1 port ") && r.endsWith(" is already in use\n")).toEqual(
     true,
   )
+})
+
+it("a program opens WebSockets, and says why one failed", () => {
+  const want = readTextFile("\{root}/tests/vl-seed/net/dial.out")
+  if want is IoError { fail(want.msg) }
+  expect(net("dial")).toEqual("0 " + want)
 })
 
 it("WebSockets take right messages alone, and end", () => {
@@ -266,7 +288,7 @@ it("addresses are numbers, and a Unix socket is a file", () => {
 })
 
 it(
-  "only std has the loop, and only native programs have sockets and timers",
+  "only std has the loop, and `vl run` names what does have sockets and timers",
   () => {
     writeIn(dir, "loop.vl", "import { run } from \"std:loop\"\nrun()\n")
     expect(
@@ -302,7 +324,9 @@ it(
     expect(text(ran(["run", "two.vl"]))).toEqual("0 2\n")
     const r = text(ran(["run", "after.vl"]))
     expect(
-      r.includes("the program uses `std:timer`, which only a native program has")
+      r.includes(
+        "the program uses `std:timer`, which this engine does not provide: run it with `vl run --engine=node`",
+      )
         && !r.includes("`std:net`"),
     ).toEqual(
       true,

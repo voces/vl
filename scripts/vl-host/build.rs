@@ -71,7 +71,7 @@ fn stamp_host_build_id() {
     }
 }
 
-/// Stage `FLOOR_SIGS` into OUT_DIR: the (name, signature) of every row of `FS_FLOOR` in
+/// Stage `FLOOR_SIGS` into OUT_DIR: the (name, signature, mark) of every row of `FS_FLOOR` in
 /// `compiler/check_intrinsics.vl`, the compiler's one statement of the host floor. The build fails
 /// naming the path when the file is absent, rather than shipping a host with no signatures.
 fn stage_floor_sigs() {
@@ -84,23 +84,23 @@ fn stage_floor_sigs() {
         src.lines().skip_while(|l| !l.starts_with("const FS_FLOOR:")).collect();
     let end = table.iter().position(|l| *l == "]");
     let end = end.expect("floor signatures: no `const FS_FLOOR:` table, or it has no end");
-    let mut rows: Vec<(String, String)> = Vec::new();
+    let mut rows: Vec<(String, String, String)> = Vec::new();
     let mut quoted = 0;
     for line in table[..end].iter().skip(1) {
         let Some(rest) = line.strip_prefix("  \"") else { continue };
         quoted += 1;
         let cells: Vec<&str> = rest.trim_end_matches(',').split("\", \"").collect();
         if cells.len() != 3 {
-            panic!("floor signatures: not a row `\"name\", \"sig\", \"\" | \"memory\" | \"native\",`: {line}");
+            panic!("floor signatures: not a row `\"name\", \"sig\", \"\" | \"memory\" | \"native\" | \"loader\" | \"everywhere\",`: {line}");
         }
-        rows.push((cells[0].to_string(), cells[1].to_string()));
+        rows.push((cells[0].to_string(), cells[1].to_string(), cells[2].trim_matches('"').to_string()));
     }
     if rows.is_empty() || rows.len() != quoted {
         panic!("floor signatures: parsed {} of {quoted} FS_FLOOR rows", rows.len());
     }
-    let mut out = String::from("const FLOOR_SIGS: &[(&str, &str)] = &[\n");
-    for (n, s) in &rows {
-        out.push_str(&format!("    ({n:?}, {s:?}),\n"));
+    let mut out = String::from("const FLOOR_SIGS: &[(&str, &str, &str)] = &[\n");
+    for (n, s, mark) in &rows {
+        out.push_str(&format!("    ({n:?}, {s:?}, {mark:?}),\n"));
     }
     out.push_str("];\n");
     let dest = PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("floor_sigs.rs");

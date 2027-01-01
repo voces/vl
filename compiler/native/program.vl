@@ -14,16 +14,7 @@ import {
   constantsFrom,
   mostBlocks,
 } from "./collect"
-import {
-  Gen,
-  Given,
-  NOTHING,
-  blockTable,
-  fnLabel,
-  globalAt,
-  trapLabel,
-} from "./gen"
-import { newLines } from "../source_places"
+import { Gen, Given, NOTHING, blockTable, fnLabel, globalAt } from "./gen"
 import { tablesOf } from "./lines"
 import { constantsOf, putBits } from "./constants"
 import { layoutMistake, listsOf, tableOf } from "./layout"
@@ -37,7 +28,9 @@ import {
   writeTraps,
 } from "./start"
 import { rawClosed } from "./raw"
-import { bind, link, newAsm, newLabel } from "./x64"
+import { X64 } from "./x64_machine"
+import { bind, link, newAsm, newLabel, trapLabel } from "./asm"
+import { newLines } from "../source_places"
 
 // Where the code stands in memory, behind the page of the file's headers, whose place debuggers compare.
 export const CODE_PAGE: i64 = PAGE as i64
@@ -63,7 +56,7 @@ export function nativeFile(
 ): Native {
   const lines = newLines()
   const { closed: p, wides, ats } = rawClosed(closed, lines)
-  const a = newAsm()
+  const a = newAsm(X64)
   const table = tableOf(p.reps.types, shape.sizes)
   const { firsts, constants } = constantsOf(
     table,
@@ -80,11 +73,8 @@ export function nativeFile(
     labels: Map(),
     todo: [],
     texts: Map(),
-    traps: [],
-    stops: null,
     lines,
     ats,
-    refused: Set(),
     runtime: newRuntime(a),
     shape,
     tables: {
@@ -110,7 +100,7 @@ export function nativeFile(
     colors,
   }
   if shape.most > mostBlocks(shape.sizes) {
-    g.refused.add("a heap of so many blocks")
+    g.a.refused.add("a heap of so many blocks")
   }
   if checks {
     const wrong = layoutMistake(table)
@@ -124,19 +114,19 @@ export function nativeFile(
   if rem != null { g.fns[p.helperAt(HELP_F64_REM)] = rem }
   const own = collector(p.reps, shape, blockTable(p.globals.length), table.all)
   for at in own.keys() { g.fns[at] = own[at] ?? __trap__() }
-  g.labels[FULL] = trapLabel(g, NO_ROOM, true)
+  g.labels[FULL] = trapLabel(g.a, NO_ROOM, true)
   findChains(g)
   const variables = p.externs.filter((x) => !x.isFunction)
   for x in variables.slice(given.variables.length, variables.length) {
-    g.refused.add("the host's " + x.name)
+    g.a.refused.add("the host's " + x.name)
   }
   for x in p.externs {
     if x.isFunction && given.absent(x.name) == null {
-      g.refused.add("the host's " + x.name)
+      g.a.refused.add("the host's " + x.name)
     }
   }
   if (p.memory?.first ?? 0) > MOST_PAGES {
-    g.refused.add("raw memory that begins with more than 2 GiB")
+    g.a.refused.add("raw memory that begins with more than 2 GiB")
   }
   bind(a, g.tables.code)
   const start = newLabel(a)
@@ -147,14 +137,18 @@ export function nativeFile(
     const at = g.todo.pop()
     if at == null { break }
     const f = g.fns[at]
-    if f == null { g.refused.add("a shared helper") } else { writeFn(g, at, f) }
+    if f == null {
+      g.a.refused.add("a shared helper")
+    } else {
+      writeFn(g, at, f)
+    }
   }
   // The code has named all its texts, so the constants are all there.
   writeStart(g, start, first)
   writeTraps(g)
   const codeEnd = a.code.length
-  if g.refused.length > 0 {
-    const refused = g.refused.values()
+  if g.a.refused.length > 0 {
+    const refused = g.a.refused.values()
     sortStable(refused, (x, y) => x < y)
     return { file: [], refused, wrong: [], map: () => __trap__() }
   }
