@@ -3617,7 +3617,10 @@ fn register_fs_imports(
     for name in ranked {
         let Some((_, _, mark)) = FLOOR_SIGS.iter().find(|(n, _, _)| n == name) else { continue };
         if lacking(name) {
-            let module = name.trim_start_matches('_').split('_').next().unwrap_or_default();
+            let module = match name.trim_start_matches('_').split('_').next().unwrap_or_default() {
+                "tls" => "http",
+                own => own,
+            };
             if *mark == "loader" {
                 // `std:http` has more, which works here.
                 let what = if module == "http" { "`fetch` of " } else { "" };
