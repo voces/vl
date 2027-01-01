@@ -1,0 +1,326 @@
+// Sockets of `std:websocket` with clients that send raw bytes, whole, in pieces, wrong, slowly or not at all.
+import {
+  RawHandlers,
+  Request,
+  Response,
+  Server,
+  serve,
+  testRequest,
+  text,
+} from "std:http"
+import { connect, pause } from "std:net"
+import { Socket, upgrade } from "std:websocket"
+import { after, cancel, every } from "std:timer"
+import { decodeUtf8Lossy } from "std:utf8"
+import { u16be } from "std:bytes"
+import { indexOf, join, repeat, split, startsWith } from "std:str"
+
+const all = IdentitySet<Socket>()
+let server: Server | null = null
+
+// Says what it gets and sends it back.
+function echo(q: Request): Response {
+  return upgrade(
+    q,
+    (s) => {
+      all.add(s)
+      if q.query.has("hello") { s.send("hello") }
+      if q.path == "/closes" { server?.close() }
+      return {
+        message: (m) => {
+          if m == "end" {
+            s.close(4001, "é".repeat(100))
+            s.send("never")
+          } else {
+            s.send(m)
+          }
+        },
+        close: (c) => {
+          all.delete(s)
+          log.push("\{c.code} \{c.reason.slice(0, 50)}")
+        },
+      }
+    },
+    limits: {
+      messageBytes: 70000,
+      unsentBytes: 300000,
+      pingSeconds: if q.path == "/slow" { 30 } else { 1 },
+    },
+  )
+}
+
+function app(q: Request): Response {
+  const silent: RawHandlers = { data: (_) => {} }
+  match q.path {
+    // Mistakes of a program.
+    "/status" => {
+      const r = echo(q)
+      r.status = 200
+      return r
+    }
+    "/large" => {
+      return text("x".repeat(1000000))
+    }
+    "/nobody" => {
+      const r = text("x", status: 101)
+      return r
+    }
+    "/unasked" => {
+      const headers = Map<string, string>()
+      headers["upgrade"] = "other"
+      return {
+        status: 101,
+        headers,
+        cookies: [],
+        body: [],
+        takeOver: (_) => silent,
+      }
+    }
+    "/cookie" => {
+      const r = echo(q)
+      r.cookies.push("a=1")
+      r.headers["sec-websocket-protocol"] = "chat"
+      return r
+    }
+    // Another protocol: sends each byte back, one higher.
+    "/next" => {
+      const headers = Map<string, string>()
+      headers["upgrade"] = "next"
+      return {
+        status: 101,
+        headers,
+        cookies: [],
+        body: [],
+        takeOver: (link) => ({
+          data: (b) => {
+            link.send(b.map((x) => (x + 1) as% u8))
+            link.end()
+          },
+        }),
+      }
+    }
+    _ => {
+      return echo(q)
+    }
+  }
+}
+
+const log: string[] = []
+const steps: (() => void)[] = []
+let done = 0
+function next() {
+  done += 1
+  if done <= steps.length { const f = steps[done - 1]; f() }
+}
+
+function asking(path: string): string {
+  return "GET \{path} HTTP/1.1\r\nhost: a\r\nupgrade: websocket, next\r\nconnection: \{if path == "/unasked" { "keep-alive" } else { "keep-alive, Upgrade" }}\r\n"
+    + "sec-websocket-version: 13\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+}
+
+// One frame of a client, whose first byte is `first`, with a mask.
+function frame(first: i32, content: u8[]): u8[] {
+  const n = content.length
+  const out: u8[] = [first as! u8]
+  if n < 126 {
+    out.push((128 | n) as! u8)
+  } else if n < 65536 {
+    out.push(254, (n >> 8) as! u8, n as% u8)
+  } else {
+    out.push(255, 0, 0, 0, 0, 0, (n >> 16) as! u8, (n >> 8) as% u8, n as% u8)
+  }
+  const mask: u8[] = [7, 130, 0, 255]
+  out.push(...mask)
+  for x, i in content { out.push((x ^ mask[i & 3]) as! u8) }
+  return out
+}
+
+function said(s: string): u8[] { return frame(0x81, s.bytes()) }
+
+// The server's frames, each as its kind and content.
+function frames(b: u8[]): string {
+  const out: string[] = []
+  let i = 0
+  while i + 1 < b.length {
+    const kind = b[i]
+    let n = b[i + 1] as i32
+    i += 2
+    if n == 126 {
+      n = b.u16be(i)
+      i += 2
+    } else if n == 127 {
+      n = b.u16be(i + 4) * 65536 + b.u16be(i + 6)
+      i += 8
+    }
+    const c = b.slice(i, i + n)
+    i += n
+    const what = if kind == 0x88 && n >= 2 { "\{c.u16be(0)} \{decodeUtf8Lossy(c.slice(2, n))}" } else { decodeUtf8Lossy(c) }
+    const short = if n > 130 { "\{n} bytes" } else { what }
+    out.push(
+      "\{if kind == 0x81 { "text" } else if kind == 0x82 { "bytes" } else if kind == 0x88 { "close" } else if kind == 0x89 { "ping" } else if kind == 0x8a { "pong" } else { "?" }} \{short}",
+    )
+  }
+  return join(out, "|")
+}
+
+// Sends each of `pieces` 2 milliseconds after the one before, and shows what comes until the server closes.
+function sends(name: string, pieces: u8[][], path: string = "/") {
+  steps.push(() => {
+    const got: u8[] = []
+    log.clear()
+    connect(
+      { port: server?.port ?? 0 },
+      (c) => ({
+        open: () => {
+          c.send(asking(path).bytes())
+          let k = 0
+          every(2, (t) => {
+            if k == pieces.length { t.cancel() } else { c.send(pieces[k]) }
+            k += 1
+          })
+        },
+        data: (b) => { got.push(...b) },
+        close: (_) => {
+          // The server's own `close` is called about now.
+          after(5, (_) => {
+            const head = decodeUtf8Lossy(got)
+            const end = head.indexOf("\r\n\r\n")
+            if path == "/cookie" {
+              print(
+                join(
+                  head
+                    .slice(0, end)
+                    .split("\r\n")
+                    .filter((l) => !l.startsWith("date: ")),
+                  "|",
+                ),
+              )
+            }
+            const isOpen = head.startsWith("HTTP/1.1 101")
+            print(
+              "\{name}: \{if isOpen { frames(got.slice(end + 4, got.length)) } else { head.slice(9, 12) }} / \{join(log, "|")}",
+            )
+            next()
+          })
+        },
+      }),
+    )
+  })
+}
+
+const last = "GET /last HTTP/1.1\r\nhost: a\r\nconnection: close\r\n\r\n".bytes()
+const bye = frame(0x88, [3, 232, 'o', 'k'])
+const many = [
+  ...said("hé"),
+  ...frame(0x82, [1, 2]),
+  ...frame(0x89, [97]),
+  ...frame(0x01, "a".bytes()),
+  ...frame(0x89, []),
+  ...frame(0x00, "b".bytes()),
+  ...frame(0x80, "c".bytes()),
+  ...said(""),
+  ...frame(0x8a, [1]),
+  ...bye,
+]
+sends("at once", [many])
+sends("in single bytes", many.map((x) => [x]))
+sends("first word", [bye], "/?hello")
+for n in [125, 126, 65535, 65536, 70000] {
+  sends("\{n} bytes", [frame(0x82, "x".repeat(n).bytes()), bye])
+}
+sends("too long", [frame(0x82, "x".repeat(70001).bytes())])
+sends(
+  "too long in parts",
+  [frame(0x02, "x".repeat(40000).bytes()), frame(0x80, "x".repeat(30001).bytes())],
+)
+sends("length below 0", [[0x82, 255, 255, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4]])
+sends("no mask", [[0x81, 1, 97]])
+sends("reserved bit", [frame(0xc1, [97])])
+sends("unknown kind", [frame(0x83, [97])])
+sends("unknown control", [frame(0x8b, [])])
+sends("part of nothing", [frame(0x80, [97])])
+sends("message in a message", [frame(0x01, [97]), said("b")])
+sends("split ping", [frame(0x09, [97])])
+sends("long ping", [frame(0x89, "x".repeat(126).bytes())])
+sends("no UTF-8", [frame(0x81, [255])])
+sends("goodbye of one byte", [frame(0x88, [3])])
+sends("goodbye with 1005", [frame(0x88, [3, 237])])
+sends("goodbye not in UTF-8", [frame(0x88, [3, 232, 255])])
+sends("goodbye with nothing", [frame(0x88, []), said("late")])
+sends(
+  "ended by the server",
+  [said("end"), said("more"), frame(0x88, [15, 161])],
+)
+sends("cookie", [bye], "/cookie")
+sends("status", [last], "/status")
+sends("nobody", [last], "/nobody")
+sends("unasked", [last], "/unasked")
+sends("another protocol", ["abc".bytes()], "/next")
+// These take the pings of each second.
+sends("silent", [])
+sends("no goodbye back", [said("end")], "/slow")
+
+// A client that reads nothing is dropped at once when too much waits.
+steps.push(() => {
+  log.clear()
+  const c = connect(
+    { port: server?.port ?? 0 },
+    (c) => ({
+      open: () => {
+        c.send(asking("/").bytes())
+        c.pause()
+      },
+      data: (_) => {},
+    }),
+  )
+  const big = frame(0x82, "x".repeat(60000).bytes())
+  every(1, (t) => {
+    if log.length == 0 { c.send(big); return }
+    t.cancel()
+    print("reads nothing: \{join(log, "|")}")
+    c.drop()
+    next()
+  })
+})
+
+// A closed server leaves its sockets, also one that was asked for behind responses that weren't read yet, and the program
+// ends with the last.
+steps.push(() => {
+  log.clear()
+  let bytes = 0
+  connect(
+    { port: server?.port ?? 0 },
+    (c) => ({
+      open: () => {
+        c.send("GET /large HTTP/1.1\r\nhost: a\r\n\r\n".repeat(12).bytes())
+        c.send(asking("/closes").bytes())
+        c.pause()
+        after(100, (_) => {
+          print("sockets: \{all.length}")
+          c.resume()
+        })
+      },
+      data: (b) => {
+        bytes += b.length
+        if bytes < 12000000 || all.length == 0 { return }
+        if server != null {
+          server = null
+          c.send(said("still here"))
+        } else if b[0] == 0x81 {
+          print("server closed: \{frames(b)}")
+          for s in all { s.close(1001) }
+        } else if b[0] == 0x88 {
+          c.send(frame(0x88, [3, 233]))
+        }
+      },
+      close: (_) => {
+        after(5, (_) => { print("ended: \{join(log, "|")} \{all.length}") })
+      },
+    }),
+  )
+})
+
+server = serve({ port: 0, request: app })
+const r = app(testRequest("GET", "/"))
+print("plain: \{r.status}")
+next()
