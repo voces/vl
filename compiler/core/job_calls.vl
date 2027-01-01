@@ -23,6 +23,7 @@ import { Callee, Code, Global, JOB_FACT, UNTOLD, imm } from "./code"
 import { Effects, newEffects } from "./effects"
 import { holdsFunc, ownOf } from "./fits"
 import { Made, canBeSent, givesNew, madeBy, readsAlike } from "./job_copies"
+import { Makings, isThere, makersOf, newMakings } from "./job_makes"
 import { reachedBy } from "./job_reach"
 import { Finding, Jobs, findingsOf, jobWords, newJobs } from "./jobs"
 import { Instance, isStd } from "./record"
@@ -56,13 +57,21 @@ type Asked = {
   inJobs: Set<string>,
   // The functions that a helper serves a job by, each in the place of its number.
   entries: Entry[],
+  // The variables that those jobs read, and how a helper gets them.
+  reads: Set<string>,
+  makings: Makings,
 }
 
 // Function `code` of `std:thread`, which takes the job `job` alone.
 export type Entry = { number: i32, code: Instance, job: Instance }
 
-// What is wrong with the calls that ask, and where nothing is, how helpers serve the jobs.
-export type JobAnswers = { faults: Fault[], entries: Entry[] }
+// What is wrong with the calls that ask, and where nothing is, how helpers serve the jobs: `makers` are to run
+// before the first one.
+export type JobAnswers = {
+  faults: Fault[],
+  entries: Entry[],
+  makers: Instance[],
+}
 
 // The answers to the calls among `seen`. Where there are no faults, the functions that ask have them in their code.
 export function jobAnswers(
@@ -70,18 +79,22 @@ export function jobAnswers(
   seen: Instance[],
   isHelped: boolean,
 ): JobAnswers {
-  if !asksForJobs(run) { return { faults: [], entries: [] } }
+  if !asksForJobs(run) { return { faults: [], entries: [], makers: [] } }
+  const jobs = newJobs(run)
+  const made = madeBy(run.ts, seen)
   const a: Asked = {
     run,
     seen,
-    jobs: newJobs(run),
+    jobs,
     fx: newEffects(run.ts, run.all),
-    made: madeBy(run.ts, seen),
+    made,
     faults: [],
     told: Set(),
     done: Set(),
     inJobs: Set(),
     entries: [],
+    reads: Set(),
+    makings: newMakings(jobs, made),
   }
   if isHelped {
     for by in seen { noteJobs(a, by) }
@@ -95,7 +108,11 @@ export function jobAnswers(
     }
   }
   for by in seen { settle(a, by) }
-  return { faults: a.faults, entries: a.entries }
+  return {
+    faults: a.faults,
+    entries: a.entries,
+    makers: makersOf(a.makings, a.reads),
+  }
 }
 
 // Notes what the jobs of `by` run. A call in a job has no helpers: the helpers run jobs themselves, and a job asks
@@ -170,6 +187,7 @@ function settle(a: Asked, by: Instance) {
         job,
         a.made,
         sender?.name == "sentAlone",
+        (g) => isThere(a.makings, g),
       )
     }
     if !alike { isSame = false }
@@ -183,6 +201,7 @@ function settle(a: Asked, by: Instance) {
   const code = calledBy(run, sender).find((i) => i.name.startsWith("serve"))
   if code == null { return }
   number(run.ts, sender.code, a.entries.length)
+  for key in reachedBy(run, named, []).globals.keys() { a.reads.add(key) }
   a.entries.push({ number: a.entries.length, code, job: named })
 }
 

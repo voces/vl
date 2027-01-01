@@ -119,13 +119,16 @@ export function fixedOf(c: Constants, all: Map<string, i32>): Set<string> {
   const out: Set<string> = Set()
   for key, ty in all {
     if isSilent(key) || whyNotRead(c, key, ty) != "" { continue }
-    const m = c.run.modules[key.slice(0, key.indexOf("#"))]
-    const records = if m == null { null } else { madeIn(c, m)[key] }
-    if records != null && isSettled(c.run.ts, slotType(c.run.ts, ty), records) {
-      out.add(key)
-    }
+    if settledRecords(c, key, ty) != null { out.add(key) }
   }
   return out
+}
+
+// The types that the records in constant `key` have from the start, where no type of them lets code write it, or else null.
+function settledRecords(c: Constants, key: string, ty: i32): i32[] | null {
+  const m = c.run.modules[key.slice(0, key.indexOf("#"))]
+  const records = if m == null { null } else { madeIn(c, m)[key] }
+  return if records != null && isSettled(c.run.ts, slotType(c.run.ts, ty), records) { records } else { null }
 }
 
 // Why a job can't read variable `key`, which holds a `ty`, or "" where it can.
@@ -156,10 +159,51 @@ function ask(c: Constants, key: string, ty: i32): string {
   if isExported(m, name, at) {
     return "which is exported, so that another module could change it"
   }
-  return if onlyRead(
-    { m, run: c.run, ts, asked: Set(), name, types: [ty], decl: at, steps: 0 },
+  return if isReadByName(c, m, name, at, ty, true) { "" } else { "which its module may change or hand on" }
+}
+
+// The types that the records in constant `key` have from the start, but for those of other constants.
+export function recordsIn(c: Constants, key: string): i32[] {
+  const m = c.run.modules[key.slice(0, key.indexOf("#"))]
+  return if m == null { [] } else { madeIn(c, m)[key] ?? [] }
+}
+
+// Whether all that the program does with constant `key` is to read it by its name, also in the functions that it is handed to, so
+// that no other code gets a part of it.
+export function isOnlyNamed(c: Constants, key: string, ty: i32): boolean {
+  const cut = key.indexOf("#")
+  const m = c.run.modules[key.slice(0, cut)]
+  const name = key.slice(cut + 1, key.length)
+  const at = if m == null { -1 } else { m.tops[name] ?? -1 }
+  return m != null
+    && at >= 0
+    && !isExported(m, name, at)
+    && isReadByName(c, m, name, at, slotType(c.run.ts, ty), false)
+}
+
+function isReadByName(
+  c: Constants,
+  m: Module,
+  name: string,
+  decl: i32,
+  ty: i32,
+  byType: boolean,
+): boolean {
+  const { run } = c
+  return onlyRead(
+    {
+      m,
+      run,
+      ts: run.ts,
+      asked: Set(),
+      name,
+      types: [ty],
+      decl,
+      steps: 0,
+      byType,
+    },
     m.root,
-  ) { "" } else { "which its module may change or hand on" }
+  )
 }
 
 function isConst(m: Module, key: string): boolean {
@@ -244,12 +288,14 @@ type Named = {
   decl: i32,
   // How many names lead to it from the variable.
   steps: i32,
+  // Whether a parameter that is written to be a `readonly` list counts as only read, whatever the function does with it.
+  byType: boolean,
 }
 
-// The methods of lists, maps and sets that change nothing and hand nothing on but elements, keys and numbers.
+// The methods of lists, maps and sets that change nothing and hand on only elements, keys, numbers and new lists.
 const READS = [
-  "at", "entries", "every", "get", "has", "includes", "indexOf", "join", "keys",
-  "lastIndexOf", "some",
+  "at", "entries", "every", "filter", "get", "has", "includes", "indexOf",
+  "join", "keys", "lastIndexOf", "map", "slice", "some",
 ]
 
 // Whether the code at `node` only reads what `x` names: each mention leads to a number or a text, or gives a
@@ -347,7 +393,8 @@ function takesToRead(
     return false
   }
   const ty = if p.parType < 0 { null } else { nodeAt(p.parType) }
-  if ty is TypeRef
+  if x.byType
+    && ty is TypeRef
     && ty.tyName.startsWith("readonly ")
     && allPlain(x.ts, elements(x.ts, types)) {
     return true
@@ -487,6 +534,7 @@ function partRead(x: Named, name: string, types: i32[], decl: i32): boolean {
     types,
     decl,
     steps: x.steps + 1,
+    byType: x.byType,
   }
   const d = nodeAt(decl)
   return onlyRead(part, if d is LetDecl { x.m.root } else { decl })
