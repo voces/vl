@@ -1,17 +1,28 @@
 // The functions that the host calls in place of exports that take literal texts by themselves. Such a one looks each up
 // (`literal_flow.vl`) and goes on to the export, whose own code and callers have nothing to ask. And those that the host
-// calls to make and read a number that may be null, which the program has in an object.
+// calls to make and read a number that may be null, which the program has in an object, and a null that it has in a box.
 
-import { ovOf } from "../ir"
+import { Opnd, ovOf } from "../ir"
 import { some } from "std:array"
-import { UNREACHED, call, let_, newBuilder, param, stmt } from "./code"
-import { crossingOf, numberOfKind } from "./crossing"
+import { refsOf } from "./abi"
+import {
+  BOX_IS,
+  BOX_PUT,
+  UNREACHED,
+  call,
+  imm,
+  let_,
+  newBuilder,
+  param,
+  stmt,
+} from "./code"
+import { boxesNull, crossingOf, numberOfKind } from "./crossing"
 import { Export } from "./exports"
 import { HostHelper, Live } from "./live"
 import { isFixedType, withAnyText } from "./literal_flow"
 import { Host, Instance, Module, newInstance } from "./record"
 import { showType, unionOf } from "./shapes"
-import { NEVER, NULL, Types, VOID } from "./table"
+import { BOOL, NEVER, NULL, Types, VOID, intText } from "./table"
 
 function entryOf(ts: Types, f: Instance): Instance {
   const params = f.params.map(
@@ -97,6 +108,38 @@ export function nullHelpers(
     const name = showType(ts, n)
     add("__vl_some_" + name + "__", n, may)
     add("__vl_value_" + name + "__", may, n)
+  }
+  return out
+}
+
+// For each type of `refsOf` with its null in a box, the function that tells whether a value is null, and where one may come
+// back, the one that makes a null, each under the type's number.
+export function boxedNullHelpers(
+  ts: Types,
+  home: Module,
+  exports: Export[],
+  lives: Live[],
+): HostHelper[] {
+  const out: HostHelper[] = []
+  const add = (name: string, params: i32[], to: i32, what: i32, of: Opnd | null) => {
+    const code = newInstance(name, home, -1, params, to)
+    const b = newBuilder(to)
+    const o = of ?? ovOf(param(b, params[0]))
+    const got = let_(
+      b,
+      to,
+      { rwOp: "call", rwHeap: what, rwArgs: [o], rwImm: NULL },
+    )
+    stmt(b, { rtHas: true, rtV: got })
+    code.code = b.code
+    out.push({ name, code })
+  }
+  const { refs, signed } = refsOf(ts, exports, lives)
+  for t, i in refs {
+    if !boxesNull(ts, t) { continue }
+    const name = "__vl_null" + intText(i + 1)
+    add(name + "_is__", [t], BOOL, BOX_IS, null)
+    if i < signed { add(name + "_new__", [], t, BOX_PUT, imm(NULL, 0)) }
   }
   return out
 }
