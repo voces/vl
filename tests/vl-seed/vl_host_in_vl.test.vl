@@ -3,9 +3,11 @@
 // engine. Each build of the compiler takes about a minute.
 
 import { expect, fail, it, toEqual } from "std:test"
-import { readFile, readTextFile } from "std:fs"
+import { listDir, readFile, readTextFile, removeFile, writeFile } from "std:fs"
+import { sha256 } from "std:hash"
 import { IoError, runProgram } from "std:process"
 import {
+  endsWith,
   includes,
   join,
   repeat,
@@ -17,7 +19,15 @@ import {
 import { decodeUtf8Lossy } from "std:utf8"
 import { JsonError, parseJson } from "std:json"
 import { parseI32 } from "std:fmt"
-import { env, runIn, scratchDir, writeIn } from "../vl/support/harness"
+import {
+  binaryen,
+  env,
+  makeDir,
+  runIn,
+  scratchDir,
+  writeIn,
+  writeProgram,
+} from "../vl/support/harness"
 
 const SRC = "import { join } from \"std:str\"\nimport { part } from \"root:part\"\nprint(join([\"a\", part], \"-\"))\n"
 
@@ -132,8 +142,180 @@ it(
     )
     expect(made == readFile(vlHost())).toEqual(true)
     runsPrograms(vl)
+    keepsResults(vl)
   },
 )
+
+// The compile cache of the driver `vl`, by its trace: a second run hits and shows the same, an edit of a module misses,
+// what can be read only once is not kept, and a kept result that is wrong is found.
+function keepsResults(vl: string) {
+  const dir = scratchDir("vl-native-keeps")
+  const kept = scratchDir("vl-native-kept")
+  writeIn(dir, "main.vl", "import { n } from \"./part\"\nprint(n)\n")
+  writeIn(dir, "wrong.vl", "const s: string = 1\n")
+  writeIn(dir, "a.test.vl", readFixture("all.vl"))
+  const mark = "vl: compile cache "
+  const ask = (
+  cmd: string,
+  verify: string,
+): { shown: string, trace: string, code: i32 } => {
+    const r = runIn(
+      dir,
+      [
+        "env",
+        "-u",
+        "VL_STD",
+        "-u",
+        "VL_NO_CACHE",
+        "NO_COLOR=1",
+        "VL_COMPILE_CACHE=1",
+        "VL_COMPILE_CACHE_TRACE=1",
+        "VL_COMPILE_CACHE_VERIFY=" + verify,
+        "VL_CACHE_DIR=" + kept,
+        "sh",
+        "-c",
+        cmd,
+        vl,
+      ],
+    )
+    const said = split(decodeUtf8Lossy(r.stderr), "\n")
+    const isTrace = (l: string) => l.startsWith(mark)
+    const words = said
+      .filter(isTrace)
+      .map((l) => l.slice(mark.length, l.length))
+    return {
+      shown: "\{r.code}\n\{decodeUtf8Lossy(r.stdout)}\n\{join(said.filter((l) => !isTrace(l)), "\n")}",
+      trace: join(words, " "),
+      code: r.code,
+    }
+  }
+  for c in [
+    "\"$0\" run main.vl",
+    "\"$0\" run wrong.vl",
+    "\"$0\" build main.vl -o out.wasm",
+    "\"$0\" check .",
+    "\"$0\" test a.test.vl",
+    "\"$0\" --help",
+  ] {
+    writeIn(dir, "part.vl", "export const n = 1\n")
+    const cold = ask(c, "0")
+    expect(cold.trace).toEqual("miss stored")
+    const warm = ask(c, "0")
+    expect(warm.trace).toEqual("hit")
+    // What a test took differs from run to run.
+    if !c.includes(" test ") { expect(warm.shown).toEqual(cold.shown) }
+    expect(warm.code).toEqual(cold.code)
+    expect(ask(c, "1").trace).toEqual("hit verified")
+    writeIn(dir, "part.vl", "export const n = 2\n")
+    const readsIt = c.includes("main.vl") || c.includes("check")
+    expect(ask(c, "0").trace).toEqual(
+      if readsIt { "miss stored" } else { "hit" },
+    )
+  }
+  // A run that heeds no `$VL_JOBS` doesn't say what one with a bad number said.
+  writeIn(dir, "part.vl", "export const n = 3\n")
+  for jobs in ["3000000000", "none"] {
+    const bad = ask("VL_JOBS=\{jobs} \"$0\" check .", "0")
+    expect(bad.trace).toEqual("miss stored")
+    expect(bad.shown.includes("vl: ignoring VL_JOBS=\"\{jobs}\"")).toEqual(true)
+  }
+  const unasked = ask("env -u VL_JOBS \"$0\" check .", "0")
+  expect(unasked.trace).toEqual("miss stored")
+  expect(unasked.shown.includes("VL_JOBS")).toEqual(false)
+  writeIn(dir, "part.vl", "export const n = 2\n")
+  for _ in 0 until 2 {
+    expect(ask("cat part.vl | \"$0\" run /dev/stdin", "0").trace).toEqual(
+      "miss",
+    )
+  }
+  // The `-O` step of one build serves another, which then rests on the tool too. The first `wasm-opt` can't be run.
+  const tools = scratchDir("vl-native-tools")
+  const junk = scratchDir("vl-native-junk")
+  writeIn(junk, "wasm-opt", "junk")
+  const wrap = (note: string) => {
+    const text = "#!/bin/sh\n# \{note}\nexec '\{binaryen("wasm-opt")}' \"$@\"\n"
+    writeProgram(tools + "/wasm-opt", text.bytes())
+  }
+  const small = (out: string) => "PATH=\"\{junk}:\{tools}:$PATH\" \"$0\" build main.vl -O -o \{out}"
+  wrap("one")
+  expect(ask(small("a.wasm"), "0").trace).toEqual(
+    "miss -O miss -O stored stored",
+  )
+  expect(ask(small("b.wasm"), "0").trace).toEqual("miss -O hit stored")
+  expect(ask(small("b.wasm"), "0").trace).toEqual("hit")
+  wrap("two")
+  expect(ask(small("b.wasm"), "0").trace).toEqual(
+    "miss -O miss -O stored stored",
+  )
+  // The step is checked again in a copy too, and what can't be read as a file is no tool.
+  const onNode = "PATH=\"\{tools}:$PATH\" \"$0\" run --batch -O --engine=node --out-dir out main.vl"
+  expect(ask(onNode, "0").code).toEqual(0)
+  spoil(kept)
+  expect(ask(onNode, "1").code).toEqual(71)
+  const piped = "VL_WASM_OPT=./tool \"$0\" build main.vl -O -o c.wasm"
+  writeProgram(
+    dir + "/tool",
+    "#!/bin/sh\nexec '\{binaryen("wasm-opt")}' \"$@\"\n".bytes(),
+  )
+  expect(ask(piped, "0").code).toEqual(0)
+  expect(
+    ask(
+      "rm tool; mkfifo tool; timeout 9 "
+        + piped.replace("VL_WASM_OPT", "env VL_WASM_OPT"),
+      "0",
+    ).code,
+  ).toEqual(
+    1,
+  )
+  // A limit that is no number, or one that is beyond all, removes nothing.
+  expect(ask("\"$0\" check main.vl", "0").trace).toEqual("miss stored")
+  for most in ["-1", "99999999999999"] {
+    removeFile(kept + "/.last-prune")
+    writeIn(dir, "other.vl", "print(\"\{most}\")\n")
+    expect(ask("VL_CACHE_MAX_MB=\{most} \"$0\" check other.vl", "0").trace).toEqual(
+      "miss stored",
+    )
+    expect(ask("\"$0\" check main.vl", "0").trace).toEqual("hit")
+  }
+  // A lookup asks about folders that the program has left, and what is wrong there is not its own.
+  const subs = ["s0", "s1", "s2", "s3", "s4", "s5"]
+  for s in subs {
+    makeDir(dir + "/" + s)
+    writeIn(dir + "/" + s, "b.vl", "export const n = 1\n")
+  }
+  const uses = subs.map(
+    (s) => "import { n as \{s} } from \"./\{s}/b\"\nprint(\{s})\n",
+  )
+  writeIn(dir, "left.vl", join(uses, ""))
+  expect(ask("\"$0\" check left.vl", "0").trace).toEqual("miss stored")
+  for s in subs { writeIn(dir + "/" + s, "vl.json", "{}") }
+  expect(ask("\"$0\" check left.vl", "0").code).toEqual(1)
+  writeIn(dir, "left.vl", "print(7)\n")
+  expect(ask("\"$0\" check left.vl", "0").code).toEqual(0)
+  // Cases are kept one by one, the batch is not.
+  const batch = "\"$0\" run --batch --out-dir out main.vl"
+  expect(ask(batch, "0").trace).toEqual("miss miss stored")
+  expect(ask(batch, "0").trace).toEqual("miss hit")
+  spoil(kept)
+  expect(ask("\"$0\" run main.vl", "1").code).toEqual(71)
+  // Others could put a program there.
+  expect(ask("chmod 777 \"$VL_CACHE_DIR\"; \"$0\" run main.vl", "0").trace).toEqual(
+    "off (unsafe dir)",
+  )
+}
+
+// Puts something else in the place of each result kept in `kept`, in the form of one.
+function spoil(kept: string) {
+  const names = listDir(kept + "/compile")
+  for name in if names is string[] { names } else { [] } {
+    if !name.endsWith(".r") { continue }
+    const wrong = "no".bytes()
+    writeFile(
+      "\{kept}/compile/\{name}",
+      [..."VLCR0001".bytes(), ...wrong.sha256(), ...wrong],
+    )
+  }
+}
 
 // Files for `vl test`: one of whose tests each ends in another way, and those that don't get that far.
 function tested(): string[][] {
@@ -188,7 +370,8 @@ function runsPrograms(vl: string) {
   const answer = (exe: string, argv: string[]) => {
     const r = runProgram(
       "env",
-      ["-u", "VL_STD", "NO_COLOR=1", exe, ...argv],
+      // Each compile is made, since a kept one needs no copy of the driver.
+      ["-u", "VL_STD", "NO_COLOR=1", "VL_NO_CACHE=compile", exe, ...argv],
       cwd: dir,
       stdin: "in\n".bytes(),
     )
@@ -230,6 +413,44 @@ function runsPrograms(vl: string) {
   expect(answer(vl, ["test", "killed.test.vl"])).toEqual(
     "1\n\nkilled.test.vl\n  FAIL killed\n       the program was ended by signal 9\n  ok   after\n1 file · 1 passed · 1 failed\n",
   )
+  // What a test starts is called before the test is over. What the file starts is there for all of them.
+  writeIn(
+    dir,
+    "later.test.vl",
+    "import { afterEach, describe, expect, it, toEqual } from \"std:test\"\nimport { after, every } from \"std:timer\"\n"
+      + "let n = 0\nevery(1, (_) => { n += 1 })\n"
+      + "it(\"right\", () => { after(20, (_) => { expect(n > 2).toEqual(true); print(\"called\") }) })\n"
+      + "it(\"wrong\", () => { after(1, (_) => { expect(1).toEqual(2) }) })\n"
+      + "describe(\"in\", () => {\n  let isCalled = false\n  afterEach(() => { expect(isCalled).toEqual(true) })\n"
+      + "  it(\"order\", () => { after(1, (_) => { isCalled = true }) })\n})\n"
+      + "it(\"stops\", () => { after(1, (_) => { const xs = [1]; print(xs[n + 1]) }) })\n"
+      + "it(\"open\", () => { every(1000, (_) => {}) })\nit(\"last\", () => {})\n",
+  )
+  // What a call of the file's or of a hook makes is no part of the test that runs meanwhile.
+  writeIn(
+    dir,
+    "owners.test.vl",
+    "import { afterEach, beforeEach, describe, it } from \"std:test\"\nimport { after } from \"std:timer\"\n"
+      + "import { connect, drop } from \"std:net\"\nimport { close, serve, text } from \"std:http\"\n"
+      + "let n = 0\nfunction beat() { after(5, (_) => { n += 1; beat() }) }\nbeat()\n"
+      + "const open = () => {\n  const s = serve({ port: 0, request: (q) => text(q.path) })\n"
+      + "  const c = connect({ port: s.port }, (_) => ({ data: (_) => {} }))\n  return () => { c.drop(); s.close() }\n}\nopen()\n"
+      + "it(\"file\", () => { after(50, (_) => {}) })\n"
+      + "describe(\"in\", () => {\n  let end = () => {}\n  beforeEach(() => { end = open() })\n  afterEach(() => { end() })\n"
+      + "  it(\"hook\", () => { after(50, (_) => {}) })\n})\n",
+  )
+  expect(answer(vl, ["test", "owners.test.vl"]).includes("2 passed · 0 failed")).toEqual(
+    true,
+  )
+  const later = answer(vl, ["test", "later.test.vl"])
+  for part in [
+    "  ok   right\n  FAIL wrong\n       expected 1 to equal 2\n         at later.test.vl:6:49\n  ok   in > order\n  FAIL stops\n",
+    "out of bounds array access\n         at later.test.vl:12:61\n  FAIL open\n"
+      + "       still open 10 seconds after the test: timers 1, listeners and connections 0\n  ok   last\n",
+    "1 file · 3 passed · 3 failed\n",
+  ] {
+    if !later.includes(part) { fail(later) }
+  }
   runsMany(vl, dir, answer)
   // What `vl` itself takes from the system is no function of a program's host.
   const own = answer(

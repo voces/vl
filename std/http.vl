@@ -1,0 +1,1097 @@
+// `std:http` — an HTTP server: a function from a request to its response.
+//
+//     import { Request, json, serve, text } from "std:http"
+//     const app = (q: Request) => if q.path == "/" { json([1, 2]) } else { text("none", status: 404) }
+//     const server = serve({ port: 8080, request: app })
+//
+// Most tests call `app` with `testRequest`, on any host. `serve` needs `vl build --target=linux-x64`, and only this machine
+// reaches it unless a `host` is given. An error that stops a handler ends the whole server. `text` and `json` are short
+// since every handler has them: import them `as` another name if yours clash. NOT here: HTTPS and HTTP/2, which a server
+// such as nginx in front adds, streaming (bodies are whole, in memory), the client's address, a client, files, routing.
+
+import {
+  Connection,
+  EADDRINUSE,
+  Handlers,
+  IoError,
+  Listener,
+  close as closeListener,
+  drop,
+  end,
+  listen,
+  pause,
+  resume,
+  send,
+} from "std:net"
+import { Instant, epochMillis, toPlainDateTimeUtc } from "std:date"
+import { JsonError, fromJson, toJson } from "std:json"
+import { Timer, ask } from "std:loop"
+import { Utf8Error, decodeUtf8, decodeUtf8At, decodeUtf8Lossy } from "std:utf8"
+import { cancel, every } from "std:timer"
+import { decodeUtf8Unchecked, zeroBytes } from "std:bytes"
+import { exit } from "std:process"
+import { now } from "std:time"
+import {
+  indexOf,
+  isAsciiAlnum,
+  isAsciiDigit,
+  split,
+  startsWith,
+  toLowerAscii,
+  trim,
+} from "std:str"
+import { stderr, writeLine } from "std:io"
+
+// The errors of `readJson` and `readText`.
+export { JsonError } from "std:json"
+export { Utf8Error } from "std:utf8"
+
+// What a client asks. `path` and `query` are decoded: `/a%20b?c=d+e` gives `"/a b"` and `c`, `"d e"`. `query` has the first
+// value of a name; `target` has both as they were sent. Header names are in lower case, and values sent under one name
+// are joined. A `path` may hold `..`, control characters and, from `%2F`, a `/` inside a part: check it before it names
+// a file.
+export type Request = new {
+  method: string,
+  path: string,
+  query: Map<string, string>,
+  headers: Map<string, string>,
+  body: u8[],
+  target: string,
+}
+
+// What the client gets. Write header names in lower case, as `text` does. Each of `cookies` is sent as a `set-cookie`
+// header, and `serve` adds the length and the date. One that can't be sent, as with a line break in a header or a name in
+// two cases, becomes status 500, and stderr says why.
+export type Response = {
+  status: i32,
+  headers: Map<string, string>,
+  cookies: string[],
+  body: u8[],
+}
+
+// Why bytes are no request, and the status to answer with.
+export type RequestError = { status: i32, msg: string }
+
+// What a client may take, at most: bytes of the request line and headers together (16384) and of the body (1048576),
+// seconds until the headers are there (60) and until all is (300), which is also how long it may read none of its
+// responses, and connections at once (10000). What is left out has the value in brackets. `serve` stops the program
+// if one is below 1, but for `bodyBytes`, which may be 0.
+export type ServeLimits = {
+  headerBytes: i32 | null,
+  bodyBytes: i32 | null,
+  headerSeconds: i32 | null,
+  requestSeconds: i32 | null,
+  connections: i32 | null,
+}
+
+// What to serve. `host` is as for `listen` of `std:net`: only this machine unless it is given, and every IPv4 network
+// with `0.0.0.0`. `request` is called for one request at a time, and for a `HEAD` with method `GET`; a `JsonError` from it is
+// status 400 and its message.
+export type ServeOptions = {
+  port: i32,
+  host: string | null,
+  request: (Request) => Response | JsonError,
+  limits: ServeLimits | null,
+}
+
+// What `serve` started. `port` is its port, which the system chose if 0 was asked for: read it, and don't write it. The
+// other fields are private: do not read them, write them, or build a `Server` from a literal.
+export type Server = new {
+  port: i32,
+  listener: Listener,
+  request: (Request) => Response | JsonError,
+  bounds: Bounds,
+  clients: Client[],
+  // Seconds since the start, and the `date` header of this one.
+  second: i32,
+  date: string,
+  clock: Timer | null,
+  isClosed: boolean,
+  isFull: boolean,
+}
+
+// ── what a handler uses ──────────────────────────────────────────────────────
+
+// A response of text, or of HTML: `text(page, contentType: "text/html; charset=utf-8")`.
+export function text(
+  body: string,
+  status: i32 = 200,
+  contentType: string = "text/plain; charset=utf-8",
+): Response {
+  const headers = Map<string, string>()
+  headers["content-type"] = contentType
+  return { status, headers, cookies: [], body: body.bytes() }
+}
+
+// `value` as JSON, as `toJson` of `std:json` writes it. One that can't be written, as a NaN, gives status 500, and
+// stderr says why.
+export function json<T>(value: T, status: i32 = 200): Response {
+  const body = toJson<T>(value)
+  if body is JsonError {
+    stderr.writeLine("std:http: a response can't be JSON: " + said(body))
+    return text("the response can't be sent", status: 500)
+  }
+  return text(body, status, "application/json")
+}
+
+// The body as text.
+export function readText(self: Request): string | Utf8Error {
+  return decodeUtf8(self.body)
+}
+
+// The body read as a `T`, by the rules of `fromJson` of `std:json`. A byte that isn't UTF-8 is a "syntax" error. A record `T`
+// with all four field names of `JsonError` is refused when compiling. The content type isn't looked at: a server that
+// knows its users by cookies has to test `q.headers["content-type"]` or `"origin"`, as other sites' pages can send it text.
+export function readJson<T>(
+  self: Request,
+  strict: boolean = false,
+): T | JsonError {
+  noError<T>()
+  const body = self.readText()
+  if body is Utf8Error {
+    return { at: body.at, kind: "syntax", path: "", msg: body.msg }
+  }
+  const r = fromJson<T>(body, strict)
+  return if r is JsonError { r } else { r.value }
+}
+
+// Every value that the query has for `name`, decoded, in order.
+export function queryAll(self: Request, name: string): string[] {
+  const out: string[] = []
+  // No host has a `?`, so the first one is the query's also in a whole address.
+  const from = self.target.indexOf("?")
+  if from < 0 { return out }
+  const b = self.target.bytes()
+  eachPair(b, from + 1, b.length, (k, v) => {
+    if k == name { out.push(v) }
+  })
+  return out
+}
+
+// A request for tests: `testRequest("POST", "/notes?tag=a", "[1]")`. Its `headers` have a `host`, and with a body a
+// `content-length`; add what else the test needs. It stops the program where `serve` would refuse the request.
+export function testRequest(
+  method: string,
+  target: string,
+  body: string = "",
+): Request {
+  const r = readRequest(
+    "\{method} \{target} HTTP/1.1\r\nhost: localhost\r\n\r\n".bytes(),
+  )
+  if r is RequestError { __trap__("std:http.testRequest: " + r.msg) }
+  if r == null { __trap__("std:http.testRequest: no request") }
+  if body != "" {
+    r.request.body = body.bytes()
+    r.request.headers["content-length"] = "\{body.length}"
+  }
+  return r.request
+}
+
+function said(e: JsonError): string {
+  return if e.path == "" { e.msg } else { "\{e.path}: \{e.msg}" }
+}
+
+function noError<T>() {
+  match T {
+    record => hasAll<T>()
+    union => noErrors<T>()
+    _ => {}
+  }
+}
+
+function noErrors<T>() {
+  for member M in T { noError<M>() }
+}
+
+// Refuses a record with a field for each of `JsonError`'s.
+function hasAll<T>() {
+  for field e: _E in JsonError {
+    const n = e.name
+    @next {
+      for field f: _F in T {
+        const m = f.name
+        const k: typeof n = n
+        if k is typeof m { break @next }
+      }
+      return
+    }
+  }
+  isAnError<T>()
+}
+
+function isAnError<T>() {
+  match T {
+    _ => refuse "`readJson` gives `T | JsonError`, and this record could be taken for a `JsonError`, since it has fields named `at`, `kind`, `path` and `msg`; use `readText` and `fromJson`, which wraps what it read"
+  }
+}
+
+// ── reading a request ────────────────────────────────────────────────────────
+
+type Bounds = {
+  headerBytes: i32,
+  bodyBytes: i32,
+  headerSeconds: i32,
+  requestSeconds: i32,
+  connections: i32,
+}
+
+// The headers a request may have, as joining those of one name takes longer the more there are.
+const MOST_HEADERS = 100
+
+function boundsOf(l: ServeLimits | null): Bounds {
+  const b: Bounds = {
+    headerBytes: l?.headerBytes ?? 16384,
+    bodyBytes: l?.bodyBytes ?? 1048576,
+    headerSeconds: l?.headerSeconds ?? 60,
+    requestSeconds: l?.requestSeconds ?? 300,
+    connections: l?.connections ?? 10000,
+  }
+  if b.headerBytes < 1
+    || b.bodyBytes < 0
+    || b.headerSeconds < 1
+    || b.requestSeconds < 1
+    || b.connections < 1 {
+    __trap__(
+      "std:http.serve: each of `limits` is at least 1, and `bodyBytes` at least 0",
+    )
+  }
+  return b
+}
+
+// How far the request that begins at `from` has been read, so that each byte is looked at once.
+type Reading = {
+  from: i32,
+  // Where the next byte to look at is, and where the line that is looked at begins.
+  at: i32,
+  line: i32,
+  head: Head | null,
+}
+
+type Head = {
+  request: Request,
+  // Whether the client takes another response on this connection.
+  keeps: boolean,
+  // Whether the client waits to be told to send the body.
+  waits: boolean,
+  // The body's length, or -1 if it comes in chunks.
+  length: i32,
+  // The bytes that are left of a chunk, or which part of a chunk comes next.
+  chunk: i32,
+  // How many bytes came beside the chunks' sizes and the body.
+  extra: i32,
+}
+
+const SIZE = -1
+const SIZE_END = -2
+const TRAILER = -3
+
+function fresh(from: i32): Reading {
+  return { from, at: from, line: from, head: null }
+}
+
+function bad(msg: string, status: i32 = 400): RequestError {
+  return { status, msg }
+}
+
+// The request at the front of `bytes`, and how many of them it takes; `null` if more has to come. An error is what `serve`
+// answers with the usual limits: a request that two programs could read in two ways is refused, never repaired. Each call
+// copies `bytes` and begins at the front.
+export function readRequest(
+  bytes: readonly u8[],
+): { request: Request, used: i32 } | RequestError | null {
+  const r = fresh(0)
+  const e = advance(r, bytes.slice(0, bytes.length), boundsOf(null))
+  if e is RequestError { return e }
+  const h = r.head
+  return if e && h != null { { request: h.request, used: r.at } } else { null }
+}
+
+// Reads on. Whether the request is whole; then it ends at `r.at`.
+function advance(r: Reading, b: u8[], limits: Bounds): boolean | RequestError {
+  let h = r.head
+  if h == null {
+    const isThere = findHead(r, b)
+    if isThere is RequestError { return isThere }
+    if r.at - r.from > limits.headerBytes {
+      if find(b, '\r', r.from + 2, r.at) - r.from > limits.headerBytes {
+        return bad(
+          "the first line is longer than \{limits.headerBytes} bytes",
+          414,
+        )
+      }
+      return bad("the headers are longer than \{limits.headerBytes} bytes", 431)
+    }
+    if !isThere { return false }
+    const made = readHead(b, r.from, r.at, limits)
+    if made is RequestError { return made }
+    r.head = made
+    h = made
+  }
+  if h.length < 0 { return readChunks(r, h, b, limits) }
+  if b.length - r.at < h.length { return false }
+  if h.length > 0 { h.request.body = b.slice(r.at, r.at + h.length) }
+  r.at += h.length
+  return true
+}
+
+// Goes behind the empty line that ends the headers, and refuses at once what no later byte can mend.
+function findHead(r: Reading, b: u8[]): boolean | RequestError {
+  let i = r.at
+  while i < b.length {
+    const c = b[i]
+    if c >= ' ' && c != 127 || c == '\t' {
+      i += 1
+      continue
+    }
+    if c == '\n' { return bad("a line feed without a carriage return") }
+    if c != '\r' { return bad("a control character in the headers") }
+    if i + 1 == b.length { break }
+    if b[i + 1] != '\n' { return bad("a carriage return without a line feed") }
+    const isEmpty = i == r.line
+    i += 2
+    r.line = i
+    // One empty line may come before a request.
+    if isEmpty && i > r.from + 2 {
+      r.at = i
+      return true
+    }
+  }
+  r.at = i
+  return false
+}
+
+// 1 for each character of a method or a header's name.
+const tokens: u8[] = tokenTable()
+
+function tokenTable(): u8[] {
+  const t = zeroBytes(256)
+  for c in "!#$%&'*+-.^_`|~0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ".bytes() {
+    t[c] = 1
+  }
+  return t
+}
+
+function isToken(b: readonly u8[]): boolean {
+  for c in b {
+    if tokens[c] == 0 { return false }
+  }
+  return b.length > 0
+}
+
+// Where the first `c` from `from` on is, or `end`.
+function find(b: u8[], c: u8, from: i32, end: i32): i32 {
+  let i = from
+  while i < end && b[i] != c { i += 1 }
+  return i
+}
+
+// The head in `b` from `from` to `end`, whose lines all end in the two characters and hold no other control
+// character but tabs.
+function readHead(
+  b: u8[],
+  from: i32,
+  end: i32,
+  limits: Bounds,
+): Head | RequestError {
+  const start = if b[from] == '\r' { from + 2 } else { from }
+  const stop = find(b, '\r', start, end)
+  const q = readLine(b, start, stop)
+  if q is RequestError { return q }
+  const isOld = b[stop - 1] == '0'
+  const headers = q.headers
+  let hasHost = false
+  let hasLength = false
+  let length = 0
+  let count = 0
+  let i = stop + 2
+  while b[i] != '\r' {
+    count += 1
+    if count > MOST_HEADERS {
+      return bad("more than \{MOST_HEADERS} headers", 431)
+    }
+    const lineEnd = find(b, '\r', i, end)
+    let colon = i
+    while tokens[b[colon]] != 0 {
+      if b[colon] >= 'A' && b[colon] <= 'Z' {
+        b[colon] = (b[colon] + 32) as! u8
+      }
+      colon += 1
+    }
+    if colon == i || b[colon] != ':' { return noName() }
+    let low = colon + 1
+    let high = lineEnd
+    while low < high && (b[low] == ' ' || b[low] == '\t') { low += 1 }
+    while low < high && (b[high - 1] == ' ' || b[high - 1] == '\t') {
+      high -= 1
+    }
+    const name = decodeUtf8Unchecked(b, i, colon - i)
+    const value = decodeUtf8At(b, low, high - low)
+    if value is Utf8Error { return bad("the header `\{name}` is not UTF-8") }
+    const before = headers[name]
+    match name {
+      "host" => {
+        if hasHost { return bad("two `host` headers") }
+        hasHost = true
+        if value != "" && !isHost(value) {
+          return bad("a `host` that is no host")
+        }
+        if before != null && before.toLowerAscii() != value.toLowerAscii() {
+          return bad("a `host` other than that of the address")
+        }
+      }
+      "content-length" => {
+        if hasLength { return bad("two `content-length` headers") }
+        hasLength = true
+        const n = lengthOf(value, limits.bodyBytes)
+        if n is RequestError { return n }
+        length = n
+      }
+      _ => {}
+    }
+    headers[name] = if before == null || name == "host" { value } else if name == "cookie" { "\{before}; \{value}" } else { "\{before}, \{value}" }
+    i = lineEnd + 2
+  }
+  const coding = headers["transfer-encoding"]
+  const isChunked = coding != null
+  if isChunked && (hasLength || isOld) {
+    return bad(
+      if isOld { "`transfer-encoding` in HTTP/1.0" } else { "both `content-length` and `transfer-encoding`" },
+    )
+  }
+  if coding != null && coding.toLowerAscii() != "chunked" {
+    const parts = coding.split(",")
+    return if parts[parts.length - 1].trim().toLowerAscii() == "chunked" { bad("a `transfer-encoding` beside `chunked`", 501) } else { bad("a `transfer-encoding` that doesn't end in `chunked`") }
+  }
+  if !hasHost && !isOld { return bad("no `host` header") }
+  const expect = headers["expect"]
+  return {
+    request: q,
+    keeps: !isOld && !asksToClose(headers["connection"]),
+    waits: !isOld && expect != null && expect.toLowerAscii() == "100-continue",
+    length: if isChunked { -1 } else { length },
+    chunk: SIZE,
+    extra: 0,
+  }
+}
+
+function asksToClose(connection: string | null): boolean {
+  if connection == null { return false }
+  for part in connection.split(",") {
+    if part.trim().toLowerAscii() == "close" { return true }
+  }
+  return false
+}
+
+// Whether `s` is a name, an IPv4 address or an IPv6 one in brackets, with a port or not.
+function isHost(s: string): boolean {
+  let i = 0
+  if s.startsWith("[") {
+    i = 1
+    while i < s.length
+      && (digitOf(s[i] as% u8) >= 0 || s[i] == ':' || s[i] == '.') {
+      i += 1
+    }
+    if i < 4 || i == s.length || s[i] != ']' { return false }
+    i += 1
+  } else {
+    while i < s.length
+      && (s[i].isAsciiAlnum() || s[i] == '-' || s[i] == '.' || s[i] == '_') {
+      i += 1
+    }
+    if i == 0 { return false }
+  }
+  if i == s.length { return true }
+  if s[i] != ':' || s.length - i > 6 { return false }
+  for k in i + 1 until s.length {
+    if !s[k].isAsciiDigit() { return false }
+  }
+  return true
+}
+
+function noName(): RequestError {
+  return bad("a header's name has to be followed by a colon")
+}
+
+function tooLarge(most: i32): RequestError {
+  return bad("the body is longer than \{most} bytes", 413)
+}
+
+function lengthOf(s: string, most: i32): i32 | RequestError {
+  if s.length == 0 { return bad("a `content-length` that is no number") }
+  let n: i64 = 0
+  for c in s.bytes() {
+    if c < '0' || c > '9' { return bad("a `content-length` that is no number") }
+    if n <= most { n = n * 10 + (c - '0') }
+  }
+  return if n > most { tooLarge(most) } else { n as! i32 }
+}
+
+// The request line: a method, a target and a version, with one space between them.
+function readLine(b: u8[], from: i32, end: i32): Request | RequestError {
+  const first = find(b, ' ', from, end)
+  const second = find(b, ' ', first + 1, end)
+  const isLine = end - second == 9 && isToken(b.slice(from, first))
+  const version = if isLine { decodeUtf8Unchecked(b, second + 1, 8) } else { "" }
+  if !isLine
+    || version[0] != 'H'
+    || version[1] != 'T'
+    || version[2] != 'T'
+    || version[3] != 'P'
+    || version[4] != '/'
+    || find(b, '\t', from, end) < end {
+    return bad("the first line is not a method, a target and a version")
+  }
+  if version != "HTTP/1.1" && version != "HTTP/1.0" {
+    return bad("only HTTP/1.1 and HTTP/1.0 are spoken here", 505)
+  }
+  const method = decodeUtf8Unchecked(b, from, first - from)
+  const target = decodeUtf8At(b, first + 1, second - first - 1)
+  if target is Utf8Error { return bad("the target is not UTF-8") }
+  if method == "CONNECT" { return bad("`CONNECT` is not served", 501) }
+  let at = first + 1
+  if method == "OPTIONS" && target == "*" {
+    return { method, path: "*", query: Map(), headers: Map(), body: [], target }
+  }
+  // A whole address is what a proxy gets, and a server has to take it too.
+  const scheme = target
+    .slice(0, if target.length < 8 { target.length } else { 8 })
+    .toLowerAscii()
+  const headers = Map<string, string>()
+  if scheme.startsWith("http://") || scheme == "https://" {
+    const start = at + if scheme == "https://" { 8 } else { 7 }
+    at = start
+    while at < second && b[at] != '/' && b[at] != '?' { at += 1 }
+    const host = decodeUtf8Unchecked(b, start, at - start)
+    if !isHost(host) {
+      return bad("the address in the first line has no right host")
+    }
+    headers["host"] = host
+  } else if b[at] != '/' {
+    return bad("the target does not begin with `/`")
+  }
+  if find(b, '#', at, second) < second { return bad("a `#` in the target") }
+  const mark = find(b, '?', at, second)
+  const path = decoded(b, at, mark, false)
+  if path == null { return bad("the path is not UTF-8 in percent-encoding") }
+  const query = Map<string, string>()
+  const isRight = eachPair(b, mark + 1, second, (name, value) => {
+    if !query.has(name) { query[name] = value }
+  })
+  if !isRight { return bad("the query is not UTF-8 in percent-encoding") }
+  return {
+    method,
+    path: if path == "" { "/" } else { path },
+    query,
+    headers,
+    body: [],
+    target,
+  }
+}
+
+// Calls `f` with each name and value of the query in `b` from `from` to `end`. Whether all could be decoded.
+function eachPair(
+  b: u8[],
+  from: i32,
+  end: i32,
+  f: (string, string) => void,
+): boolean {
+  let i = from
+  while i < end {
+    const stop = find(b, '&', i, end)
+    if stop > i {
+      const equals = find(b, '=', i, stop)
+      const name = decoded(b, i, equals, true)
+      const value = if equals < stop { decoded(b, equals + 1, stop, true) } else { "" }
+      if name == null || value == null { return false }
+      f(name, value)
+    }
+    i = stop + 1
+  }
+  return true
+}
+
+// Part of an address without percent-encoding, and with a space for `+` in a query; `null` if it is none.
+function decoded(
+  b: u8[],
+  from: i32,
+  end: i32,
+  isQuery: boolean,
+): string | null {
+  let i = from
+  while i < end && b[i] != '%' && !(isQuery && b[i] == '+') { i += 1 }
+  if i == end {
+    const plain = decodeUtf8At(b, from, end - from)
+    return if plain is string { plain } else { null }
+  }
+  const out = b.slice(from, i)
+  while i < end {
+    const c = b[i]
+    if c == '%' {
+      if i + 2 >= end { return null }
+      const n = digitOf(b[i + 1]) * 16 + digitOf(b[i + 2])
+      if digitOf(b[i + 1]) < 0 || digitOf(b[i + 2]) < 0 { return null }
+      out.push(n as! u8)
+      i += 3
+    } else {
+      out.push(if c == '+' && isQuery { ' ' } else { c })
+      i += 1
+    }
+  }
+  const s = decodeUtf8(out)
+  return if s is string { s } else { null }
+}
+
+// A hexadecimal digit's value, or -1.
+function digitOf(c: u8): i32 {
+  return if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { -1 }
+}
+
+// Reads a body in chunks, each with its size in a line before it. What a chunk's line has behind the size, and the
+// headers behind the last one, are checked and dropped.
+function readChunks(
+  r: Reading,
+  h: Head,
+  b: u8[],
+  limits: Bounds,
+): boolean | RequestError {
+  const body = h.request.body
+  while true {
+    if h.chunk >= 0 {
+      const n = if h.chunk < b.length - r.at { h.chunk } else { b.length - r.at }
+      body.push(...b.slice(r.at, r.at + n))
+      r.at += n
+      h.chunk -= n
+      if h.chunk > 0 { return false }
+      h.chunk = SIZE_END
+    }
+    if h.chunk == SIZE_END {
+      if b.length - r.at < 2 { return false }
+      if b[r.at] != '\r' || b[r.at + 1] != '\n' {
+        return bad("a chunk that is longer than its size")
+      }
+      r.at += 2
+      h.chunk = SIZE
+    }
+    const end = lineEnd(b, r.at)
+    if end is RequestError { return end }
+    const isHalf = b.length > r.at && b[b.length - 1] == '\r'
+    const stop = if end >= 0 { end } else if isHalf { b.length - 1 } else { b.length }
+    let i = r.at
+    let n: i64 = 0
+    if h.chunk == SIZE {
+      while i < stop && digitOf(b[i]) >= 0 {
+        if n <= limits.bodyBytes { n = n * 16 + digitOf(b[i]) }
+        i += 1
+      }
+      if i < stop && b[i] != ';' || i == r.at && end >= 0 || i - r.at > 16 {
+        return bad("a chunk without a size")
+      }
+    }
+    if h.extra + stop - i > limits.headerBytes {
+      return bad(
+        "the chunks have more than \{limits.headerBytes} bytes beside the body",
+        431,
+      )
+    }
+    if end < 0 { return false }
+    h.extra += end - i
+    const isEmpty = end == r.at
+    if h.chunk == TRAILER && !isEmpty {
+      while tokens[b[i]] != 0 { i += 1 }
+      if i == r.at || b[i] != ':' { return noName() }
+    }
+    r.at = end + 2
+    if h.chunk == SIZE {
+      if n > limits.bodyBytes - body.length {
+        return tooLarge(limits.bodyBytes)
+      }
+      h.chunk = if n == 0 { TRAILER } else { n as! i32 }
+    } else if isEmpty {
+      return true
+    }
+  }
+}
+
+// Where the line that begins at `from` ends, or -1 if it isn't whole.
+function lineEnd(b: u8[], from: i32): i32 | RequestError {
+  for i in from until b.length {
+    const c = b[i]
+    if c >= ' ' && c != 127 || c == '\t' { continue }
+    if c != '\r' { return bad("a control character beside the chunks") }
+    if i + 1 == b.length { return -1 }
+    if b[i + 1] != '\n' { return bad("a carriage return without a line feed") }
+    return i
+  }
+  return -1
+}
+
+// ── sending a response ───────────────────────────────────────────────────────
+
+// What goes behind a status for a person to read. It may be empty.
+function reasonOf(status: i32): string {
+  return match status {
+    200 => "OK"
+    201 => "Created"
+    202 => "Accepted"
+    204 => "No Content"
+    206 => "Partial Content"
+    301 => "Moved Permanently"
+    302 => "Found"
+    303 => "See Other"
+    304 => "Not Modified"
+    307 => "Temporary Redirect"
+    308 => "Permanent Redirect"
+    400 => "Bad Request"
+    401 => "Unauthorized"
+    403 => "Forbidden"
+    404 => "Not Found"
+    405 => "Method Not Allowed"
+    408 => "Request Timeout"
+    409 => "Conflict"
+    410 => "Gone"
+    413 => "Content Too Large"
+    414 => "URI Too Long"
+    415 => "Unsupported Media Type"
+    422 => "Unprocessable Content"
+    429 => "Too Many Requests"
+    431 => "Request Header Fields Too Large"
+    500 => "Internal Server Error"
+    501 => "Not Implemented"
+    502 => "Bad Gateway"
+    503 => "Service Unavailable"
+    504 => "Gateway Timeout"
+    505 => "HTTP Version Not Supported"
+    _ => ""
+  }
+}
+
+// Why `r` can't be sent, or null.
+function faultOf(r: Response): string | null {
+  if r.status < 200 || r.status > 599 {
+    return "its status is \{r.status}, not 200 to 599"
+  }
+  if (r.status == 204 || r.status == 205 || r.status == 304)
+    && r.body.length > 0 {
+    return "status \{r.status} has no body"
+  }
+  for name, value in r.headers {
+    if !isToken(name.bytes()) { return "a header can't be named `\{name}`" }
+    const low = name.toLowerAscii()
+    if low == "content-length"
+      || low == "date"
+      || low == "connection"
+      || low == "transfer-encoding" {
+      return "`serve` writes the header `\{low}` itself"
+    }
+    if low != name {
+      for other in r.headers {
+        if other != name && other.toLowerAscii() == low {
+          return "it has the header `\{low}` twice, in upper and lower case"
+        }
+      }
+    }
+    if !isLine(value) { return "its header `\{low}` has a control character" }
+  }
+  for c in r.cookies {
+    if !isLine(c) { return "a cookie has a control character" }
+  }
+  return null
+}
+
+function isLine(s: string): boolean {
+  for c in s.bytes() {
+    if c < ' ' && c != '\t' || c == 127 { return false }
+  }
+  return true
+}
+
+const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+const MONTHS = [
+  "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov",
+  "Dec",
+]
+
+// The time as the header `date` has it: `Fri, 01 Jan 2027 04:11:00 GMT`.
+function dateOf(t: Instant): string {
+  const at = t.toPlainDateTimeUtc()
+  const two = (n: i32) => if n < 10 { "0\{n}" } else { "\{n}" }
+  // The first day of 1970 was a Thursday.
+  const day = DAYS[((t.epochMillis() ~/ 86400000 + 4) % 7) as! i32]
+  const d = at.date
+  const c = at.time
+  return "\{day}, \{two(d.day)} \{MONTHS[d.month - 1]} \{d.year} \{two(c.hour)}:\{two(c.minute)}:\{two(c.second)} GMT"
+}
+
+// Adds the bytes of `r` to `out`. The answer to `HEAD` has the length of a body that isn't sent.
+function put(
+  out: u8[],
+  r: Response,
+  date: string,
+  isHead: boolean,
+  keeps: boolean,
+) {
+  let head = "HTTP/1.1 \{r.status} \{reasonOf(r.status)}\r\ndate: \{date}\r\n"
+  for name, value in r.headers { head = "\{head}\{name}: \{value}\r\n" }
+  for c in r.cookies { head = "\{head}set-cookie: \{c}\r\n" }
+  if r.status != 204 && r.status != 304 {
+    head = "\{head}content-length: \{r.body.length}\r\n"
+  }
+  if !keeps { head = head + "connection: close\r\n" }
+  out.push(...(head + "\r\n").bytes())
+  if !isHead { out.push(...r.body) }
+}
+
+// ── the server ───────────────────────────────────────────────────────────────
+
+// One connection. `bytes` is what came and isn't used up, and `reading` is how far its first request is read.
+type Client = {
+  connection: Connection,
+  bytes: u8[],
+  reading: Reading,
+  // When it began to send the request, or could have.
+  since: i32,
+  // How much was unsent when that last changed, and when.
+  unsent: i64,
+  moved: i32,
+  // Its index in the list of the server.
+  place: i32,
+  // Whether its requests are being answered, and whether that waits until it reads.
+  isBusy: boolean,
+  isStuck: boolean,
+}
+
+// Bytes of responses that are sent at once, and how many may be unsent before the client's next request is read.
+const BATCH = 65536
+const MOST_UNSENT = 1048576
+
+// Starts a server and returns at once: requests are answered when the top-level code has ended. It may take
+// connections from then until `close`, and the program stays as long. If the port can't be opened, the program ends with
+// exit code 1 and the reason on stderr.
+export function serve(options: ServeOptions): Server {
+  const bounds = boundsOf(options.limits)
+  const at = { port: options.port, host: options.host }
+  const clients: Client[] = []
+  let self: Server | null = null
+  const l = listen(at, (c) => {
+    const s = self
+    if s == null { __trap__("std:http.serve: a connection before the server") }
+    return begin(s, c)
+  })
+  if l is IoError {
+    stderr.writeLine(
+      if l.code == EADDRINUSE { "port \{options.port} is already in use" } else { l.msg },
+    )
+    exit(1)
+  }
+  const s: Server = {
+    port: l.port,
+    listener: l,
+    request: options.request,
+    bounds,
+    clients,
+    second: 0,
+    date: dateOf(now()),
+    clock: null,
+    isClosed: false,
+    isFull: false,
+  }
+  self = s
+  s.clock = every(1000, (_) => { tick(s) })
+  return s
+}
+
+// Takes no more connections, answers the requests that have begun to come, and then lets the program end.
+export function close(self: Server) {
+  if self.isClosed { return }
+  self.isClosed = true
+  self.listener.closeListener()
+  for c in self.clients.slice(0, self.clients.length) {
+    if !c.isBusy && !c.isStuck && isIdle(c) { c.connection.end() }
+  }
+  rest(self)
+}
+
+// Whether nothing of a request has come, but for the empty line that may stand before one.
+function isIdle(c: Client): boolean {
+  return c.reading.head == null
+    && (c.bytes.length == 0 || c.bytes.length <= 2 && c.bytes[0] == '\r')
+}
+
+// Ends the clock when nothing is left to watch.
+function rest(s: Server) {
+  if s.isClosed && s.clients.length == 0 { s.clock?.cancel() }
+}
+
+function begin(s: Server, connection: Connection): Handlers {
+  const c: Client = {
+    connection,
+    bytes: [],
+    reading: fresh(0),
+    since: s.second,
+    unsent: 0,
+    moved: s.second,
+    place: s.clients.length,
+    isBusy: false,
+    isStuck: false,
+  }
+  s.clients.push(c)
+  admit(s)
+  return {
+    data: (bytes) => {
+      // The wait for a request doesn't count towards the time for it.
+      if isIdle(c) { c.since = s.second }
+      if c.bytes.length == 0 { c.bytes = bytes } else { c.bytes.push(...bytes) }
+      answer(s, c)
+    },
+    drained: () => {
+      if !c.isStuck { return }
+      c.isStuck = false
+      c.since = s.second
+      answer(s, c)
+      if c.isStuck { return }
+      if s.isClosed && isIdle(c) {
+        connection.end()
+      } else {
+        connection.resume()
+      }
+    },
+    close: (_) => {
+      const last = s.clients.pop()
+      if last != null && last !== c {
+        s.clients[c.place] = last
+        last.place = c.place
+      }
+      admit(s)
+      rest(s)
+    },
+  }
+}
+
+// Takes connections while there is room for one. The others wait in the system's queue. `std:net` has no way to pause a
+// listener, so this asks the loop for its private `source`, as `listen` does when the system is full.
+function admit(s: Server) {
+  const isFull = s.clients.length >= s.bounds.connections
+  const source = s.listener.source
+  if isFull == s.isFull || source == null { return }
+  if source.ask(if isFull { 0 } else { 1 }) >= 0 { s.isFull = isFull }
+}
+
+// Answers the requests that have come from `c`, in order.
+function answer(s: Server, c: Client) {
+  const out: u8[] = []
+  // Sends, and stops for now if the client leaves too much unread.
+  const flush = () => {
+    c.connection.send(out)
+    out.clear()
+    if c.connection.unsent > MOST_UNSENT {
+      c.isStuck = true
+      c.connection.pause()
+    }
+  }
+  c.isBusy = true
+  let isOver = false
+  while !isOver && !c.isStuck && c.reading.from < c.bytes.length {
+    const r = c.reading
+    const whole = advance(r, c.bytes, s.bounds)
+    const h = r.head
+    if whole is RequestError {
+      put(out, text(whole.msg, whole.status), s.date, asksHead(c), false)
+      isOver = true
+      break
+    }
+    if h == null { break }
+    if !whole {
+      if h.waits {
+        h.waits = false
+        out.push(..."HTTP/1.1 100 Continue\r\n\r\n".bytes())
+      }
+      break
+    }
+    const q = h.request
+    const handler = s.request
+    const keeps = h.keeps
+    const isHead = q.method == "HEAD"
+    if isHead { q.method = "GET" }
+    const sent = checked(handler(q), q)
+    isOver = !keeps || s.isClosed
+    put(out, sent, s.date, isHead, !isOver)
+    c.reading = fresh(r.at)
+    c.since = s.second
+    if out.length > BATCH { flush() }
+  }
+  flush()
+  c.isBusy = false
+  if isOver {
+    c.bytes = []
+    c.reading = fresh(0)
+    c.connection.end()
+  } else {
+    // What is used up goes, also of a request whose headers are read, as `reading` has them.
+    const r = c.reading
+    const used = if r.head == null { r.from } else { r.at }
+    if used > 0 {
+      c.bytes = c.bytes.slice(used, c.bytes.length)
+      r.at -= used
+      r.line -= used
+      r.from = 0
+    }
+  }
+}
+
+// Whether the request that `c` is sending, and may have sent wrong, is a `HEAD`.
+function asksHead(c: Client): boolean {
+  const h = c.reading.head
+  if h != null { return h.request.method == "HEAD" }
+  const from = c.reading.from
+  const b = c.bytes.slice(
+    from,
+    if c.bytes.length < from + 7 { c.bytes.length } else { from + 7 },
+  )
+  const s = decodeUtf8Lossy(b)
+  return s.startsWith("HEAD ") || s == "\r\nHEAD "
+}
+
+// The response to send for what the handler gave.
+function checked(r: Response | JsonError, q: Request): Response {
+  if r is JsonError { return text(said(r), status: 400) }
+  const fault = faultOf(r)
+  if fault == null { return r }
+  stderr.writeLine(
+    "std:http: the response to \{q.method} \{q.target} can't be sent: \{fault}",
+  )
+  return text("the response can't be sent", status: 500)
+}
+
+// Ends, once a second, the connections that take too long.
+function tick(s: Server) {
+  s.second += 1
+  s.date = dateOf(now())
+  admit(s)
+  const b = s.bounds
+  for c in s.clients.slice(0, s.clients.length) {
+    const unsent = c.connection.unsent
+    if unsent != c.unsent {
+      c.unsent = unsent
+      c.moved = s.second
+    }
+    if unsent > 0 {
+      if s.second - c.moved > b.requestSeconds { c.connection.drop() }
+      continue
+    }
+    const most = if c.reading.head == null { b.headerSeconds } else { b.requestSeconds }
+    if s.second - c.since <= most { continue }
+    if !isIdle(c) {
+      const out: u8[] = []
+      put(
+        out,
+        text("the request took too long", status: 408),
+        s.date,
+        asksHead(c),
+        false,
+      )
+      c.connection.send(out)
+      c.bytes = []
+    }
+    c.connection.end()
+  }
+}
