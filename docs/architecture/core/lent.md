@@ -49,6 +49,10 @@ a mark or over its fields or members, and a function value that nothing in the t
 (`readings.vl:walkEarly`). Of several walks of one function value, those that the last round asked for answer, as an
 earlier one may have known less. A cast that no reading reaches is refused.
 
+These walks leave nothing in what the walks of the program read (`record.vl:isAside`): no type in a variable, a list or a
+map that outlives them, nor a word of them in a message. What they declare is their own
+(`common_records.vl:commonName`).
+
 A function inside another is walked with it, at each set of facts that reaches it, and each of these walks is a reading
 with answers of its own. Where they differ, the name of a real instance ends with the readings that it stands for
 (`readings.vl:nameHere`): those of the code that calls it, or makes it as a value, at the same node.
@@ -193,6 +197,10 @@ the caller's for a value of its own, and a function value that does what another
   (`functions.vl:PLACED`).
 - A compound write through a mark (`k.v += 1.0`) ends a test of every field of that name, as nothing says what type its
   operator gives. So does a write to an index of a mark, for which a program may declare `[]=`.
+- A cast in a lambda that one method of a mark takes is refused where the lambda was walked for another of the name too,
+  which can't take the other arguments.
+- Where several methods of one name take a lambda at different types, each level of such calls of one mark in another
+  (`o.el((h) => o.el(…))`) is walked once for each of them, so ten levels take seconds.
 - A method of a mark that only the module of its type has (`o.val()`, not imported) gives a mark, which is no union.
 - A function inside another is walked in each reading of the one around it, and has an instance for each set of readings
   that its calls stand for.
