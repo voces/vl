@@ -30,7 +30,8 @@ before each read of it, and to such a path, stands for the path (`compiler/ir_bc
 that the path reads, so both are one list in every turn. In the bounds
 proofs a local set to a list shares its facts until either is written (`compiler/ir_bce.vl:noteName`). A unit may read
 a local or a global that nothing set ([`ir-unit`](ir-unit.md)): its local is held only where a statement before the
-loop sets it, and a path from its global is not held.
+loop sets it. A global read without a null test always holds a value (`compiler/core/unit.vl:emptyOf`), so a path from
+it is held, and one read with a test is not.
 
 ## Relation to other pages
 
@@ -62,5 +63,5 @@ loop sets it, and a path from its global is not held.
   something else reaches.
 - So does a statement `irWritesOnly` does not model: a list literal, a union arm's site or store, an
   integer switch.
-- A unit's list in a global is read each turn, though the unit set it before the loop.
+- A module variable that begins as null, one whose first object can't be made of constants, is read each turn.
 - A nullable list or string is not held, tested or not.

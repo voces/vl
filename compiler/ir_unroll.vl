@@ -20,6 +20,8 @@ import {
   RMemAccess,
   RNumIntr,
   RPrimOp,
+  RRawOp,
+  RawOp,
   Rhs,
   SAssign,
   SBlock,
@@ -63,6 +65,8 @@ export type UnrollFact = {
 // `TOP_LABEL`, and whether a branch reached it.
 const TOP_LABEL = -1000
 const TOP_REACHED = -1
+// The key there that says the body holds work that is copied only in a walk of one list (`irUnrollFact`).
+const WALK_ONLY = -2
 
 // The induction of the rolled loop body `body` of loop label `top`, or null when it is not proven
 // or the body is not cheap. `body` is the loop's own body: the exit test, the body, then the step
@@ -97,6 +101,7 @@ export function irUnrollFact(
   }
   if bound is OVar && (wrote[bound.ov] ?? false) { return null }
   if wrote[TOP_REACHED] ?? false { return null }
+  if (wrote[WALK_ONLY] ?? false) && lists.length != 1 { return null }
   return { ufVar: v, ufBound: bound, ufLe: t.ltOp == "le", ufLists: lists }
 }
 
@@ -118,9 +123,9 @@ export function irLoopShape(
 function isVar(o: Opnd, v: i32): boolean { return o is OVar && o.ov == v }
 
 // The statements run `ids` holds, as `cheapCount` counts them, or -1, also past `room`, the budget
-// left, which each nesting level spends. Each list access must be a check of a named list at `v`
-// then its access, the pair `irBce`'s slack fact proves in each copy (the list goes in `lists`);
-// any other access, or a string's read, whose clamp no proof removes, leaves the loop rolled.
+// left, which each nesting level spends. Each list access must follow its check. Of a named list at `v`
+// `irBce`'s slack fact proves the check in each copy (the list goes in `lists`); any other access keeps its
+// check and notes `WALK_ONLY`. A string's read, whose clamp no proof removes, leaves the loop rolled.
 function cheapRun(
   f: IrFn,
   ids: i32[],
@@ -135,18 +140,11 @@ function cheapRun(
   for id, j in ids {
     const node = f.irNodes[id]
     if node is SBoundsCheck {
-      if (
-        j + 1 >= ids.length
-        || !isVar(node.bcIx, v)
-        || !namedList(f, node.bcV)
-      ) {
-        return -1
-      }
-      if isStr(f, node.bcV) || !accessOf(f, ids[j + 1], true, node.bcV, v) {
-        return -1
-      }
+      if j + 1 >= ids.length || isStr(f, node.bcV) { return -1 }
       const l = node.bcV
-      if l is OVar && !lists.includes(l.ov) { lists.push(l.ov) }
+      if !isVar(node.bcIx, v) || !namedList(f, l) { wrote[WALK_ONLY] = true }
+      else if !accessOf(f, ids[j + 1], true, l, v) { return -1 }
+      else if l is OVar && !lists.includes(l.ov) { lists.push(l.ov) }
     } else if accessOf(f, id, false, noList, v) {
       if j == 0 || !(f.irNodes[ids[j - 1]] is SBoundsCheck) { return -1 }
     }
@@ -189,19 +187,20 @@ function cheapCount(
   const node = f.irNodes[id]
   match node {
     SLet => {
-      if !cheapRhs(f, node.lRhs) { return -1 }
+      if !cheapRhs(f, node.lRhs, wrote) { return -1 }
       wrote[node.lDst] = true
       return 1
     }
     SEffect => {
-      return if cheapRhs(f, node.efRhs) { 1 } else { -1 }
+      return if cheapRhs(f, node.efRhs, wrote) { 1 } else { -1 }
     }
     SAssign => {
       wrote[node.asDst] = true
       return 1
     }
     SListSet => {
-      return if namedList(f, node.lsV) { 1 } else { -1 }
+      if !namedList(f, node.lsV) { wrote[WALK_ONLY] = true }
+      return 1
     }
     SBr => {
       if wrote[TOP_LABEL - node.brLabel] ?? false { wrote[TOP_REACHED] = true }
@@ -229,18 +228,24 @@ function cheapCount(
   }
 }
 
-// Whether right side `r` is one a copy lowers to a few instructions: a primitive op, a cast or
-// widening (a unit's is one number instruction), a list read or length through a named list
-// (`namedList`), a field or global read, or a memory access.
-function cheapRhs(f: IrFn, r: Rhs): boolean {
+// Whether right side `r` is one a copy lowers to a few instructions: a primitive op, a cast or widening, a type
+// test, a list read or length, a field or global read, or a memory access. Notes `WALK_ONLY` in `wrote` for a test, a
+// cast of an object and a list that isn't a named one (`namedList`).
+function cheapRhs(f: IrFn, r: Rhs, wrote: Map<i32, boolean>): boolean {
   // A division takes longer than the rest of a pass, so copies of it save nothing.
   if r is RPrimOp && isDivision(r.poOp) { return false }
-  if r is RListGet { return namedList(f, r.lgV) }
-  if r is RListLen { return namedList(f, r.llV) }
+  const isPlain = match r {
+    RListGet => namedList(f, r.lgV)
+    RListLen => namedList(f, r.llV)
+    RDeliver => r.dvOp is DWiden
+    _ => !(r is RRawOp)
+  }
+  if !isPlain { wrote[WALK_ONLY] = true }
   const ok = r is RPrimOp
-    || r is RDeliver && r.dvOp is DWiden
+    || r is RDeliver
     || r is RListGet
     || r is RListLen
+    || r is RRawOp && isCheapRaw(r.rwOp)
     || r is RGetField
     || r is RGlobalGet
     || r is RMemAccess
@@ -248,6 +253,14 @@ function cheapRhs(f: IrFn, r: Rhs): boolean {
   if !ok { return false }
   const e = irRhsEffect(r)
   return !e.rxCall && !e.rxWrite
+}
+
+function isCheapRaw(op: RawOp): boolean {
+  return op == "struct.get"
+    || op == "ref.as_non_null"
+    || op == "ref.cast"
+    || op == "ref.test"
+    || op == "ref.is_null"
 }
 
 function isDivision(op: PrimOp): boolean {

@@ -46,9 +46,14 @@ counts its copies, so the limits don't multiply.
 is per-trip overhead that V8 keeps, and four copies get most of eight's gain at half the code. Copy `k` reads `v + k` as an
 expression and not a chained increment, so `local-cse` can merge reads of one element.
 
-Here and in a loop written out, each copy has its own variable for a slice or a record that the body sets once before it
+A walk of one list may also read other lists at other indexes, each with its check, and test and cast what it reads. Why:
+a short body costs less than the walk's own test and step. A loop over a range with such a body stays rolled, and so does
+any that divides, where the division outweighs what copies save.
+
+Here and in a loop written out, each copy has its own variable for a slice, a record or a list that the body sets once before it
 reads it (`compiler/ir_loops.vl:ownInCopies`, asked once per function). Why: what is read without an object is a variable set in one place, and with one
-variable for all copies each turn would make the record of a flat list again.
+variable for all copies each turn would make the record of a flat list again. A list is held before the loop
+([`held-headers`](held-headers.md)) only where its variable is set once in it.
 
 **Rolled.** Loops stay top-tested (`block { loop { br_if exit; body; br loop } }`). Why: the bottom-tested form
 makes the back edge conditional, which costs Cranelift a register shuffle and a spill per edge, up to 2.4 times slower
