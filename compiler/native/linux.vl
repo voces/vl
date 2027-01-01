@@ -35,6 +35,7 @@ const READLINK = 89
 const CHMOD = 90
 const GETUID = 102
 const PTRACE = 101
+const GETPPID = 110
 const SIGTIMEDWAIT = 128
 const PRCTL = 157
 const GETDENTS64 = 217
@@ -80,37 +81,11 @@ const ENOENT = 44
 const ENOTDIR = 54
 const EPIPE = 32
 
-// By the system's number for an error, WASI's.
-const wasi: readonly (readonly i32[])[] = [
-  [1, 63],
-  [2, 44],
-  [4, 27],
-  [9, 8],
-  [11, 6],
-  [12, 48],
-  [13, 2],
-  [14, 21],
-  [16, 10],
-  [17, 20],
-  [18, 75],
-  [20, 54],
-  [21, 31],
-  [22, 28],
-  [23, 41],
-  [24, 33],
-  [26, 10],
-  [27, 22],
-  [28, 51],
-  [29, 70],
-  [30, 69],
-  [31, 34],
-  [36, 37],
-  [38, 58],
-  [39, 55],
-  [40, 32],
-  [84, 25],
-  [95, 58],
-  [122, 19],
+// Each number of the system for an error, and behind it WASI's.
+const wasi: readonly i32[] = [
+  1, 63, 2, 44, 4, 27, 9, 8, 11, 6, 12, 48, 13, 2, 14, 21, 16, 10, 17, 20, 18,
+  75, 20, 54, 21, 31, 22, 28, 23, 41, 24, 33, 26, 10, 27, 22, 28, 51, 29, 70,
+  30, 69, 31, 34, 36, 37, 38, 58, 39, 55, 40, 32, 84, 25, 95, 58, 122, 19,
 ]
 
 // What the last call that can fail left, and what the last program that was started did.
@@ -131,8 +106,8 @@ function sys(n: i32, a: i64 = 0, b: i64 = 0, c: i64 = 0, d: i64 = 0): i64 {
 
 // WASI's number for what a system call gave below 0.
 function codeOf(r: i64): i32 {
-  for pair in wasi {
-    if pair[0] as i64 == -r { return pair[1] }
+  for i in 0 until wasi.length step 2 {
+    if wasi[i] as i64 == -r { return wasi[i + 1] }
   }
   return EIO
 }
@@ -790,8 +765,17 @@ function end(code: i32): never {
 // tests to run (`tests.vl`).
 export const TESTS = "vl test "
 
-// The program as one that runs tests: where its errors go, since its stderr takes only what ends it, and its report.
-type Tests = { errors: i64, report: u8[] }
+// The program as one that runs tests: where its errors go, since its stderr takes only what ends it, and what else its
+// name says.
+export type Tests = {
+  errors: i64,
+  first: i32,
+  tells: boolean,
+  out: u8[],
+  report: u8[],
+  path: u8[],
+  filter: u8[],
+}
 const tests = asTests()
 function asTests(): Tests | null {
   const name = programName()
@@ -811,12 +795,39 @@ function asTests(): Tests | null {
     i += 1
   }
   if numbers.length != 6 { return null }
-  const at = i + 1 + numbers[3]
+  const out = i + 1
+  const report = out + numbers[3]
+  const path = report + numbers[4]
+  const filter = path + numbers[5]
   const errors = numbers[0] as i64
   // No program that a test starts gets the file.
   sys(FCNTL, errors, 2, 1)
   endWithStarter()
-  return { errors, report: name.slice(at, at + numbers[4]) }
+  return {
+    errors,
+    first: numbers[1],
+    tells: numbers[2] == 1,
+    out: name.slice(out, report),
+    report: name.slice(report, path),
+    path: name.slice(path, filter),
+    filter: name.slice(filter, name.length),
+  }
+}
+export function askedTests(): Tests | null { return tests }
+// Adds `text` to the report of `t`, and gives whether that went well.
+export function addToReport(t: Tests, text: u8[]): boolean {
+  __send_all__()
+  const fd = openFile(t.report, O_WRONLY | O_APPEND)
+  if fd < 0 { return false }
+  const r = writeAll(fd, text, 0, text.length)
+  close(fd)
+  return r >= 0
+}
+// How much `t` has printed by now.
+export function printedBy(t: Tests): i64 {
+  __send_all__()
+  const n = fs_size(t.out)
+  return if n < 0 { 0 } else { n }
 }
 function errorsAt(): i64 { return tests?.errors ?? 2 }
 
@@ -858,11 +869,7 @@ export function proc_id(): i32 { return sys(GETPID) as% i32 }
 
 // Only this ends a program because it asks to, so one that runs tests puts it in its report.
 export function proc_exit(code: i32): never {
-  if tests != null {
-    __send_all__()
-    const fd = openFile(tests.report, O_WRONLY | O_APPEND)
-    if fd >= 0 { writeAll(fd, "exit\n".bytes(), 0, 5) }
-  }
+  if tests != null { addToReport(tests, "exit\n".bytes()) }
   end(code)
 }
 
@@ -1111,8 +1118,12 @@ export function programName(): u8[] {
 // This program's variables, each `NAME=VALUE`.
 export function variables(): u8[][] { return environment([]) }
 
-// Has the system end this program when the one that started it ends.
-export function endWithStarter() { sys(PRCTL, 1, 9) }
+// Has the system end this program when the one that started it ends. Where that is `starter` and has ended already, this
+// ends it.
+export function endWithStarter(starter: i64 = 0) {
+  sys(PRCTL, 1, 9)
+  if starter != 0 && sys(GETPPID) != starter { end(1) }
+}
 
 // How many processors this program may use.
 export function processors(): i32 {
@@ -1238,12 +1249,28 @@ export function endBeside(process: i64) {
   const _ = sys(WAIT4, process)
 }
 
-// Waits for the end of any program that `startBeside` started: its process, or an error, and its exit code.
+// Waits for the end of any program that `startBeside` started: its process, or an error, and its exit code, which is
+// `PAUSED` for one that has not ended but is in `pause`.
 export function nextEnded(): { process: i64, code: i32 } {
   const status = zeros(4)
-  const process = sys(WAIT4, -1, __bytes_address__(status))
-  return { process, code: exitCode(word(status, 0)) }
+  while true {
+    const process = sys(WAIT4, -1, __bytes_address__(status), 2)
+    const how = word(status, 0)
+    if process < 0 || (how & 255) != 127 {
+      return { process, code: exitCode(how) }
+    }
+    if how >> 8 == SIGSTOP { return { process, code: PAUSED } }
+  }
 }
+
+const SIGSTOP = 19
+export const PAUSED = -1
+// Stops this program until the one that started it calls `goOn`, or anything else wakes it, as a shell's `fg` does.
+export function pause() {
+  __send_all__()
+  sys(KILL, sys(GETPID), SIGSTOP as i64)
+}
+export function goOn(process: i64) { sys(KILL, process, 18) }
 
 // Waits up to `millis`, or not where that is below 0, for the end of `process`, which `nextEnded` still tells of: above 0 where it has ended, 0 where it
 // runs on.

@@ -457,6 +457,67 @@ function runsMany(
   expect(wrote("b/trap.vl.err")).toEqual(
     "index 3 is out of range for length 1\nwasm trap: out of bounds array access\n  at many/trap.vl:4:7  in `__start__`\n",
   )
+  // Each needs a module that serves in place of a host, which only a body asks for, and the second finds it kept.
+  writeIn(
+    dir,
+    "shared.vl",
+    "export function half(n: i32): string {\n  print(0.5)\n  return \"\\{n as f64 / 2.0}\"\n}\n",
+  )
+  for name in ["h1", "h2"] {
+    writeIn(
+      dir,
+      "many/\{name}.vl",
+      "import { pathExists } from \"std:fs\"\nimport { half } from \"../shared\"\nprint(half(3))\nprint(pathExists(\"none\") == false)\n",
+    )
+  }
+  // One copy compiles them all, but for a new one after a file that ends it.
+  answer(
+    "env",
+    [
+      "VL_JOBS=1",
+      vl,
+      ...batch,
+      "d",
+      "many/m1.vl",
+      "many/bad.vl",
+      "many/twice.vl",
+      "deep.vl",
+      "many/m2.vl",
+      "many/trap.vl",
+      "many/m3.vl",
+      "many/h1.vl",
+      "many/h2.vl",
+    ],
+  )
+  for name in ["m1.vl.out", "bad.vl.err", "twice.vl.out", "trap.vl.err"] {
+    expect(wrote("d/\{name}")).toEqual(wrote("b/\{name}"))
+  }
+  expect(wrote("d/deep.vl.err").includes("the compiler made a mistake")).toEqual(
+    true,
+  )
+  expect(wrote("d/m2.vl.out") + wrote("d/m3.vl.out")).toEqual("2\n3\n")
+  expect(wrote("d/h1.vl.out")).toEqual("0.5\n1.5\ntrue\n")
+  expect(wrote("d/h2.vl.out")).toEqual("0.5\n1.5\ntrue\n")
+  // A copy that is woken, or ended, while it has no file costs none.
+  runIn(dir, ["mkdir", "woken"])
+  writeIn(
+    dir,
+    "woken/a.test.vl",
+    "import { it } from \"std:test\"\nimport { runProgram } from \"std:process\"\nit(\"a\", () => { runProgram(\"sleep\", [\"1\"]) })\n",
+  )
+  for name in ["b", "c", "d"] {
+    writeIn(
+      dir,
+      "woken/\{name}.test.vl",
+      "import { it } from \"std:test\"\nit(\"\{name}\", () => {})\n",
+    )
+  }
+  for signals in ["CONT", "CONT KILL"] {
+    const line = "VL_JOBS=1 \"$0\" test woken & p=$!; k=; while [ -z \"$k\" ] && kill -0 $p; do for c in $(cat /proc/$p/task/$p/children); do grep -q '^vl compile' /proc/$c/cmdline && grep -q '^State:.T' /proc/$c/status && k=$c; done; done; for s in \{signals}; do kill -$s $k && echo sent; done; wait $p"
+    const all = answer("sh", ["-c", line, vl])
+    expect(split(all, "sent\n").length - 1).toEqual(split(signals, " ").length)
+    expect(all.includes("4 files · 4 passed · 0 failed")).toEqual(true)
+  }
   // A case that ends itself, or that takes too long, ends alone.
   writeIn(
     dir,
