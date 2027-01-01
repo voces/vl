@@ -7,7 +7,7 @@ import { deliver } from "./deliver"
 import { elementOf, withLeft } from "./joins"
 import { ArrayLit, Ident, NullLit, NumLit, Param, Spread } from "../ast"
 import { Opnd, ovOf, sIf } from "../ir"
-import { every, some } from "std:array"
+import { every, findIndex, some } from "std:array"
 import {
   assign,
   binary,
@@ -111,6 +111,12 @@ import { lookedAtBy } from "./free_names"
 import { nodeAt } from "./tree"
 import { stillKnown } from "./nulls"
 
+// How many of `p` are single elements before the first list, whose length nothing says.
+function placedIn(p: Parts): i32 {
+  const at = p.lists.findIndex((l) => l != null)
+  return if at < 0 { p.vs.length } else { at }
+}
+
 // The most values that one instruction makes a list of.
 const AT_ONCE = 10000
 
@@ -179,7 +185,7 @@ export function listLiteral(
       at,
     )
     const v = plain(ty, builtOf(w, p, ty, true, give))
-    v.made = listMade(w, p.vs, node, slotOf(w, ty))
+    v.made = listMade(w, p.vs, node, slotOf(w, ty), placedIn(p))
     v.numbers = p.numbers ?? TYPED
     return v
   }
@@ -234,7 +240,7 @@ export function listLiteral(
     ty,
     if elems.length == 0 { emptyList(w, ty, w.room[node]) } else { made(w, ty, elems) },
   )
-  v.made = listMade(w, vs, node, slot)
+  v.made = listMade(w, vs, node, slot, vs.length)
   v.numbers = numbers
   return v
 }
@@ -320,7 +326,14 @@ export function lookedAt(w: Walk, v: Value, node: i32): Value {
 }
 
 // The new list of `vs` that literal `node`, or the call with rest list `restAt`, makes, whose elements are stored at `slot`.
-export function listMade(w: Walk, vs: Value[], node: i32, slot: i32): Made {
+// The first `placed` are the elements of those numbers.
+export function listMade(
+  w: Walk,
+  vs: Value[],
+  node: i32,
+  slot: i32,
+  placed: i32 = 0,
+): Made {
   const owns = vs.map((v) => partMade(w, v))
   let elem = if vs.length == 0 { slot } else { owns[0] }
   const each = vs.map((v) => partExact(w, v))
@@ -346,7 +359,7 @@ export function listMade(w: Walk, vs: Value[], node: i32, slot: i32): Made {
     at: [factAt(w, node)],
     lists: [],
     held: heldIn(w, vs, []),
-    parts: partsIn(w, vs, [], each),
+    parts: partsIn(w, vs, [], each, placed),
     ty: listOf(w.ts, if elem < 0 { slot } else { elem }, false),
     exact: if exact == null { null } else { listOf(w.ts, exact, false) },
     empty: vs.length == 0,
@@ -661,7 +674,7 @@ export function restOf(
       (v, at) => intoSlot(w, v, slotOf(w, ty), at),
     ),
   )
-  if want < 0 { v.made = listMade(w, p.vs, at, slotOf(w, ty)) }
+  if want < 0 { v.made = listMade(w, p.vs, at, slotOf(w, ty), placedIn(p)) }
   v.numbers = p.numbers ?? TYPED
   return v
 }

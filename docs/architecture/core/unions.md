@@ -212,7 +212,7 @@ types leave several (`beside.vl:severalAt`), the compare is not built. A variabl
 an `i64` is refused as two such numbers are. No value of a `new` type is of its base or of another `new` type
 (`overlaps.vl:namesPart`), so an `M | null` and an `i32 | null` are equal only where both are null, and `M` with `i32` is
 refused. A constant (`isOfConstants`) is compared as the `new` type beside it (`nominalFor`), what another arm reads is not.
-Elements of new lists meet by place (`clashOf`), parts in unions only if some value is of both (`tests.vl:haveCommon`).
+Elements of new lists meet by place up to a spread (`clashOf`), parts in unions only if some value is of both (`haveCommon`).
 
 ## Prevents by construction
 
@@ -220,7 +220,7 @@ Elements of new lists meet by place (`clashOf`), parts in unions only if some va
 - A new record that is one member by the order they are written in, or in a join and not in a place: both refuse by `contenders`.
 - A `==` that gives an answer for one member and shows another: both take `tests.vl:landsOn`.
 - A mistyped literal, or constant of one, that widens the literal types in a list beside it, if the result has no `T`.
-- A value of the base that gets a `new` type inside a new record or list: `meetsNew` asks `Made.parts` where two get a type.
+- A value of the base that gets a `new` type in a new record or list: `meetsNew`, and `==` by `Value.constants`, ask `Made.parts`.
 - A union that a meeting or a read makes of a `new` type and its base: `expr`, `armType`, `boundBy`, `asTyped` ask for it.
 - A test of a fixed text that walks the text again: it compares a length or the string's hash, unless two of the texts share it.
 - A test that says yes where a read of the same value goes to another member: `split` gives both.
