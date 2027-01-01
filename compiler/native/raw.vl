@@ -12,7 +12,13 @@ import { shareIndexes } from "./indexes"
 import { FirstNum, Variable, zeroVariable } from "../first_value"
 import { VT_F32, VT_I32, VT_I64, mapSetFnOf } from "../emit_bytes"
 import { listRepHeaps } from "../ir_eq"
-import { MF_SIZE, MF_VALS, repMapAt, repMapSlot } from "../ir_rep_store"
+import {
+  MF_NUMBER,
+  MF_SIZE,
+  MF_VALS,
+  repMapAt,
+  repMapSlot,
+} from "../ir_rep_store"
 import { mapShapeRow } from "../map_shapes"
 import { flatRowOf } from "../ir_flat_rows"
 import { FLAT_MAX_RECORDS, irMapSetFnCode } from "../ir_helper"
@@ -47,6 +53,7 @@ import {
   LIST_JOIN_MAX,
   LIST_JOIN_STEP,
   LIST_OPEN_CAP,
+  LIST_ROOM,
   Module,
   PK_I16,
   PK_I8,
@@ -80,6 +87,7 @@ import {
   RDeliver,
   RGetField,
   RGlobalGet,
+  RHidden,
   RListCopy,
   RListCut,
   RListElem,
@@ -1101,6 +1109,7 @@ function mapNew(self: Spell, rep: i32): Rhs | null {
     ints,
     i32(0),
     i32(0),
+    i32(0),
   ]
   if mapDeletes(gen) { rwArgs.push(none(ia64Ty(gen)), oiOf(I64, 0)) }
   return { rwOp: "struct.new", rwHeap: t.mapTy, rwArgs, rwImm: 0 }
@@ -1114,6 +1123,15 @@ function mapEntry(self: Spell, r: RMapEntryRead): Rhs | null {
   const vals = b.field(r.meLoc, t.mapTy, MF_VALS, arr(b.gen, t.valsBack, false))
   const at = if r.meFrom == 0 { r.meEntry } else { b.sub(r.meEntry, i32(r.meFrom)) }
   return self.element(t.valsBack, flatRowOf(b.gen, t.valsBack), vals, at, -1)
+}
+
+// The heap type and the field of the number that `r` names.
+function hiddenOf(self: Spell, r: RHidden): { heap: i32, at: i32 } {
+  const h = self.heapsOn(r.hnV)
+  if h.list >= 0 { return { heap: h.list, at: LIST_ROOM } }
+  const reps = self.b.gen.reps
+  const t = repMapAt(reps, repMapSlot(reps, irOpndRep(self.b.fn, r.hnV)))
+  return { heap: t?.mapTy ?? -1, at: MF_NUMBER }
 }
 
 function mapSize(self: Spell, r: RMapOp): Rhs | null {
@@ -1152,6 +1170,15 @@ function value(self: Spell, r: Rhs, to: i32): Rhs | null {
     RMapNew => self.mapNew(rep)
     RMapEntryRead => self.mapEntry(r)
     RMapOp => self.mapSize(r)
+    RHidden => {
+      cpV: self.b.raw(
+        I32,
+        "struct.get",
+        self.hiddenOf(r).heap,
+        [r.hnV],
+        self.hiddenOf(r).at,
+      ),
+    }
     RMapHelperOp => {
       const x = self.mapCall(r)
       if r.hoHit {
@@ -1180,6 +1207,9 @@ function effect(self: Spell, r: Rhs): boolean {
     self.pushMany(r)
   } else if r is RListCut {
     self.cut(r.lkV, r.lkN)
+  } else if r is RHidden {
+    const h = self.hiddenOf(r)
+    self.b.eff("struct.set", h.heap, [r.hnV, r.hnTo[0]], h.at)
   } else if r is RListCopy {
     const h = self.heapsOn(r.lcArgs[0])
     const x = r.lcArgs
