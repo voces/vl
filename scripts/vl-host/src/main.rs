@@ -3271,7 +3271,7 @@ fn guest_result(c: &mut Caller<'_, ()>, f: Func, arg: Val, name: &str) -> Result
 }
 
 /// Build a guest `u8[]` holding `bytes`, never null. The module makes the value itself when it
-/// exports `__vl_u8_from__` (one `array.copy`) or `__vl_u8_new__` (each byte set here), as its
+/// exports `__vl_u8_from__` (which takes the array) or `__vl_u8_new__` (each byte set here), as its
 /// `--closed-world` build assumes; a module exporting neither gets one built from its types.
 fn make_u8_list(
     caller: &mut Caller<'_, ()>,

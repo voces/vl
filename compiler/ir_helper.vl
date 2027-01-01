@@ -76,6 +76,7 @@ import {
   HELP_MAP_RESIZE,
   HELP_PRINT_TEXT,
   HELP_STR_EQ,
+  HELP_STR_FROM_BYTES,
   HELP_STR_HASH,
   HELP_UTF8_DEC,
   LIST_OPEN_CAP,
@@ -574,6 +575,34 @@ export function irStrFromBytesFnCode(gen: Module, out: u8[]): IrFn | null {
   return hb.finish("__str_from_bytes__", out)
 }
 
+// `__str_take_bytes__(src, count) -> (ref str)`: the first `count` bytes of `src`, a list that nothing uses afterwards,
+// as a string over the list's own array. The string would keep the whole array, so where more than a fifth of it is
+// room to grow, the bytes are copied. A `count` outside `src`'s length traps.
+export function irStrTakeBytesFnCode(gen: Module, out: u8[]): IrFn | null {
+  const hb = begin(gen, str(gen))
+  const src = hb.param(arr(gen, bl8Ty(gen), false))
+  const count = hb.param(I32)
+  const of = (field: i32) => hb.field(src, bl8Ty(gen), field, I32)
+  // Unsigned, so a negative count is past the end too.
+  hb.whenDo(hb.gtU(count, of(1)), () => hb.put({ tpWhy: 0 }))
+  const room = hb.sub(of(2), count)
+  hb.whenDo(hb.test("gt", room, hb.shru(count, 2)), () => {
+    hb.ret(
+      hb.raw(
+        str(gen),
+        "call",
+        -1,
+        [src, i32(0), count],
+        helpFn(gen, HELP_STR_FROM_BYTES),
+      ),
+    )
+  })
+  hb.ret(
+    hb.strNew(hb.field(src, bl8Ty(gen), 0, arr(gen, sBackTy(gen), false)), count),
+  )
+  return hb.finish("__str_take_bytes__", out)
+}
+
 // `__vl_u8_new__(n) -> (ref u8[])`: a fresh zeroed `u8[]` of length and capacity `n`, the one
 // allocator of the values the host hands in.
 export function irU8NewFnCode(gen: Module, out: u8[]): IrFn | null {
@@ -608,22 +637,14 @@ export function irU8SetFnCode(gen: Module, out: u8[]): IrFn | null {
   return hb.finish("__vl_u8_set__", out)
 }
 
-// `__vl_u8_from__(src) -> (ref u8[])`: a fresh `u8[]` holding a copy of the byte array `src`,
-// the host's bulk constructor. The list and its backing are the module's own; `src` is read
-// once by `array.copy` and not kept.
+// `__vl_u8_from__(src) -> (ref u8[])`: the `u8[]` over the byte array `src`, the host's bulk constructor. The list
+// takes `src`, which the host made for it and doesn't write to afterwards.
 export function irU8FromFnCode(gen: Module, out: u8[]): IrFn | null {
   const hb = begin(gen, arr(gen, bl8Ty(gen), false))
   const src = hb.param(arr(gen, ba8Ty(gen), false))
-  const n = hb.local(I32, 1)
-  hb.set(n, hb.raw(I32, "array.len", ba8Ty(gen), [src], 0))
-  const bk = hb.local(arr(gen, ba8Ty(gen), false), 2)
-  hb.set(
-    bk,
-    hb.raw(arr(gen, ba8Ty(gen), false), "array.new_default", ba8Ty(gen), [n], 0),
-  )
-  hb.eff("array.copy", ba8Ty(gen), [bk, i32(0), src, i32(0), n], ba8Ty(gen))
+  const n = hb.keep(hb.raw(I32, "array.len", ba8Ty(gen), [src], 0))
   hb.ret(
-    hb.raw(arr(gen, bl8Ty(gen), false), "struct.new", bl8Ty(gen), [bk, n, n], 0),
+    hb.raw(arr(gen, bl8Ty(gen), false), "struct.new", bl8Ty(gen), [src, n, n], 0),
   )
   return hb.finish("__vl_u8_from__", out)
 }
