@@ -20,6 +20,7 @@ import {
   send as sendTo,
 } from "std:net"
 import { callSoon, eachTurn } from "std:loop"
+import { Site, siteOf } from "std:secure"
 import { Timer, cancel, every } from "std:timer"
 import { randomBytes } from "std:random"
 import { stderr, writeLine } from "std:io"
@@ -458,9 +459,6 @@ function pushBig(out: u8[], x: i64, n: i32) {
 //   there a server that has vanished is noticed only when the system gives up. If a server never answers the goodbye, a Node
 //   process stays alive until the server ends the connection, though `close` was called.
 
-// A server to connect to.
-type Site = { host: string, port: i32, name: string, path: string }
-
 // A connection to a server, which isn't a socket until the server has agreed.
 type Dial = {
   to: Connection | null,
@@ -517,68 +515,12 @@ function forget(d: Dial) {
   d.waits = 0
 }
 
-// The server that `url` names, or why it names none.
-function siteOf(url: string): Site | string {
+// The server that `url` names, or why it names none that can be reached.
+function serverOf(url: string): Site | string {
   const fault = faultOfAddress(url)
   if fault != null { return fault }
-  const from = url.indexOf("://") + 3
-  if from != 5 { return "`wss:` isn't there yet in native programs" }
-  const b = url.bytes()
-  let end = from
-  while end < b.length && b[end] != '/' && b[end] != '?' && b[end] != '#' {
-    end += 1
-  }
-  const name = url.slice(from, end)
-  // The port is behind the last colon, but for an IPv6 address, which has more and stands in brackets.
-  const close = name.indexOf("]")
-  const colon = name.indexOf(":", from: if close < 0 { 0 } else { close })
-  if name.startsWith("[") && close < 0 {
-    return "the address has no right host"
-  }
-  const host = (if colon < 0 { name } else { name.slice(0, colon) }).toLowerAscii()
-  let port = 80
-  if colon >= 0 && colon + 1 < name.length {
-    port = 0
-    for c in name.slice(colon + 1, name.length).bytes() {
-      if c < '0' || c > '9' || port > 65535 {
-        return "the address has a wrong port"
-      }
-      port = port * 10 + (c - '0')
-    }
-  }
-  if port < 1 || port > 65535 { return "the address has a wrong port" }
-  const isSix = host.startsWith("[") && close == host.length - 1
-  for c in (if isSix { host.slice(1, close) } else { host }) {
-    if !c.isAsciiAlnum()
-      && c != '-'
-      && c != '.'
-      && c != '_'
-      && !(isSix && c == ':') {
-      return "the address has no right host"
-    }
-  }
-  if host == "" || isSix && host.indexOf(":") < 0 {
-    return "the address has no right host"
-  }
-  // What may not stand in a request goes as its number.
-  const path: u8[] = if end == b.length || b[end] == '?' { ['/'] } else { [] }
-  for i in end until b.length {
-    const c = b[i]
-    if c > ' ' && c < 127 && !"\"<>\\^`{|}".bytes().includes(c) {
-      path.push(c)
-    } else {
-      path.push('%')
-      for n in [c >> 4, c & 15] {
-        path.push((if n < 10 { '0' + n } else { 'A' + n - 10 }) as! u8)
-      }
-    }
-  }
-  return {
-    host: if isSix { host.slice(1, close) } else { host },
-    port,
-    name: if port == 80 { host } else { "\{host}:\{port}" },
-    path: path.decodeUtf8Lossy(),
-  }
+  const site = siteOf(url)
+  return if site is string || !site.isSecure { site } else { "`wss:` isn't there yet in native programs" }
 }
 
 // Opens a WebSocket over a connection of `std:net`.
@@ -596,7 +538,7 @@ function openByNet(
     seconds: 0,
   }
   const s = newPeer(lineOf(d), bounds, true)
-  const site = siteOf(url)
+  const site = serverOf(url)
   if site is string { lose(s, site) }
   const socket = begin(s, start, (code, reason) => {
     checkOwnCode(code)

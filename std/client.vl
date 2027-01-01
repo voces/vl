@@ -1,0 +1,486 @@
+// `std:client` — requests over HTTP/1.1 for `fetch` of `std:http` in native programs. Only std imports it.
+//
+// Each request has a connection of its own, which ends with the answer. An answer that two programs could read in two ways is an
+// error, as a request is to `serve`.
+
+import { EFBIG, EINVAL, EIO, IoError } from "std:fs"
+import { Site, Wire, dial, siteOf } from "std:secure"
+import {
+  Chunks,
+  Reading,
+  RequestError,
+  chunksInto,
+  find,
+  findHead,
+  isToken,
+  readChunks,
+  tokens,
+} from "std:message"
+import { InflateError, gunzip } from "std:compress"
+import { callSoon } from "std:loop"
+import { decodeUtf8Unchecked } from "std:bytes"
+import { decodeUtf8Lossy } from "std:utf8"
+import {
+  indexOf,
+  lastIndexOf,
+  split,
+  startsWith,
+  toLowerAscii,
+  toUpperAscii,
+  trim,
+} from "std:str"
+
+export type Question = {
+  url: string,
+  method: string,
+  headers: readonly Map<string, string> | null,
+  body: readonly u8[],
+  // How many bytes the answer's body may have, once unpacked.
+  most: i32,
+}
+
+export type Answer = {
+  status: i32,
+  headers: Map<string, string>,
+  cookies: string[],
+  body: u8[],
+}
+
+// How many bytes the headers of an answer may have, and how many addresses may send on to another.
+const MOST_HEAD = 65536
+const MOST_MOVES = 20
+
+// The headers that say how this connection is used, which only this module sets.
+const ours = [
+  "connection",
+  "content-length",
+  "expect",
+  "host",
+  "keep-alive",
+  "proxy-connection",
+  "te",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
+]
+
+type Head = {
+  answer: Answer,
+  // The body's length, -1 if it comes in chunks, or -2 if it ends with the connection.
+  length: i32,
+  chunks: Chunks,
+}
+
+type Asking = {
+  method: string,
+  // With names in lower case.
+  headers: Map<string, string>,
+  body: readonly u8[],
+  most: i32,
+  moves: i32,
+  wire: Wire | null,
+  // What came and isn't read yet.
+  bytes: u8[],
+  reading: Reading<Head>,
+  isOver: boolean,
+  done: (Answer | IoError) => void,
+}
+
+// Asks a server. `done` gets the answer or why there is none, once, and after this function has returned. The result ends the
+// request at once, and `done` isn't called then.
+export function ask(q: Question, done: (Answer | IoError) => void): () => void {
+  const a: Asking = {
+    method: q.method,
+    headers: Map(),
+    body: q.body.slice(0, q.body.length),
+    most: q.most,
+    moves: 0,
+    wire: null,
+    bytes: [],
+    reading: fresh(),
+    isOver: false,
+    done,
+  }
+  const site = prepared(a, q)
+  if site is string {
+    callSoon(() => { end(a, { code: EINVAL, msg: site }) })
+  } else {
+    begin(a, site)
+  }
+  return () => { stop(a) }
+}
+
+function fresh(): Reading<Head> {
+  return { from: 0, at: 0, line: 0, head: null }
+}
+
+function stop(a: Asking) {
+  a.isOver = true
+  a.wire?.drop()
+}
+
+function end(a: Asking, r: Answer | IoError) {
+  if a.isOver { return }
+  stop(a)
+  const f = a.done
+  f(r)
+}
+
+function lost(a: Asking, msg: string, code: i32 = EIO) { end(a, { code, msg }) }
+
+// ── the request ──────────────────────────────────────────────────────────────
+
+// The server that `url` names if it is asked by HTTP, or why not.
+function webSite(url: string): Site | string {
+  const split = url.indexOf("://")
+  const scheme = if split < 0 { "" } else { url.slice(0, split).toLowerAscii() }
+  if scheme != "http" && scheme != "https" {
+    return "the address doesn't begin with `http://` or `https://`"
+  }
+  const site = siteOf(url)
+  if !(site is string) { site.path = withoutDots(site.path) }
+  return site
+}
+
+// `/a/./b/../c?d` as `/a/c?d`.
+function withoutDots(path: string): string {
+  if path.indexOf("/.") < 0 { return path }
+  const mark = path.indexOf("?")
+  const end = if mark < 0 { path.length } else { mark }
+  const out: string[] = []
+  const parts = path.slice(1, end).split("/")
+  for part, i in parts {
+    if part == ".." { out.pop() } else if part != "." { out.push(part) }
+    // The last one names a folder.
+    if i == parts.length - 1 && (part == "." || part == "..") { out.push("") }
+  }
+  return "/" + out.join("/") + path.slice(end, path.length)
+}
+
+// Checks the request and takes it into `a`. The server to ask, or what is wrong.
+function prepared(a: Asking, q: Question): Site | string {
+  const upper = a.method.toUpperAscii()
+  if !isToken(a.method.bytes()) { return "a wrong method" }
+  if ["CONNECT", "TRACE", "TRACK"].includes(upper) {
+    return "the method `\{upper}` can't be asked with"
+  }
+  // As the web has it: only these are known in small letters too.
+  if ["DELETE", "GET", "HEAD", "OPTIONS", "POST", "PUT"].includes(upper) {
+    a.method = upper
+  }
+  if (a.method == "GET" || a.method == "HEAD") && a.body.length > 0 {
+    return "a `\{a.method}` with a body"
+  }
+  for b in q.url.bytes() {
+    if b < ' ' || b == 127 { return "an address with a control character" }
+  }
+  a.headers["accept"] = "*/*"
+  a.headers["user-agent"] = "vl"
+  const own = q.headers
+  if own != null {
+    for name, value in own {
+      if !isToken(name.bytes()) { return "a header with a wrong name" }
+      for b in value.bytes() {
+        if b < ' ' && b != '\t' || b == 127 {
+          return "a header with a control character"
+        }
+      }
+      const low = name.toLowerAscii()
+      if !ours.includes(low) { a.headers[low] = value.trim() }
+    }
+  }
+  // A part of a packed answer couldn't be unpacked.
+  if !a.headers.has("accept-encoding") {
+    a.headers["accept-encoding"] = if a.headers.has("range") { "identity" } else { "gzip" }
+  }
+  return webSite(q.url)
+}
+
+function begin(a: Asking, site: Site) {
+  a.bytes = []
+  a.reading = fresh()
+  // What comes of a connection that another has taken the place of isn't looked at.
+  let mine: Wire | null = null
+  const isOld = () => a.isOver || a.wire !== mine
+  const wire = dial(site, (w) => {
+    mine = w
+    a.wire = w
+    w.send(headOf(a, site))
+    w.send(a.body)
+    return {
+      data: (b) => {
+        if !isOld() { take(a, site, b) }
+      },
+      close: (why) => {
+        if !isOld() { ended(a, why) }
+      },
+    }
+  })
+  a.wire = wire
+  mine = wire
+}
+
+function headOf(a: Asking, site: Site): u8[] {
+  const lines = ["\{a.method} \{site.path} HTTP/1.1", "host: \{site.name}"]
+  for name, value in a.headers { lines.push("\{name}: \{value}") }
+  if a.body.length > 0 || !["GET", "HEAD", "OPTIONS"].includes(a.method) {
+    lines.push("content-length: \{a.body.length}")
+  }
+  lines.push("connection: close", "", "")
+  return lines.join("\r\n").bytes()
+}
+
+// ── the answer ───────────────────────────────────────────────────────────────
+
+function take(a: Asking, site: Site, b: u8[]) {
+  const known = a.reading.head
+  // Most of a long body needs no look.
+  const isPlain = known != null && known.length != -1
+  if isPlain || a.bytes.length == 0 { a.bytes = b } else { a.bytes.push(...b) }
+  const h = known ?? findAnswer(a, site)
+  if h == null { return }
+  const r = a.reading
+  if h.length == -1 {
+    const isWhole = readChunks(r, h.chunks, a.bytes, a.most, MOST_HEAD)
+    if isWhole is RequestError {
+      if isWhole.status == 413 {
+        tooLong(a)
+      } else {
+        lost(a, "the answer is wrong: \{isWhole.msg}")
+      }
+      return
+    }
+    if isWhole {
+      whole(a, h)
+      return
+    }
+    a.bytes = a.bytes.slice(r.at, a.bytes.length)
+    r.at = 0
+    return
+  }
+  const body = h.answer.body
+  const left = if h.length < 0 { a.bytes.length } else { h.length - body.length }
+  // What comes behind the body belongs to nothing.
+  body.push(
+    ...if a.bytes.length > left { a.bytes.slice(0, left) } else { a.bytes },
+  )
+  a.bytes = []
+  if h.length >= 0 && body.length == h.length { whole(a, h) }
+  else if body.length > a.most { tooLong(a) }
+}
+
+// The head of the answer, or null if more has to come or something else comes of it.
+function findAnswer(a: Asking, site: Site): Head | null {
+  const r = a.reading
+  while true {
+    const isThere = findHead(r, a.bytes)
+    if isThere is RequestError {
+      lost(a, "the answer is wrong: \{isThere.msg}")
+      return null
+    }
+    if r.at - r.from > MOST_HEAD {
+      lost(a, "the headers of the answer are longer than \{MOST_HEAD} bytes")
+      return null
+    }
+    if !isThere { return null }
+    const made = readHead(a, a.bytes, r.from, r.at)
+    if made is IoError {
+      end(a, made)
+      return null
+    }
+    // One that says that the real one is still to come.
+    if made.answer.status < 200 {
+      r.from = r.at
+      r.line = r.at
+      continue
+    }
+    if isMove(a, site, made.answer) { return null }
+    r.head = made
+    if made.length != -1 { a.bytes = a.bytes.slice(r.at, a.bytes.length) }
+    return made
+  }
+}
+
+function tooLong(a: Asking) {
+  lost(a, "an answer longer than the limit `bodyBytes: \{a.most}`", EFBIG)
+}
+
+// The connection is over before the answer was whole.
+function ended(a: Asking, why: IoError | null) {
+  const h = a.reading.head
+  if why != null {
+    lost(a, why.msg, if why.code == EINVAL { EINVAL } else { EIO })
+  } else if h == null {
+    lost(a, "the server ended the connection without an answer")
+  } else if h.length == -2 {
+    whole(a, h)
+  } else {
+    lost(a, "the server ended the connection before the whole answer")
+  }
+}
+
+// Gives the answer, whose body is all there.
+function whole(a: Asking, h: Head) {
+  const r = h.answer
+  const coding = (r.headers["content-encoding"] ?? "").trim().toLowerAscii()
+  if r.body.length > 0 && (coding == "gzip" || coding == "x-gzip") {
+    const plain = r.body.gunzip(a.most)
+    if plain is InflateError {
+      if plain.kind == "limit" {
+        tooLong(a)
+      } else {
+        lost(a, "the answer's body is wrong gzip: \{plain.msg}")
+      }
+      return
+    }
+    r.body = plain
+  }
+  end(a, r)
+}
+
+function wrong(msg: string): IoError {
+  return { code: EIO, msg: "the answer is wrong: \{msg}" }
+}
+
+// The head in `b` from `from` to `end`, whose lines all end in the two characters and hold no other control character but tabs.
+function readHead(a: Asking, b: u8[], from: i32, end: i32): Head | IoError {
+  const start = if b[from] == '\r' { from + 2 } else { from }
+  const stop = find(b, '\r', start, end)
+  // `HTTP/1.1 200`, and perhaps a space and words.
+  const first = decodeUtf8Unchecked(b, start, stop - start)
+  let status = 0
+  if first.length >= 12 && (first.length == 12 || first[12] == ' ') {
+    for c in first.slice(9, 12).bytes() {
+      status = if c < '0' || c > '9' { -1000 } else { status * 10 + (c - '0') }
+    }
+  }
+  if !first.startsWith("HTTP/1.") || status < 100 || status > 599 {
+    return wrong("it isn't HTTP/1.1")
+  }
+  if status == 101 { return wrong("it changes to another protocol") }
+  const headers = Map<string, string>()
+  const cookies: string[] = []
+  let length: i32 | null = null
+  let i = stop + 2
+  while b[i] != '\r' {
+    const lineEnd = find(b, '\r', i, end)
+    let colon = i
+    while tokens[b[colon]] != 0 { colon += 1 }
+    if colon == i || b[colon] != ':' {
+      return wrong("a header's name has to be followed by a colon")
+    }
+    const name = decodeUtf8Unchecked(b, i, colon - i).toLowerAscii()
+    const value = b.slice(colon + 1, lineEnd).decodeUtf8Lossy().trim()
+    const before = headers[name]
+    if name == "set-cookie" {
+      cookies.push(value)
+    } else {
+      headers[name] = if before == null { value } else { "\{before}, \{value}" }
+    }
+    i = lineEnd + 2
+  }
+  const said = headers["content-length"]
+  if said != null {
+    // The same may be said twice.
+    for part in said.split(",") {
+      const n = lengthOf(part.trim(), a.most)
+      if n == null || length != null && length != n {
+        return wrong("a `content-length` that is no number")
+      }
+      length = n
+    }
+  }
+  const coding = headers["transfer-encoding"]
+  const answer: Answer = { status, headers, cookies, body: [] }
+  const head: Head = { answer, length: 0, chunks: chunksInto(answer.body) }
+  if a.method == "HEAD" || status < 200 || status == 204 || status == 304 {
+    return head
+  }
+  if coding != null {
+    if coding.toLowerAscii() != "chunked" {
+      return wrong("a `transfer-encoding` other than `chunked`")
+    }
+    head.length = -1
+  } else {
+    head.length = length ?? -2
+    if head.length > a.most {
+      return {
+        code: EFBIG,
+        msg: "an answer longer than the limit `bodyBytes: \{a.most}`",
+      }
+    }
+  }
+  return head
+}
+
+// The number that `s` is, or the largest one for more than `most`, or null.
+function lengthOf(s: string, most: i32): i32 | null {
+  if s == "" { return null }
+  let n: i64 = 0
+  for c in s.bytes() {
+    if c < '0' || c > '9' { return null }
+    if n <= most { n = n * 10 + (c - '0') }
+  }
+  return if n > most { 2147483647 } else { n as! i32 }
+}
+
+// ── another address ──────────────────────────────────────────────────────────
+
+// Whether `r` sends on to another address; then that is asked, by the rules of the web.
+function isMove(a: Asking, site: Site, r: Answer): boolean {
+  const to = r.headers["location"]
+  if to == null || ![301, 302, 303, 307, 308].includes(r.status) {
+    return false
+  }
+  a.moves += 1
+  if a.moves > MOST_MOVES {
+    lost(a, "the server sends on more than \{MOST_MOVES} times")
+    return true
+  }
+  const next = webSite(against(site, to))
+  if next is string {
+    lost(a, "the server sends on to `\{to}`: \{next}")
+    return true
+  }
+  const isPost = a.method == "POST" && r.status < 303
+  if isPost || r.status == 303 && a.method != "HEAD" && a.method != "GET" {
+    a.method = "GET"
+    a.body = []
+    for name in ["content-encoding", "content-language", "content-location", "content-type"] {
+      a.headers.delete(name)
+    }
+  }
+  // What is meant for one server isn't told to another.
+  if next.isSecure != site.isSecure
+    || next.host != site.host
+    || next.port != site.port {
+    for name in ["authorization", "cookie", "proxy-authorization"] {
+      a.headers.delete(name)
+    }
+  }
+  const old = a.wire
+  a.wire = null
+  old?.drop()
+  begin(a, next)
+  return true
+}
+
+// The whole address that `to` means at `site`.
+function against(site: Site, to: string): string {
+  const scheme = if site.isSecure { "https:" } else { "http:" }
+  const origin = "\{scheme}//\{site.name}"
+  const colon = to.indexOf(":")
+  if colon > 0 {
+    const before = to.slice(0, colon)
+    if !before.includes("/") && !before.includes("?") && !before.includes("#") {
+      return to
+    }
+  }
+  if to.startsWith("//") { return scheme + to }
+  if to.startsWith("/") { return origin + to }
+  const mark = site.path.indexOf("?")
+  const path = if mark < 0 { site.path } else { site.path.slice(0, mark) }
+  if to == "" || to.startsWith("#") { return origin + site.path }
+  if to.startsWith("?") { return origin + path + to }
+  return origin + path.slice(0, path.lastIndexOf("/") + 1) + to
+}

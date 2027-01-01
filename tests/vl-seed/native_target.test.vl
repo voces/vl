@@ -133,12 +133,8 @@ it("what only a host can give is refused by name, and leaves no file", () => {
     "import { compileWasm } from \"std:wasm\"\nconst r = compileWasm([0])\nprint(\"x\")\n",
     "`std:wasm` runs modules on the engine of a host",
   )
-  refuses(
-    "import { fetch } from \"std:http\"\nfetch(\"http://a/\").detach()\n",
-    "`fetch` of `std:http` isn't there in a native program yet",
-  )
   refuses("extern let __size: i32\nprint(__size)\n", "`__size` is `extern`")
-  for m in ["linux", "floats", "floats_colored", "tests"] {
+  for m in ["linux", "floats", "floats_colored", "tests", "tls"] {
     refuses(
       "import { x } from \"std:native/\{m}\"\nprint(1)\n",
       "Cannot resolve import \"std:native/\{m}\"",
@@ -233,6 +229,32 @@ it("an HTTP server answers or refuses whatever it gets, and ends", () => {
   expect(ran(["build", "taken.vl", TARGET]).code).toEqual(0)
   const r = text(runIn(dir, ["timeout", "10", "./taken"]))
   expect(r.startsWith("1 port ") && r.endsWith(" is already in use\n")).toEqual(
+    true,
+  )
+})
+
+it("a program asks servers as Node does, and checks their certificates", () => {
+  const r = runIn(
+    root,
+    [
+      "bash",
+      "tests/vl-seed/net/fetch.sh",
+      "\{dir}/fetch",
+      env("VL_BIN"),
+      compiler,
+    ],
+  )
+  const want = readTextFile("\{root}/tests/vl-seed/net/fetch.out")
+  if want is IoError { fail(want.msg) }
+  expect(text(r)).toEqual("0 " + want)
+  // Without the system's loader there is no TLS, and all else goes on. Not every system lets a user have another root folder.
+  if runIn(dir, ["unshare", "-r", "true"]).code != 0 { return }
+  const bare = "mkdir bare && cp fetch/fetch bare && unshare -r chroot bare /fetch 1 1 1 1 1 1"
+  expect(
+    text(runIn(dir, ["bash", "-c", bare])).includes(
+      "secure: 29 `https:` needs the system's C library and OpenSSL, which aren't here\n",
+    ),
+  ).toEqual(
     true,
   )
 })

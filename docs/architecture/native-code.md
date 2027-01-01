@@ -296,6 +296,19 @@ made, or that a call of one of those made, is still open.
   has and `compiler/native/system.vl` writes. The address of an object's bytes is good until the next new object, so it
   is asked for in the call that uses it. A program is started by code of its own, since the child runs on this
   program's memory until then: it makes no object, and leaves the reason of a failure in the block it was given.
+- **OpenSSL.** `compiler/native/tls.vl` is the module `std:native/tls`, which serves the `__tls_*` rows with the system's OpenSSL. So
+  the file stays static and starts without a C library, and a program that never opens an `https:` address needs none. The first one maps the system's
+  own loader into the program and has it load a program of 1 KiB from memory, which needs the C library and has `dlopen` and `dlsym`
+  put where vl code finds them (`tls.vl:load`). The loader goes on at that program's first code, which is the program's own way back
+  (`system.vl:writeOutside`). A missing loader or library is an `IoError`.
+- **Calls into C.** `__call_c__` calls an address with five whole numbers and `__start_loader__` starts the loader; only
+  system modules have them. C checks no stack limit and keeps other registers, so it runs on a stack of 1 MiB with a guard,
+  and the program's registers are put aside (`Machine.leaveTo`, `comeBack`). C gets no address of an object but of bytes for one call, and never calls the
+  program, so the collector neither runs during a call nor leaves C an address that is out of date. OpenSSL reads and writes only in memory (`BIO_s_mem`),
+  and `std/secure.vl` moves those bytes over `std:net`, so C never waits and many connections go at once. A program
+  that doesn't use this has none of its code.
+- **Requests.** `std/client.vl` is HTTP/1.1 over `std/secure.vl`, and shares what it reads with `serve` through `std/message.vl`, so both refuse a body that
+  could be read in two ways.
 - **Order of output.** Prints wait in one buffer, and what `std:io` holds back in raw memory. Each empties the other
   before it adds to its own, and `servedHere` sends both before every other call of the host but a print of a float,
   which waits as a text (`start.vl:writeSendAll`). Output that can't be written ends the program with 141 or 1, but not
@@ -342,7 +355,7 @@ reason of output that can't be written is the system's number. A trap's report c
 around it, and a function that only hands another on has no frame here. Nothing checks that a pass moves its spans; where
 one doesn't, a trap names the statement around it. A function that finds no room for its frame has no line, as under wasmtime. Where the text of a `__trap__` finds output waiting that
 can't be written, that ends the program and not the trap. A program that begins without a standard stream may get a file
-in its place. A debugger shows no values of variables. Under `--profile`, a program that a
+in its place. A debugger shows no values of variables. While OpenSSL runs, a debugger and a profile see its functions without names and no callers, and an error in its code ends the program by a signal without a report. Only the thread that the loader ran on may call C. An OpenSSL built for a C library other than that of the system's shell isn't found. Under `--profile`, a program that a
 signal ends gives 128 and the signal's number. A profile has the innermost 1,000 functions of a stack, so in a deeper
 recursion the outermost ones have too few samples under `incl%`. With `Shape.short` a pause is longer where the stack is deep (9 ms at 100,000 calls), where a large array is made
 (8 ms for 8 MB), and near the heap's end. A program that keeps replacing lists of some KB takes up to four and a half times what is alive, since room is looked for in 64 holes of a size. Memory that a collection

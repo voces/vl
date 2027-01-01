@@ -1,7 +1,7 @@
 // Linux as the generated code reaches it: the calls that `linux.vl` is written on (`machine_sigs.vl:SYSTEM_CALLS`).
 import { inObject } from "./layout"
 import { START_AT } from "./collect"
-import { Fn, Gen, inReg, moveAll, moveOf, refuse } from "./gen"
+import { Fn, Gen, Outside, inReg, moveAll, moveOf, refuse } from "./gen"
 import { getPart } from "./objects"
 import { NONE, Place } from "./machine"
 import { rawAt } from "./memory"
@@ -12,6 +12,9 @@ import {
   A3,
   A4,
   Asm,
+  F0,
+  FRAME,
+  HEAP_START,
   Machine,
   S0,
   S1,
@@ -46,10 +49,13 @@ export function forProcessor(m: Machine, text: string): string {
   const lines = text.split("\n")
   for c in m.linux {
     const head = "const " + c.name + " = "
-    const at = lines.findIndex((l) => l.startsWith(head))
+    const at = lines.findIndex(
+      (l) => l.startsWith(head) || l.startsWith("export " + head),
+    )
     // It names one that is not there.
     if at < 0 { __trap__() }
-    lines[at] = head + i32ToStr(c.value)
+    const shown = if lines[at].startsWith("export ") { "export " } else { "" }
+    lines[at] = shown + head + i32ToStr(c.value)
   }
   return join(lines, "\n")
 }
@@ -72,6 +78,16 @@ export function systemCall(
       const at = [T0, A0, A1, T2, A4, A2, A3]
       moveAll(a, at.mapIndexed((p, i) => moveOf(g, fn, p, x[i])))
       a.m.system(a)
+    }
+    "__call_c__" => {
+      const at = [T0, A0, A1, T2, A4, A2, A3]
+      moveAll(a, at.mapIndexed((p, i) => moveOf(g, fn, p, x[i])))
+      callOf(a, outsideOf(g).call, 0)
+    }
+    "__start_loader__" => {
+      const at = [T0, A0, A3]
+      moveAll(a, at.mapIndexed((p, i) => moveOf(g, fn, p, x[i])))
+      callOf(a, outsideOf(g).start, 0)
     }
     "__bytes_address__" => bytesAddress(g, fn, r)
     "__memory_address__" => {
@@ -195,4 +211,53 @@ export function writeStartProgram(g: Gen) {
   system(a, a.m.calls.exit)
   // The call never comes back.
   does(a, "stop", NONE, NONE, 0)
+}
+
+// ── C libraries ──────────────────────────────────────────────────────────────
+
+function outsideOf(g: Gen): Outside {
+  const had = g.outside
+  if had != null { return had }
+  const o = { call: newLabel(g.a), start: newLabel(g.a), back: newLabel(g.a) }
+  g.outside = o
+  return o
+}
+
+// What the program counts on behind a call, and C or the loader may change: whole registers, and eight float ones from `F8` on.
+const KEPT = [FRAME, S0, S1, S2, HEAP_START, THREAD]
+const F8 = F0 + 8
+const FLOATS = 7
+
+// Writes the code of `Gen.outside` if the program uses it. `A3` is a stack for C, which checks no limit, so it isn't the program's. The
+// loader changes every register and knows only its stack, so the way back to the program's stands there, where `comeBack` reads it.
+export function writeOutside(g: Gen) {
+  const o = g.outside
+  if o == null { return }
+  const a = g.a
+  for isCall in [false, true] {
+    enter(
+      a,
+      if isCall { o.call } else { o.start },
+      if isCall { "__call_c__" } else { "__start_loader__" },
+    )
+    if !isCall {
+      a.m.labelAddress(a, T1, o.back)
+      mov(a, memAt(A0, 0), T1)
+    }
+    for r in KEPT { a.m.push(a, r) }
+    for k in 0 until FLOATS {
+      a.m.move(a, T1, F8 + k, "f64")
+      a.m.push(a, T1)
+    }
+    mov(a, memAt(A3, 16), STACK)
+    a.m.leaveTo(a, isCall)
+  }
+  bind(a, o.back)
+  a.m.comeBack(a)
+  for k in 1 to FLOATS {
+    a.m.pop(a, T1)
+    a.m.move(a, F8 + FLOATS - k, T1, "f64")
+  }
+  for k in 1 to KEPT.length { a.m.pop(a, KEPT[KEPT.length - k]) }
+  a.m.giveBack(a)
 }

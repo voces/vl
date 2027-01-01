@@ -1,0 +1,547 @@
+// What a native program does for the `__tls_…__` functions of a host: it calls the system's OpenSSL. A native build adds this file,
+// as module `std:native/tls`, to each program that names one of them.
+//
+// A program is a static file without a C library, so the first connection has the system's own loader set up one in the
+// program's memory (`load`), as the system does for a program that is linked to it. From then on `dlopen` finds the rest.
+//
+// OpenSSL reads and writes only in memory here: `std:secure` moves the bytes, so no call waits. C never gets the address of
+// an object but for bytes during one call, in which no object is made, and never calls the program back. It runs on a stack
+// of its own, since it checks no limit. Only the thread that the loader ran on may call C.
+
+import { decodeUtf8Lossy } from "std:utf8"
+import {
+  MMAP,
+  PROCESSOR,
+  READ,
+  WRITE,
+  close,
+  fs_read_range,
+  long,
+  longAt,
+  openFile,
+  pipe,
+  putLong,
+  sys,
+  textAt,
+  zeros,
+} from "std:native/linux"
+
+const WRITE_ONLY_HERE = 0x22 // MAP_PRIVATE and MAP_ANONYMOUS
+const AT_PLACE = 0x12 // MAP_PRIVATE and MAP_FIXED
+
+// ── starting the system's loader ─────────────────────────────────────────────
+
+// Kinds of a program's parts, and of what the system tells a program as it starts.
+const LOAD = 1
+const DYNAMIC = 2
+const INTERP = 3
+const PARTS = 6
+const STACK_PART = 0x6474e551
+const TOLD_PARTS = 3
+const TOLD_PART_SIZE = 4
+const TOLD_PART_COUNT = 5
+const TOLD_PAGE = 6
+const TOLD_LOADER = 7
+const TOLD_ENTRY = 9
+
+const PART_BYTES = 56
+const STACK_BYTES = 1048576
+// The most that a page has on any of these systems.
+const GUARD_BYTES = 65536
+
+// The stack for C, or 0 before there is one; where the functions are that `names` lists; and what every connection shares.
+let stack: i64 = 0
+let found: i64[] = []
+let context: i64 = 0
+// Why there is no library, once that is known, and what went wrong last.
+let lacking: string | null = null
+let fault = ""
+
+function half(b: u8[], at: i32): i32 {
+  return b[at] as i32 | b[at + 1] as i32 << 8
+}
+
+function mapAt(
+  at: i64,
+  size: i64,
+  rights: i32,
+  how: i32,
+  fd: i64,
+  from: i64,
+): i64 {
+  return __system__(MMAP, at, size, rights, how, fd, from)
+}
+
+// Writes `b` at address `at`, by way of a pipe, as only the system writes where an address says.
+function put(at: i64, b: u8[]): boolean {
+  const p = pipe()
+  if p is i64 { return false }
+  let isDone = true
+  for from in 0 until b.length step 4096 {
+    const n: i64 = if b.length - from < 4096 { b.length - from } else { 4096 }
+    isDone = isDone
+      && sys(WRITE, p[1], __bytes_address__(b) + from as i64, n) == n
+      && sys(READ, p[0], at + from as i64, n) == n
+  }
+  for fd in p { close(fd) }
+  return isDone
+}
+
+function words(list: readonly i64[]): u8[] {
+  const out = zeros(8 * list.length)
+  for x, i in list { putLong(out, 8 * i, x) }
+  return out
+}
+
+// The beginning of the program file at `path`, if it is one for this processor.
+function fileHead(path: u8[]): u8[] | null {
+  const b = fs_read_range(path, 0, 4096)
+  const isFile = b.length >= 64
+    && word32(b, 0) == 0x464c457f
+    && b[4] == 2
+    && half(b, 18) == PROCESSOR
+    && half(b, 54) == PART_BYTES
+    && long(b, 32) == 64
+    && 64 + half(b, 56) * PART_BYTES <= b.length
+  return if isFile { b } else { null }
+}
+function word32(b: u8[], at: i32): i32 {
+  return half(b, at) | half(b, at + 2) << 16
+}
+
+// Where each part of that file is described.
+function partsOf(b: u8[]): i32[] {
+  const out: i32[] = []
+  for k in 0 until half(b, 56) { out.push(64 + k * PART_BYTES) }
+  return out
+}
+
+// The system's loader: the one that its shell is started by, since some systems have a second one that is of no use, or that
+// at one of the usual places.
+function loaderPath(): u8[] | null {
+  const shell = "/bin/sh".bytes()
+  const b = fileHead(shell)
+  const places = if PROCESSOR == 62 { ["/lib64/ld-linux-x86-64.so.2", "/lib/ld-musl-x86_64.so.1"] } else { ["/lib/ld-linux-aarch64.so.1", "/lib/ld-musl-aarch64.so.1"] }
+  const all = places.map((p) => p.bytes())
+  if b != null {
+    for p in partsOf(b) {
+      if word32(b, p) != INTERP { continue }
+      const name = fs_read_range(shell, long(b, p + 8), long(b, p + 32) as% i32)
+      if name.length > 1 { all.insert(0, name.slice(0, name.length - 1)) }
+    }
+  }
+  for p in all {
+    if fileHead(p) != null { return p }
+  }
+  return null
+}
+
+// Maps the loader at `path` as the system does, and gives the address of its first byte and that of its first code.
+function mapLoader(path: u8[], page: i64): { at: i64, entry: i64 } | null {
+  const b = fileHead(path)
+  const fd = openFile(path, 0)
+  if b == null || fd < 0 { return null }
+  const parts = partsOf(b).filter((p) => word32(b, p) == LOAD)
+  let size: i64 = 0
+  for p in parts {
+    const end = long(b, p + 16) + long(b, p + 40)
+    if end > size { size = end }
+  }
+  const at = mapAt(0, size, 0, WRITE_ONLY_HERE, -1, 0)
+  let isDone = at > 0
+  for p in parts {
+    if !isDone { break }
+    const flags = word32(b, p + 4)
+    const rights = (flags >> 2 & 1) | flags & 2 | (flags & 1) << 2
+    const from = long(b, p + 16)
+    const skip = from % page
+    const ofFile = long(b, p + 32)
+    isDone = mapAt(
+      at + from - skip,
+      ofFile + skip,
+      rights,
+      AT_PLACE,
+      fd,
+      long(b, p + 8) - skip,
+    )
+      > 0
+    if (flags & 2) == 0 { continue }
+    // Zeros follow: first the rest of the page, which the loader uses too.
+    const end = at + from + ofFile
+    const rest = (page - end % page) % page
+    isDone = isDone && put(end, zeros(rest as% i32))
+    const left = long(b, p + 40) - ofFile - rest
+    if left > 0 {
+      isDone = isDone
+        && mapAt(
+        end + rest,
+        left,
+        rights,
+        WRITE_ONLY_HERE | AT_PLACE,
+        -1,
+        0,
+      )
+        > 0
+    }
+  }
+  close(fd)
+  return if isDone { { at, entry: at + long(b, 24) } } else { null }
+}
+
+// A program for the loader, to stand at `at`: it needs the C library, and has `dlopen` and `dlsym` put at `SLOTS`. It is the
+// least that both loaders take, with a name `loader` of who is to load it, which one of them looks for.
+const SLOTS = 280
+const SYMBOLS = 296
+const FIXES = 368
+const HASHES = 416
+const NEEDS = 440
+const TEXTS = 632
+const PROGRAM_BYTES = 1024
+
+function programAt(loader: u8[]): u8[] | null {
+  const texts: u8[] = [..."\0libc.so.6\0libdl.so.2\0dlopen\0dlsym\0".bytes()]
+  const name = TEXTS + texts.length
+  texts.push(...loader, 0)
+  if TEXTS + texts.length > PROGRAM_BYTES { return null }
+  const part = (kind: i64, rights: i64, at: i64, size: i64, to: i64): i64[] => {
+    return [kind | rights << 32, at, at, at, size, size, to]
+  }
+  // The kind of a place that gets the address of a function, and a function that may be missing.
+  const fix: i64 = if PROCESSOR == 62 { 6 } else { 1025 }
+  const weak: i64 = 0x2000000000
+  const out = words(
+    [
+      ...part(PARTS, 4, 0, 5 * PART_BYTES, 8),
+      ...part(INTERP, 4, name, loader.length + 1, 1),
+      ...part(LOAD, 6, 0, PROGRAM_BYTES, GUARD_BYTES),
+      ...part(DYNAMIC, 6, NEEDS, TEXTS - NEEDS, 8),
+      ...part(STACK_PART, 6, 0, 0, 16),
+      0, 0,
+      // The symbols, of which the first is none.
+      0, 0, 0,
+      22 | weak, 0, 0,
+      29 | weak, 0, 0,
+      SLOTS, 1 as i64 << 32 | fix, 0,
+      SLOTS + 8, 2 as i64 << 32 | fix, 0,
+      // One bucket, three symbols, and no way to any.
+      1 | 3 as i64 << 32, 0, 0,
+      // What it needs, each a kind and a value: two libraries, and where the tables are.
+      1, 1, 1, 11,
+      4, HASHES, 5, TEXTS, 6, SYMBOLS, 10, texts.length, 11, 24,
+      7, FIXES, 8, 48, 9, 24,
+      30, 8, 0, 0,
+    ],
+  )
+  out.push(...texts)
+  return out
+}
+
+// Starts the loader with that program, and gives the addresses of `dlopen` and `dlsym`, or null. What C keeps of its start, as the
+// environment, stays above `stack`.
+function load(): i64[] | null {
+  const loader = loaderPath()
+  if loader == null { return null }
+  const file = programAt(loader)
+  if file == null { return null }
+  // What the system gave this program: its name, the environment, and pairs of a kind and a value.
+  let from = __start_address__()
+  const name = longAt(from + 8)
+  from += 8 * (longAt(from) + 2)
+  // Two arguments: the way back to the program stands in place of the second (`system.vl:writeOutside`).
+  const start: i64[] = [2, name, 0, 0]
+  while longAt(from) != 0 {
+    start.push(longAt(from))
+    from += 8
+  }
+  start.push(0)
+  from += 8
+  const told: i64[] = []
+  let page: i64 = 4096
+  while longAt(from) != 0 {
+    const kind = longAt(from)
+    if kind == TOLD_PAGE { page = longAt(from + 8) }
+    if ![TOLD_PARTS, TOLD_PART_SIZE, TOLD_PART_COUNT, TOLD_LOADER, TOLD_ENTRY].includes(
+        kind as% i32,
+      ) {
+      told.push(kind, longAt(from + 8))
+    }
+    from += 16
+  }
+  const l = mapLoader(loader, page)
+  if l == null { return null }
+  const room = 8 * (start.length + told.length + 16) as i64
+  const size = (GUARD_BYTES + STACK_BYTES + PROGRAM_BYTES) as i64 + room
+  const whole = mapAt(0, size, 0, WRITE_ONLY_HERE, -1, 0)
+  if whole < 0 { return null }
+  const first = whole + GUARD_BYTES
+  if mapAt(first, size - GUARD_BYTES, 3, WRITE_ONLY_HERE | AT_PLACE, -1, 0)
+    < 0 {
+    return null
+  }
+  const program = (whole + size - PROGRAM_BYTES) & ~4095
+  const top = (program - room) & ~15
+  told.push(
+    TOLD_PARTS,
+    program,
+    TOLD_PART_SIZE,
+    PART_BYTES,
+    TOLD_PART_COUNT,
+    5,
+    TOLD_LOADER,
+    l.at,
+    TOLD_ENTRY,
+    0,
+  )
+  const entry = top + 8 * (start.length + told.length - 1) as i64
+  told.push(0, 0)
+  if !put(top, words([...start, ...told])) || !put(program, file) {
+    return null
+  }
+  __start_loader__(l.entry, entry, top)
+  // Room for the way back above each call's own.
+  stack = top - 64
+  const two = [longAt(program + SLOTS), longAt(program + SLOTS + 8)]
+  return if two.includes(0) { null } else { two }
+}
+
+// ── OpenSSL ──────────────────────────────────────────────────────────────────
+
+// Its functions that are called here, in every version from 1.1.1 on, and the index of each in `found`.
+const names = [
+  "TLS_client_method",
+  "SSL_CTX_new",
+  "SSL_CTX_ctrl",
+  "SSL_CTX_set_verify",
+  "SSL_CTX_set_default_verify_paths",
+  "SSL_CTX_set_alpn_protos",
+  "SSL_new",
+  "SSL_free",
+  "SSL_ctrl",
+  "SSL_set_hostflags",
+  "SSL_set1_host",
+  "SSL_get0_param",
+  "X509_VERIFY_PARAM_set1_ip_asc",
+  "SSL_set_connect_state",
+  "SSL_set_bio",
+  "SSL_do_handshake",
+  "SSL_read",
+  "SSL_write",
+  "SSL_shutdown",
+  "SSL_get_error",
+  "SSL_get_verify_result",
+  "X509_verify_cert_error_string",
+  "BIO_s_mem",
+  "BIO_new",
+  "BIO_read",
+  "BIO_write",
+  "BIO_ctrl_pending",
+  "ERR_clear_error",
+  "ERR_get_error",
+  "ERR_reason_error_string",
+]
+const METHOD = 0
+const NEW_CONTEXT = 1
+const SET_IN_CONTEXT = 2
+const CHECK = 3
+const USUAL_CERTIFICATES = 4
+const SPEAK = 5
+const NEW = 6
+const FREE = 7
+const SET = 8
+const NAME_FLAGS = 9
+const SET_NAME = 10
+const CHECKED = 11
+const SET_ADDRESS = 12
+const AS_CLIENT = 13
+const SET_MEMORY = 14
+const AGREE = 15
+const TAKE = 16
+const SEND = 17
+const GOODBYE = 18
+const WHY = 19
+const CHECK_RESULT = 20
+const CHECK_TEXT = 21
+const MEMORY = 22
+const NEW_MEMORY = 23
+const FROM_MEMORY = 24
+const TO_MEMORY = 25
+const IN_MEMORY = 26
+const FORGET_ERRORS = 27
+const NEXT_ERROR = 28
+const ERROR_TEXT = 29
+
+// What `SSL_get_error` says: more has to come first, or the other side has said goodbye.
+const WANTS_MORE = 2
+const IS_OVER = 6
+
+const HINT = "install it, for example with `apt-get install libssl3` or `apk add libssl3`"
+
+// A connection: OpenSSL's number for it, those of the bytes that came and are to go, and whether both sides agree.
+type Link = { ssl: i64, came: i64, goes: i64, isOpen: boolean }
+const links: Map<i32, Link> = Map()
+let made = 0
+
+// Calls the C function at address `f`.
+function at(f: i64, a: i64 = 0, b: i64 = 0, c: i64 = 0, d: i64 = 0): i64 {
+  return __call_c__(f, a, b, c, d, 0, stack)
+}
+
+// Opens the library and what its connections share. Null, or why that can't be.
+function open(): string | null {
+  if context != 0 { return null }
+  const two = load()
+  if two == null {
+    return "`https:` needs the system's C library and OpenSSL, which aren't here"
+  }
+  const find = two[0]
+  const name = two[1]
+  let library: i64 = 0
+  for file in ["libssl.so.3", "libssl.so.4", "libssl.so.1.1"] {
+    const b: u8[] = [...file.bytes(), 0]
+    if library == 0 { library = at(find, __bytes_address__(b), 2) }
+  }
+  if library == 0 {
+    return "`https:` needs the system's OpenSSL, which isn't there: \{HINT}"
+  }
+  const all: i64[] = []
+  for n in names {
+    const b: u8[] = [...n.bytes(), 0]
+    const f = at(name, library, __bytes_address__(b))
+    if f == 0 { return "the system's OpenSSL has no `\{n}`" }
+    all.push(f)
+  }
+  found = all
+  const c = at(found[NEW_CONTEXT], at(found[METHOD]))
+  if c == 0 { return "the system's OpenSSL doesn't start: \{errorText()}" }
+  // From TLS 1.2 on; connections that wait keep no room; and each certificate is checked.
+  at(found[SET_IN_CONTEXT], c, 123, 0x0303)
+  at(found[SET_IN_CONTEXT], c, 33, 16)
+  at(found[CHECK], c, 1)
+  at(found[USUAL_CERTIFICATES], c)
+  const http: u8[] = [8, ..."http/1.1".bytes()]
+  at(found[SPEAK], c, __bytes_address__(http), 9)
+  // What of it failed isn't the next connection's.
+  at(found[FORGET_ERRORS])
+  context = c
+  return null
+}
+
+// What OpenSSL says of its last error.
+function errorText(): string {
+  const text = at(found[ERROR_TEXT], at(found[NEXT_ERROR]))
+  at(found[FORGET_ERRORS])
+  return if text == 0 { "no reason given" } else { decodeUtf8Lossy(textAt(text)) }
+}
+
+function isAddress(b: u8[]): boolean {
+  return b.includes(':') || b.every((c) => c >= '0' && c <= '9' || c == '.')
+}
+
+export function tls_open(server: u8[]): i32 {
+  lacking = lacking ?? open()
+  fault = lacking ?? ""
+  if lacking != null { return -1 }
+  const ssl = at(found[NEW], context)
+  const came = at(found[NEW_MEMORY], at(found[MEMORY]))
+  const goes = at(found[NEW_MEMORY], at(found[MEMORY]))
+  if ssl == 0 || came == 0 || goes == 0 { __trap__("out of memory for TLS") }
+  at(found[SET_MEMORY], ssl, came, goes)
+  const b: u8[] = [...server, 0]
+  let isRight = false
+  if isAddress(server) {
+    const checked = at(found[CHECKED], ssl)
+    isRight = at(found[SET_ADDRESS], checked, __bytes_address__(b)) as% i32 == 1
+  } else {
+    // No part of a name may be a `*` in the certificate. The server learns the name too, as it may have several.
+    at(found[NAME_FLAGS], ssl, 4)
+    isRight = at(found[SET_NAME], ssl, __bytes_address__(b)) as% i32 == 1
+      && at(found[SET], ssl, 55, 0, __bytes_address__(b)) as% i32 == 1
+  }
+  if !isRight {
+    fault = "no name for a certificate"
+    at(found[FREE], ssl)
+    return -1
+  }
+  at(found[AS_CLIENT], ssl)
+  made += 1
+  links[made] = { ssl, came, goes, isOpen: false }
+  return made
+}
+
+function linkOf(id: i32): Link { return links[id] ?? __trap__() }
+
+// What went wrong where a function of OpenSSL gave `r` for `l`: 0 if it only waits for more, or what it says of that.
+function whyNot(l: Link, r: i64): i32 {
+  const why = at(found[WHY], l.ssl, r) as% i32
+  if why == WANTS_MORE { return 0 }
+  if why == IS_OVER { return -1 }
+  const bad = at(found[CHECK_RESULT], l.ssl)
+  if l.isOpen || bad == 0 {
+    fault = "TLS failed: \{errorText()}"
+  } else {
+    const said = decodeUtf8Lossy(textAt(at(found[CHECK_TEXT], bad)))
+    // A certificate whose issuer the system doesn't know.
+    const isUnknown = [18, 19, 20, 21].includes(bad as% i32)
+    fault = "the server's certificate is refused: \{said}"
+      + if isUnknown { " (the system's list of issuers comes with the package `ca-certificates`, and `SSL_CERT_FILE` can name another)" } else { "" }
+  }
+  return -2
+}
+
+export function tls_take(id: i32, from: readonly u8[]): i32 {
+  const l = linkOf(id)
+  if from.length > 0 {
+    at(found[TO_MEMORY], l.came, __bytes_address__(from), from.length as i64)
+  }
+  if l.isOpen { return 1 }
+  at(found[FORGET_ERRORS])
+  const r = at(found[AGREE], l.ssl)
+  if r as% i32 == 1 {
+    l.isOpen = true
+    return 1
+  }
+  const why = whyNot(l, r)
+  if why == -1 { fault = "the server ended the connection" }
+  return if why == 0 { 0 } else { -1 }
+}
+
+export function tls_give(id: i32): u8[] {
+  const l = linkOf(id)
+  const b = zeros(at(found[IN_MEMORY], l.goes) as% i32)
+  if b.length > 0 {
+    at(found[FROM_MEMORY], l.goes, __bytes_address__(b), b.length as i64)
+  }
+  return b
+}
+
+export function tls_read(id: i32, into: u8[]): i32 {
+  const l = linkOf(id)
+  at(found[FORGET_ERRORS])
+  const r = at(found[TAKE], l.ssl, __bytes_address__(into), into.length as i64)
+  const n = r as% i32
+  return if n > 0 { n } else { whyNot(l, r) }
+}
+
+export function tls_write(id: i32, from: readonly u8[]): i32 {
+  const l = linkOf(id)
+  if from.length == 0 { return 0 }
+  at(found[FORGET_ERRORS])
+  const r = at(found[SEND], l.ssl, __bytes_address__(from), from.length as i64)
+  if r as% i32 > 0 { return 0 }
+  whyNot(l, r)
+  return -2
+}
+
+export function tls_end(id: i32, isGoodbye: i32): i32 {
+  const l = links[id]
+  if l == null { return 0 }
+  if isGoodbye != 0 {
+    if l.isOpen { at(found[GOODBYE], l.ssl) }
+  } else {
+    links.delete(id)
+    at(found[FREE], l.ssl)
+  }
+  return 0
+}
+
+export function tls_fault(): u8[] { return fault.bytes() }
