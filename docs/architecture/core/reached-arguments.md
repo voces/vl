@@ -105,7 +105,8 @@ type of the place's elements (`list_calls.vl:listCall`).
   also where `y` goes to an `i64`.
 - A `let` of functions with no written type takes a function that its place seems to refuse. So after `let r = (x: i64) => x`,
   the lambda in `r = same((x) => x + 2147483647)` has an `i32`, and an `i64` while another call in the program is refused, for
-  `same<A>(f: (x: A) => A): (x: A) => A`.
+  `same<A>(f: (x: A) => A): (x: A) => A`. Removed when `reaches` notes a call as refused only where its place refuses it, and
+  such a `let` counts as taking it.
 - A message names the types, not the number: `keep(0xFFFFFFFF)` at an `f32`, which doesn't hold it, asks for `x as f32`.
 - A place of `T | null` says `T` without `null`, and the calls in the arguments hear that: `may(first([may(0xFFFFFFFF)]))`
   is refused at an `i64 | null`, for `may<T>(x: T): T | null`.
