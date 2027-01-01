@@ -12,7 +12,7 @@ import { closedProgram, keepClosed } from "../../compiler/core_build"
 import { Extern } from "../../compiler/core/closed"
 import { FLOATS_MODULE } from "../../compiler/core/served"
 import { HostModule, setHostModules, setOptimized } from "../../compiler/driver"
-import { PLAIN } from "../../compiler/native/collect"
+import { LOW_LATENCY, PLAIN, Shape } from "../../compiler/native/collect"
 import { ARM64 } from "../../compiler/native/arm64_machine"
 import { Machine } from "../../compiler/native/asm"
 import { Given, NOTHING } from "../../compiler/native/gen"
@@ -35,19 +35,21 @@ export const servedNatively: readonly HostModule[] = [
 ]
 
 // The program that was compiled, for `machine`, or why there is none. `folder` is that of its file, for a program that tools are to read
-// (`program.vl:nativeFile`). `givenTo` says what stands in for the host's of what the program declares `extern`, or why
-// nothing can.
+// (`program.vl:nativeFile`), and `throughput` whether it is built with `--gc=throughput`. `givenTo` says what stands in for
+// the host's of what the program declares `extern`, or why nothing can.
 export function machineCode(
   machine: Machine,
   inColor: boolean,
   folder: string | null,
+  throughput: boolean,
   givenTo: (externs: readonly Extern[]) => Given | Wrong,
 ): Native | NoProgram {
   const p = closedProgram()
   if p == null { return { why: "the compiler kept no program", isBug: true } }
   const given = givenTo(p.externs)
   if given is Wrong { return { why: given.why, isBug: false } }
-  const n = nativeFile(p, true, PLAIN, inColor, folder, machine, given)
+  const shape: Shape = if throughput { PLAIN } else { LOW_LATENCY }
+  const n = nativeFile(p, true, shape, inColor, folder, machine, given)
   if n.wrong.length > 0 {
     const why = "the compiler made a mistake: " + join(n.wrong, "; ")
     return { why, isBug: true }
@@ -69,6 +71,7 @@ function ofNoHost(externs: readonly Extern[]): Given | Wrong {
 
 // What the next program is for.
 let machine = X64
+let forThroughput = false
 
 // The texts of `servedNatively` for it, and of no other module, since no program may import what is given here.
 function modules(): Map<string, string> {
@@ -84,7 +87,8 @@ function modules(): Map<string, string> {
 
 setNativeTarget(
   {
-    arm: (target) => {
+    arm: (target, throughput) => {
+      forThroughput = throughput
       machine = match target {
         "linux-x64" => X64
         "linux-arm64" => ARM64
@@ -96,7 +100,7 @@ setNativeTarget(
       return modules()
     },
     program: (folder) => {
-      const made = machineCode(machine, false, folder, ofNoHost)
+      const made = machineCode(machine, false, folder, forThroughput, ofNoHost)
       return if made is NoProgram { made } else { made.file }
     },
   },
