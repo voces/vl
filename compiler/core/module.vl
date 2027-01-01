@@ -726,7 +726,14 @@ function settleModule(
     if !run.stale
       && isFilled
       && !tellsMore
-      && !asksOwn(run, trial, [start].concat(m.cells), own.concat(shown), commons) {
+      && !asksOwn(
+        run,
+        trial,
+        [start].concat(m.cells),
+        own.concat(shown),
+        commons,
+        m,
+      ) {
       break
     }
     if run.waited { waits += 1 } else { rounds += 1 }
@@ -902,6 +909,7 @@ function asksOwn(
   own: Instance[],
   others: Instance[],
   commons: i32,
+  home: Module,
 ): boolean {
   if t.at == "over" { return false }
   const reached = withChecks(run, own.concat(others))
@@ -917,7 +925,7 @@ function asksOwn(
       run.clears = true
       return true
     }
-    if wrong > 0 { suspects(run, t, own, reached, commons) }
+    if wrong > 0 { suspects(run, t, own, reached, commons, home) }
     t.at = if t.all.length == 0 { "over" } else { "all" }
     t.first = wrong
     for node in faults { t.ones[node] = 0 }
@@ -1059,49 +1067,55 @@ function tries(run: Run, t: Trial, wide: Sized[]): boolean {
   return true
 }
 
-// Gives `t` the numbers that `asksOwn` tries: all that became `i64`s, where the module refuses an `i64` or a place that began
-// empty took one. Which function has the place, and which the number, has no say, since the number may go through any.
+// Gives `t` the numbers that `asksOwn` tries: all that became `i64`s, if something is wrong. Which function has the number has
+// no say, since it may go through any. But one of another module than `home` is only to blame for what is wrong within that
+// function: others share the function, and it is the same for all of them.
 function suspects(
   run: Run,
   t: Trial,
   own: Instance[],
   reached: Instance[],
   commons: i32,
+  home: Module,
 ) {
+  const wrong = reached
+    .filter((i) => i.faults.length > 0)
+    .map((i) => codeName(i))
+  const isWrongIn = (name: string) => {
+    return wrong.some((x) => x == name || startsWith(x, name + "/"))
+  }
+  const known: Map<string, boolean> = Map()
+  const isOurs = (i: Instance): boolean => {
+    if i.home === home { return true }
+    const had = known[i.key]
+    if had != null { return had }
+    const is_ = isWrongIn(codeName(i))
+      || withChecks(run, [i]).some((x) => x.faults.length > 0)
+    known[i.key] = is_
+    return is_
+  }
   const seen: Set<string> = Set()
-  const add = (i: Instance) => {
+  for i in holders(run, own, reached, commons) {
+    const nodes = i.raised
+      .keys()
+      .filter(
+        (node) => node >= 0
+          && (i.raised[node] == I64 || i.raised[node] == I32 && i.narrow[node] == true),
+      )
+    if nodes.length == 0 || !isOurs(i) { continue }
     const of = eitherKey(run.ts, i.key)
-    for node, ty in i.raised {
-      if node >= 0 && (ty == I64 || ty == I32 && i.narrow[node] == true) {
-        const key = of + " " + intText(node)
-        if seen.has(key) { continue }
-        seen.add(key)
-        const to = if ty == I64 { t.all } else { t.back32 }
-        to.push({ of, node, stays: true })
-      }
+    for node in nodes {
+      const key = of + " " + intText(node)
+      if seen.has(key) { continue }
+      seen.add(key)
+      const to = if i.raised[node] == I64 { t.all } else { t.back32 }
+      to.push({ of, node, stays: true })
     }
   }
-  const all = holders(run, own, reached, commons)
-  const holds64 = (t: i32) => t >= 0 && hasPart(run.ts, t, [I64])
-  const tookOne = all.some((i) => {
-    return i.opens.values().some((o) => holds64(o.ty))
-      || i.raised.values().some((t) => mayBeNull(run.ts, t) && holds64(t))
-  })
-  const isSize = (f: Fault) => {
-    const { asked } = f
-    return asked.q == "expected" && (holds64(asked.from) || holds64(asked.to))
-  }
-  if tookOne || reached.some((i) => i.faults.some(isSize)) {
-    for i in all { add(i) }
-    // What is wrong with what a call gives is no reason for an `i32` in it (T9.5a): only what is wrong in the function called.
-    const wrong = reached
-      .filter((i) => i.faults.some(isSize))
-      .map((i) => codeName(i))
-    for of, called in run.wideArgs {
-      if called == ""
-        || wrong.some((x) => x == called || startsWith(x, called + "/")) {
-        t.all.push({ of, node: -1, stays: true })
-      }
+  // What is wrong with what a call gives is no reason for an `i32` in it (T9.5a): only what is wrong in the function called.
+  for of, arg in run.wideArgs {
+    if (arg.called == "" || isWrongIn(arg.called)) && isOurs(arg.by) {
+      t.all.push({ of, node: -1, stays: true })
     }
   }
 }
@@ -1113,13 +1127,13 @@ function holders(
   reached: Instance[],
   commons: i32,
 ): Instance[] {
+  const seen: Set<string> = Set()
+  for i in reached { seen.add(i.key) }
   const shared = run.commons
     .values()
     .slice(commons, run.commons.length)
     .filter((h) => !holdsNeeds(h))
-  return reached
-    .concat(shared)
-    .concat(own.filter((i) => !reached.some((x) => x === i)))
+  return reached.concat(shared).concat(own.filter((i) => !seen.has(i.key)))
 }
 
 // The instances in `from`, and those that they call or only look into.
@@ -1306,7 +1320,7 @@ function askStill(
     }
     const isDone = !run.stale
       && !tellsMore
-      && !asksOwn(run, trial, [], out, commons)
+      && !asksOwn(run, trial, [], out, commons, m)
     // A place may have the `i64` of a number that went back.
     if run.shrank && run.stale { run.clears = true }
     const isReset = tellsMore || trial.goes

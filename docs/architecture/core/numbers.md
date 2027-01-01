@@ -128,15 +128,17 @@ and `findAnew` keeps the number of a function that is not walked again. `exprs.v
 
 **What an `i64` makes wrong keeps an `i32`.** A number may go on to where only an `i32` or a float fits by a way that
 tells nothing of it any more: through a place that began empty, the result of a call, or a function value that another
-function calls. So where a module that has settled refuses an `i64`, or has something wrong beside a place that began
-empty and took one, `module.vl:asksOwn` finds the numbers to blame among all that became `i64`s (`suspects`): each
-`let`, and each literal that a call hands over (`Run.wideArgs`), whichever function has it. What a place still has of a
-number's old size is no reason, so a round first begins the shared places empty. Each round of the search then begins
-from nothing but the sizes that it gives the numbers. They hold for a function at either size of its parameters
-(`record.vl:eitherKey`), since that changes with them, and also where a call only tries it. A `let` begins as an `i64`,
-so the round shows what is wrong with that, whether or not another use would have made it one. Or it begins as an `i32`,
-which a store may change and a use may not. A literal handed over is left to the call (`calls.vl:nearest`), or stays an
-`i32`.
+function calls. So where a module that has settled has something wrong, whatever it is, and a number in it became an
+`i64`, `module.vl:asksOwn` finds the numbers to blame among all that did (`suspects`): each `let`, and each literal that
+a call hands over (`Run.wideArgs`). A number of another module's function is only among them for what is wrong within
+that function. Others share the function, and nothing in its key would tell them that one caller has its number as an
+`i32`. For the same reason a call has a captured number of such a function as it is (`calls.vl`, `isOthers`). What a
+place still has of a number's old size is no reason, so a round first begins the shared places empty. Each round of the
+search then begins from nothing but the sizes that it gives the numbers. They hold for a function at either size of its
+parameters (`record.vl:eitherKey`), since that changes with them, and also where a call only tries it. A `let` begins as
+an `i64`, so the round shows what is wrong with that, whether or not another use would have made it one. Or it begins as
+an `i32`, which a store may change and a use may not. A literal handed over is left to the call (`calls.vl:nearest`), or
+stays an `i32`.
 
 The first round has all as `i32`s. What is wrong in it too is no number's fault, and if that is all there is, each gets
 its `i64` back. Else two rounds for each bit of a number's place among them have those with the bit as `i64`s, and then
@@ -146,8 +148,8 @@ itself was no `i64` in that round, so the round says nothing for it, and it is t
 all but those to blame are `i64`s, as where a use takes the one to blame back itself. If no less is wrong than before
 the search, or more than `MOST_HALVES` groups were, all are, and the program is refused. So the rounds grow with the
 logarithm of the numbers. Only a program that is wrong with each of its numbers an `i64` pays for them, so one that is
-refused for such a reason does too. One that a list or record was written with is refused, as
-[T9.5a](../../spec/functions.md#t9-5a) says for an argument.
+refused for such a reason does too. The one to blame stays an `i32` also where a list or record was written with it.
+What a call gives and the program then stores doesn't ([T9.5a](../../spec/functions.md#t9-5a)).
 
 **Without a sign.** A `u32` or a `u64` ([T1.8](../../spec/types.md#t1-8)) is a type of its own in the checker and the
 machine's `i32` or `i64` in the program: `table.vl:machineOf` gives that one, and `unit.vl:mintedPrim` leaves the mark
@@ -231,6 +233,10 @@ inside and below tests, and
 - A parameter that goes to an `i64` through a variable which something else began stays an `i32`: `let y = 0`, `y = x`,
   `to64(y)`. Where the variable is stored in that parameter too, `x = y`, it also keeps the variable an `i32`.
 - A `let` of a module that only another module puts in an `i64` stays an `i32`, since a module settles alone.
+- A number in a function of another module that is an `i64` there is refused where a caller only takes an `i32`:
+  `xs[mk()]` for `let a = 1`, `to64(a)`, `return a` in `mk`.
+- A search walks a module about twice for each doubling of its numbers, so one with hundreds of them takes ten to twenty
+  times as long as without.
 - Functions nested in each other that each put the numbers of all those around them in an `i64` take about twice as long
   with each level.
 - Two lists of an `i32 | null` and a `u32 | null`, or of an `i64` and an `i32 | string`, are not compared, though a
