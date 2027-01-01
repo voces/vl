@@ -257,6 +257,7 @@ import {
   Binding,
   CHOSEN_BITS,
   Maybe,
+  NamedPart,
   ONE_OF,
   Value,
   Walk,
@@ -266,6 +267,7 @@ import {
   asSmall,
   asWide,
   asked,
+  atEnd,
   badConstant,
   bare,
   besideUnsigned,
@@ -2116,9 +2118,6 @@ function equal(
 // The sides of an `==`.
 type Pair = { l: Value, r: Value }
 
-// A way that a side may be: known as a `seen`, and by its name a `ty`, an `of` before any test (`Behind`).
-type Name = { of: i32, seen: i32, ty: i32 }
-
 // `equal`, where a side may have several names: which one each side has is asked first, and then one rule, `asks`, says
 // of the two together what is compared. So `a == b` and `b == a` agree.
 function equalPair(w: Walk, op: string, p: Pair, node: i32, n: BinExpr): Value {
@@ -2271,18 +2270,30 @@ function hasOther(w: Walk, m: i32, t: i32): boolean {
 }
 
 // What `v` may be: one way, or one for each of the records or arms that it may come from, where its type doesn't say which.
-function namesIn(w: Walk, v: Value): Name[] {
+function namesIn(w: Walk, v: Value): NamedPart[] {
   const also = v.also
   const one = [oneName(v)]
   if also == null { return one }
   const ms = membersOf(w.ts, v.ty)
-  const keeps = (x: Name) => x.ty == x.seen
+  const keeps = (x: NamedPart) => x.ty == x.seen
     || membersOf(w.ts, x.seen).every(
     (m) => sortOf(w.ts, m) == "proved" && ms.includes(m),
   )
   if also.each.every(keeps) { return one }
   // Each name is one that the program can look for; what has none of them is what it is known as, a null too.
-  const asked = also.each.filter((x) => x.ty != x.seen)
+  const asked: NamedPart[] = []
+  for x in also.each {
+    if x.ty == x.seen { continue }
+    const at = asked.findIndex(
+      (k) => k.of == x.of && k.seen == x.seen && k.ty == x.ty,
+    )
+    if at < 0 {
+      asked.push(x)
+    } else {
+      const root = unionOf(w.ts, [asked[at].root, x.root])
+      asked[at] = { root, of: x.of, seen: x.seen, ty: x.ty }
+    }
+  }
   const rest: i32[] = []
   for x in also.each {
     const own = membersOf(w.ts, x.ty)
@@ -2292,17 +2303,22 @@ function namesIn(w: Walk, v: Value): Name[] {
   }
   if rest.length == 0 { return asked }
   const all = unionOf(w.ts, rest)
-  return asked.concat([{ of: -1, seen: all, ty: all }])
+  return asked.concat([{ root: -1, of: -1, seen: all, ty: all }])
 }
 
 // `v`, which has one name, as what it is known as, and by its name.
-function oneName(v: Value): Name {
-  return { of: -1, seen: v.ty, ty: if v.named >= 0 { v.named } else { v.ty } }
+function oneName(v: Value): NamedPart {
+  return {
+    root: -1,
+    of: -1,
+    seen: v.ty,
+    ty: if v.named >= 0 { v.named } else { v.ty },
+  }
 }
 
 // Whether `b` asks if `a` is an `m`, a member of it by its name: it may be one, or a test took it at the base of another
 // one. So such a value is equal to one of its base and to one of its name, but never to one of another nominal type.
-function asksFor(w: Walk, a: Name, m: i32, b: Name): boolean {
+function asksFor(w: Walk, a: NamedPart, m: i32, b: NamedPart): boolean {
   if membersOf(w.ts, a.seen).includes(m) { return false }
   if haveCommon(w.ts, m, b.seen) { return true }
   // One over several types is stored with its name, and not as its base is.
@@ -2311,13 +2327,13 @@ function asksFor(w: Walk, a: Name, m: i32, b: Name): boolean {
     && (hasOther(w, m, b.ty) || isSeveral && haveCommon(w.ts, m, b.ty))
 }
 
-function asks(w: Walk, a: Name, b: Name): boolean {
+function asks(w: Walk, a: NamedPart, b: NamedPart): boolean {
   return a.ty != a.seen
     && membersOf(w.ts, a.ty).some((m) => asksFor(w, a, m, b))
 }
 
 // The type that `a` is compared with `b` as: each member by its name where `b` asks for that one, else as it is known.
-function typeBeside(w: Walk, a: Name, b: Name): i32 {
+function typeBeside(w: Walk, a: NamedPart, b: NamedPart): i32 {
   if !asks(w, a, b) { return a.seen }
   const own = membersOf(w.ts, a.seen)
   const out: i32[] = []
@@ -2330,34 +2346,105 @@ function typeBeside(w: Walk, a: Name, b: Name): i32 {
 }
 
 // Whether an `a` and a `b` may be equal.
-function mayBeOne(w: Walk, a: Name, b: Name): boolean {
+function mayBeOne(w: Walk, a: NamedPart, b: NamedPart): boolean {
   return haveCommon(w.ts, typeBeside(w, a, b), typeBeside(w, b, a))
 }
 
 // `v`, whose names nothing asks for, beside `other`: what is written out without a name is equal to what has one (T10.2).
-function unnamed(w: Walk, v: Value, ways: Name[], other: Value): Value {
+function unnamed(w: Walk, v: Value, ways: NamedPart[], other: Value): Value {
   if ways.length < 2 || !isMadeHere(other) || other.ty == NULL { return v }
   const t = nameless(w.ts, unionOf(w.ts, ways.map((x) => x.ty)))
   return plain(t, let_(w.b, t, { dvV: lasting(w, v.op), dvOp: "retag" }))
 }
 
-// A side whose way a test of `whole`, the record that it is read of, finds; or one of all its `ways` at once.
-type Side = { v: Value, ways: Name[], whole: Value | null, path: string[] }
+// A side, and the number in `ways` of the way that it has when the program runs, or null where there is but one.
+type Side = { v: Value, ways: NamedPart[], which: Opnd | null }
 
-function sideOf(w: Walk, v: Value, ways: Name[], isAsked: boolean): Side {
+// `v` as a side. Its way is found where its own code ends: what runs after that may write the part or the record.
+function sideOf(w: Walk, v: Value, ways: NamedPart[], isAsked: boolean): Side {
   const of = v.also?.of
   if !isAsked || of == null {
-    const all = if ways.length == 1 { ways } else { [{ of: -1, seen: v.ty, ty: v.ty }] }
-    return { v: inVariable(w, v), ways: all, whole: null, path: [] }
+    const all = if ways.length == 1 { ways } else { [{ root: -1, of: -1, seen: v.ty, ty: v.ty }] }
+    return { v: inVariable(w, v), ways: all, which: null }
   }
-  const part_ = plain(v.ty, lasting(w, v.op))
-  // What the tests showed of the record would hide from another test which one it is.
-  const own = ownOf(w.ts, of.ty)
-  const whole = plain(
-    own,
-    lasting(w, let_(w.b, own, { dvV: of.op, dvOp: "retag" })),
+  const at: Opnd[] = []
+  const which = atEnd(w, v, () => {
+    at.push(lasting(w, v.op))
+    // What the tests showed of the record would hide from another test which one it is.
+    const own = ownOf(w.ts, of.ty)
+    const whole = lasting(w, let_(w.b, own, { dvV: of.op, dvOp: "retag" }))
+    return lasting(
+      w,
+      wayOf(w, v, plain(v.ty, at[0]), plain(own, whole), ways, 0),
+    )
+  })
+  return { v: plain(v.ty, at[0]), ways, which }
+}
+
+// The number of the way from `at` on that `part`, read as `v` of record `whole`, has.
+function wayOf(
+  w: Walk,
+  v: Value,
+  part: Value,
+  whole: Value,
+  ways: NamedPart[],
+  at: i32,
+): Opnd {
+  if at == ways.length - 1 { return imm(I32, at) }
+  return pick(
+    w,
+    I32,
+    hasName(w, v, part, whole, ways[at]),
+    () => imm(I32, at),
+    () => wayOf(w, v, part, whole, ways, at + 1),
   )
-  return { v: part_, ways, whole, path: v.also?.path ?? [] }
+}
+
+// Whether `part` has the name that `x` has. The records that name the part are asked for by all that tells them apart. One
+// that doesn't name it may hold any part there, and is asked for the name itself.
+function hasName(
+  w: Walk,
+  v: Value,
+  part: Value,
+  whole: Value,
+  x: NamedPart,
+): Opnd {
+  const ts = w.ts
+  const also = v.also
+  const names = membersOf(ts, x.ty).filter((m) => holdsName(ts, m))
+  const bases = names.concat(names.map((m) => nameless(ts, slotType(ts, m))))
+  // What the record has there beside them.
+  const beside = membersOf(ts, x.seen).filter(
+    (k) => !bases.some((m) => haveCommon(ts, k, m)),
+  )
+  const isNamed = () => pick(
+    w,
+    BOOL,
+    testOf(w, whole.op, whole.ty, slotType(ts, ownOf(ts, x.root))),
+    () => if beside.length == 0 { imm(BOOL, 1) } else { let_(w.b, BOOL, { poOp: "not", poArgs: [testOf(w, part.op, part.ty, unionOf(ts, beside))] }) },
+    () => imm(BOOL, 0),
+  )
+  const hiding = (also?.each ?? [])
+    .filter((k) => k.of < 0)
+    .map((k) => ownOf(ts, k.root))
+  if hiding.length == 0 { return isNamed() }
+  const others = unionOf(ts, hiding)
+  return pick(
+    w,
+    BOOL,
+    testOf(w, whole.op, whole.ty, slotType(ts, others)),
+    () => testOf(
+      w,
+      lasting(w, narrowedTo(w, whole.op, whole.ty, others)),
+      others,
+      nested(
+        ts,
+        also?.path ?? [],
+        unionOf(ts, membersOf(ts, ownOf(ts, x.of)).filter((m) => holdsName(ts, m))),
+      ),
+    ),
+    isNamed,
+  )
 }
 
 // The type of a record with a `t` at `path`.
@@ -2372,35 +2459,28 @@ function nested(ts: Types, path: string[], t: i32): i32 {
 }
 
 // What `give` makes of the way from `at` on that `s` has when the program runs.
-function askWays(w: Walk, s: Side, at: i32, give: (x: Name) => Opnd): Opnd {
+function askWays(
+  w: Walk,
+  s: Side,
+  at: i32,
+  give: (x: NamedPart) => Opnd,
+): Opnd {
   const x = s.ways[at]
-  const whole = s.whole
-  if whole == null || at == s.ways.length - 1 { return give(x) }
+  const which = s.which
+  if which == null || at == s.ways.length - 1 { return give(x) }
   return pick(
     w,
     BOOL,
-    testOf(
-      w,
-      whole.op,
-      whole.ty,
-      nested(
-        w.ts,
-        s.path,
-        unionOf(
-          w.ts,
-          membersOf(w.ts, ownOf(w.ts, x.of)).filter((m) => holdsName(w.ts, m)),
-        ),
-      ),
-    ),
+    let_(w.b, BOOL, { poOp: "eq", poArgs: [which, imm(I32, at)] }),
     () => give(x),
     () => askWays(w, s, at + 1, give),
   )
 }
 
 // Side `s` where it is an `a`, beside a `b`.
-function atWay(w: Walk, s: Side, a: Name, b: Name): Value {
-  if s.whole == null && s.v.named < 0 { return s.v }
-  const part = if s.whole == null { plain(a.seen, s.v.op) } else { plain(a.seen, narrowedTo(w, s.v.op, s.v.ty, a.seen)) }
+function atWay(w: Walk, s: Side, a: NamedPart, b: NamedPart): Value {
+  if s.which == null && s.v.named < 0 { return s.v }
+  const part = if s.which == null { plain(a.seen, s.v.op) } else { plain(a.seen, narrowedTo(w, s.v.op, s.v.ty, a.seen)) }
   const to = typeBeside(w, a, b)
   return if to == a.seen { part } else { namedAs(w, part, to) }
 }

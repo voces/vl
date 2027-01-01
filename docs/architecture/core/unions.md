@@ -234,8 +234,9 @@ lists, maps or sets in unions are compared only if some value is of both (`tests
 - A value that differs from itself: two parts of one member of both places are compared by content (`overlaps.vl:areOfOne`).
 - A `==` that is always false as a place knows one member as several types: `haveCommon` and `equals.vl:oneOf` ask each.
 - A `==` that is false only as a test took a part at its base, alone or in a new list or record, or that differs from the one with
-  its sides swapped: `equalPair` tests the record for each name of the part (one that no type in the union has there counts as the
-  base), and `typeBeside` says of both sides what is compared. Chosen: it may equal one of its base, and so may what is made of it.
+  its sides swapped: `hasName` finds which record it is before the other side runs (`atEnd`), for a hidden field by the name there
+  (one that no type names counts as the base). `typeBeside` says of both sides what is compared. Chosen: it may equal one of its
+  base, and so may what is made of it; one of `new (A | B)` only where the test left some of those, and not in a new list or record.
 - A test that takes a value for one of another nominal type: `fits.vl:namesTest` says where a look can't tell.
 - A variable for each link of a chain of numbers: one has the way taken, and `values.vl:pickOperand` alone reads it.
 
