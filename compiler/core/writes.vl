@@ -2,19 +2,34 @@
 //
 // A write through a slot of type `K` reaches every value that the program puts in one, and a value
 // with more fields may store the written part at a narrower type than `K` says. The walk logs its
-// writes, and this asks each of them of the closed logs, which no type and no layout depends on.
+// writes, and this asks each of them of the closed logs, which no type and no layout depends on. So it does for the reads
+// that go by which of two records a value is.
 //
 // What is wrong in a module follows from it and its imports, so each is asked with their logs alone. One
 // question over all logs comes first: where it finds nothing, no module has a fault.
 
-import { concat, includes } from "std:array"
+import { concat, find, includes, some } from "std:array"
 import { Fault, PAST_TEST, faultAt } from "./asked"
 import { Instance, Module, Write } from "./record"
-import { Types, pairKey, sortOf } from "./table"
-import { holdsFunc, isOneOf } from "./fits"
-import { blind, layoutsIn } from "./shapes"
-import { slotType } from "./types"
-import { Broken, Layouts, brokenBy, valuesOf } from "./storage"
+import { Types, orderedBy, pairKey, sortOf, typeAt } from "./table"
+import {
+  NEVER_FITS,
+  holdsFunc,
+  isOneOf,
+  isOtherNumber,
+  ownOf,
+  tests,
+} from "./fits"
+import {
+  blind,
+  haveNoCommon,
+  layoutsIn,
+  membersOf,
+  same,
+  structure,
+} from "./shapes"
+import { opened, slotType } from "./types"
+import { Broken, Layouts, Put, brokenBy, valuesOf } from "./storage"
 import { ImportDecl, P, Program } from "../ast"
 import { BY_NAME, Run } from "./values"
 import { leaves, lookKey, looksOf } from "./looked"
@@ -173,10 +188,65 @@ function logsOf(ts: Types, all: Instance[]): Layouts {
 
 // What write `w` breaks, one that module `near` puts before any other.
 function broken(ts: Types, ls: Layouts, w: Write, near: string): Broken | null {
+  if w.isRead {
+    const all = readTwice(ts, ls, w)
+    if all.length == 0 { return null }
+    return all.find((b) => b.place.module == near) ?? all[0]
+  }
   const x = slotType(ts, w.to)
   const own = sortOf(ts, w.to) != "held"
   const first = if near == "" { null } else { brokenBy(ts, ls, x, w.name, w.value, near, own) }
   return first ?? brokenBy(ts, ls, x, w.name, w.value, "", own)
+}
+
+// The records of the program that read `w` finds to be a `w.value` and another member of `w.to` too, where the two read the
+// field as numbers of two types, each with its place, the first place first (T4.9).
+function readTwice(ts: Types, ls: Layouts, w: Write): Broken[] {
+  const x = slotType(ts, w.value)
+  const out: Broken[] = []
+  for m in membersOf(ts, w.to) {
+    const y = slotType(ts, ownOf(ts, m))
+    if same(ts, x, y) || !readsApart(ts, x, y, w.name) { continue }
+    const isBoth = (o: i32) => tests(ts, o, x) != NEVER_FITS && tests(ts, o, y) != NEVER_FITS
+    const ofX = putsAt(ts, ls, x)
+    const ofY = putsAt(ts, ls, y)
+    for p in ofY.concat(ofX) {
+      const isIn = (ps: Put[], slot: i32) => same(ts, p.own, slot) || ps.some((q) => q.own == p.own)
+      if isIn(ofX, x) && isIn(ofY, y) && isBoth(p.own) {
+        out.push({ slot: y, own: p.own, place: p.trace.place })
+      }
+    }
+  }
+  return out.orderedBy(
+    (a, b) => a.place.module < b.place.module
+      || a.place.module == b.place.module && a.place.at < b.place.at,
+  )
+}
+
+// The values that the program puts in a slot of type `t`, but for those known by a slot's type alone.
+function putsAt(ts: Types, ls: Layouts, t: i32): Put[] {
+  const out: Put[] = []
+  for one in opened(ts, t) {
+    for p in ls.values[one] ?? [] {
+      if sortOf(ts, p.own) != "held" { out.push(p) }
+    }
+  }
+  return out
+}
+
+// Whether records `a` and `b` read field `name` as numbers of two types, and no field, as a literal tag, tells them apart.
+function readsApart(ts: Types, a: i32, b: i32, name: string): boolean {
+  const n = typeAt(ts, structure(ts, a))
+  const y = typeAt(ts, structure(ts, b))
+  const i = n.names.indexOf(name)
+  const j = y.names.indexOf(name)
+  if i < 0 || j < 0 { return false }
+  for f, k in n.names {
+    const at = y.names.indexOf(f)
+    if at >= 0 && haveNoCommon(ts, n.kids[k], y.kids[at]) { return false }
+  }
+  return isOtherNumber(ts, n.kids[i], y.kids[j], [])
+    || isOtherNumber(ts, y.kids[j], n.kids[i], [])
 }
 
 // Write `w` of function `i` breaks what `b` says, as `m` sees the two: at the write if it is `m`'s own, else at
@@ -196,14 +266,15 @@ function faultIn(
   if holdsFunc(run.ts, b.own) && blind(run.ts, b.own) == blind(run.ts, b.slot) {
     return faultAt(at, { q: "unbuilt", name: BY_NAME })
   }
+  const by = if near { b.place.at } else { -1 }
   return faultAt(
     at,
     {
-      q: if own { "breaks" } else if near { "breaks put" } else { "breaks import" },
+      q: if w.isRead { if own { "fits both" } else if near { "fits both put" } else { "fits both import" } } else if own { "breaks" } else if near { "breaks put" } else { "breaks import" },
       from: w.value,
       slot: b.slot,
       own: b.own,
-      by: if near { b.place.at } else { -1 },
+      by,
       name: w.name,
     },
   )

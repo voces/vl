@@ -19,7 +19,7 @@ reads it.
 | the same for a test (`is`, `match`, `as?`) | `compiler/core/fits.vl:readsAs` | `fits.vl:fieldsTest`, `looks.vl:layoutLook` |
 | whether two records read a field as numbers of two types | `compiler/core/fits.vl:readsOther` | `tests.vl:untold`, `listed_bounds.vl:staysAs` |
 | the code of such a read | `compiler/core/unit.vl:partOf`, `compiler/core/boxes.vl:crossed` | every read of a field of several layouts |
-| whether a read asks which member a record is that fits two | `compiler/core/looks.vl:readTwice` | `unit.vl` |
+| whether a read asks which member a record is that fits two | `compiler/core/writes.vl:readTwice` | `writes.vl:brokenWrites` |
 | whether a write is one of a `readonly` field | `compiler/core/records.vl:writeField`, `compiler/core/grants.vl:isUnwritable` for a type parameter | `exprs.vl` |
 | what a bound names, and which of it is only read | `compiler/core/grants.vl:grantsOf` | `grants.vl:grantOf`, `isUnwritable`, `writtenPast` |
 
@@ -42,9 +42,11 @@ reads it.
   never proves that a writable one stores its type: the layout does. So a failed test that asks to write a `readonly`
   field says nothing of any field (`nulls.vl:onlyField`).
 - **Unions.** Where a field is read as numbers of two types, the read first tests which member the value is
-  (`records.vl:storedApart`), so a field that tells the members apart, such as a literal tag, is needed. A record of the
-  program that fits both members has no answer: such a read is its own step (`code.vl:BOX_TELL`), and once the storage is
-  closed `looks.vl:readTwice` refuses it if a layout there is of both. A test by the text has an answer, and past it the
+  (`records.vl:storedApart`), so a field that tells the members apart, such as a literal tag, is needed. A record that fits
+  both members has no answer. So the walk logs the read (`values.vl:readsBy`), and `writes.vl:readTwice` refuses it once all
+  logs are closed, where the program puts such a record in places of both types. It is asked with the writes, so a check
+  and a build say the same, at the read or where a module above puts the record. A record that its place knows as a member
+  which it isn't stored as is logged where it goes to a union (`values.vl:isReadApart`). A test by the text has an answer, and past it the
   field reads as the tested type says (`joins.vl:readingAs`), whichever member the value came as. `==` takes such a record
   as a member that the other side has too, if there is one (`unions.vl:waysFrom`). Two records that
   differ in `readonly` alone are read alike in a union, and `unit.vl:castTo` gives one that is taken out its own layout.
