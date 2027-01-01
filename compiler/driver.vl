@@ -93,18 +93,12 @@ import {
   srcmapModOfTok,
   srcmapPathOf,
   srcmapPush,
+  srcmapSingle,
 } from "./srcmap"
-import {
-  ropeAt,
-  ropeReset,
-  ropeSeek,
-  wBytes,
-  wName,
-  wSection,
-  wTarget,
-  wULEB,
-} from "./emit_bytes"
-import { ByteChunk, ByteRope, ropeNew, writerNew } from "./gen_state"
+import { SrcRows, srcRowsPut } from "./src_rows"
+import { LineNote } from "./line_counts"
+import { ropeAt, ropeReset, ropeSeek, wSection } from "./emit_bytes"
+import { ByteChunk, ByteRope, ropeNew } from "./gen_state"
 
 import { extCollect } from "./extents"
 import { some } from "std:array"
@@ -186,6 +180,8 @@ export type Driver = {
   // Which of the sections for a reader of the file go into it (`setEmitNames`, `setEmitSrcMap`).
   names: boolean,
   srcMap: boolean,
+  // Whether a build says why lists are not stored flat (`boxedListNotes`).
+  asksBoxed: boolean,
   // Whether the check that comes next is the only one, whose sources nothing reads again.
   checksOnce: boolean,
   // Set by a host that compiles once per instance and then drops it (`setOneShot`). The cache is
@@ -237,6 +233,7 @@ function driverNew(): Driver {
     hosts: [],
     names: false,
     srcMap: true,
+    asksBoxed: false,
     checksOnce: false,
     oneShot: 0,
     paths: {
@@ -713,6 +710,9 @@ export function setEmitNames(on: i32): i32 {
   return 0
 }
 
+// Has each build say why lists are not stored flat (`boxedListNotes`).
+export function setAsksBoxed() { driver.asksBoxed = true }
+
 // Whether the `vl-src` section goes with it, as it does unless the host opts out. `vl build -O` does, since
 // binaryen rewrites every body the section's offsets describe.
 export function setEmitSrcMap(on: i32): i32 {
@@ -739,6 +739,8 @@ export type Core = {
   // What is known of the text `src` of module `key`, or null.
   outline: (key: string, src: string) => Outline | null,
   stdExports: () => string,
+  // Why lists that the last build filled are not stored flat, where `setAsksBoxed` asked.
+  boxedLists: () => LineNote[],
   after: AfterCore,
 }
 // What a core says once it stopped, for a report about the compiler or the file it wrote.
@@ -755,6 +757,10 @@ type AfterCore = {
 export function setCore(c: Core) { driver.core = c }
 // The host's entry sets one before the first program.
 function core(drv: Driver): Core { return drv.core ?? __trap__() }
+
+export function boxedListNotes(): LineNote[] {
+  return core(driver).boxedLists()
+}
 
 // What the file that the last compile wrote has at its host's side.
 export function builtBoundary(): Boundary {
@@ -1901,33 +1907,24 @@ function emitSrcRows(
   // A single-file program has no module table: its one file is the entry, spelled as the
   // module table spells an entry, by its name.
   if files.length > 0 && files[0] == "" { files[0] = srcmapEntryName(keys) }
-  const payload: u8[] = []
-  const wr = writerNew(true)
-  wTarget(wr, payload)
-  wULEB(wr, files.length)
-  for x in files { wName(wr, x) }
-  // One row per span: the byte range, its anchor's line and column, and which file. A row
-  // with line 0 has no anchor at all, so it is dropped rather than written and skipped — and
-  // the count is a ULEB prefix, so the kept rows are counted before any are written.
-  let kept = 0
-  for v in toks {
-    if spanTokLine(v) > 0 { kept = kept + 1 }
-  }
-  wULEB(wr, kept)
+  // A row with line 0 has no anchor at all, so it is dropped rather than written and skipped.
+  const src: SrcRows = { files, rows: [] }
   for t, i in toks {
-    const ln = spanTokLine(t)
-    if ln > 0 {
-      wULEB(wr, from[i])
-      wULEB(wr, to[i])
-      wULEB(wr, ln)
-      wULEB(wr, spanTokCol(t))
-      wULEB(wr, spanTokModule(t))
+    const line = spanTokLine(t)
+    if line > 0 {
+      src.rows.push(
+        {
+          from: from[i],
+          to: to[i],
+          line,
+          col: spanTokCol(t),
+          file: spanTokModule(t),
+        },
+      )
     }
   }
   const sec: u8[] = []
-  wTarget(wr, sec)
-  wName(wr, "vl-src")
-  wBytes(wr, payload)
+  srcRowsPut(sec, src)
   // Appended to the finished module: legal for a custom section, and it leaves every other
   // section's bytes at the offsets the rows name.
   wSection(driver.built, 0, sec)
@@ -2302,6 +2299,18 @@ export function modKeyAtCharAt(m: i32, j: i32): i32 {
 // diagnostic renderer quotes after a compile (`diagReportBuild`).
 export function modKeyOf(m: i32): string { return driver.graph.modules[m].key }
 export function modSrcOf(m: i32): string { return driver.graph.modules[m].src }
+
+// The source of the file that a trace spells `file`, or "" for none.
+export function sourceSpelled(file: string): string {
+  const keys = fileKeys(driver)
+  if srcmapSingle() || file == srcmapEntryName(keys) {
+    return if driver.graph.modules.length == 0 { stagedText(driver) } else { modSrcOf(0) }
+  }
+  for m in 0 until keys.length {
+    if srcmapPathOf(keys, m) == file { return modSrcOf(m) }
+  }
+  return ""
+}
 
 // The text of the module that token `at` is of.
 export function textOfTok(drv: Driver, at: i32): string {
