@@ -134,7 +134,7 @@ The first command builds the `vl` tool, and the second fetches the compiler it r
 |---|---|
 | `vl run <file.vl>` | Compile and run a program. |
 | `vl build <file.vl> -o out.wasm` | Compile to a WebAssembly module. `-O3` optimizes for release. |
-| `vl build <file.vl> --target=linux-x64 -o out` | Compile to a native program for Linux on x86-64, or with `--target=linux-arm64` on 64-bit ARM. |
+| `vl build <file.vl> --target=linux-x64 -o out` | Compile to a native program for Linux on x86-64, or with `--target=linux-arm64` on 64-bit ARM, or `--target=macos-arm64` for Macs with Apple silicon. |
 | `vl build <file.vl> --target=browser` | The same module as without it; calls that a web page can't serve are errors. Also `--target=node`. |
 | `vl check [path]` | Type-check and lint a file or directory. |
 | `vl fmt <path>` | Format source. `-w` writes in place, `--check` fails on drift. |

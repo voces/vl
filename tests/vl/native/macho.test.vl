@@ -1,0 +1,117 @@
+// Preflight: yes
+// The native backend's file for macOS, read back by the format's own rules: its commands, where its parts stand, the
+// functions that the loader looks up, and the signature, whose digests `sha256sum` makes again. That a Mac runs such a file
+// shows only on a Mac.
+
+import { expect, fail, it, toEqual } from "std:test"
+import { encodeHex } from "std:bytes"
+import { IoError, runProgram } from "std:process"
+import { decodeUtf8Lossy } from "std:utf8"
+import { scratchDir, writeProgram } from "../support/harness"
+import { newAsm } from "../../../compiler/native/asm"
+import { ARM64_MAC } from "../../../compiler/native/arm64_mac"
+import { MAC_CODE, machoFile } from "../../../compiler/native/macho"
+
+const START = 20
+const code: u8[] = []
+for i in 0 until 2 * 16384 - MAC_CODE { code.push((i * 7) as% u8) }
+const file = machoFile(code, START, ["__error", "write"])
+
+function word(at: i32): i32 {
+  return file[at] as i32
+    | file[at + 1] as i32 << 8
+    | file[at + 2] as i32 << 16
+    | file[at + 3] as i32 << 24
+}
+function wordUp(at: i32): i32 {
+  return file[at] as i32 << 24
+    | file[at + 1] as i32 << 16
+    | file[at + 2] as i32 << 8
+    | file[at + 3] as i32
+}
+function textAt(at: i32): string {
+  let end = at
+  while file[end] != 0 { end += 1 }
+  return decodeUtf8Lossy(file.slice(at, end))
+}
+
+// Where the command of `kind` stands; the segments have the same one, so those are found by name.
+function command(kind: i32, name: string = ""): i32 {
+  let at = 32
+  for _ in 0 until word(16) {
+    if word(at) == kind && (name == "" || textAt(at + 8) == name) { return at }
+    at += word(at + 4)
+  }
+  fail("no command \{kind} \{name}")
+}
+
+it(
+  "the commands fill what the header says, and the parts follow each other",
+  () => {
+    expect(word(0)).toEqual(0xfeedfacf as% i32)
+    let size = 0
+    let at = 32
+    for _ in 0 until word(16) {
+      expect(word(at + 4) % 8).toEqual(0)
+      size += word(at + 4)
+      at += word(at + 4)
+    }
+    expect(size).toEqual(word(20))
+    // Each begins in the file and in memory where the one before ends, on pages of 16 KB, and the last ends with the file.
+    let from = 0
+    for name in ["__TEXT", "__DATA_CONST", "__LINKEDIT"] {
+      const s = command(0x19, name)
+      expect([word(s + 24), word(s + 28), word(s + 40)]).toEqual(
+        [from, 1, from],
+      )
+      expect([from % 16384, word(s + 32) % 16384]).toEqual([0, 0])
+      from += word(s + 48)
+    }
+    expect(from).toEqual(file.length)
+    expect(word(command(0x80000028 as% i32) + 8)).toEqual(MAC_CODE + START)
+    expect(file.slice(MAC_CODE, MAC_CODE + code.length) == code).toEqual(true)
+  },
+)
+
+it(
+  "the loader fills in the functions in their order, from the page behind the code on",
+  () => {
+    const at = word(command(0x80000022 as% i32) + 16)
+    // The first library, addresses, and the start of the third segment.
+    expect(file.slice(at, at + 4)).toEqual([0x11, 0x51, 0x72, 0])
+    expect([textAt(at + 5), textAt(at + 16)]).toEqual(["___error", "_write"])
+    expect([file[at + 14], file[at + 23], file[at + 24]]).toEqual(
+      [0x90, 0x90, 0],
+    )
+    // Code that reads them finds them there.
+    const a = newAsm(ARM64_MAC)
+    a.code.push(1, 2, 3, 4)
+    a.m.close(a)
+    const label = a.own[a.own.length - 1]
+    expect((MAC_CODE + a.labels[label]) % 16384).toEqual(0)
+    expect(a.labels[label]).toEqual(a.code.length)
+  },
+)
+
+it("the signature has the digest of every page in front of it", () => {
+  const signed = command(0x1d)
+  const at = word(signed + 8)
+  expect(at + word(signed + 12)).toEqual(file.length)
+  const list = at + wordUp(at + 16)
+  expect([wordUp(at), wordUp(list)]).toEqual(
+    [0xfade0cc0 as% i32, 0xfade0c02 as% i32],
+  )
+  const digests = list + wordUp(list + 16)
+  const count = wordUp(list + 28)
+  expect([wordUp(list + 32), digests + 32 * count]).toEqual([at, file.length])
+  expect(count).toEqual((at + 4095) ~/ 4096)
+  const dir = scratchDir("native_macho")
+  for k in [0, 1, count - 1] {
+    const to = if k == count - 1 { at } else { 4096 * (k + 1) }
+    const page = writeProgram("\{dir}/page", file.slice(4096 * k, to))
+    const r = runProgram("sha256sum", [page])
+    if r is IoError { fail(r.msg) }
+    const own = encodeHex(file.slice(digests + 32 * k, digests + 32 * k + 32))
+    expect(decodeUtf8Lossy(r.stdout).slice(0, 64)).toEqual(own)
+  }
+})
