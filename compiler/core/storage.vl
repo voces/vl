@@ -56,6 +56,7 @@ import {
   isStoredIn,
   membersOf,
   ownLayout,
+  same,
   shapeMembers,
   shapeOf,
   structure,
@@ -85,17 +86,25 @@ import {
 // Where a program puts a value, for a message: `at` is a number that its module gives the place.
 export type Place = { module: string, at: i32 }
 
-// `place` is where a value comes from. `kept` is where a value that a test found to be a type is
-// put in a slot, which goes on saying so, and `parts` where the test is: the parts of the value
-// count as kept from there on, since their types carry no sign of the test.
-type Trace = { place: Place, kept: Place | null, parts: Place | null }
+// `place` is where a value comes from. `kept` is where a value that a test found to be a type is put in a slot, which goes
+// on saying so, and `parts` where the test is: its parts count as kept from there on, since their types carry no sign of
+// the test. `came` is where a value comes that is what the slot says, and null for one that is another member of a union,
+// which only a test may take for this one: each test logs what it finds.
+export type Trace = {
+  place: Place,
+  kept: Place | null,
+  parts: Place | null,
+  came: Place | null,
+  // Whether only a test found it to be what the slot says, which a read counts and no write is judged by.
+  found: boolean,
+}
 
 // A value of type `own` goes into a slot written at `slot`, both shapes.
 export type Put = { slot: i32, own: i32, trace: Trace }
 
 // One module's log. Its entries are types, so a module that did not change logs the same ones
 // whatever the others do. A put is three numbers in `rows`, since a large program has millions: its slot
-// times 8 with `howOf` its trace, and 4 for `readAs`, its own type, and its place. `seen` is null once nothing is added.
+// times 64 with `howOf` its trace, and 4 for `readAs`, its own type, and its place. `seen` is null once nothing is added.
 export type Puts = { module: string, rows: i32[], seen: Seen | null }
 
 // The puts of a log, and its number in `Types.askedBy`, which says what a value and a slot had logged, each by
@@ -132,20 +141,38 @@ function hasAsked(ts: Types, log: Puts, all: i64): boolean {
   return false
 }
 
+// What `howOf` says of a value that came as another member.
+const ASIDE = 8
+
+// What a row says of a record that the program makes, which is no put.
+const MAKES = 16
+
+// What `howOf` says of a value that only a test found to be what the slot says.
+const FOUND = 32
+
 // Whether `t` has a value kept (1) or its parts (2). At a put both are where it is.
 function howOf(t: Trace): i32 {
   return (if t.kept != null { 1 } else { 0 })
     + (if t.parts != null { 2 } else { 0 })
+    + (if t.came == null { ASIDE } else { 0 })
+    + (if t.found { FOUND } else { 0 })
 }
 
-// The puts of all `logs`, each once, from the first place that has it, and with `reads` what `readAs` logs too.
-function putsIn(logs: Puts[], reads: boolean): Put[] {
+// The puts of all `logs`, each once, from the first place that has it, and with `reads` what `readAs` logs too. `made` gets
+// the types of the records that they say are made. What a test shows of a record has the fields of two types, and most such
+// pairs are no record of the program.
+function putsIn(logs: Puts[], reads: boolean, made: Set<i32>): Put[] {
   const out: Put[] = []
   const at: Map<i64, i32> = Map()
   for log in logs {
     for k in 0 until log.rows.length step 3 {
-      if !reads && (log.rows[k] & 4) != 0 { continue }
-      const key = pairKey(log.rows[k], log.rows[k + 1])
+      const how = log.rows[k]
+      if (how & MAKES) != 0 {
+        made.add(log.rows[k + 1])
+        continue
+      }
+      if !reads && (how & 4) != 0 { continue }
+      const key = pairKey(how, log.rows[k + 1])
       const had = at[key]
       if had != null {
         const p = out[had].trace.place
@@ -154,14 +181,19 @@ function putsIn(logs: Puts[], reads: boolean): Put[] {
           continue
         }
       }
-      const how = log.rows[k] & 3
       const place: Place = { module: log.module, at: log.rows[k + 2] }
       const kept = if (how & 1) != 0 { place } else { null }
       const parts = if (how & 2) != 0 { place } else { null }
       const put: Put = {
-        slot: log.rows[k] >> 3,
+        slot: how >> 6,
         own: log.rows[k + 1],
-        trace: { place, kept, parts },
+        trace: {
+          place,
+          kept,
+          parts,
+          came: if (how & ASIDE) != 0 { null } else { place },
+          found: (how & FOUND) != 0,
+        },
       }
       if had == null {
         at[key] = out.length
@@ -179,7 +211,13 @@ export function putInto(ts: Types, log: Puts, value: i32, slot: i32, at: i32) {
   const place: Place = { module: log.module, at }
   const d = deliver(ts, value, slot, false)
   if d.checked {
-    logPuts(ts, log, value, slot, { place, kept: place, parts: null })
+    logPuts(
+      ts,
+      log,
+      value,
+      slot,
+      { place, kept: place, parts: null, came: place, found: false },
+    )
     return
   }
   // A value stays right in the slot where one member takes whatever its own type may hold.
@@ -194,7 +232,13 @@ export function putInto(ts: Types, log: Puts, value: i32, slot: i32, at: i32) {
       log,
       m,
       slot,
-      { place, kept: if safe { null } else { place }, parts: null },
+      {
+        place,
+        kept: if safe { null } else { place },
+        parts: null,
+        came: place,
+        found: false,
+      },
     )
   }
 }
@@ -209,13 +253,51 @@ export function testedAs(ts: Types, log: Puts, view: i32, at: i32) {
   for m in membersOf(ts, view) {
     for k in readAt(ts, m) {
       const parts = if hides(ts, plainOf(ts, m), k) { place } else { null }
-      logPuts(ts, log, m, k, { place, kept: null, parts })
+      logPuts(
+        ts,
+        log,
+        m,
+        k,
+        { place, kept: null, parts, came: place, found: false },
+      )
       const more = unnamedIn(ts, plainOf(ts, m), k)
       if more != NEVER {
-        logPuts(ts, log, m, more, { place, kept: place, parts: null })
+        logPuts(
+          ts,
+          log,
+          m,
+          more,
+          { place, kept: place, parts: null, came: place, found: false },
+        )
       }
     }
   }
+}
+
+// Logs that a test found a value of type `value` to be an `x`, which it then comes as.
+export function foundAs(ts: Types, log: Puts, value: i32, x: i32, at: i32) {
+  const place: Place = { module: log.module, at }
+  logPuts(
+    ts,
+    log,
+    value,
+    x,
+    { place, kept: null, parts: null, came: place, found: true },
+  )
+}
+
+// Logs that the program makes a record of type `t`.
+export function makesOne(ts: Types, log: Puts, t: i32, at: i32) {
+  const own = shapeOf(ts, t)
+  const head = own * 64 + MAKES
+  const key = pairKey(head, own)
+  if hasAsked(ts, log, key) { return }
+  const seen = seenIn(ts, log)
+  if seen.puts.has(key) { return }
+  seen.puts.add(key)
+  log.rows.push(head)
+  log.rows.push(own)
+  log.rows.push(at)
 }
 
 // The fields of record `k` that `a`, the type of what holds a value of it, doesn't name, as a record type, or `NEVER`.
@@ -236,7 +318,14 @@ function unnamedIn(ts: Types, a: i32, k: i32): i32 {
 // it to be one. The slot then has its layout. No write is judged by it, since nobody may have put one there.
 export function readAs(ts: Types, log: Puts, value: i32, slot: i32, at: i32) {
   const place: Place = { module: log.module, at }
-  logPuts(ts, log, value, slot, { place, kept: null, parts: null }, 4)
+  logPuts(
+    ts,
+    log,
+    value,
+    slot,
+    { place, kept: null, parts: null, came: place, found: false },
+    4,
+  )
 }
 
 function logPuts(
@@ -248,12 +337,13 @@ function logPuts(
   read: i32 = 0,
 ) {
   const how = howOf(trace) | read
-  const all = pairKey(slot * 8 + how, value)
+  const all = pairKey(slot * 64 + how, value)
   if hasAsked(ts, log, all) { return }
   const seen = seenIn(ts, log)
   for p in pairsOf(ts, value, slotType(ts, slot)) {
     // Not even the layout is looked at where a test makes a value a nominal type.
-    const head = p.slot * 8 + (if p.byTest { how | 1 } else { how })
+    const head = p.slot * 64 + (if p.byTest { how | 1 } else { how })
+      | (if p.aside { ASIDE } else { 0 })
     const key = pairKey(head, p.own)
     if seen.puts.has(key) { continue }
     seen.puts.add(key)
@@ -265,14 +355,21 @@ function logPuts(
 
 // The puts of a value of type `value` into a slot written at `slot`.
 function putsOf(ts: Types, value: i32, slot: i32, trace: Trace): Put[] {
-  const tested: Trace = {
-    place: trace.place,
-    kept: trace.place,
-    parts: trace.parts,
-  }
   return pairsOf(ts, value, slot).map(
-    (p) => ({ slot: p.slot, own: p.own, trace: if p.byTest { tested } else { trace } }),
+    (p) => ({ slot: p.slot, own: p.own, trace: traceOf(p, trace) }),
   )
+}
+
+// The trace of `p`, a part of a put with trace `t`.
+function traceOf(p: Pair, t: Trace): Trace {
+  if !p.byTest && !p.aside { return t }
+  return {
+    place: t.place,
+    kept: if p.byTest { t.place } else { t.kept },
+    parts: t.parts,
+    came: if p.aside { null } else { t.came },
+    found: t.found,
+  }
 }
 
 // The slots that a value of type `value` is in once it is in one written at `slot`. A record is every member of
@@ -323,18 +420,32 @@ function pairsFresh(ts: Types, value: i32, slot: i32): Pair[] {
     const n = typeAt(ts, own)
     const base = if n.form == "held" { n.kids[0] } else { own }
     const homes = if isContainer(inside(ts, base)) && !holdsName(ts, slot) { slots.filter((s) => ownLayout(ts, s.k) == ownLayout(ts, base)) } else { [] }
-    for s in if homes.length > 0 { homes } else { slots } {
+    const isOne = if homes.length > 0 || slots.length < 2 { [] } else { slots.map((s) => isMember(ts, m, s.k)) }
+    for s, i in if homes.length > 0 { homes } else { slots } {
       if own == s.k || own == s.held { continue }
+      const aside = isOne.includes(true) && !isOne[i]
       for x in s.opened {
         for o in owns {
           if o != x.x && o != x.held && canHold(ts, x.x, o) {
-            out.push({ slot: x.x, own: o, byTest: s.byTest })
+            out.push({ slot: x.x, own: o, byTest: s.byTest, aside })
           }
         }
       }
     }
   }
   return out
+}
+
+// Whether a value of type `m` comes to a union as its member `k`: its place knows it as one, or it is a record with just
+// the fields of `k`, which is the member that a new one takes (`deliver.vl:contenders`).
+function isMember(ts: Types, m: i32, k: i32): boolean {
+  if readAt(ts, m).some((x) => same(ts, x, k)) { return true }
+  const n = typeAt(ts, structure(ts, m))
+  const y = inside(ts, k)
+  return n.form == "record"
+    && y.form == "record"
+    && n.names.length == y.names.length
+    && n.names.every((f) => y.names.includes(f))
 }
 
 // Whether a slot of type `x` may hold what another name reaches too, at another type.
@@ -376,6 +487,8 @@ export type Layouts = {
   given: Map<i32, i32[]>,
   values: Map<i32, Put[]>,
   kept: Map<i32, Put[]>,
+  // The types of the records that the program makes.
+  stored: Set<i32>,
   // By layout: the own types of the records written so.
   owns: Map<i32, i32[]>,
   held: Map<string, Held[]>,
@@ -414,7 +527,7 @@ export function layoutsOf(
   out.made = made
   // Slots that are stored alike share their layouts, whoever they are written by. A function of the program is one
   // object in each slot that takes it, so whether it can be called there isn't asked.
-  for at, ps in closed(ts, logs, (slot) => erased(ts, slot), false) {
+  for at, ps in closed(ts, logs, (slot) => erased(ts, slot), false, Set()) {
     if !varies(ts, at) { continue }
     const own = ownLayout(ts, at)
     const others: Map<i32, boolean> = Map()
@@ -466,7 +579,8 @@ function inOrder(names: string[]): string {
 
 // The part of that table that says which values a slot holds, without the layouts it is given.
 export function valuesOf(ts: Types, logs: Puts[]): Layouts {
-  const values = closed(ts, logs, (slot) => shapeOf(ts, slot), true)
+  const stored: Set<i32> = Set()
+  const values = closed(ts, logs, (slot) => shapeOf(ts, slot), true, stored)
   const kept: Map<i32, Put[]> = Map()
   const owns: Map<i32, i32[]> = Map()
   const met: Map<i32, boolean> = Map()
@@ -491,6 +605,7 @@ export function valuesOf(ts: Types, logs: Puts[]): Layouts {
     given: Map(),
     values,
     kept,
+    stored,
     owns,
     held: Map(),
     reps: Map(),
@@ -516,6 +631,7 @@ function closed(
   logs: Puts[],
   key: (slot: i32) => i32,
   known: boolean,
+  made: Set<i32>,
 ): Map<i32, Put[]> {
   // The puts into each slot, and those that go on from it, as pairs of a slot and a type.
   const has: Map<i32, i64[]> = Map()
@@ -525,7 +641,7 @@ function closed(
   // The pairs that no slot can hold.
   const never: Map<i64, boolean> = Map()
   const todo: Put[] = []
-  for p in putsIn(logs, !known) { todo.push(p) }
+  for p in putsIn(logs, !known, made) { todo.push(p) }
   while todo.length > 0 {
     const p = todo.pop()
     if !known && isKnown(ts, p.own) { continue }
@@ -551,19 +667,19 @@ function closed(
       for v in has[from] ?? [] {
         const value = puts[v]
         if value != null {
-          todo.push(onward(now, value.own, value.trace.place))
+          goOn(puts, never, todo, now, value.own, value.trace)
         }
       }
     }
     if held {
-      todo.push(onward(now, shapeOf(ts, n.kids[0]), trace.place))
+      goOn(puts, never, todo, now, shapeOf(ts, n.kids[0]), trace)
       continue
     }
     const at = key(p.slot)
     if had == null { addTo(has, at, pair) }
     for f in feeds[at] ?? [] {
       const to = puts[f]
-      if to != null { todo.push(onward(to, p.own, trace.place)) }
+      if to != null { goOn(puts, never, todo, to, p.own, trace) }
     }
     partPuts(ts, now, todo)
   }
@@ -586,7 +702,7 @@ function addTo(m: Map<i32, i64[]>, at: i32, pair: i64) {
 }
 
 // Whether place `a` comes before `b`, whatever order the modules are read in.
-function before(a: Place, b: Place): boolean {
+export function before(a: Place, b: Place): boolean {
   return a.module < b.module || a.module == b.module && a.at < b.at
 }
 
@@ -600,6 +716,8 @@ function earlier(a: Trace, b: Trace): Trace {
     place: if before(b.place, a.place) { b.place } else { a.place },
     kept: first(a.kept, b.kept),
     parts: first(a.parts, b.parts),
+    came: first(a.came, b.came),
+    found: a.found && b.found,
   }
 }
 
@@ -608,19 +726,49 @@ function comesBefore(a: Trace, b: Trace): boolean {
   return before(a.place, b.place)
     || isFirst(a.kept, b.kept)
     || isFirst(a.parts, b.parts)
+    || isFirst(a.came, b.came)
+    || !a.found && b.found
 }
 
 function isFirst(a: Place | null, b: Place | null): boolean {
   return a != null && (b == null || before(a, b))
 }
 
-// A value of type `own`, put in a slot at `place`, where slot values go on by `to`.
-function onward(to: Put, own: i32, place: Place): Put {
-  return {
-    slot: to.slot,
-    own,
-    trace: { place, kept: to.trace.kept, parts: to.trace.parts },
+// Adds to `todo` that a value of type `own`, which `from` has put in a slot, goes on by `to`. One that is in `puts` already,
+// from no later a place, or that its slot can `never` hold is left out before it is made.
+function goOn(
+  puts: Map<i64, Put>,
+  never: Map<i64, boolean>,
+  todo: Put[],
+  to: Put,
+  own: i32,
+  from: Trace,
+) {
+  const place = from.place
+  const by = to.trace
+  const found = by.found || from.found
+  const pair = pairKey(to.slot, own)
+  const had = puts[pair]
+  if had == null {
+    if never.has(pair) { return }
+  } else {
+    const t = had.trace
+    if !before(place, t.place)
+      && !isFirst(by.kept, t.kept)
+      && !isFirst(by.parts, t.parts)
+      && (by.came == null || !isFirst(place, t.came))
+      && (found || !t.found) {
+      return
+    }
   }
+  const came = if by.came == null { null } else { place }
+  todo.push(
+    {
+      slot: to.slot,
+      own,
+      trace: { place, kept: by.kept, parts: by.parts, came, found },
+    },
+  )
 }
 
 // The slots of value `p.own`, read through slot `p.slot`. A function takes the arguments that its
@@ -630,7 +778,13 @@ function partPuts(ts: Types, p: Put, todo: Put[]) {
   const x = inside(ts, p.own)
   const y = inside(ts, p.slot)
   const kept = first(p.trace.kept, p.trace.parts)
-  const trace: Trace = { place: p.trace.place, kept, parts: null }
+  const trace: Trace = {
+    place: p.trace.place,
+    kept,
+    parts: null,
+    came: p.trace.came,
+    found: p.trace.found,
+  }
   function go(value: i32, slot: i32) {
     // What goes where any value may is in a record that the call makes for it.
     if isSlotAny(ts, value) || isSlotAny(ts, slot) { return }
@@ -746,7 +900,7 @@ function heldIn(ts: Types, ls: Layouts, one: i32, name: string): Held[] {
   const all: { t: i32, tested: boolean, by: Broken }[] = []
   const owns = [one]
   for p in ls.values[one] ?? [] {
-    if p.own == one { continue }
+    if p.own == one || p.trace.found { continue }
     owns.push(p.own)
     all.push(
       {

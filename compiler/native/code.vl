@@ -3,6 +3,7 @@
 // Arguments come in registers and on the stack (`homes.vl:argHomes`), a result in `T0` or `F0`. A caller keeps space for
 // the stack arguments of all that may take the place of what it calls (`chains.vl`), so that one function can end by
 // jumping to another with more of them.
+import { hostKey } from "../core/hosts"
 import { inObject } from "./layout"
 import {
   Fn,
@@ -98,7 +99,7 @@ import {
   setPart,
   writeSlow,
 } from "./objects"
-import { includes, mapIndexed, some } from "std:array"
+import { find, includes, mapIndexed, some } from "std:array"
 import {
   IrFn,
   IrNode,
@@ -271,7 +272,11 @@ function hostCall(g: Gen, fn: Fn, r: RCall, to: Place | null) {
   const name = g.p.imports[r.caCallee]
   if systemCall(g, fn, name, r, to) { return }
   const l = g.runtime.prints[name]
-  if l == null { return refuse(g, "the host's " + name) }
+  if l == null {
+    const x = g.p.externs.find((x) => x.isFunction && hostKey(x.name) == name)
+    const why = if x == null { null } else { g.given.absent(x.name) }
+    return if why == null { refuse(g, "the host's " + (x?.name ?? name)) } else { g.a.m.jump(g.a, trapTo(g.a, why, true)) }
+  }
   load(g, fn, A0, r.caArgs[0])
   handsOver(g, A0, r.caArgs[0])
   callOf(g.a, l, 0)
@@ -368,10 +373,12 @@ function vector(g: Gen, fn: Fn, r: RSimd, to: Place) {
 // The place of the module's variable `sym`, which the IR numbers from -2 down.
 function globalOf(g: Gen, sym: i32, kind: RegKind): Place {
   const i = -2 - sym
-  if i < g.p.globals.length && g.p.globals[i] == null {
-    refuse(g, "a variable of the host's")
-  } else if kind == "none" || i >= g.firsts.length || g.firsts[i] == null {
-    refuse(g, "a module variable that begins as a list or a text")
+  if kind == "none" || i >= g.firsts.length || g.firsts[i] == null {
+    const own = g.p.externs.filter((x) => !x.isFunction)
+    refuse(
+      g,
+      if i < own.length { "the host's " + own[i].name } else { "a module variable that begins as a list or a text" },
+    )
   }
   if kind == "ref" { g.roots.add(i) }
   return variableAt(g, i, kind)
@@ -691,7 +698,7 @@ function writeStops(g: Gen, whole: i32) {
   for s in stops {
     stand(g.a, s.at, if s.at < 2 { whole } else { s.at })
     bind(g.a, s.label)
-    callOf(g.a, trapLabel(g.a, s.text), 0)
+    callOf(g.a, trapLabel(g.a, s.text, s.isOwn), 0)
     does(g.a, "stop", NONE, NONE, 0)
   }
 }
