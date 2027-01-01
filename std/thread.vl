@@ -4,11 +4,14 @@
 //
 // The function for one item is a job: it only calculates, from its input and its number. It can't change its input, read or
 // write a variable that changes, print, read a clock or ask the host for anything, and the call is refused where it does.
-// For now one thread runs all items, on every host. `parallel` takes a count, so it is no method. NOT here: work that goes on
+// In a page and in Node helpers take a part of a long loop (runtime/README.md); elsewhere one thread runs all. `parallel` takes a count, so it is no method. NOT here: work that goes on
 // after the call has returned, and a job that calls a function it was handed, so a wrapper can only pass its caller's job on
 // as it is.
 
+import { Buffer, bufferMark, bufferRelease } from "std:buffer"
 import { clone } from "std:copy"
+import { max } from "std:math"
+import { get, openParcel, parcelEnd, put } from "std:parcel"
 
 // ── a loop over several threads ────────────────────────────────────────────
 //
@@ -47,8 +50,9 @@ import { clone } from "std:copy"
 // - With an `n` of 0 or less, `job` isn't called, and the list is empty.
 // - When the program runs out of stack or memory isn't fixed. Copies and more threads can make that happen sooner.
 //
-// Not yet: all calls run on the thread of the caller. An input or a result that `clone` can't copy is refused with an
-// error that points into `std`, and so is a job that gives no value.
+// Not yet: threads besides the caller's help in a page that allows them and in Node alone, and not with each job. An
+// input or a result that `clone` can't copy is refused with an error that points into `std`, and so is a job that
+// gives no value.
 
 // The results of `job(input, i)` for each `i` from 0 until `n`, in that order, and none for an `n` below 1. The input counts
 // as it is at the call, and each result is a copy of its own with the fields that its type names, so two of them never
@@ -59,27 +63,260 @@ export function parallel<I, R>(
   job: (input: I, i: i32) => R,
 ): R[] {
   if __job__(job) { return onCopy(n, input, job) }
-  return each(n, input, job)
+  const out: R[] = []
+  return inPlace(n, input, job, out)
 }
 
 // A function of its own, so that a program where nothing needs a copy isn't compiled for one.
 function onCopy<I, R>(n: i32, input: I, job: (input: I, i: i32) => R): R[] {
-  return each(n, input.clone(), job)
-}
-
-function each<I, R>(n: i32, input: I, job: (input: I, i: i32) => R): R[] {
-  if __job_keeps__(job) { return copies(n, input, job) }
   const out: R[] = []
-  for i in 0 until n { out.push(job(input, i)) }
+  each(0, n, input.clone(), job, out)
   return out
 }
 
-function copies<I, R>(n: i32, input: I, job: (input: I, i: i32) => R): R[] {
-  const out: R[] = []
-  for i in 0 until n { out.push(job(input, i).clone()) }
+function inPlace<I, R>(
+  n: i32,
+  input: I,
+  job: (input: I, i: i32) => R,
+  out: R[],
+): R[] {
+  if __job_sent__(job) { return sent(n, input, job, out) }
+  each(0, n, input, job, out)
   return out
 }
 
+// Adds the results for each number from `from` until `to`.
+function each<I, R>(
+  from: i32,
+  to: i32,
+  input: I,
+  job: (input: I, i: i32) => R,
+  out: R[],
+) {
+  if __job_keeps__(job) { return copies(from, to, input, job, out) }
+  for i in from until to { out.push(job(input, i)) }
+}
+
+function copies<I, R>(
+  from: i32,
+  to: i32,
+  input: I,
+  job: (input: I, i: i32) => R,
+  out: R[],
+) {
+  for i in from until to { out.push(job(input, i).clone()) }
+}
+
+// ── helpers ──────────────────────────────────────────────────────────────────
+
+// What the host is asked for, by `__thread_jobs__(what, a, b, c, d)` (docs/architecture/core/jobs.md).
+// Whether helpers are to serve entry `a` for `b` items: 0 for no, 1 for yes, and 2 for a call that the host times without them,
+// until it is over.
+const ASK = 8
+// To begin: entry `a`, and the input's bytes, `c` of them from `b`, for `d` items. Gives the number of parts, 0 for no help.
+const BEGIN = 0
+// Whether a helper has finished part `a`: the size of its results and 1, or 0.
+const DONE = 1
+// Writes the results of part `a` from address `b` on.
+const FETCH = 2
+// The call is over.
+const FINISH = 3
+// On a helper: the size of the input, then its bytes from address `a` on.
+const SIZE = 4
+const INPUT = 5
+// The next part to run, or -1. Its first number and the one behind its last go to address `a`.
+const NEXT = 6
+// Part `a` is done: `c` bytes from address `b` on.
+const GIVE = 7
+// The most bytes of an input, or of the results of a part.
+const MOST = 8388608
+// How many bytes to try with: what was enough the last time.
+let room = 65536
+// The same for the results of a whole call that go into items.
+let outRoom = 65536
+
+// The raw memory of a call that a stopped job may have left behind.
+let from = 0
+let upTo = 0
+
+// `size` bytes of raw memory until `release`, or -1 where the program may not have them. Taken again for more, they begin at the
+// same place and hold what they held.
+function take(size: i32): i32 {
+  release()
+  const at = bufferMark()
+  if size > __heap_limit__() - at - 8 { return -1 }
+  const pages = ((at + size + 65535) >> 16) - __memory_size__()
+  if pages > 0 && __memory_grow__(pages) < 0 { return -1 }
+  from = at
+  const base = Buffer(size).base
+  upTo = bufferMark()
+  return base
+}
+
+function release() {
+  if upTo > 0 && bufferMark() == upTo { bufferRelease(from) }
+  upTo = 0
+}
+
+// Tells the host of the call, and gives the number of its parts.
+function begin<I>(entry: i32, n: i32, input: I): i32 {
+  while true {
+    const at = take(room)
+    if at < 0 { return 0 }
+    openParcel(at, at + room)
+    put<I>(input)
+    const end = parcelEnd()
+    if end >= 0 {
+      const parts = __thread_jobs__(BEGIN, entry, at, end - at, n)
+      release()
+      return parts
+    }
+    if room >= MOST { break }
+    room *= 2
+  }
+  release()
+  return 0
+}
+
+// The plain loop, which goes part by part and leaves out those that a helper has finished. So it stops where that one does.
+function sent<I, R>(
+  n: i32,
+  input: I,
+  job: (input: I, i: i32) => R,
+  out: R[],
+): R[] {
+  const entry = __job_entry__(job)
+  const how = if n < 2 { 0 } else { __thread_jobs__(ASK, entry, n, 0, 0) }
+  const parts = if how == 1 { begin(entry, n, input) } else { 0 }
+  for p in 0 until parts {
+    const size = __thread_jobs__(DONE, p, 0, 0, 0) - 1
+    const at = if size < 0 { -1 } else { take(max(size, 8)) }
+    if at < 0 {
+      each(startOf(p, parts, n), startOf(p + 1, parts, n), input, job, out)
+    } else {
+      __thread_jobs__(FETCH, p, at, 0, 0)
+      openParcel(at, at + size)
+      for _ in startOf(p, parts, n) until startOf(p + 1, parts, n) {
+        out.push(get<R>())
+      }
+      release()
+    }
+  }
+  if parts == 0 { each(0, n, input, job, out) }
+  if how > 0 { __thread_jobs__(FINISH, 0, 0, 0, 0) }
+  // No call comes here: it has the compiler keep what the entry calls.
+  if entry < 0 { serve<I, R>(job) }
+  return out
+}
+
+// The same for results that go into the items. Until all are there they wait as bytes, so that no object of theirs is left for
+// the collector.
+function sentInto<T, I, R>(
+  self: T[],
+  input: I,
+  job: (input: I, i: i32) => R,
+  out: R[],
+) {
+  const entry = __job_entry__(job)
+  if entry < 0 { serve<I, R>(job) }
+  const n = self.length
+  const how = if n < 2 { 0 } else { __thread_jobs__(ASK, entry, n, 0, 0) }
+  const parts = if how == 1 { begin(entry, n, input) } else { 0 }
+  const all = max(parts, 1)
+  const first = if how == 0 { -1 } else { take(outRoom) }
+  let at = first
+  for p in 0 until all {
+    const size = if parts == 0 { -1 } else { __thread_jobs__(DONE, p, 0, 0, 0) - 1 }
+    if at >= 0 && size >= 0 && hasRoom(first, at + size) {
+      __thread_jobs__(FETCH, p, at, 0, 0)
+      at += size
+      continue
+    }
+    for i in startOf(p, all, n) until startOf(p + 1, all, n) {
+      const r = job(input, i)
+      if at >= 0 {
+        openParcel(at, first + outRoom)
+        put<R>(r)
+        let end = parcelEnd()
+        while end < 0 && hasRoom(first, first + outRoom + 1) {
+          openParcel(at, first + outRoom)
+          put<R>(r)
+          end = parcelEnd()
+        }
+        if end < 0 {
+          // There is no more memory for bytes.
+          openParcel(first, at)
+          for _ in 0 until i { out.push(get<R>()) }
+        }
+        at = end
+      }
+      if at < 0 { keep(r, job, out) }
+    }
+  }
+  if at < 0 {
+    storeAll(self, out)
+  } else {
+    openParcel(first, at)
+    for item, i in self {
+      match R {
+        record => {
+          for field f: F in R { item.[f] = get<F>() }
+        }
+        _ => {
+          self[i] = get<R>()
+        }
+      }
+    }
+  }
+  release()
+  if how > 0 { __thread_jobs__(FINISH, 0, 0, 0, 0) }
+}
+
+// Whether the bytes of the results, which begin at `first`, can go up to `end`.
+function hasRoom(first: i32, end: i32): boolean {
+  while end > first + outRoom {
+    if outRoom >= MOST * 8 || take(outRoom * 2) < 0 { return false }
+    outRoom *= 2
+  }
+  return true
+}
+
+function keep<I, R>(r: R, job: (input: I, i: i32) => R, out: R[]) {
+  if __job_keeps__(job) { return keepCopy(out, r) }
+  out.push(r)
+}
+
+function keepCopy<R>(out: R[], r: R) { out.push(r.clone()) }
+
+// The first number of part `p`. The host goes by the same rule.
+function startOf(p: i32, parts: i32, n: i32): i32 {
+  return ((p as i64) * (n as i64) ~/ (parts as i64)) as! i32
+}
+
+// What a helper does for a call: it reads the input once, then runs parts until none is left.
+function serve<I, R>(job: (input: I, i: i32) => R) {
+  const size = __thread_jobs__(SIZE, 0, 0, 0, 0)
+  let at = take(max(size, 8))
+  __thread_jobs__(INPUT, at, 0, 0, 0)
+  openParcel(at, at + size)
+  const input = get<I>()
+  at = take(room)
+  while __thread_jobs__(NEXT, at, 0, 0, 0) >= 0 {
+    const first = __load_i32__(at)
+    const last = __load_i32__(at + 4)
+    openParcel(at, at + room)
+    for i in first until last { put<R>(job(input, i)) }
+    const end = parcelEnd()
+    if end >= 0 {
+      __thread_jobs__(GIVE, 0, at, end - at, 0)
+    } else if room < MOST {
+      // The caller runs this part. The next ones get more room.
+      room *= 2
+      at = take(room)
+    }
+  }
+  release()
+}
 // ── writing results to the items of a list ─────────────────────────────────
 //
 // `list.parallelInto(input, job)` writes the result of `job(input, i)` to item `i` of `list`, for each item:
@@ -133,7 +370,23 @@ export function parallelInto<T, I, R>(
   input: I,
   job: (input: I, i: i32) => R,
 ) {
-  const all = parallel(self.length, input, job)
+  if __job__(job) { return storeAll(self, onCopy(self.length, input, job)) }
+  const out: R[] = []
+  into(self, input, job, out)
+}
+
+function into<T, I, R>(
+  self: T[],
+  input: I,
+  job: (input: I, i: i32) => R,
+  out: R[],
+) {
+  if __job_sent__(job) { return sentInto(self, input, job, out) }
+  each(0, self.length, input, job, out)
+  storeAll(self, out)
+}
+
+function storeAll<T, R>(self: T[], all: R[]) {
   for r, i in all {
     match R {
       record => {
