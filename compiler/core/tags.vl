@@ -25,7 +25,16 @@ import { Types, intText, typeAt } from "./table"
 import { slotType } from "./types"
 import { ownOf } from "./fits"
 import { nodeChildren } from "./tree"
-import { Run, Value, Walk, bare, isGone, placeText, plain } from "./values"
+import {
+  Run,
+  Value,
+  Walk,
+  bare,
+  isGone,
+  newWalk,
+  placeText,
+  plain,
+} from "./values"
 
 // None, for the records of the module of key `home`, after those of the module `before`.
 export function newTags(home: string, before: Tags | null): Tags {
@@ -184,47 +193,41 @@ function turnsOff(
     .map((u) => u.key)
     .filter((key) => tags.on.has(key))
   const types = typesOf(f.asked).filter((t) => t >= 0 && !isGone(t))
-  const m = newMisfits(run)
+  const w = newWalk(run, i)
+  const m = newMisfits(w)
   for t, k in types {
     if k > 0 { noteMisfits(m, types[0], t) }
   }
   const differ = m.fields.values().filter((key) => tags.on.has(key))
-  const held = () => tags.on
-    .values()
-    .filter((key) => types.some((t) => partsOf(run, t).tags.has(key)))
+  const held = () => tags.on.values().filter((key) => types.some((t) => partsOf(w, t).tags.has(key)))
   let found = if isOld { [] } else { stored }
   if found.length == 0 { found = differ }
   if found.length == 0 && !isOld { found = held() }
-  if found.length == 0 && !isOld { found = readBy(run, all, i, types) }
+  if found.length == 0 && !isOld { found = readBy(w, all, types) }
   for key in found {
     // One that is off already has its first place.
     if !tags.off.has(key) { tags.off[key] = at }
   }
 }
 
-// The fields that `i`, a function of another module, may have read one of the literals in `types` from: those with one of them
+// The fields that the function of `w`, of another module, may have read one of the literals in `types` from: those with one of them
 // in the records that it takes, or that what calls it in such modules does.
-function readBy(
-  run: Run,
-  all: Instance[],
-  i: Instance,
-  types: i32[],
-): string[] {
-  const tags = run.tags
+function readBy(w: Walk, all: Instance[], types: i32[]): string[] {
+  const tags = w.run.tags
   const lits: Set<i32> = Set()
   for t in types {
-    for x in partsOf(run, t).literals { lits.add(x) }
+    for x in partsOf(w, t).literals { lits.add(x) }
   }
   const out: Set<string> = Set()
   const seen: Set<string> = Set()
-  const todo = [i]
+  const todo = [w.i]
   while todo.length > 0 {
     const x = todo.pop()
     if x.home.key == tags.home || seen.has(x.key) { continue }
     seen.add(x.key)
     for p in x.params {
       if p < 0 || isGone(p) { continue }
-      for key, has in partsOf(run, p).tags {
+      for key, has in partsOf(w, p).tags {
         if tags.on.has(key) && has.values().some((l) => lits.has(l)) {
           out.add(key)
         }
@@ -240,8 +243,8 @@ function readBy(
 // The literals of each field that tells records apart in the records of a type, at any depth, and every literal in it.
 type Parts = { tags: Map<string, Set<i32>>, literals: Set<i32> }
 
-function partsOf(run: Run, t: i32): Parts {
-  const ts = run.ts
+function partsOf(w: Walk, t: i32): Parts {
+  const ts = w.ts
   const out: Parts = { tags: Map(), literals: Set() }
   const seen: Set<i32> = Set()
   const todo = [t]
@@ -252,7 +255,7 @@ function partsOf(run: Run, t: i32): Parts {
     const n = typeAt(ts, s)
     if isLiteral(ts, s) { out.literals.add(s) }
     todo.push(...n.kids)
-    todo.push(...resultsOf(run, n))
+    todo.push(...resultsOf(w, s))
     if n.form != "record" { continue }
     for name, k in n.names {
       if !isLiterals(ts, n.kids[k]) { continue }

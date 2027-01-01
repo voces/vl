@@ -1,12 +1,15 @@
 // Where two types differ: the fields of their records that hold other values in one than in the other (`tags.vl`).
 
-import { includes, some } from "std:array"
+import { every, includes, some } from "std:array"
+import { min } from "std:math"
 import { join as joinText } from "std:str"
 import { sortStable } from "../listutil"
 import { literalBase, membersOf, shapeOf, structure } from "./shapes"
 import { TypeNode, Types, pairKey, sortOf, typeAt } from "./table"
 import { slotType } from "./types"
-import { Run, isGone } from "./values"
+import { ownOf } from "./fits"
+import { functionOf } from "./tops"
+import { Walk, isGone } from "./values"
 
 // What names field `name` of the records that have the fields `names`.
 export function tagKey(names: string[], name: string): string {
@@ -21,17 +24,17 @@ export function isLiteral(ts: Types, t: i32): boolean {
 
 // What `noteMisfits` finds: `fields`, as `tagKey` names them. `counts` has how many parts of two types differ, and is 0 for two
 // that are being compared, so that a type that holds itself ends.
-export type Misfits = { run: Run, fields: Set<string>, counts: Map<i64, i32> }
+export type Misfits = { w: Walk, fields: Set<string>, counts: Map<i64, i32> }
 
-export function newMisfits(run: Run): Misfits {
-  return { run, fields: Set(), counts: Map() }
+export function newMisfits(w: Walk): Misfits {
+  return { w, fields: Set(), counts: Map() }
 }
 
-// What the walks of known function `n` gave, and nothing for any other type.
-export function resultsOf(run: Run, n: TypeNode): i32[] {
-  const f = if n.form == "known" { run.funcs[n.name] } else { null }
+// What the walks of known function `t` gave, and nothing for any other type.
+export function resultsOf(w: Walk, t: i32): i32[] {
+  const f = functionOf(w, t)
   if f == null { return [] }
-  return run.all.list
+  return w.run.all.list
     .filter((i) => i.decl == f.node && i.result >= 0 && !isGone(i.result))
     .map((i) => i.result)
 }
@@ -45,10 +48,8 @@ function noteIn(m: Misfits, a: i32, b: i32, seen: Set<i64>) {
   const pair = pairKey(a, b)
   if seen.has(pair) { return }
   seen.add(pair)
-  for x in membersOf(m.run.ts, a) {
-    for y in nearest(m, x, membersOf(m.run.ts, b)) {
-      noteBetween(m, x, y, seen)
-    }
+  for x in membersOf(m.w.ts, a) {
+    for y in nearest(m, x, membersOf(m.w.ts, b)) { noteBetween(m, x, y, seen) }
   }
 }
 
@@ -68,7 +69,7 @@ function nearest(m: Misfits, x: i32, all: i32[]): i32[] {
 }
 
 function noteBetween(m: Misfits, x: i32, y: i32, seen: Set<i64>) {
-  const ts = m.run.ts
+  const ts = m.w.ts
   const a = kindIn(ts, x)
   const b = kindIn(ts, y)
   if a.form == "record" && b.form == "record" {
@@ -84,7 +85,7 @@ function noteBetween(m: Misfits, x: i32, y: i32, seen: Set<i64>) {
     }
     return
   }
-  for p in partsBeside(m, a, b) { noteIn(m, p.a, p.b, seen) }
+  for p in partsBeside(m, x, y) { noteIn(m, p.a, p.b, seen) }
 }
 
 // How many parts of `a` differ from `b`, each member beside the one that differs least.
@@ -95,9 +96,9 @@ function differ(m: Misfits, a: i32, b: i32): i32 {
   if had != null { return had }
   m.counts[pair] = 0
   let n = 0
-  for x in membersOf(m.run.ts, a) {
+  for x in membersOf(m.w.ts, a) {
     let least = 1000
-    for y in membersOf(m.run.ts, b) {
+    for y in membersOf(m.w.ts, b) {
       const one = between(m, x, y)
       if one < least { least = one }
     }
@@ -110,7 +111,7 @@ function differ(m: Misfits, a: i32, b: i32): i32 {
 
 // The same of `x` and `y`, a member of each.
 function between(m: Misfits, x: i32, y: i32): i32 {
-  const ts = m.run.ts
+  const ts = m.w.ts
   if structure(ts, slotType(ts, x)) == structure(ts, slotType(ts, y)) {
     return 0
   }
@@ -127,7 +128,7 @@ function between(m: Misfits, x: i32, y: i32): i32 {
     }
     return n
   }
-  const parts = partsBeside(m, a, b)
+  const parts = partsBeside(m, x, y)
   if parts.length == 0 { return 1 }
   for p in parts { n += differ(m, p.a, p.b) }
   return n
@@ -136,27 +137,47 @@ function between(m: Misfits, x: i32, y: i32): i32 {
 type Beside = { a: i32, b: i32 }
 
 // The parts of `a` and `b`, two types that are no records, that stand for one another: those of two lists, maps or sets, and what two
-// functions give.
-function partsBeside(m: Misfits, a: TypeNode, b: TypeNode): Beside[] {
+// functions take and give.
+function partsBeside(m: Misfits, x: i32, y: i32): Beside[] {
+  const a = kindIn(m.w.ts, x)
+  const b = kindIn(m.w.ts, y)
   const out: Beside[] = []
+  const add = (p: i32, q: i32) => {
+    if p >= 0 && q >= 0 && !isGone(p) && !isGone(q) { out.push({ a: p, b: q }) }
+  }
   const isFunc = (n: TypeNode) => n.form == "func" || n.form == "known"
   if isFunc(a) && isFunc(b) {
-    for x in givenBy(m.run, a) {
-      for y in givenBy(m.run, b) { out.push({ a: x, b: y }) }
+    for one in signaturesOf(m.w, x) {
+      for other in signaturesOf(m.w, y) {
+        // One may take fewer. What each gives is last.
+        for k in 0 until min(one.length, other.length) - 1 {
+          add(one[k], other[k])
+        }
+        add(one[one.length - 1], other[other.length - 1])
+      }
     }
   } else if a.form == b.form && a.kids.length == b.kids.length {
-    for x, k in a.kids { out.push({ a: x, b: b.kids[k] }) }
+    for kid, k in a.kids { add(kid, b.kids[k]) }
   }
   return out
 }
 
-// What a function of type `n` gives.
-function givenBy(run: Run, n: TypeNode): i32[] {
-  return if n.form == "known" { resultsOf(run, n) } else { n.kids.slice(n.kids.length - 1, n.kids.length) }
+// What function `t` takes, and after that what it gives: as it is written, and as each walk of a known one had it. -1 for what
+// nothing says.
+function signaturesOf(w: Walk, t: i32): i32[][] {
+  const n = kindIn(w.ts, t)
+  if n.form == "func" { return [n.kids] }
+  const f = functionOf(w, t)
+  if f == null { return [] }
+  const out = w.run.all.list
+    .filter((i) => i.decl == f.node)
+    .map((i) => i.params.concat([i.result]))
+  if f.sig != null { out.push(f.sig.params.concat([f.sig.result])) }
+  return out
 }
 
 function kindIn(ts: Types, t: i32): TypeNode {
-  return typeAt(ts, structure(ts, slotType(ts, t)))
+  return typeAt(ts, structure(ts, slotType(ts, ownOf(ts, t))))
 }
 
 // Whether `a` and `b` are texts, numbers or truths of one base, and not of the same values.

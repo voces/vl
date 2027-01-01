@@ -25,10 +25,11 @@ This is the last try, so a module that is right without it never has it.
 more than the literals. `tags.vl:turnsOff` asks which field that is of. At a store it is the one that the value goes to,
 in the walk that has the mistake (`Tags.uses`), so a function that stores in two kinds of records is asked for each.
 Where a whole value goes somewhere, its type and the place's (`asked.vl:typesOf`) are compared part by part, each member
-of a union beside the one that it differs least from, and it is each field that holds other values in one than in the
-other (`misfits.vl:noteMisfits`). Where no field does, it is any in these types. A function of another module reads
-literals, so what is wrong there can name one alone: then it is the field with that literal in the records that the
-function, or one that calls it there, takes (`tags.vl:readBy`).
+of a union beside the one that it differs least from, or beside each of several that it differs from as little, and
+functions by what they take and give, and it is each field that holds other values in one than in the other
+(`misfits.vl:noteMisfits`). Where no field does, it is any in these types. A function of another module reads literals,
+so what is wrong there can name one alone: then it is the field with that literal in the records that the function, or
+one that calls it there, takes (`tags.vl:readBy`).
 
 The question doesn't matter, but for a pattern that no record has, which the literals rightly refuse. A place that was
 wrong in the first walk too may have a second cause, so there a field is taken back only where the two types differ in
@@ -38,6 +39,8 @@ module is walked once more. So a field only goes from asked to counting to not c
 Tests of such a field are noted with the node that took it back (`Tags.barred`), and a refusal that reads the tested record
 names that place (`program.vl:barredNote`). A store through a type that the program spells, to a record that a list, map or
 field of that type holds, shows only after the walks, and is refused itself (`through_writes.vl`).
+
+What a function takes by `typeof` of such a record is read again in each of these walks (`module.vl:forgetTypeofs`).
 
 **What a read gives.** In the module whose records these are, the field's base, unless a `match` tests it or a written
 type asks for it (`tags.vl:tagRead`). So a list or variable that holds what was read takes any value, and a read never
@@ -69,6 +72,8 @@ module that is refused with one of those in it is walked again with none before 
 
 ## Gaps
 
+- `misfits.vl` compares two types again after `fits.vl` did, which gives no place in a type. Where it finds no field that
+  differs, each field in the two types is taken back, so more tests than needed may tell nothing. None tells too much.
 - Where a function of another module takes records of two kinds with one literal in both, what it does with the one that it
   read from the first takes back the field of the second too.
 - A field is known by its name and the names of all the fields of its record, so what takes it back in one counts for every
