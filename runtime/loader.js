@@ -71,8 +71,11 @@ export class VlLoadError extends Error {
  *   instance: WebAssembly.Instance,
  *   memory: MemoryView | null,
  *   abi: Abi | null,
+ *   ended: Promise<void>,
  *   codeOffsetDelta: number,
  * }} Loaded
+ *   `ended` settles once the program has no timer left, at once for one without any: it rejects with the error that
+ *   ended a later call.
  */
 
 // Random words drawn 512 at a time, since one draw costs about as much as a full pool. A word is
@@ -886,7 +889,7 @@ function copierFor(raw) {
 // refusal names the module the program imported, not a row it never wrote (STD2.7).
 const FLOOR_MODULE = { fs: "std:fs", args: "std:args", env: "std:env", proc: "std:process", io: "std:io", wasm: "std:wasm", net: "std:net", timer: "std:timer" };
 // Those that only a native program has.
-const FLOOR_NATIVE = ["net", "timer"];
+const FLOOR_NATIVE = ["net"];
 const FLOOR = new RegExp(`^__(${Object.keys(FLOOR_MODULE).join("|")})_`);
 
 /**
@@ -941,6 +944,67 @@ export async function load(source, options = {}) {
     flushPend(0);
     flushPend(1);
     trapTo(reason);
+  };
+  // The program's later calls: its `__vl_turn__` makes those that are due, called from the event loop alone, so never while
+  // code of the program runs. Before it returns, and when the first timer changes, `turnIn` hears when to call it next.
+  let isStarted = false;
+  let isOver = false;
+  let nextIn = -1;
+  /** @type {any} what `setTimeout` gives, which differs by host */
+  let nextTurn;
+  /** @param {number} ms */
+  const turnIn = (ms) => {
+    nextIn = ms;
+    if (isStarted) setTurn();
+    if (ms < 0) queueMicrotask(atRest);
+    return 0;
+  };
+  const setTurn = () => {
+    clearTimeout(nextTurn);
+    if (nextIn >= 0 && !isOver) nextTurn = setTimeout(takeTurn, nextIn);
+  };
+  let end = () => {};
+  /** @type {(e: unknown) => void} */
+  let endWith = () => {};
+  /** @type {Promise<void>} */
+  const ended = new Promise((resolve, reject) => {
+    end = resolve;
+    endWith = reject;
+  });
+  // An error ends the later calls, since the program's data may be half changed.
+  const takeTurn = () => {
+    clearIndex();
+    try {
+      rawExports?.__vl_turn__();
+    } catch (e) {
+      isOver = true;
+      failed(e);
+      endWith(e);
+      const isLate = hasEnded;
+      atRest();
+      // One whose timers were made after `ended` had settled has nobody else to tell.
+      if (isLate) throw e;
+    } finally {
+      drain();
+    }
+  };
+  let hasEnded = false;
+  // Once nothing more is to come from the program by itself, a partial line goes out too.
+  const atRest = () => {
+    if (nextIn >= 0 && !isOver) return;
+    flushPend(0);
+    flushPend(1);
+    if (!isStarted) return;
+    hasEnded = true;
+    end();
+  };
+  // Reports an error of the top-level code or of a later call. A trap's stack offsets are into the rewritten bytes;
+  // `codeOffsetDelta` maps them back.
+  /** @param {unknown} e */
+  const failed = (e) => {
+    drain(1);
+    failedIndex();
+    if (e && typeof e === "object") Object.assign(e, { codeOffsetDelta: delta });
   };
   const prints = printImports(sink, trapWith, write);
   const ioWrite = ioWriteImport(write, () => ioMem());
@@ -1082,6 +1146,7 @@ export async function load(source, options = {}) {
       else if (imp.name === "__io_write__") imports.imports[imp.name] = ioWrite;
       else if (imp.name === "__io_read__") imports.imports[imp.name] = ioRead;
       else if (imp.name === "__io_terminal__") imports.imports[imp.name] = () => 0;
+      else if (imp.name === "__timer_next__") imports.imports[imp.name] = turnIn;
       else if (FLOOR.test(imp.name)) {
         const prefix = FLOOR.exec(imp.name)?.[1] ?? "";
         const mod = FLOOR_MODULE[/** @type {keyof typeof FLOOR_MODULE} */ (prefix)];
@@ -1191,18 +1256,18 @@ export async function load(source, options = {}) {
     try {
       raw[startExport]();
     } catch (e) {
-      drain(1);
-      failedIndex();
-      // A trap's stack offsets are into the rewritten bytes; `codeOffsetDelta` maps them back.
-      if (e && typeof e === "object") Object.assign(e, { codeOffsetDelta: delta });
+      isOver = true;
+      failed(e);
       throw e;
     } finally {
       drain();
-      flushPend(0);
-      flushPend(1);
+      atRest();
     }
   }
-  return { exports, instance, memory, abi, codeOffsetDelta: delta };
+  isStarted = true;
+  atRest();
+  setTurn();
+  return { exports, instance, memory, abi, ended, codeOffsetDelta: delta };
 }
 
 /**

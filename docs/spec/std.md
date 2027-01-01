@@ -275,8 +275,8 @@ Some std modules need something from the host, such as files.
 | host | provides |
 | --- | --- |
 | `vl run`, `vl test` | every std module but `std:net` ([STD3.12](#std3-12)), `std:timer` ([STD3.11](#std3-11)) and `serve` of `std:http` ([STD3.13](#std3-13)) |
-| `vl run --engine=node`, `bun`, `deno` or `js` | those of `vl run` but `std:wasm` ([STD3.8](#std3-8)) |
-| the JavaScript loader | `std:io`, `std:time` and `std:random`, but not `std:fs`, `std:process`, `std:env`, `std:args`, `std:wasm`, `std:net`, `std:timer` or `serve` of `std:http` |
+| `vl run --engine=node`, `bun`, `deno` or `js` | those of `vl run` and `std:timer`, but not `std:wasm` ([STD3.8](#std3-8)) |
+| the JavaScript loader | `std:io`, `std:time`, `std:random` and `std:timer`, but not `std:fs`, `std:process`, `std:env`, `std:args`, `std:wasm`, `std:net` or `serve` of `std:http` |
 | a program from `vl build --target=linux-x64` | every one but `std:wasm` |
 
 Every other std module works on any host.
@@ -293,9 +293,11 @@ leave out code that it can prove never runs. A later compiler never leaves out l
 is a native one, and the error names the module. So the JavaScript loader refuses a program that
 calls `readTextFile`, and names `std:fs`.
 
-**No std host function calls back into your program.** It returns without running any of the
-program's exports, on every host, also on one that you write. What `std:timer` and `std:net` call
-later is called by std, after the top-level code has ended ([STD3.11](#std3-11)).
+**No std host function calls back into your program** before it returns. It runs none of the
+program's exports, on every host, also on one that you write. What `std:timer` and `std:net` are to call
+later is called by std once the top-level code has ended, one call at a time, each to its end, and never while
+other code of the program runs ([STD3.11](#std3-11)). In a native program, std waits for the next call itself.
+Under JavaScript the page or Node waits, and the loader then calls std.
 
 > Why: A program that needs files can do nothing without them, so it is best to know before it starts, by the
 > name of the module that you imported. A program that loads on a host today still loads there later, because
@@ -1278,6 +1280,12 @@ ended, std makes the calls, of `std:timer` and `std:net` alike:
   sent, for 2 seconds at most ([STD3.12b](#std3-12b)).
 
 `exit` and an error that stops the program end it at once.
+
+**Under JavaScript**, in a page or in Node, the calls and their order are the same, and the host's own event loop makes
+them: `load` returns before the first one, and the page goes on between them. What the page calls of the
+program's exports runs between two of them, and may make and cancel timers too. An error in a call is reported like one in the
+top-level code, and after it std calls the program no more. A browser may make calls later than asked: timers that follow each other come at most about every 4
+milliseconds, and about once a second in a tab that is hidden.
 
 **`t.cancel()`** ends the calls of a timer, also inside its own `f`. After the last call it does nothing.
 

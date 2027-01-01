@@ -558,6 +558,72 @@ test("loader: an extern that takes text is refused while the start function runs
   await refused("deferStart: false", () => load(bytes, { print: none, externs, deferStart: false }), "not instantiated yet");
 });
 
+const TIMERS = `
+import { Timer, after, cancel, every } from "std:timer"
+import { stdout, write } from "std:io"
+let n = 0
+every(3, (t) => {
+  n += 1
+  print("tick \\{n}")
+  if n == 2 { t.cancel() }
+})
+after(0, (_) => { print("soon") })
+after(-5, (_) => { print("never") }).cancel()
+let own: Timer | null = null
+export function start(ms: i32, text: string) { own = after(ms, (_) => { print(text) }) }
+export function stop() { own?.cancel() }
+const few = [1]
+export function fail(ms: i32, i: i32) {
+  after(ms, (_) => { stdout.write("part"); print(few[i]) })
+  after(ms + 1, (_) => { print("after an error") })
+}
+print("top")
+`;
+const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
+
+for (const flags of [[], ...(WASM_OPT ? [["-O3"]] : [])]) {
+  test(`loader: timers run on the event loop ${flags.join(" ")}`, { skip: SKIP }, async () => {
+    const bytes = build(TIMERS, flags);
+    const begun = async (top: (x: Record<string, any>) => void) => {
+      const lines: string[] = [];
+      const reasons: string[] = [];
+      const vl = await load(bytes, { print: (l) => lines.push(l), trap: (r) => reasons.push(r) });
+      assertEq(lines, ["top"], "nothing is called before `load` has returned");
+      top(vl.exports);
+      return { vl, lines, reasons };
+    };
+    const own = ["top", "soon", "tick 1", "tick 2"];
+    const plain = await begun((x) => x.start(30, "from an export"));
+    await plain.vl.ended;
+    assertEq(plain.lines, [...own, "from an export"], "the order of timers");
+    // One that an export makes and cancels once the others have gone.
+    plain.vl.exports.start(20, "cancelled");
+    plain.vl.exports.stop();
+    plain.vl.exports.start(1, "again");
+    await pause(40);
+    assertEq(plain.lines.slice(5), ["again"], "timers of a program at rest");
+
+    const waits = await begun((x) => x.start(2 ** 31 - 1, "never"));
+    await pause(20);
+    waits.vl.exports.stop();
+    await waits.vl.ended;
+    assertEq(waits.lines, own, "the last timer cancelled by an export");
+
+    const bad = await begun((x) => x.fail(20, 3));
+    const e = await bad.vl.ended.then(() => null, (e: unknown) => e);
+    assertEq(e instanceof WebAssembly.RuntimeError, true, "`ended` rejects with a timer's error");
+    await pause(20);
+    assertEq(bad.lines, [...own, "part"], "nothing is called after an error");
+    assertEq(bad.reasons, ["index 3 is out of range for length 1"], "the reason");
+  });
+}
+
+test("loader: a program without timers has ended once it is loaded", { skip: SKIP }, async () => {
+  const vl = await load(build("print(1)\n"), { print: () => {} });
+  await vl.ended;
+  assertEq("__vl_turn__" in vl.instance.exports, false, "no export for timers");
+});
+
 test("loader: the default externs are the native host's `EXTERN_FNS`", () => {
   const src = readFileSync(join(ROOT, "scripts/vl-host/src/main.rs"), "utf8");
   const m = /const EXTERN_FNS: &\[&str\] = &\[([^\]]*)\]/.exec(src);

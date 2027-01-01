@@ -3608,6 +3608,12 @@ fn register_fs_imports(
         let row = FLOOR_SIGS.iter().any(|(n, _)| n == name);
         if row && !HOST_FLOOR.iter().any(|(n, _)| n == name) {
             let module = name.trim_start_matches('_').split('_').next().unwrap_or_default();
+            if name == "__timer_next__" {
+                bail!(
+                    "the program uses `std:timer`, which this engine does not provide: run it with \
+                     `vl run --engine=node`, or build it with `vl build --target=linux-x64`"
+                );
+            }
             bail!(
                 "the program uses `std:{module}`, which only a native program has: build it with \
                  `vl build --target=linux-x64`"

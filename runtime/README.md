@@ -111,6 +111,12 @@ An `extern function` can't take or return the last two rows, and the compiler sa
 A record or a list is not a copy: `vl.exports.cart()[0].price` is the value at that moment. JavaScript can't write to it,
 so export a function that makes the change. To keep a copy of a list, use `structuredClone([...list])`.
 
+## Timers
+
+A program can use `after` and `every` from `std:timer`. They run on the page's or Node's own event loop, the first one
+after `load` has returned. `await vl.ended` waits until no timer is left, and throws if a timer's function failed. Node
+stays alive until then. A program with a timer that repeats for ever should export a function that cancels it.
+
 ## TypeScript
 
 `vl build` can write the types of your program:
@@ -142,7 +148,7 @@ The loader throws a `VlLoadError` for these:
 | ``the module needs extern `discount`; pass it in `externs` `` | Add the function to `externs` |
 | ``export `add` argument 1: "4" is not a f64`` | Pass a value of the type in the table above |
 | ``extern `discount` result: undefined is not a f64`` | Return a value. An extern can't be `async` |
-| ``the module imports `std:fs`, which this host does not provide`` | Files, processes, environment variables and arguments need `vl run` |
+| ``the module imports `std:fs`, which this host does not provide`` | Files, processes, environment variables and arguments need `vl run`. Connections need `vl build --target=linux-x64` |
 | ``the module was built by a newer vl than this loader reads`` | Update this package |
 
 A failed check in the program itself, such as a list index out of range, throws a `WebAssembly.RuntimeError`. The reason
@@ -153,5 +159,7 @@ goes to `trap`.
 Use the newest version of this package: it also loads modules from older compilers. Version 0.1 refuses modules whose exports
 return records or lists, or whose externs take strings, among others. Its error is `built by a vl whose vl-abi generation
 is 2; this loader reads generation 1`. Update to 0.2.
+
+Programs with timers need version 0.3. An older one says ``the module imports `std:timer`, which this host does not provide``.
 
 More on calling VL from JavaScript: [the extern guide](https://github.com/voces/vl/blob/master/docs/guide/extern.md).
