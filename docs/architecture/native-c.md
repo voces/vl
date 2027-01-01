@@ -22,12 +22,15 @@ stack of its own, and no object is made before it comes back. `machine.vl:mistak
   [host floor](host-floor.md) with the system's OpenSSL. So the file stays static and starts without a C library, and a
   program that never opens an `https:` address needs none.
 - **The system's loader.** The first `https:` address maps it into the program and has it load a program of 1 KiB from
-  memory, which needs the C library and has `dlopen` and `dlsym` put where vl code finds them (`tls.vl:load`). The
-  loader goes on at that program's first code, which is the program's own way back. A missing loader or OpenSSL is an
-  `IoError`.
+  memory, which needs the C library and has `dlopen`, `dlsym` and `dlerror` put where vl code finds them (`tls.vl:load`).
+  The loader goes on at that program's first code, which is the program's own way back.
+- **Errors of loading.** A loader that finds something missing or wrong ends the program that it runs in. So a copy of the
+  program goes first (`tls.vl:tried`), and what the loader says there, or that it crashes, is an `IoError`. No failure is
+  kept: the next request tries again.
 - **Calls.** `__call_c__` calls an address with five whole numbers and `__start_loader__` starts the loader; only system
   modules have them. C checks no stack limit and keeps other registers, so it runs on a stack of 1 MiB with a guard, and
-  the registers of `homes.vl:SAVES` are put aside (`asm.vl:Machine.leaveTo`, `comeBack`).
+  the registers of `homes.vl:SAVES` are put aside (`asm.vl:Machine.leaveTo`, `comeBack`). Where the program's own stack
+  stands is kept behind that guard, so neither the loader nor a library that it brings along gets to see it.
 - **Addresses.** C gets no address of an object but of bytes for one call, and never calls the program, so the collector
   neither runs during a call nor leaves C an address that is out of date.
 - **Waiting.** OpenSSL reads and writes only in memory (`BIO_s_mem`), and `std/secure.vl` moves those bytes over
@@ -40,17 +43,18 @@ stack of its own, and no object is made before it comes back. `machine.vl:mistak
 
 `tests/vl-seed/native_target.test.vl` runs `tests/vl-seed/net/fetch.vl` against a server of its own: certificates that are good, expired,
 foreign and for another name, answers that break the rules, limits and cancelling; the cases that Node can do too must give the same
-there. Its first request holds numbers in the kept registers. It runs a program with `fetch` in a system without a loader as well.
+there. Its first `https:` request holds numbers in the kept float registers. The program runs in a system without a loader as well, in
+one where the loader has no C library, and where the loader is asked only to report.
 
 ## Gaps
 
-- CI only builds the ARM code of this and doesn't run it. No test there has objects that move; `scripts/native.vl -- --moves build` makes such a program.
+- No test makes an ARM program that calls C. None has objects that move; `scripts/native.vl -- --moves build` makes such a program.
 - An address that is handed to a function which isn't copied into its caller is not followed by `mistakeIn`.
 - Only the thread that the loader ran on may call C.
 - A library that the loader brings along, as by `LD_PRELOAD`, may set a handler for a signal, which then runs on the
   program's stack, or start a thread.
-- Where the loader gives up, as without a usable C library, it ends the program. Where it only reports, as under
-  `LD_TRACE_LOADED_OBJECTS` or `LD_DEBUG=help`, it does so with code 0.
+- Where the system lets the program make no copy of itself, as with a limit on processes, the loader isn't tried first, and ends the
+  program where it gives up. A library of `LD_PRELOAD` starts in the copy too, so twice.
 - An OpenSSL built for a C library other than that of the system's shell isn't found.
 - While OpenSSL runs, a debugger and a profile see its functions without names and no callers, and an error in its code
   ends the program by a signal without a report.

@@ -1,6 +1,6 @@
 // A server for fetch.vl: what it answers to a path, to the byte. `node fetch.mjs <folder>` has the certificates there and writes
-// its ports to `ports`: of HTTP twice, and of TLS with each certificate. It ends when its input does.
-import { createServer } from "node:net";
+// its ports to `ports`: of HTTP twice, of TLS with each certificate, and of one that breaks TLS. It ends when its input does.
+import { connect, createServer } from "node:net";
 import { createServer as createSecure } from "node:tls";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
@@ -45,6 +45,11 @@ const answers = {
   "/line-feed": "HTTP/1.1 200 OK\ncontent-length: 2\n\nok",
   "/other-coding": "HTTP/1.1 200 OK\r\ntransfer-encoding: gzip\r\n\r\nok",
   "/no-http": "hello\r\n\r\n",
+  "/short": "HTTP/1.\r\n\r\n",
+  "/no-status": "HTTP/1.1\r\n\r\n",
+  "/blank": "\r\n\r\n\r\n",
+  "/100-headers": "HTTP/1.1 200 OK\r\n" + Array.from({ length: 99 }, (_, i) => `x-${i}: 1\r\n`).join("") + "content-length: 0\r\n\r\n",
+  "/101-headers": "HTTP/1.1 200 OK\r\n" + Array.from({ length: 100 }, (_, i) => `x-${i}: 1\r\n`).join("") + "content-length: 0\r\n\r\n",
   "/long-head": `HTTP/1.1 200 OK\r\nx: ${"x".repeat(100000)}\r\ncontent-length: 2\r\n\r\nok`,
   // Ways on.
   "/a/b/up": moved(302, "../c/./d?e=/../f#g"),
@@ -75,6 +80,7 @@ function serve(c) {
     c.resume();
     const path = head.split(" ")[1];
     if (path === "/elsewhere") return c.end(moved(302, `http://127.0.0.1:${ports[1]}/echo`));
+    if (path === "/to-plain") return c.end(moved(307, `http://127.0.0.1:${ports[0]}/echo`));
     if (path === "/never") return c.write("HTTP/1.1 200 OK\r\ncontent-length: 9\r\n\r\nne");
     if (path === "/torn") return c.write("HTTP/1.1 200 OK\r\n\r\nhalf", () => c.destroy());
     if (path === "/silent") return;
@@ -100,9 +106,23 @@ function serve(c) {
 
 const listen = (server) => new Promise((done) => server.listen(0, "127.0.0.1", () => done(server.address().port)));
 for (let i = 0; i < 2; i++) ports.push(await listen(createServer({ noDelay: true }, serve)));
-for (const name of ["good", "expired", "foreign", "other"]) {
+for (const name of ["good", "expired", "foreign", "other", "holder"]) {
   ports.push(await listen(createSecure({ cert: readFileSync(`${dir}/${name}.pem`), key: readFileSync(`${dir}/key.pem`) }, serve)));
 }
+// Passes on to the first with TLS until much has come. Then it reads no more, and sends what isn't TLS.
+ports.push(await listen(createServer((c) => {
+  const to = connect(ports[2], "127.0.0.1");
+  let count = 0;
+  for (const s of [c, to]) s.on("error", () => {});
+  to.on("data", (b) => c.write(b));
+  c.on("data", (b) => {
+    count += b.length;
+    if (count < 100000) return to.write(b);
+    c.pause();
+    to.destroy();
+    c.write("no TLS");
+  });
+})));
 writeFileSync(`${dir}/ports.new`, `${ports.join(" ")}\n`);
 renameSync(`${dir}/ports.new`, `${dir}/ports`);
 process.stdin.on("end", () => process.exit(0)).resume();
