@@ -18,7 +18,7 @@ reads it.
 | whether a field stored as one type is read as another | `compiler/core/fits.vl:standsInPart` | `fits.vl:records`, `deliver.vl:agrees` |
 | the same for a test (`is`, `match`, `as?`) | `compiler/core/fits.vl:readsAs` | `fits.vl:fieldsTest`, `looks.vl:layoutLook` |
 | whether a record may be of two types that read a field as numbers of two types | `compiler/core/fits.vl:readsOther` | `tests.vl:untold`, `listed_bounds.vl:staysAs` |
-| whether places have records that read a number as two types, whatever more the records hold | `compiler/core/fits.vl:areReadApart` | `joins.vl:recordIs`, `values.vl:isReadApart`, `values.vl:comesAs` |
+| whether places have records that read a number as two types, whatever more the records hold | `compiler/core/fits.vl:areReadApart` | `joins.vl:recordIs`, `fits.vl:isReadApart`, `values.vl:comesAs` |
 | which records the program makes | `compiler/core/records.vl:newRecord`, by `storage.vl:makesOne` | `writes.vl:broken` |
 | as which member a record comes to a place | `compiler/core/storage.vl:pairsFresh`, and `values.vl:comesAs` past a test | `writes.vl:readTwice` |
 | the code of such a read | `compiler/core/unit.vl:partOf`, `compiler/core/boxes.vl:crossed` | every read of a field of several layouts |
@@ -55,7 +55,7 @@ reads it.
   judged by it (`storage.vl:heldIn`), since the value's own puts say what a write there reaches. Only the type of a
   record that the program makes counts (`storage.vl:makesOne`): what a test shows of a record has the fields of two
   types. A record that another member of a union reads a number in as another type is logged where it goes there
-  (`values.vl:isReadApart`). A test by the text has an answer, and past it the field reads as the tested type says
+  (`fits.vl:isReadApart`). A test by the text has an answer, and past it the field reads as the tested type says
   (`joins.vl:recordIs`), whichever member the value came as. `==` takes such a record as a member that the other side
   has too, if there is one (`unions.vl:waysFrom`). Two records that differ in `readonly` alone are read alike in a
   union, and `unit.vl:castTo` gives one that is taken out its own layout.
