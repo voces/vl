@@ -67,11 +67,13 @@ After **every** edit to `compiler/*.vl`, run `scripts/refresh-compiler.sh --quic
    ```sh
    vl run scripts/bookkeeping-preflight.vl
    ```
-   It runs `scripts/lint-self.sh`, `scripts/check-health-caps.vl`, `scripts/arch-ratchets-check.vl`, the dead-export budget, `std` freshness, new-case lints, and the fast `// Preflight: yes` suites in about 2.5 minutes.
+   It runs `scripts/lint-self.sh`, `scripts/check-health-caps.vl`, `scripts/tool-index.vl -- --check` (each tool under `scripts/` has a purpose, a `Kind:` and a caller), `scripts/arch-ratchets-check.vl`, the dead-export budget, `std` freshness, new-case lints, and the fast `// Preflight: yes` suites in about 2.5 minutes.
 2. **Second-pass reviewers**, before the PR is final (`AGENTS.md`, "Mandatory second-pass reviews"). On Claude Code each is a subagent of the same name; elsewhere, run its `.claude/agents/<name>.md` file as the prompt of a fresh session with the diff. Before the first review of a change to compiler behavior, generate at least 2,000 fresh programs aimed at the change and compare their output, refusals and traps with current master's. The corpus alone misses regressions. Work out each program's expected output from the program itself, because a comparison misses a wrong answer both compilers give.
    - New compiler producer, mechanism, or arm, or a `docs/architecture/proposals/` edit: `architecture-reviewer`. `PER-ROW` means redesign.
    - `docs/spec/` semantics: `spec-reviewer`. `UNSOUND` blocks.
-   - `std/*.vl` exports: `std-api-reviewer`.
+   - `std/*.vl` exports: `std-api-reviewer`. `INCONSISTENT` blocks.
+
+   Put each grade in the PR body in the reviewer's exact words, with the commit it read. After a failing grade, have the reviewer read the new form. After a passing one, list what you changed since, and the integrator decides who reads it.
 3. **Once, on the head to submit**:
    ```sh
    vl run scripts/ready-check.vl
