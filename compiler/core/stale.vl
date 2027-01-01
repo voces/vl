@@ -1,0 +1,502 @@
+// What a statement reads before an `await` in it and uses after (E18.4). A value from something that other code can change may
+// be out of date by then, so it is refused. `noteStale` finds the places in the code as the walk wrote it. What a call
+// reads is known once the program is walked, and `refuseStale` asks that.
+
+import {
+  IrNode,
+  OVar,
+  Opnd,
+  RCall,
+  RGetField,
+  RGlobalGet,
+  RHidden,
+  RListElem,
+  RListGet,
+  RListJoin,
+  RListLen,
+  RListNew,
+  RListPush,
+  RListPushMany,
+  RListSlice,
+  RMakeList,
+  RMakeRec,
+  RMapEntryRead,
+  RMapHelperOp,
+  RMapNew,
+  RMapOp,
+  RMapSet,
+  RRawOp,
+  RRecMember,
+  RValEq,
+  Rhs,
+  SAssign,
+  SBlock,
+  SBoundsCheck,
+  SBr,
+  SDrop,
+  SEffect,
+  SIf,
+  SIntSwitch,
+  SLet,
+  SListSet,
+  SLoop,
+  SSetField,
+  irNodeOpnds,
+  irNodeWrites,
+  irRhsOf,
+  irRhsOpnds,
+} from "../ir"
+import {
+  Block,
+  ForIn,
+  ForRange,
+  FuncDecl,
+  WhileStmt,
+  aroundWaiting,
+  exprBodyOf,
+} from "../ast"
+import { assignedInside } from "./free_names"
+import { Binding } from "./record"
+import { Code, Global, isFunctionObject } from "./code"
+import { Constants, newConstants, whyNotRead } from "./job_constants"
+import { Instance, Stale, isStd } from "./record"
+import { THROUGH } from "./routes"
+import { isTask, isWorkCall } from "./fits"
+import { close, open } from "./saved_code"
+import { COMMON, Types, typeAt } from "./table"
+import { faultAt } from "./asked"
+import { nodeAt, nodeChildren, nodeLastTok, nodeStartTok } from "./tree"
+import { Run, Walk, placeText } from "./values"
+import { structure } from "./shapes"
+
+// The code of one function. `old` are its statements and `ats` the syntax node of each.
+type Reading = {
+  ts: Types,
+  code: Code,
+  old: readonly IrNode[],
+  // By variable, the statements that write it, and those that use it.
+  writes: Map<i32, i32[]>,
+  uses: Map<i32, i32[]>,
+  own: Map<i32, boolean>,
+}
+
+function noteIn(to: Map<i32, i32[]>, v: i32, id: i32) {
+  const had = to[v]
+  if had == null { to[v] = [id] } else { had.push(id) }
+}
+
+function readingOf(ts: Types, code: Code, old: readonly IrNode[]): Reading {
+  const r: Reading = { ts, code, old, writes: Map(), uses: Map(), own: Map() }
+  for n, id in old {
+    for v in irNodeWrites(n) { noteIn(r.writes, v, id) }
+    for o in irNodeOpnds(n) {
+      if o is OVar { noteIn(r.uses, o.ov, id) }
+    }
+  }
+  return r
+}
+
+const OBJECTS = ["record", "list", "map", "set", "union", "new", "knot"]
+
+// Whether `o` holds a variable that functions share.
+function isCell(r: Reading, o: Opnd): boolean {
+  return o is OVar
+    && o.ov >= 0
+    && typeAt(r.ts, r.code.vars[o.ov].ty).name.startsWith(COMMON)
+}
+
+// Whether `o` is an object that code can change.
+function isObject(r: Reading, o: Opnd): boolean {
+  if !(o is OVar) || o.ov < 0 { return false }
+  let t = typeAt(r.ts, structure(r.ts, r.code.vars[o.ov].ty))
+  while ["seen", "proved", "held"].includes(t.form) {
+    t = typeAt(r.ts, structure(r.ts, t.kids[0]))
+  }
+  // What holds a variable that functions share is no object of the program: `isShared` tells those.
+  return OBJECTS.includes(t.form) && !t.name.startsWith(COMMON)
+}
+
+// Whether `o` is an object that the function made and that nothing else has.
+function isOwn(r: Reading, o: Opnd): boolean {
+  if !(o is OVar) { return true }
+  const v = o.ov
+  const had = r.own[v]
+  if had != null { return had }
+  r.own[v] = true
+  const is_ = (r.writes[v] ?? []).length > 0
+    && (r.writes[v] ?? []).every((id) => makes(r, r.old[id]))
+    && (r.uses[v] ?? []).every((id) => keeps(r, r.old[id], v))
+  r.own[v] = is_
+  return is_
+}
+
+function makes(r: Reading, n: IrNode): boolean {
+  if n is SAssign { return isOwn(r, n.asSrc) }
+  if !(n is SLet) { return false }
+  const h = n.lRhs
+  return h is RMakeRec | RMakeList | RListNew | RMapNew | RListJoin | RListSlice
+}
+
+// Whether statement `n` uses `v` without letting anything else have it.
+function keeps(r: Reading, n: IrNode, v: i32): boolean {
+  const isIt = (o: Opnd): boolean => o is OVar && o.ov == v
+  const h = irRhsOf(n)
+  return match n {
+    SAssign => isOwn(r, { ov: n.asDst })
+    SSetField => !isIt(n.sfSrc)
+    SListSet => !isIt(n.lsSrc)
+    SBoundsCheck | SDrop | SIf => true
+    _ => match h {
+      RListPush => !isIt(h.lpX)
+      RMapSet => !isIt(h.msVal) && !isIt(h.msKey)
+      RGetField | RListGet | RListElem | RListLen | RListSlice | RListJoin | RMapOp | RMapEntryRead | RHidden | RRawOp | RListPushMany => true
+      _ => false
+    }
+  }
+}
+
+// The object whose content `h` reads, or null.
+function readBy(r: Reading, h: Rhs): Opnd | null {
+  const o = match h {
+    RGetField => h.gfV
+    RListGet => h.lgV
+    RListElem => h.elV
+    RListLen => h.llV
+    RListSlice => h.scV
+    RMapEntryRead => h.meLoc
+    RMapOp => h.mpArgs[0]
+    RRecMember => h.rmbV
+    RListJoin => h.jnSrcs.find((x) => isObject(r, x))
+    RValEq => if isObject(r, h.veL) { h.veL } else { h.veR }
+    RMapHelperOp => h.hoArgs.find((x) => isObject(r, x))
+    _ => null
+  }
+  return if o != null && isObject(r, o) { o } else { null }
+}
+
+// The constant of a module that `o` is, or null.
+function globalOf(r: Reading, o: Opnd): Global | null {
+  const ids = if o is OVar { r.writes[o.ov] ?? [] } else { [] }
+  const n = if ids.length == 1 { r.old[ids[0]] } else { null }
+  if n is SAssign { return globalOf(r, n.asSrc) }
+  const h = if n == null { null } else { irRhsOf(n) }
+  return if h is RGlobalGet { r.code.globals[h.ggSym] } else { null }
+}
+
+// ── in the function that waits ──────────────────────────────────────────────
+
+// By node of the body at `root`, the statement that it is a part of, and by statement the one around it. `turns` are those
+// that a loop runs: what the loop itself read before, it has for all of them.
+type Statements = { of: Map<i32, i32>, up: Map<i32, i32>, turns: Set<i32> }
+
+function statementsOf(root: i32): Statements {
+  const s: Statements = { of: Map(), up: Map(), turns: Set() }
+  const go = (at: i32, here: i32, isTurn: boolean) => {
+    if at < 0 { return }
+    const n = nodeAt(at)
+    s.of[at] = here
+    for k in nodeChildren(at) {
+      if k < 0 { continue }
+      if n is Block {
+        s.up[k] = here
+        if isTurn { s.turns.add(k) }
+        go(k, k, false)
+      } else {
+        go(
+          k,
+          here,
+          n is WhileStmt && k == n.whileBody
+            || n is ForIn && k == n.fiBody
+            || n is ForRange && k == n.frBody,
+        )
+      }
+    }
+  }
+  go(root, root, true)
+  return s
+}
+
+// The statements inside `n`, by body.
+export function bodiesOf(n: IrNode): i32[][] {
+  return match n {
+    SBlock => [n.bkBody]
+    SLoop => [n.lpBody]
+    SIf => [n.siThen, n.siElse]
+    SIntSwitch => n.isArms.concat([n.isElse])
+    _ => []
+  }
+}
+
+// The code of a function that waits. `around`: by statement, the one around it, and `ends`: by label, what leaves its block with a value.
+type Waiting = {
+  r: Reading,
+  ats: readonly i32[],
+  around: Map<i32, i32>,
+  ends: Map<i32, i32[]>,
+  // Whether a statement has a wait in it, whether a variable stands for one that other code writes, and the variables that the
+  // program names.
+  holds: (i32, i32) => boolean,
+  isShared: (i32) => boolean,
+  named: Map<i32, boolean>,
+  parts: Statements,
+  out: Stale[],
+}
+
+// The look at one wait, call `wait`, which is the one that counts `k`. `loops` are the loops around its statement, and all around
+// those.
+type Look = { x: Waiting, wait: i32, k: i32, loops: Set<i32>, seen: Set<i32> }
+
+// What is read before each of `waits`, the calls that stand for one, and used after it. `live` has what is alive after each.
+export function noteStale(
+  ts: Types,
+  code: Code,
+  old: readonly IrNode[],
+  ats: readonly i32[],
+  waits: i32[],
+  live: (i32) => Set<i32>,
+  holds: (i32, i32) => boolean,
+  root: i32,
+  isShared: (i32) => boolean,
+  named: Map<i32, boolean>,
+): Stale[] {
+  if waits.length == 0 { return [] }
+  const x: Waiting = {
+    r: readingOf(ts, code, old),
+    ats,
+    around: Map(),
+    ends: Map(),
+    holds,
+    isShared,
+    named,
+    parts: statementsOf(root),
+    out: [],
+  }
+  for n, id in old {
+    for b in bodiesOf(n) {
+      for k in b { x.around[k] = id }
+    }
+    if n is SBr && n.brHas { noteIn(x.ends, n.brLabel, id) }
+  }
+  for wait, k in waits {
+    const on = irRhsOf(old[wait])
+    const task = if on is RCall { on.caArgs[0] } else { null }
+    const l: Look = {
+      x,
+      wait,
+      k: k + 1,
+      loops: loopsAround(x, wait),
+      seen: Set(),
+    }
+    for v in live(k + 1) {
+      if task is OVar && task.ov == v { continue }
+      follow(l, v)
+    }
+  }
+  return x.out
+}
+
+function loopsAround(x: Waiting, wait: i32): Set<i32> {
+  const s = x.parts
+  const loops: Set<i32> = Set()
+  let at = s.of[x.ats[wait]] ?? -1
+  let isOut = false
+  while at >= 0 {
+    if isOut { loops.add(at) }
+    isOut = isOut || s.turns.has(at)
+    const up = s.up[at] ?? -1
+    at = if up == at { -1 } else { up }
+  }
+  return loops
+}
+
+function isLoops(l: Look, id: i32): boolean {
+  return l.loops.has(l.x.parts.of[l.x.ats[id]] ?? -1)
+}
+
+function followAll(l: Look, all: Opnd[]) {
+  for o in all {
+    if o is OVar && o.ov >= 0 { follow(l, o.ov) }
+  }
+}
+
+// Follows what led to statement `id`, where the wait isn't on the way there.
+function chosen(l: Look, id: i32) {
+  let up = l.x.around[id] ?? -1
+  while up >= 0 && !l.x.holds(up, l.k) {
+    const n = l.x.r.old[up]
+    if n is SIf | SIntSwitch && !isLoops(l, up) { followAll(l, irNodeOpnds(n)) }
+    up = l.x.around[up] ?? -1
+  }
+}
+
+// Notes what the value of variable `v` comes from, in the same statement.
+function follow(l: Look, v: i32) {
+  const { x } = l
+  const { r } = x
+  if l.seen.has(v) { return }
+  l.seen.add(v)
+  if x.named.has(v) { return }
+  for id in r.writes[v] ?? [] {
+    const n = r.old[id]
+    // A copy may be written later than what it copies.
+    if n is SAssign { followAll(l, [n.asSrc]) }
+    if isLoops(l, id) { continue }
+    const note = (calls: string[], hands: boolean, over: Global[]) => {
+      x.out.push({ wait: x.ats[l.wait], node: x.ats[id], calls, hands, over })
+    }
+    if x.isShared(v) { note([], true, []) }
+    chosen(l, id)
+    if n is SBlock {
+      for e in x.ends[n.bkLabel] ?? [] {
+        chosen(l, e)
+        followAll(l, irNodeOpnds(r.old[e]))
+      }
+    }
+    const h = irRhsOf(n)
+    if h == null { continue }
+    if h is RCall {
+      const c = r.code.calls[h.caCallee]
+      // The answer of a wait before this one.
+      if isWorkCall(c.key, "gives") { continue }
+      followAll(l, h.caArgs)
+      if c.host || isTask(r.ts, r.code.vars[v].ty) { continue }
+      const over: Global[] = []
+      let isOpen = false
+      for o in h.caArgs {
+        if !isObject(r, o) || isOwn(r, o) { continue }
+        const g = globalOf(r, o)
+        if g == null { isOpen = true } else { over.push(g) }
+      }
+      note([c.key], isOpen, over)
+      continue
+    }
+    followAll(l, irRhsOpnds(h))
+    const has = readBy(r, h)
+    if has == null || isOwn(r, has) { continue }
+    const g = globalOf(r, has)
+    note([], g == null, if g == null { [] } else { [g] })
+  }
+  // What an object that is being built holds.
+  for id in r.uses[v] ?? [] {
+    const n = r.old[id]
+    const h = irRhsOf(n)
+    if isLoops(l, id) { continue }
+    if n is SEffect && h is RListPush && h.lpV is OVar && h.lpV.ov == v {
+      followAll(l, [h.lpX])
+    }
+  }
+}
+
+// Whether `node` is in the code at `at`.
+function isWithin(at: i32, node: i32): boolean {
+  return nodeStartTok(at) <= nodeStartTok(node)
+    && nodeLastTok(node) <= nodeLastTok(at)
+}
+
+// Whether code outside the function at hand, which waits, may write variable `b`, or a function inside it.
+export function othersWrite(w: Walk, b: Binding): boolean {
+  const own = nodeAt(w.i.decl)
+  if !(own is FuncDecl) { return true }
+  // The block around an expression has no text of its own, and no variables.
+  const isShort = exprBodyOf(w.i.decl) >= 0
+  const isOwn = !isShort && isWithin(own.fnBody, b.node)
+  // A parameter belongs to the function that the parser makes around it, and is seen in all of the body.
+  const around = nodeAt(aroundWaiting(w.i.decl))
+  if !isOwn && !(around is FuncDecl && around.fnParams.includes(b.node)) {
+    return true
+  }
+  const block = if isOwn { blockOf(own.fnBody, b.node, own.fnBody) } else { own.fnBody }
+  return assignedInside(w.run, block).includes(b.name)
+}
+
+// The innermost block around `node`, which stands under `at`, or `outer`.
+function blockOf(at: i32, node: i32, outer: i32): i32 {
+  const own = if nodeAt(at) is Block { at } else { outer }
+  for k in nodeChildren(at) {
+    if k >= 0 && isWithin(k, node) { return blockOf(k, node, own) }
+  }
+  return own
+}
+
+// ── once the program is walked ──────────────────────────────────────────────
+
+// What a function reads that other code can change: a variable or what a constant holds (`shared`), or what an object among
+// its arguments holds.
+type Reads = { shared: boolean, given: boolean }
+
+type Asking = { run: Run, constants: Constants, known: Map<string, Reads> }
+
+// Refuses what `noteStale` found in `all`.
+export function refuseStale(run: Run, all: Instance[]) {
+  if !all.some((i) => i.stale.length > 0) { return }
+  const a: Asking = { run, constants: newConstants(run), known: Map() }
+  for i in all {
+    const told: Set<i32> = Set()
+    for h in i.stale {
+      if told.has(h.wait) || !changes(a, h) { continue }
+      told.add(h.wait)
+      i.faults.push(
+        faultAt(h.wait, { q: "stale read", name: placeText(h.node) }),
+      )
+    }
+  }
+}
+
+function changes(a: Asking, h: Stale): boolean {
+  const isOpen = h.hands
+    || h.over.some((g) => whyNotRead(a.constants, g.key, g.ty) != "")
+  if h.calls.length == 0 { return isOpen }
+  return h.calls.some((key) => {
+    const r = readsOf(a, key)
+    return r.shared || r.given && isOpen
+  })
+}
+
+// What function `key` and all that it calls read.
+function readsOf(a: Asking, key: string): Reads {
+  const had = a.known[key]
+  if had != null { return had }
+  const out: Reads = { shared: false, given: false }
+  const { list, byKey } = a.run.all
+  const seen: Set<string> = Set()
+  // A call through a function type may run any function.
+  if key.startsWith(THROUGH) { out.shared = true }
+  const left = [key]
+  while left.length > 0 && !out.shared {
+    const k = left.pop() ?? ""
+    const n = byKey[k]
+    if seen.has(k) { continue }
+    seen.add(k)
+    // Code of the host's or of the compiler's, which reads what it gets.
+    if n == null {
+      out.given = true
+      continue
+    }
+    const i = list[n]
+    const said = open(a.run.ts, i.code)
+    const r = readingOf(a.run.ts, i.code, i.code.stmts)
+    for s in i.code.stmts {
+      const h = irRhsOf(s)
+      if h == null { continue }
+      if h is RGlobalGet && !isStd(i.home) {
+        const g = i.code.globals[h.ggSym]
+        if !isFunctionObject(a.run.ts, g)
+          && whyNotRead(a.constants, g.key, g.ty) != "" {
+          out.shared = true
+        }
+      }
+      if h is RGetField && isCell(r, h.gfV) { out.shared = true }
+      const has = readBy(r, h)
+      if has != null && !isOwn(r, has) && globalOf(r, has) == null {
+        out.given = true
+      }
+    }
+    close(a.run.ts, i.code, said)
+    for c in i.code.calls {
+      if c.key.startsWith(THROUGH) && !isStd(i.home) { out.shared = true }
+      left.push(c.key)
+    }
+  }
+  a.known[key] = out
+  return out
+}

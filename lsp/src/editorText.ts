@@ -9,6 +9,9 @@ import type { WasmChecker } from "./wasmChecker.ts";
 // Whether `key` names a std module (the `std:` scheme).
 export const isStdKey = (key: string): boolean => key.startsWith("std:");
 
+// The modules that only std imports (`INNER` in scripts/gen-std.vl), and the one that gives a program what each has.
+export const INNER_STD: ReadonlyMap<string, string> = new Map([["std:loop", ""], ["std:work", "std:task"]]);
+
 // A reader resolving `std:` keys from the embedded map, passing other keys through.
 export const wrapStdReader = (read: ModuleReader): ModuleReader => (key) =>
   isStdKey(key) ? STD_SOURCES[key] : read(key);
@@ -36,6 +39,7 @@ export const stdExportSurfaces = async (
   const now = new Map<string, string>();
   for (const key of Object.keys(STD_SOURCES)) now.set(key, (await readSrc(key)) ?? STD_SOURCES[key]);
   for (const [key, src] of now) {
+    if (INNER_STD.has(key)) continue;
     const cached = cache.get(key);
     if (cached !== undefined && cached.srcs.every(([k, s]) => now.get(k) === s)) {
       out.set(key, cached.exports);
