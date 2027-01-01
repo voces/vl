@@ -223,9 +223,9 @@ await load(bytes, {
 });
 ```
 
-Functions that the program gives to `after` and `every` of `std:timer` are called from the event loop, after `load` has
-returned. `await vl.ended` waits until no timer is left, and throws the error that a timer's function ended in. Read `vl.ended`
-again after a call that makes timers ([more on timers](../../runtime/README.md#timers)).
+Functions that the program gives to `after` and `every` of `std:timer`, and to `connect` of `std:websocket`, are called from the
+event loop, after `load` has returned. `await vl.ended` waits until no timer and no WebSocket is left, and throws the error that
+such a function ended in. Read `vl.ended` again after a call that makes one ([more on both](../../runtime/README.md#timers-and-websockets)).
 
 `vl.memory.u8()` is a view that follows the memory when it grows.
 

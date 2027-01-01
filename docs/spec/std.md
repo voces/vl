@@ -274,9 +274,9 @@ Some std modules need something from the host, such as files.
 
 | host | provides |
 | --- | --- |
-| `vl run`, `vl test` | every std module but `std:net`, `std:timer` and `serve` of `std:http` |
-| `vl run --engine=node`, `bun`, `deno` or `js` | those of `vl run` and `std:timer`, but not `std:wasm` |
-| the JavaScript loader | `std:io`, `std:time`, `std:random` and `std:timer`, but not `std:fs`, `std:process`, `std:env`, `std:args`, `std:wasm`, `std:net` or `serve` of `std:http` |
+| `vl run`, `vl test` | every std module but `std:net`, `std:timer`, `serve` of `std:http` and `connect` of `std:websocket` |
+| `vl run --engine=node`, `bun`, `deno` or `js` | those of `vl run`, `std:timer` and `connect` of `std:websocket`, but not `std:wasm` |
+| the JavaScript loader | `std:io`, `std:time`, `std:random`, `std:timer` and `connect` of `std:websocket`, but not `std:fs`, `std:process`, `std:env`, `std:args`, `std:wasm`, `std:net` or `serve` of `std:http` |
 | a program from `vl build --target=linux-x64` | every one but `std:wasm` |
 
 Every other std module works on any host.
@@ -305,7 +305,7 @@ because the loader gives a program no more in Node than in a page; `vl run --eng
 reach is decided before `-O` removes code. A program that is not refused becomes the same WebAssembly module as without a target.
 
 **No std host function calls back into your program** before it returns. It runs none of the
-program's exports, on every host, also on one that you write. What `std:timer` and `std:net` call later,
+program's exports, on every host, also on one that you write. What `std:timer`, `std:net` and `std:websocket` call later,
 std calls once the top-level code has ended, one call at a time.
 
 > Why: A program that needs files can do nothing without them, so it is best to know before it starts, by the
