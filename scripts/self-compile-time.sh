@@ -90,7 +90,8 @@ trap '[ -z "$BASE_BG" ] || wait "$BASE_BG" 2>/dev/null; rm -rf "$WORK"' EXIT
 # no input from the fuel run below, so it runs beside it: the readings are counts, which load
 # cannot move.
 # The allocation census of seed $1 compiling $SRC, run from the checkout $2 (its compiler/ and
-# std/): "<count> <bytes>". The fuel run proves the output, so the census skips its reference run.
+# std/, all that a base's has): "<count> <bytes>". The fuel run proves the output, so the census
+# skips its reference run.
 # $ALLOC_CENSUS names the census command (a test's stand-in prints a canned row). One census runs at
 # a time: beside a fueled build of the candidate and one of the base, a second overruns 16 GiB.
 ROOT=$(pwd)
@@ -100,7 +101,7 @@ alloc_of() {
   vl=$(realpath "$VL")
   until mkdir "$WORK/census.lock" 2> /dev/null; do sleep 1; done
   # shellcheck disable=SC2086
-  row=$(cd "$dir" && VL="$vl" timeout 900 $ALLOC_CENSUS \
+  row=$(cd "$dir" && VL="$vl" AC_GUEST="$ROOT/scripts/lib/guest.mjs" timeout 900 $ALLOC_CENSUS \
     --json --no-same-output --self "$seed" "$SRC" 2> "$err" | tail -1) || { rmdir "$WORK/census.lock"; return 1; }
   rmdir "$WORK/census.lock"
   n=$(printf '%s' "$row" | sed -n 's/.*"total_count":\([0-9][0-9]*\).*/\1/p')

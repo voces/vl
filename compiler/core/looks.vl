@@ -24,6 +24,7 @@ import {
   stands,
   tests,
   testsIn,
+  widens,
 } from "./fits"
 import {
   armName,
@@ -45,11 +46,22 @@ import {
   typeKey,
   unionOf,
 } from "./shapes"
-import { Boxed, Layouts, repAt, repType, storageOf } from "./storage"
+import {
+  Ask,
+  Boxed,
+  Layouts,
+  Look,
+  PartAsk,
+  Way,
+  repAt,
+  repType,
+  storageOf,
+} from "./storage"
 import {
   NEVER,
   NOTHING,
   NULL,
+  TypeNode,
   Types,
   UNKNOWN,
   intText,
@@ -60,53 +72,31 @@ import {
 } from "./table"
 import { Field, heldAt, listOf, recordOf, seenAs, slotType } from "./types"
 import { RBox, RLayouts, RNullable } from "../rep_node"
-
-// A test of a value of type `t` for type `x`.
-export type Ask = { t: i32, x: i32 }
-
-// How a value is told: `one` against literals, `others` the rest it may be, null for any; `but` as none of some literals;
-// `maybe` looks for null first; `arms` by a box's member of type `at`, stored at `rep`, and `then`; `layouts` by layout `rep`;
-// `parts` where every field at `at` passes in one of some sets; `entries` where each key (0) and value (1) does; `each` for
-// a list by one of `asks`; `numbers` for a function that is one of `of`.
-export type Look = { how: "yes" }
-  | { how: "no" }
-  // The literals and the small integer types that it may be one of.
-  | { how: "one", literals: i32[], others: i32[] | null }
-  | { how: "but", literals: i32[] }
-  | { how: "arms", arms: Way[] }
-  | { how: "layouts", ways: Way[] }
-  | { how: "parts", sets: PartAsk[][] }
-  | { how: "maybe", takesNull: boolean, rep: i32, then: Look }
-  | { how: "each", asks: Ask[] }
-  | { how: "entries", sets: PartAsk[][] }
-  | { how: "numbers", of: i32[] }
-  | { how: "unbuilt", what: string }
-
-export type Way = { at: i32, rep: i32, then: Look }
-
-export type PartAsk = { at: i32, ask: Ask }
+import { holdsItself } from "./overlaps"
+import { isNum } from "./values"
 
 export function askKey(ts: Types, a: Ask): string {
-  return typeKey(ts, a.t) + " is " + typeKey(ts, a.x)
+  return typeKey(ts, a.t) + " " + a.by + " " + typeKey(ts, a.x)
 }
 
-// How a value of type `a.t` is told to be an `a.x`.
+// How a value of type `a.t` is told to be an `a.x`. The answers to `reads` are kept, since many fields ask the same.
 export function lookOf(ts: Types, ls: Layouts, a: Ask): Look {
+  if a.by != "reads" { return lookFresh(ts, ls, a, []) }
+  const key = askKey(ts, a)
+  const had = ls.reads[key]
+  if had != null { return had }
+  const out = lookFresh(ts, ls, a, [])
+  ls.reads[key] = out
+  return out
+}
+
+function lookFresh(ts: Types, ls: Layouts, a: Ask, met: string[]): Look {
   const r = storageOf(ts, ls, a.t)
   const n = repAt(ls, r)
   const ms = membersOf(ts, a.t)
   if n is RNullable && ms.includes(NULL) {
     const some_ = ms.filter((m) => m != NULL)
-    const then = lookIn(
-      ts,
-      ls,
-      n.rnInner,
-      some_,
-      some_,
-      a.x,
-      false,
-      hasNew(ts, some_),
-    )
+    const then = if a.by != "is" { readLook(ts, ls, n.rnInner, a, met) } else { lookIn(ts, ls, n.rnInner, some_, some_, a.x, false, hasNew(ts, some_)) }
     const takesNull = membersOf(ts, a.x).includes(NULL)
     if then.how == "yes" && takesNull || then.how == "no" && !takesNull {
       return then
@@ -114,6 +104,7 @@ export function lookOf(ts: Types, ls: Layouts, a: Ask): Look {
     return { how: "maybe", takesNull, rep: n.rnInner, then }
   }
   if !(n is RBox) {
+    if a.by != "is" { return readLook(ts, ls, r, a, met) }
     return lookIn(ts, ls, r, ms, ms, a.x, false, hasNew(ts, ms))
   }
   const held = boxedAt(ts, ls, a.t, r)
@@ -121,12 +112,159 @@ export function lookOf(ts: Types, ls: Layouts, a: Ask): Look {
   let all = true
   for arm, i in ls.arms[r] {
     const { own, alone, named } = held[i]
-    const then = lookIn(ts, ls, n.rbArms[i], ms, own, a.x, alone, named)
+    // A numbered arm holds no record of another member.
+    const then = if a.by == "is" || armName(ts, arm.at) != "" { lookIn(ts, ls, n.rbArms[i], ms, own, a.x, alone, named) } else { readLook(ts, ls, n.rbArms[i], a, met) }
     if then.how != "yes" { all = false }
     if then.how != "no" { arms.push({ at: arm.at, rep: n.rbArms[i], then }) }
   }
   if arms.length == 0 { return { how: "no" } }
   return if all { { how: "yes" } } else { { how: "arms", arms } }
+}
+
+// `lookOf` for whether a value stored at `r`, which is no box, may be read as an `a.x`. `met` is that of `opens`.
+function readLook(ts: Types, ls: Layouts, r: i32, a: Ask, met: string[]): Look {
+  const n = repAt(ls, r)
+  if !(n is RLayouts) { return readAsOne(ts, ls, repType(ls, r), a, met) }
+  const ways: Way[] = []
+  for l in n.rlOf {
+    const then = readAsOne(ts, ls, repType(ls, l), a, met)
+    if then.how != "no" { ways.push({ at: -1, rep: l, then }) }
+  }
+  if ways.length == 0 { return { how: "no" } }
+  const isAll = ways.length == n.rlOf.length
+    && ways.every((x) => x.then.how == "yes")
+  return if isAll { { how: "yes" } } else { { how: "layouts", ways } }
+}
+
+// The same for one stored as an `own`, a type of one member.
+function readAsOne(
+  ts: Types,
+  ls: Layouts,
+  own: i32,
+  a: Ask,
+  met: string[],
+): Look {
+  const n = typeAt(ts, structure(ts, own))
+  const b = shapeOf(ts, own)
+  const ms = membersOf(ts, nameless(ts, a.x))
+  if n.form == "prim" {
+    const literals: i32[] = []
+    for m in ms {
+      const s = shapeOf(ts, m)
+      const base = literalBase(ts, s)
+      if s == b || widens(b, base) || base == b && a.by == "opens" {
+        return { how: "yes" }
+      }
+      if base == b { literals.push(s) }
+    }
+    return if literals.length == 0 { { how: "no" } } else { { how: "one", literals, others: null } }
+  }
+  const placeOf = (m: i32) => typeAt(ts, structure(ts, slotType(ts, ownOf(ts, m))))
+  const alike = ms.filter(
+    (m) => isOneForm(placeOf(m), n) || isFunction(ts, own) && isFunction(ts, m),
+  )
+  if n.form != "record" {
+    // A member has the value if its places may hold one that is stored so, with whatever such a one may hold.
+    const isOne = alike.some((m) => {
+      const r = storageOf(ts, ls, heldAt(ts, m))
+      const at = repAt(ls, r)
+      const ways = if at is RLayouts { at.rlOf } else { [r] }
+      if !ways.some((l) => shapeOf(ts, repType(ls, l)) == b) { return false }
+      if n.form == "func" { return true }
+      const kids = placeOf(m).kids
+      for x, k in kids {
+        if !opens(ts, ls, heldAt(ts, n.kids[k]), x, met) { return false }
+      }
+      return true
+    })
+    return if isOne { { how: "yes" } } else { { how: "no" } }
+  }
+  const sets: PartAsk[][] = []
+  for m in alike {
+    const y = placeOf(m)
+    if !y.names.every((name) => n.names.includes(name)) { continue }
+    const parts = fieldsRead(ts, ls, n, y, a, met)
+    if parts == null { continue }
+    if parts.length == 0 { return { how: "yes" } }
+    sets.push(parts)
+  }
+  return if sets.length == 0 { { how: "no" } } else { { how: "parts", sets } }
+}
+
+// Whether each value of type `t` can be read as an `x`, whatever its literals are. `met` are the questions asked so far of
+// which no answer is a no: one of them asked again is taken for a yes. So a no is kept at once, and the first question is
+// asked again until no answer changes.
+function opens(ts: Types, ls: Layouts, t: i32, x: i32, met: string[]): boolean {
+  const a: Ask = { t, x, by: "opens" }
+  const key = askKey(ts, a)
+  const had = ls.opens[key]
+  if had != null { return had }
+  if met.includes(key) { return true }
+  if met.length > 0 {
+    met.push(key)
+    const isYes = lookFresh(ts, ls, a, met).how == "yes"
+    if !isYes { ls.opens[key] = false }
+    return isYes
+  }
+  while true {
+    const before = ls.opens.length
+    const asked = [key]
+    if lookFresh(ts, ls, a, asked).how != "yes" {
+      ls.opens[key] = false
+      return false
+    }
+    if ls.opens.length == before {
+      for k in asked { ls.opens[k] = true }
+      return true
+    }
+  }
+}
+
+// The types of all layouts that a value stored as `r` may have, in a box or not. It follows what `lookFresh` does.
+function storedIn(ls: Layouts, r: i32): i32[] {
+  const n = repAt(ls, r)
+  const parts = if n is RBox { n.rbArms } else if n is RLayouts { n.rlOf } else if n is RNullable { [n.rnInner] } else { [] }
+  if parts.length == 0 { return [repType(ls, r)] }
+  const out: i32[] = []
+  for p in parts { out.push(...storedIn(ls, p)) }
+  return out
+}
+
+// What `readAsOne` asks of the fields of a record stored as `n` for it to be read as a `y`, or null where no such record is.
+function fieldsRead(
+  ts: Types,
+  ls: Layouts,
+  n: TypeNode,
+  y: TypeNode,
+  a: Ask,
+  met: string[],
+): PartAsk[] | null {
+  const out: PartAsk[] = []
+  for name, i in y.names {
+    const at = n.names.indexOf(name)
+    const t = heldAt(ts, n.kids[at])
+    // Only a `readonly` field reads a number as another type.
+    const b = shapeOf(ts, t)
+    if !y.marks[i]
+      && isNum(b)
+      && !membersOf(ts, nameless(ts, y.kids[i])).some(
+        (m) => literalBase(ts, shapeOf(ts, m)) == b,
+      ) {
+      return null
+    }
+    // The way through a link may have no end, so it is asked about by the types alone. A record
+    // may be stored with a field that its type doesn't say, which leads back too.
+    if a.by == "opens"
+      || holdsItself(ts, t, (k) => storedIn(ls, storageOf(ts, ls, k)), [], Set()) {
+      if !opens(ts, ls, t, y.kids[i], met) { return null }
+      continue
+    }
+    const ask: Ask = { t, x: y.kids[i], by: a.by }
+    const then = lookOf(ts, ls, ask)
+    if then.how == "no" { return null }
+    if then.how != "yes" { out.push({ at, ask }) }
+  }
+  return out
 }
 
 // Whether one of `ms` is at a slot of a nominal type.
@@ -518,7 +656,7 @@ function layoutLook(
     }
     const y = typeAt(ts, structure(ts, x))
     if n.form == "list" {
-      const ask = { t: heldAt(ts, n.kids[0]), x: y.kids[0] }
+      const ask = { t: heldAt(ts, n.kids[0]), x: y.kids[0], by: "is" }
       if fits(ts, ask) { return { how: "yes" } }
       // A list whose elements can none of them pass is no such list when it is empty either.
       if !membersOf(ts, ask.t).some(
@@ -533,7 +671,7 @@ function layoutLook(
       for f, i in y.names {
         const has = n.kids[n.names.indexOf(f)]
         if y.marks[i] && readsAs(ts, has, y.kids[i]) { continue }
-        const ask = { t: heldAt(ts, has), x: y.kids[i] }
+        const ask = { t: heldAt(ts, has), x: y.kids[i], by: "is" }
         if !fits(ts, ask) { parts.push({ at: stored.indexOf(f), ask }) }
       }
       sets.push(parts)
@@ -582,7 +720,7 @@ function entryAsks(ts: Types, own: i32[], asked: i32[]): PartAsk[] {
   const out: PartAsk[] = []
   for k, at in own {
     if k == NOTHING { continue }
-    const ask = { t: heldAt(ts, k), x: asked[at] }
+    const ask = { t: heldAt(ts, k), x: asked[at], by: "is" }
     if !fits(ts, ask) { out.push({ at, ask }) }
   }
   return out
@@ -676,7 +814,7 @@ function passesPast(
   met: Map<string, boolean>,
 ): boolean {
   if same(ts, k, t) || !holdsFunc(ts, k) { return false }
-  const key = askKey(ts, { t: k, x }) + askKey(ts, { t, x })
+  const key = askKey(ts, { t: k, x, by: "is" }) + askKey(ts, { t, x, by: "is" })
   const had = met[key]
   if had != null { return had }
   met[key] = false
@@ -754,7 +892,7 @@ function together(ts: Types, held: i32[]): i32 {
 // Whether a value of type `t` can pass a test for `x` or not by which functions are in it. `met` are the pairs
 // asked before.
 function splitByFunctions(ts: Types, t: i32, x: i32, met: string[]): boolean {
-  const key = askKey(ts, { t, x })
+  const key = askKey(ts, { t, x, by: "is" })
   if met.includes(key) { return false }
   met.push(key)
   const ms = membersOf(ts, slotType(ts, t))

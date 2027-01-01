@@ -1,7 +1,8 @@
 // Compiles programs to Linux files for x86-64, or with `--arm64` for 64-bit ARM, by `compiler/native/`, and compares them with what wasmtime makes of them.
 // Kind: grader
 //
-//     vl run scripts/native.vl -- [--arm64] build <file.vl> <out>
+//     vl run scripts/native.vl -- [--arm64|--macos] build <file.vl> <out>
+//     vl run scripts/native.vl -- --macos pack <folder> [<k>/<n>] [<dir>]
 //     vl run scripts/native.vl -- [--arm64] [--moves] [--short] [--checked] [--sizes 8+4|8+8] grade [<k>/<n>] [<dir>]
 //
 // `grade` takes the `k`-th of every `n` files under `<dir>` (tests/cases), runs each program that both compile, and
@@ -30,14 +31,15 @@ import {
   srcReset,
   vcDiagMsg,
 } from "../compiler/driver"
-import { SYSTEM_MODULE, nameIsFsIntrinsic } from "../compiler/check_intrinsics"
+import { SYSTEM_MODULE } from "../compiler/check_intrinsics"
 import { FLOATS_MODULE } from "../compiler/core/served"
 import { closedProgram, keepClosed } from "../compiler/core_build"
 import { Shape, shapeOf } from "../compiler/native/collect"
 import { SMALL_SIZES } from "../compiler/native/layout"
 import { Native, nativeFile } from "../compiler/native/program"
 import { ARM64 } from "../compiler/native/arm64_machine"
-import { forProcessor } from "../compiler/native/system"
+import { ARM64_MAC } from "../compiler/native/arm64_mac"
+import { forProcessor, servedFor } from "../compiler/native/system"
 import { X64 } from "../compiler/native/x64_machine"
 import { die, vlFilesIn } from "./lib/common"
 import { makeTempDir } from "./lib/corpus"
@@ -89,8 +91,22 @@ function folderOf(file: string): string {
 }
 
 // `frames`: the places that a trap names, without their columns: wasm puts a call into the statement that reads what it
-// gives, and there the frame has the statement's.
-type Ran = { out: string, code: i32, trap: string, frames: string[] }
+// gives, and there the frame has the statement's. `absent`: only wasm can't have the program, as with `std:timer`, which
+// the engine lacks, or an export named `memory`.
+type Ran = {
+  out: string,
+  code: i32,
+  trap: string,
+  frames: string[],
+  absent: boolean,
+}
+
+// Cases whose two stacks differ and are both right: a job that is sent to another thread has other frames than one that
+// runs in place, and wasm wraps a function where a value with another type is wanted.
+const OWN_FRAMES = [
+  "tests/cases/closures/block-lambda-that-never-ends.vl",
+  "tests/cases/std/thread-trap.vl",
+]
 
 // Whether `own` has all of `theirs`, in that order. Under wasmtime a small function copied into its caller has no frame.
 function hasAll(own: string[], theirs: string[]): boolean {
@@ -107,7 +123,8 @@ function ran(argv: string[]): Ran {
   if r is IoError { die("native: could not start \{argv[0]}: \{r.msg}", 2) }
   let trap = ""
   const frames: string[] = []
-  for l in decodeUtf8Lossy(r.stderr).split("\n") {
+  const said = decodeUtf8Lossy(r.stderr)
+  for l in said.split("\n") {
     // Where wasmtime has more to say of one, it numbers its lines.
     const words = l.trim().split(" ")
     if l.startsWith("    at ") && words.length > 1 {
@@ -124,7 +141,14 @@ function ran(argv: string[]): Ran {
       trap = l.slice(at + head.length, l.length).trim().replaceAll("wasm ", "")
     }
   }
-  return { out: decodeUtf8Lossy(r.stdout), code: r.code, trap, frames }
+  return {
+    out: decodeUtf8Lossy(r.stdout),
+    code: r.code,
+    trap,
+    frames,
+    absent: said.includes("which this engine does not provide")
+      || said.includes("(emit error)"),
+  }
 }
 
 function makeRunnable(path: string, file: u8[]) {
@@ -142,6 +166,7 @@ function grade(files: string[]) {
   let refused = 0
   let unbuilt = 0
   let differ = 0
+  let alone = 0
   makeRunnable(exe, [])
   for f in files {
     const n = compiled(f)
@@ -170,7 +195,11 @@ function grade(files: string[]) {
     writeFile(exe, n.file)
     const own = ran([...by, exe])
     const theirs = ran([VL, "run", f, "--compiler", seed])
-    const what = if own.out != theirs.out { "output" } else if own.code != theirs.code { "exit code \{own.code}, not \{theirs.code}" } else if own.trap != theirs.trap { "trap `\{own.trap}`, not `\{theirs.trap}`" } else if !hasAll(own.frames, theirs.frames) { "frames `\{own.frames.join(", ")}`, not `\{theirs.frames.join(", ")}`" } else { "" }
+    if theirs.absent {
+      alone += 1
+      continue
+    }
+    const what = if own.out != theirs.out { "output" } else if own.code != theirs.code { "exit code \{own.code}, not \{theirs.code}" } else if own.trap != theirs.trap { "trap `\{own.trap}`, not `\{theirs.trap}`" } else if !OWN_FRAMES.includes(f) && !hasAll(own.frames, theirs.frames) { "frames `\{own.frames.join(", ")}`, not `\{theirs.frames.join(", ")}`" } else { "" }
     if what != "" {
       print("differs: \{f}: \{what}")
       differ += 1
@@ -181,11 +210,44 @@ function grade(files: string[]) {
     }
   }
   print(
-    "native: \{same} the same, \{traps} the same with a trap, \{differ} differ, \{refused} refused, \{unbuilt} not built",
+    "native: \{same} the same, \{traps} the same with a trap, \{differ} differ, \{refused} refused, \{unbuilt} not built, \{alone} only native",
   )
   const names = needs.keys().sorted((x, y) => (needs[x] ?? 0) > (needs[y] ?? 0))
   for x in names.slice(0, 12) { print("  \{needs[x] ?? 0} need \{x}") }
   if differ > 0 || same == 0 { exit(1) }
+}
+
+// Puts the program of each of `files` into folder `to`, and beside it what the one for this machine writes and ends with, for
+// another machine to compare. `own` keeps the names of two shares apart.
+function pack(files: string[], to: string, own: string) {
+  const other = machine
+  const exe = makeTempDir() + "/program"
+  let n = 0
+  let refused = 0
+  for f in files {
+    machine = other
+    const theirs = compiled(f)
+    if theirs == null || theirs.file.length == 0 {
+      refused += 1
+      continue
+    }
+    if theirs.wrong.length > 0 {
+      die("native: \{f}: \{theirs.wrong.join("; ")}", 1)
+    }
+    machine = X64
+    const here = compiled(f)
+    if here == null { die("native: \{f} is made for one machine alone", 1) }
+    makeRunnable(exe, here.file)
+    const r = runProgram("timeout", ["10", exe])
+    if r is IoError { die("native: " + r.msg, 2) }
+    const at = "\{to}/\{own}-\{n}"
+    makeRunnable(at, theirs.file)
+    writeFile(at + ".out", r.stdout)
+    writeFile(at + ".err", r.stderr)
+    writeFile(at + ".code", "\{f} \{r.code}\n".bytes())
+    n += 1
+  }
+  print("native: \{n} packed, \{refused} not")
 }
 
 const given = programArgs()
@@ -194,6 +256,10 @@ let args: string[] = given
 if args.length > 0 && args[0] == "--arm64" {
   machine = ARM64
   by = ["qemu-aarch64-static", "-cpu", "cortex-a53"]
+  args = args.slice(1, args.length)
+}
+if args.length > 0 && args[0] == "--macos" {
+  machine = ARM64_MAC
   args = args.slice(1, args.length)
 }
 if args.length > 0 && args[0] == "--moves" {
@@ -214,15 +280,7 @@ if args.length > 1 && args[0] == "--sizes" {
 }
 setOptimized(1)
 keepClosed()
-setHostModules(
-  [
-    {
-      key: SYSTEM_MODULE,
-      serves: (name) => name == "extern" || nameIsFsIntrinsic(name),
-    },
-    { key: FLOATS_MODULE, serves: (name) => name == "print" },
-  ],
-)
+setHostModules(servedFor(machine))
 if args.length == 3 && args[0] == "build" {
   const n = compiled(args[1], folderOf(args[1]))
   if n == null {
@@ -238,18 +296,26 @@ if args.length == 3 && args[0] == "build" {
     die("native: the compiler made a mistake: " + n.wrong.join("; "), 2)
   }
   makeRunnable(args[2], n.file)
-} else if args.length > 0 && args[0] == "grade" {
-  const part = (if args.length > 1 { args[1] } else { "1/1" }).split("/")
+} else if args.length > 0
+  && args[0] == (if machine === ARM64_MAC { "pack" } else { "grade" }) {
+  const isPack = args[0] == "pack"
+  const to = if isPack && args.length > 1 { args[1] } else { "" }
+  args = args.slice(if isPack { 2 } else { 1 }, args.length)
+  const part = (if args.length > 0 { args[0] } else { "1/1" }).split("/")
   const k = parseI32(part[0]) ?? 1
   const n = parseI32(part[1]) ?? 1
-  const dir = if args.length > 2 { args[2] } else { "tests/cases" }
+  const dir = if args.length > 1 { args[1] } else { "tests/cases" }
   const all = vlFilesIn(dir)
   if all is IoError { die("native: " + all.msg, 2) }
   const own: string[] = []
   for f, i in all {
-    if i % n == k - 1 { own.push(dir + "/" + f) }
+    // A case that the checker refuses has no program to run.
+    if i % n == k - 1 && !f.includes("/error-") { own.push(dir + "/" + f) }
   }
-  grade(own)
+  if isPack { pack(own, to, "\{k}") } else { grade(own) }
 } else {
-  die("usage: native.vl build <file.vl> <out> | grade [<k>/<n>] [<dir>]", 2)
+  die(
+    "usage: native.vl [--arm64|--macos] build <file.vl> <out> | grade [<k>/<n>] [<dir>] | pack <folder> [<k>/<n>] [<dir>]",
+    2,
+  )
 }
