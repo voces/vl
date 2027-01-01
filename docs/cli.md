@@ -57,8 +57,8 @@ Both refuse the same calls, also those that `-O` would remove. The module is the
 
 ## Native programs for Linux
 
-`vl build app.vl --target=linux-x64 -o app` writes a program for Linux on x86-64 instead of a WebAssembly module: one
-file that needs nothing else installed. It works from every system that runs `vl`. Copy the file to the Linux machine and run it;
+`vl build app.vl --target=linux-x64 -o app` writes a program for Linux on x86-64 instead of a WebAssembly module, and
+`--target=linux-arm64` one for Linux on 64-bit ARM: one file that needs nothing else installed. It works from every system that runs `vl`. Copy the file to the Linux machine and run it;
 where it was written on Windows or copied without its rights, `chmod +x app` first.
 
 The file names its functions and source lines, so gdb, LLDB, `perf` and editors that use them can stop at a line, step and show

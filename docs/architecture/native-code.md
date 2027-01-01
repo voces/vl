@@ -5,7 +5,7 @@
 **Status:** partial
 
 **Invariant.** A program becomes a native file only if every part of its closed Logical IR has code, and
-`compiler/native/x64.vl` alone writes the bytes, each operand exactly. Whenever a collection of new objects starts, every place in an old object
+its processor's `compiler/native/x64.vl` or `arm64.vl` alone makes the instructions, each operand exactly. Whenever a collection of new objects starts, every place in an old object
 or a constant that refers to a new one has its mark. Every address behind a call has the place of the statement that the call was written for, so a pass
 that copies, replaces or drops a statement moves its spans. Every byte of code has one place, and one way back to its caller
 whatever way the code came there. Every timer and socket has one owner, given when it is made.
@@ -25,7 +25,7 @@ empty. A call without the place
 of the statement being written. A byte of code whose function has two ways back to its caller, by where the code came
 from: `asm.vl:follow` works the way out from the same steps that the checker reads, over every branch, and a program with
 a place that has two is not made (`Asm.torn`). An operation that depends on the flags another one left, or shared code
-that knows the processor: flags are no part of `Machine`, and only the files of x86-64 import `x64.vl`, which
+that knows the processor: flags are no part of `Machine`, and only the files of a processor import `x64.vl` or `arm64.vl`, which
 `tests/vl/native/x64.test.vl` checks. A way on behind a construct whose arms
 all end, as only the assembler is asked for one (`asm.vl:isOver`), and an arm written later goes to no label around it
 (`code.vl:branchesOut`). A native test reported as passed while a timer or socket that its body
@@ -38,7 +38,8 @@ made, or that a call of one of those made, is still open.
   the generator says what to do and where the operands are. It names registers by their use, `T0` or `HEAP_START`, and the
   runtime's own routines are written in the same operations, so each processor has all of them. Where a
   processor needs to know more, the shared code says it by an operation of its own, and never asks which processor it is.
-  `compiler/native/x64_machine.vl:X64` is x86-64, whose operations are in the files `x64_*.vl`.
+  `compiler/native/x64_machine.vl:X64` is x86-64, whose operations are in the files `x64_*.vl`,
+  and `arm64_machine.vl:ARM64` is 64-bit ARM, in `arm64_*.vl`.
 - **Instructions of x86-64.** An instruction is a constant that holds its opcode, its fixed prefix and which operand is one byte
   wide. `compiler/native/x64.vl:ins` alone turns it, a register and a place into bytes, so that REX, ModRM, SIB and
   displacement have one writer. The shapes with a constant, a digit or a label are functions beside it.
@@ -47,17 +48,28 @@ made, or that a call of one of those made, is still open.
   label with no place.
   `asm.vl:follow` alone knows whether code goes on and which labels something written so far goes to. `code.vl` asks it by
   `isOver`: before each statement, behind each arm and construct, and at the function's end.
-- **ARM.** `compiler/native/arm64.vl` has the instructions of 64-bit ARM as numbers, each operand held to its bits.
-  No program is made of them. `tests/vl/native/arm64.test.vl` compares them with GNU's assembler.
+- **Instructions of ARM.** `compiler/native/arm64.vl` has those of ARMv8.0, which every 64-bit processor runs, as
+  numbers, each operand held to its bits. `tests/vl/native/arm64.test.vl` compares them with GNU's assembler. An operand that
+  doesn't fit goes by way of x16, x17, x30, v16 or v17, which no step names and which hold nothing between two operations. x18 belongs to the
+  system on some of them and is never used.
+- **The stack and calls on ARM.** The program's `STACK` is x26, since the processor's own may only stand at multiples of 16
+  where memory is reached by it. A call leaves the way back in x30, and what is called puts it on that stack first
+  (`Machine.arrive`), so a frame is the same on every processor, and x30 is free inside a function. Code that goes
+  on in a function without calling it takes it off again (`Machine.depart`, `goOn`), and `asm.vl:enter` does so where the code in front
+  runs into one.
+- **Far branches.** A branch on a condition reaches 1 MB on ARM. Where one of a program is too far, `program.vl:nativeFile`
+  writes the whole program again with `Asm.isFar`, and then such a branch goes around a jump, which reaches 128 MB.
+- **What traps.** Where ARM's division gives 0 or the least number, and its conversion the nearest one that fits, code in front or
+  behind asks, and stops the program for the reason that x86-64 gives.
 - **The file.** `compiler/native/elf.vl:elfFile` takes the parts of memory, with their bytes and rights, and writes a
   static file that Linux loads at any address. It knows no instruction. A program has one part, which nothing writes to:
   the code, then what the module's variables begin with, then the texts. Those could run as code, which nothing jumps
   to; one part keeps every distance known here.
-- **The thread's block.** `THREAD` (r15) points to it from the moment the first code has made it, right above the stack in one
+- **The thread's block.** `THREAD` points to it from the moment the first code has made it, right above the stack in one
   mapping; before that only `Runtime.send` may be called. It holds the state of the prints, the stack's limit, the
   heap's words, the module's variables, the bytes that wait to be printed and an entry for each of the heap's blocks,
   laid out beside `OUT_LEN` in `compiler/native/gen.vl`. They are reached through a register, and not by their distance
-  from the code, so that each thread can have its own. The word for the heap's start is the source, and `HEAP_START` (r14)
+  from the code, so that each thread can have its own. The word for the heap's start is the source, and `HEAP_START`
   a copy that the first code loads.
 - **Input.** `compiler/core/closed.vl:Closed`: the functions after every pass that both backends share, the types of
   their objects, what the module's variables hold first, and the host's functions by name. A build for `-O` makes it,
@@ -99,13 +111,13 @@ made, or that a call of one of those made, is still open.
   `compiler/native/frames.vl:calls` alone says which statements change the other registers, and `helperOf` there which
   operation calls a shared helper. The homes, the space for arguments and the lists of references all ask them, and a
   call that they don't name is a mistake where it is written (`callFn`).
-- **Placement.** `compiler/native/x64.vl:toLine` alone fills up to a line of the processor's cache, 64 bytes.
+- **Placement.** `Machine.toLine` alone fills up to a line of the processor's cache, 64 bytes.
   `compiler/native/code.vl` asks it before each function and before the place where a loop's branch back goes, so that the
   speed of both depends little on the code before them. The runtime's routines, the loops inside one operation and a
   function that goes on in itself at its end stand where they fall.
 - **Operations.** They read their operands wherever they are, work in registers that hold no variable (`T0` to `T3`, `F0`,
-  `F1`, `F15`: rax, rcx, rdx, r11, xmm0, xmm1, xmm15), and write their target last. `compiler/native/numbers.vl` says which
-  one an operation of the IR is, and `x64_numbers.vl` how x86-64 does it. A question is a value (`asm.vl:Test`) until
+  `F1`, `F15`), and write their target last. `compiler/native/numbers.vl` says which
+  one an operation of the IR is, and `x64_numbers.vl` and `arm64_numbers.vl` how a processor does it. A question is a value (`asm.vl:Test`) until
   `goIf` or `setIf` writes it, so no operation relies on the flags that another left. A signed division or remainder by a constant from 2 to 2^30 is a multiplication by its reciprocal, 32 and 64 bits wide.
 - **Objects.** `compiler/native/layout.vl` alone knows how wide a header and a reference are, 4 bytes each or 8, and
   where each part of an object stands: at the lowest free place that fits, so that a type agrees with the one it
@@ -116,8 +128,8 @@ made, or that a call of one of those made, is still open.
   reference into an object that the program had before, and is told that object ("Marks"). An object's parts are read when there
   is room for it, not before.
 - **Arrays.** `compiler/native/arrays.vl` has what is done with them. The length stands right behind the header, and a new
-  array is all zeros. Reads and writes of one array and index variable that follow each other use one address, in rax and
-  rcx, with the constant in the instruction: `compiler/native/arrays.vl:isNear` looks through the steps written since, and a
+  array is all zeros. Reads and writes of one array and index variable that follow each other use one address, in `T0` and
+  `T1`, with the constant in the instruction: `compiler/native/arrays.vl:isNear` looks through the steps written since, and a
   call, a jump, a label or a write to either register or variable ends it. The checker doesn't know which
   element an address is of: `isNear` alone answers for that. Who reads or writes one element has asked for the bounds; a copy of several, which references may be
   among, asks itself. A sum of lengths too large for an `i32` wraps: to less than 0, and the new array ends the program as
@@ -130,20 +142,29 @@ made, or that a call of one of those made, is still open.
   signed, and stops the program behind it, so a wrong position reaches other buffers but never an object. A constant
   position inside what the program begins with is not compared. A program without raw memory has none of this.
 - **Vectors.** `compiler/native/x64_vectors.vl` writes every operation on a `v128` with SSE4.2, which the first code asks
-  the processor for. A vector lives in one SSE register, or in two slots of the frame, of which its place names the
+  the processor for, and `arm64_vectors.vl` with what every ARM processor of 64 bits has. A vector lives in one float register, or in two slots of the frame, of which its place names the
   lower. One of the module's variables has two cells behind those of all others, and 16 bytes hold one in an object or
   an array. Nothing is aligned to 16, so only moves that allow this touch memory. Registers that calls keep are saved by
-  8 bytes alone, so a vector that lives over a call has slots. A NaN comes out with the bits that the wasm build gives
-  it.
+  8 bytes alone, so a vector that lives over a call has slots. The sign and the other bits of a NaN are the processor's.
 - **Atomic operations.** `compiler/native/memory.vl:atomic` asks for the alignment first and then for the end, as wasm's
-  engines do. On x86-64 every change of memory is one loop around `lock cmpxchg` (`x64_atomics.vl`). A program has one thread, so a
-  notify wakes nobody, and a wait is a trap, but in shared memory where the value is not the awaited one.
+  engines do. A program has one thread, so a notify wakes nobody, and a wait is a trap, but in shared memory where the value
+  is not the awaited one. Wasm asks for one order
+  of all atomic operations that every thread sees. What gives it, in `x64_atomics.vl` and `arm64_atomics.vl`:
+
+  | Operation | x86-64 | ARM |
+  | --- | --- | --- |
+  | load | `mov` | `ldar` |
+  | store | `mov`, then `mfence` | `stlr` |
+  | add, subtract, and, or, xor, exchange | loop around `lock cmpxchg` | loop of `ldaxr` and `stlxr` |
+  | compare and exchange | `lock cmpxchg` | the same loop, left after `ldaxr` where the value differs |
+  | fence | `mfence` | `dmb ish` |
+
 - **Constants.** The objects that the module's variables begin with and the literal texts (`compiler/native/constants.vl`) are copied
   from the file to the heap, behind the area for new objects, where they stay. Those with a reference that the program can change come first,
   and a collection reads only them.
 - **What a frame holds.** Objects may move at a call and where a new one finds no room. For each such place
   `compiler/native/frames.vl:readsOf` says what is read afterwards, and `Gen.sites` lists the references among it by
-  their distance from rbp. A reference that lives over a call has a slot. Where there is no room, code behind the
+  their distance from `FRAME`. A reference that lives over a call has a slot. Where there is no room, code behind the
   function saves the registers in slots of its own, so the usual way costs a compare and a branch.
 - **Collector.** `compiler/native/collect.vl` is Logical IR over addresses, which the generator writes like any other
   function. The heap is up to 32 GB. It begins with an area of 32 MiB for new objects, of which 4 MiB are used, or four
@@ -159,7 +180,7 @@ made, or that a call of one of those made, is still open.
   alive whatever the sizes of what moves, less some 60 blocks and the constants: almost 14 GB, and almost 16 GB of small
   objects. Large arrays that lie scattered, dead or alive, can leave no place for a block before that, which ends the
   program. Where the system has fewer addresses the heap is smaller, and 160 blocks at least.
-  It finds a frame's list by its return address, the frames by rbp, and the variables by what the code reads or writes
+  It finds a frame's list by its return address, the frames by `FRAME`, and the variables by what the code reads or writes
   there as references.
 - **Marks.** A collection of new objects doesn't read the old ones, so it has to know which refer to new ones. `putRef`
   asks behind each write whether the reference is one to a new object and the object written to an old one or a constant:
@@ -168,17 +189,17 @@ made, or that a call of one of those made, is still open.
   `arrays.vl:writeNote` sets a bit for that very place, and adds the bit's word to a list where it had none. So a place
   counts once however often it is written, the list can't overflow, and a large array costs what was written and not its
   length. Bits and list lie behind the heap and take a sixteenth of its addresses, and memory only where they are used.
-- **Calls.** Arguments come in rdi, rsi, r8, r9, r10 and xmm2 to xmm7, vectors before floats, the rest on the stack, and
-  results in rax or xmm0, or, for a record given back as its fields, in up to six and seven registers
-  (`homes.vl:resultHomes`). rbx, r12, r13 and xmm8 to xmm14 are kept over a call. A caller keeps the space for stack
+- **Calls.** Arguments come in `A0` to `A4` and the float registers 2 to 7, vectors before floats, the rest on the stack, and
+  results in `T0` or `F0`, or, for a record given back as its fields, in up to six and seven registers
+  (`homes.vl:resultHomes`). `S0` to `S2` and the float registers 8 to 14 are kept over a call. A caller keeps the space for stack
   arguments at the end of its frame, as much as the function and all that may take its place need
   (`compiler/native/chains.vl:findChains`), and every function ends in a plain return. So a call at a function's end is
   a jump whatever the two take (not one inside a block, or whose value is retagged first), and one of the function
   itself goes behind the opening of its frame.
 - **Frames.** A function has none where its calls all take its place, it makes no object and it has no slots, saved
-  registers or stack arguments. Every other pushes rbp and points it there, so the return address is at `rbp + 8`, and
-  rbp leads to the frame of each caller up to a 0. Below it are the saved registers, the slots, and the space for
-  arguments, all reached from rbp but the last. The code of `compiler/native/start.vl` makes no frame, and the stack's
+  registers or stack arguments. Every other pushes `FRAME` and points it there, so the return address is at `FRAME + 8`, and
+  `FRAME` leads to the frame of each caller up to a 0. Below it are the saved registers, the slots, and the space for
+  arguments, all reached from `FRAME` but the last. The code of `compiler/native/start.vl` makes no frame, and the stack's
   check runs before a function has its own.
 - **Machine form.** Each instruction adds to `Asm.steps` what it reads and writes, where it goes and what a call loses,
   in words that name no processor (`compiler/native/machine.vl:Step`). A variable's place carries the variable
@@ -204,8 +225,8 @@ made, or that a call of one of those made, is still open.
   (`ir_copy.vl:noteCopied`). `compiler/source_places.vl:placesIn` turns them into a place for each statement before `raw.vl` spells it
   out. `asm.vl:Asm.place` is where the code being written stands, and every call adds a row to `Asm.rows` where that
   changed. A check that fails jumps to a call of its own behind the function (`asm.vl:trapTo`), so what stopped the
-  program always stands behind a call too. `start.vl:writeStopped` goes over the frames by rbp. The last bit of a row
-  says that rbp is not that function's frame, and then the caller's address is at the stack's top. It makes no object, since
+  program always stands behind a call too. `start.vl:writeStopped` goes over the frames by `FRAME`. The last bit of a row
+  says that `FRAME` is not that function's frame, and then the caller's address is at the stack's top. It makes no object, since
   the heap or the stack may be full. The tables are a third of the size of the code, and are read only by a trap.
 - **Tools.** A program written to a file can be read by gdb, LLDB, `perf` and the like: `dwarf.vl` writes each function as
   an ELF symbol, and in version 4 of DWARF its lines, the functions copied into it, and how to find its caller at every
@@ -274,12 +295,14 @@ made, or that a call of one of those made, is still open.
   reach. A change to
   `compiler/native/` also runs `vl run scripts/native.vl -- grade` by hand, also with `--moves` and `--sizes`, which
   compares every program of `tests/cases` that has native code with wasmtime: output, exit code and trap reason.
+  `--arm64` does it for ARM under `qemu-aarch64-static`. The tests above build their programs for ARM too, and run those
+  instead where `VL_ARM64_RUN` holds the command that runs one. CI sets none, so it only builds them.
 
 ## Status and gaps
 
-Programs are made for x86-64 alone. Beside its own files these know it: `linux.vl` has the numbers of its system calls, `elf.vl`
-and `dwarf.vl` say its name and registers to tools, `tools/vl/profile.vl` reads those, and `asm.vl:follow` and `machine.vl`
-count on a call that leaves the return address on the stack.
+Programs are made for Linux on x86-64 and on 64-bit ARM. `system.vl:forProcessor` gives `linux.vl` the numbers of its
+processor (`Machine.linux`), and a file says that processor's number and page (`elf.vl`). `vl run --profile` reads
+x86-64 alone (`tools/vl/profile.vl`).
 
 It compiles numbers, vectors, booleans, control flow, calls between known functions, module variables, records, boxes, values of
 several types, function values, lists, texts, maps, sets, raw memory, atomic operations, prints, and what std asks of a host. A program has one thread. It

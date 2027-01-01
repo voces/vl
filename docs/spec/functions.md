@@ -2063,9 +2063,11 @@ print(fill(7, { a: 0, b: 0 }).b) // prints 7
 - a walk whose body holds a lambda or a nested function;
 - a label on the walk. A walk is not a loop: `break` and `continue` in it act on the loop around it, and
   are refused if there is none;
-- setting ([statements.md §S2.3a](statements.md#s2-3a)) or building a field whose type has a function type anywhere in it.
+- building a record with `let r: T` and `r.[f] = v` ([statements.md §S2.3a](statements.md#s2-3a)) if a field's type has
+  a function type anywhere in it.
 
-A walk that only reads takes a record with such a field too:
+Reading such a field, assigning it in a finished record ([T9.12b](#t9-12b)), and building the record with
+`{ for field f: F in T: … }` are accepted:
 
 ```vl
 function sum<T>(x: T): i32 {
@@ -2088,7 +2090,7 @@ print(sum({ a: 1, onClick: () => 2 })) // prints 3
 
 ```vl
 function copy<T>(x: T): T { return { for field f: F in T: x.[f] } }
-print(copy({ a: 1, onClick: () => 2 }).a) // refused: field `onClick` holds a function, which a record built by a walk cannot have yet
+print(copy({ a: 1, onClick: () => 2 }).onClick()) // prints 2
 ```
 
 A call for a type that is not a record is refused:
@@ -2202,6 +2204,8 @@ print(u.hp) // prints 9
 u.assign({ hp: "x" }) // refused: `self.hp`: expected i32, got string
 u.assign({ id: 2 }) // refused: `id` is read-only in Unit, so this code may not write it
 ```
+
+`assign` from `std:copy` does this too, and merges records further in ([std.md §STD3.15c](std.md#std3-15c)).
 
 A walk takes the fields of the type, not the ones you wrote. A field left out of a literal for a declared type is null
 ([records.md §T4.4](records.md#t4-4)), and is written too:

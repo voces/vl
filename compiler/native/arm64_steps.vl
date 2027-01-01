@@ -1,0 +1,788 @@
+// The operations of `asm.vl:Machine` but for those on numbers, as code for 64-bit ARM, and what all of that code is written
+// with. Every instruction has its steps from the operation that it is part of.
+//
+// The program's stack pointer is an ordinary register, since the processor's own may only stand at multiples of 16 where
+// memory is reached by it. A call leaves the way back in a register, and what is called puts it on that stack (`arrive`), so
+// a frame looks as on every other processor. `X` and `Y` are used inside an operation alone and no step names them.
+import {
+  A0,
+  A1,
+  Asm,
+  Bits,
+  ChangeOp,
+  FRAME,
+  Fix,
+  FrameSize,
+  RegKind,
+  STACK,
+  Source,
+  T0,
+  T1,
+  T2,
+  TakeAsk,
+  Width,
+  bind,
+  does,
+  fitting,
+  isSame,
+  isSse,
+  memAt,
+  newLabel,
+  wayBack,
+} from "./asm"
+import { Mem, NONE, Place, regOf } from "./machine"
+import {
+  ADD,
+  ADDRESS,
+  AND,
+  ANDS,
+  ASR,
+  ASRV,
+  BITS_OF,
+  CALL,
+  CC_EQ,
+  CC_GT,
+  CC_LO,
+  CC_LT,
+  CC_NE,
+  CSEL,
+  EOR,
+  FROM_BITS,
+  GO,
+  GO_TO,
+  LOAD_64,
+  LOAD_AFTER,
+  LOAD_F32,
+  LOAD_F64,
+  LOAD_S16,
+  LOAD_S8,
+  LOAD_SX16,
+  LOAD_SX32,
+  LOAD_SX8,
+  LOAD_U16,
+  LOAD_U32,
+  LOAD_U8,
+  LOAD_V128,
+  LSL,
+  LSLV,
+  LSR,
+  LSRV,
+  MADD,
+  MSUB,
+  NOP,
+  ORR,
+  PAGE_ADDRESS,
+  RET,
+  SBFM,
+  SP,
+  STOP,
+  STORE_16,
+  STORE_32,
+  STORE_64,
+  STORE_8,
+  STORE_F32,
+  STORE_F64,
+  STORE_FIRST,
+  STORE_V128,
+  SUB,
+  SUBS,
+  SYSTEM_CALL,
+  UBFM,
+  UDIV,
+  UXTX,
+  V0,
+  ZR,
+  addressOf,
+  aim as aimWord,
+  atDisp,
+  atIndex,
+  between,
+  bits,
+  byReg,
+  canAim,
+  choose,
+  constant,
+  fitsMask,
+  fitsSum,
+  goWhere,
+  goZero,
+  multiply,
+  reaches,
+  shifted,
+  stepping,
+  sum,
+  three,
+  two,
+  vectorCopy,
+  vectorZero,
+  widthOf,
+  withImm,
+} from "./arm64"
+
+// ── registers ────────────────────────────────────────────────────────────────
+
+export const X = 16
+export const Y = 17
+export const VX = V0 + 16
+export const VY = V0 + 17
+// Where a call leaves the way back.
+export const BACK = 30
+
+// The processor's register for each of `asm.vl`'s whole ones, `T0` to `THREAD` in the order of their numbers. The system
+// takes the number of a call in x8 and its arguments in x0 to x5, where `asm.vl:Machine.system` has them. x18 belongs to
+// the system on some of them.
+const WHOLE = [8, 6, 2, 19, 26, 29, 1, 0, 4, 5, 3, 7, 20, 21, 28, 27]
+
+export function own(r: i32): i32 {
+  const n = regOf(r)
+  return if n < 16 { WHOLE[n] } else { V0 + n - 16 }
+}
+
+export function put(a: Asm, word: i32) {
+  for k in 0 until 4 { a.code.push((word >> (8 * k)) as% u8) }
+}
+function putAll(a: Asm, words: i32[]) {
+  for w in words { put(a, w) }
+}
+
+// ── memory ───────────────────────────────────────────────────────────────────
+
+// A place in memory by the processor's own registers.
+export type At = { base: i32, index: i32, scale: i32, disp: i32 }
+export function atOf(m: Mem): At {
+  return {
+    base: own(m.base),
+    index: if m.index < 0 { -1 } else { own(m.index) },
+    scale: m.scale,
+    disp: m.disp,
+  }
+}
+
+// Loads or stores register `t`, by way of `Y` where no instruction reaches so far.
+export function access(a: Asm, op: i32, t: i32, m: At) {
+  let base = m.base
+  let disp = m.disp
+  if !reaches(op, disp) || m.index >= 0 && disp != 0 {
+    if m.index >= 0 && reaches(op, disp) {
+      put(a, sum(ADD, true, Y, base, m.index, UXTX, m.scale))
+      return put(a, atDisp(op, t, Y, disp))
+    }
+    putAll(a, constant(Y, disp as i64))
+    put(a, three(ADD, true, Y, Y, base))
+    base = Y
+    disp = 0
+  }
+  if m.index < 0 { return put(a, atDisp(op, t, base, disp)) }
+  if m.scale == 0 || m.scale == widthOf(op) {
+    return put(a, atIndex(op, t, base, m.index, UXTX, m.scale > 0))
+  }
+  put(a, sum(ADD, true, Y, base, m.index, UXTX, m.scale))
+  put(a, atDisp(op, t, Y, 0))
+}
+
+// Puts the address of `m` in register `d`.
+export function addressTo(a: Asm, d: i32, m: At) {
+  const far = if m.disp < 0 { -(m.disp as i64) } else { m.disp as i64 }
+  const op = if m.disp < 0 { SUB } else { ADD }
+  if m.index >= 0 {
+    if m.disp == 0 {
+      return put(a, sum(ADD, true, d, m.base, m.index, UXTX, m.scale))
+    }
+    put(a, sum(ADD, true, Y, m.base, m.index, UXTX, m.scale))
+    return addressTo(a, d, { base: Y, index: -1, scale: 0, disp: m.disp })
+  }
+  if fitsSum(far) { return put(a, withImm(op, true, d, m.base, far)) }
+  // `Y` may be the base.
+  putAll(a, constant(X, far))
+  put(a, three(op, true, d, m.base, X))
+}
+
+// ── values ───────────────────────────────────────────────────────────────────
+
+// The instructions that load and store all of a value of up to eight bytes.
+function loadOf(t: i32): i32 { return if t >= V0 { LOAD_F64 } else { LOAD_64 } }
+function storeOf(t: i32): i32 {
+  return if t >= V0 { STORE_F64 } else { STORE_64 }
+}
+
+// Copies all bits of a register of up to eight bytes, or of 16 between float ones.
+export function same(a: Asm, d: i32, n: i32) {
+  if d == n { return }
+  if d < V0 {
+    return put(
+      a,
+      if n < V0 { three(ORR, true, d, ZR, n) } else { between(BITS_OF, true, true, d, n) },
+    )
+  }
+  put(
+    a,
+    if n < V0 { between(FROM_BITS, true, true, d, n) } else { vectorCopy(d, n) },
+  )
+}
+
+// Puts constant `v` in register `d`.
+export function constantTo(a: Asm, d: i32, v: i64) {
+  if d < V0 { return putAll(a, constant(d, v)) }
+  if v == 0 { return put(a, vectorZero(d)) }
+  putAll(a, constant(X, v))
+  put(a, between(FROM_BITS, true, true, d, X))
+}
+
+// The register that has `x` of kind `kind`: its own, or `t`, one of the kind, which gets it. It says what is read.
+export function inOwn(a: Asm, x: Source, kind: RegKind, t: i32): i32 {
+  if x is Bits {
+    constantTo(
+      a,
+      t,
+      if kind == "i32" || kind == "f32" { x.bits & 0xffffffff } else { x.bits },
+    )
+    return t
+  }
+  does(a, "ask", NONE, x, 0)
+  if !(x is i32) {
+    access(a, loadKind(kind), t, atOf(x))
+    return t
+  }
+  const r = own(x)
+  if (r >= V0) == (t >= V0) { return r }
+  same(a, t, r)
+  return t
+}
+function loadKind(kind: RegKind): i32 {
+  return match kind {
+    "i32" => LOAD_U32
+    "f32" => LOAD_F32
+    "f64" => LOAD_F64
+    "v128" => LOAD_V128
+    "i64" | "ref" | "none" => LOAD_64
+  }
+}
+
+// The same where a constant 0 may be read from the register that is always 0.
+export function inOwnOrZero(a: Asm, x: Source, kind: RegKind, t: i32): i32 {
+  return if x is Bits && x.bits == 0 { ZR } else { inOwn(a, x, kind, t) }
+}
+
+// The register to make a value in that goes to `to`: that one, or `t` where `to` is none of its kind. `done` then puts it
+// there, as something made of `from`.
+export function aimAt(to: Place, t: i32): i32 {
+  return if to is i32 && isSse(to) == (t >= V0) { own(to) } else { t }
+}
+export function done(a: Asm, to: Place, r: i32, from: Place = NONE) {
+  if to is i32 {
+    same(a, own(to), r)
+  } else {
+    access(a, storeOf(r), r, atOf(to))
+  }
+  does(a, "into", to, from, 0)
+}
+
+// The upper half of place `p` in the frame, for a vector.
+export function upper(p: Mem): Mem {
+  return { base: p.base, index: p.index, scale: p.scale, disp: p.disp + 8 }
+}
+
+export function move(a: Asm, to: Place, from: Source, kind: RegKind) {
+  if from is Bits {
+    const isVector = kind == "v128"
+    // The only constant of the kind.
+    if isVector && from.bits != 0 { __trap__() }
+    const all = if kind == "i32" || kind == "f32" { from.bits & 0xffffffff } else { from.bits }
+    does(a, "into", to, NONE, 0)
+    if to is i32 { return constantTo(a, own(to), all) }
+    const r = if all == 0 { ZR } else { X }
+    if all != 0 { constantTo(a, X, all) }
+    access(a, STORE_64, r, atOf(to))
+    if isVector {
+      access(a, STORE_64, ZR, atOf(upper(to)))
+      does(a, "into", upper(to), NONE, 0)
+    }
+    return
+  }
+  moveBytes(a, to, from, kind == "v128")
+  // Also where there is nothing to write, the value has its place. Where a frame is made or taken down, this is behind it.
+  does(a, "copy", to, from, 0)
+  if kind == "v128" {
+    if !(from is i32) && to is i32 { does(a, "ask", NONE, upper(from), 0) }
+    if !(to is i32) {
+      does(
+        a,
+        "copy",
+        upper(to),
+        if from is i32 { from } else { upper(from) },
+        0,
+      )
+    }
+  }
+}
+
+function moveBytes(a: Asm, to: Place, from: Place, isVector: boolean) {
+  if isSame(to, from) { return }
+  if to is i32 && from is i32 { return same(a, own(to), own(from)) }
+  const t = if to is i32 { own(to) } else if from is i32 { own(from) } else if isVector { VX } else { X }
+  if !(from is i32) {
+    access(a, if isVector { LOAD_V128 } else { loadOf(t) }, t, atOf(from))
+  }
+  if !(to is i32) {
+    access(a, if isVector { STORE_V128 } else { storeOf(t) }, t, atOf(to))
+  }
+}
+
+export function read(a: Asm, as_: Width, from: Place, sign: i32, to: Place) {
+  if as_ == "v128" && !(to is i32) {
+    does(a, "ask", NONE, from, 0)
+    const r = if from is i32 { own(from) } else { VX }
+    if !(from is i32) { access(a, LOAD_V128, r, atOf(from)) }
+    access(a, STORE_V128, r, atOf(to))
+    does(a, "into", to, NONE, 0)
+    return does(a, "into", upper(to), NONE, 0)
+  }
+  does(
+    a,
+    if as_ == "i64" || as_ == "f64" || as_ == "v128" { "copy" } else { "into" },
+    to,
+    from,
+    0,
+  )
+  const isFloat = as_ == "f32" || as_ == "f64" || as_ == "v128"
+  const t = aimAt(to, if isFloat { VX } else { X })
+  if from is i32 {
+    part(a, as_, own(from), sign, t)
+  } else {
+    const code = match as_ {
+      "i8" => if sign == 64 { LOAD_SX8 } else if sign > 0 { LOAD_S8 } else { LOAD_U8 }
+      "i16" => if sign == 64 { LOAD_SX16 } else if sign > 0 { LOAD_S16 } else { LOAD_U16 }
+      "i32" => if sign == 64 { LOAD_SX32 } else { LOAD_U32 }
+      "i64" => LOAD_64
+      "f32" => LOAD_F32
+      "f64" => LOAD_F64
+      "v128" => LOAD_V128
+    }
+    access(a, code, t, atOf(from))
+  }
+  if to is i32 {
+    same(a, own(to), t)
+  } else {
+    access(a, storeOf(t), t, atOf(to))
+  }
+}
+
+// The low bits of register `n` in `d`, with their sign up to bit `sign`, or zeros.
+export function part(a: Asm, as_: Width, n: i32, sign: i32, d: i32) {
+  const last = match as_ {
+    "i8" => 7
+    "i16" => 15
+    "i32" => 31
+    "i64" | "f32" | "f64" | "v128" => 63
+  }
+  if last == 63 { return same(a, d, n) }
+  if sign > 0 && !(last == 31 && sign == 32) {
+    return put(a, bits(SBFM, sign == 64, d, n, 0, last))
+  }
+  if last == 31 { return put(a, three(ORR, false, d, ZR, n)) }
+  put(a, bits(UBFM, false, d, n, 0, last))
+}
+
+export function write(a: Asm, as_: Width, x: Source, to: Mem, _t: i32) {
+  const isFloat = as_ == "f32" || as_ == "f64" || as_ == "v128"
+  const at = atOf(to)
+  if x is Bits {
+    does(a, "into", to, NONE, 0)
+    if as_ == "v128" {
+      if x.bits != 0 { __trap__() }
+      access(a, STORE_64, ZR, at)
+      return access(a, STORE_64, ZR, atOf(upper(to)))
+    }
+    const v = match as_ {
+      "i8" => x.bits & 255
+      "i16" => x.bits & 65535
+      "i32" | "f32" => x.bits & 0xffffffff
+      _ => x.bits
+    }
+    if v != 0 { constantTo(a, X, v) }
+    const code = match as_ {
+      "i8" => STORE_8
+      "i16" => STORE_16
+      "i32" | "f32" => STORE_32
+      "i64" | "f64" | "v128" => STORE_64
+    }
+    return access(a, code, if v == 0 { ZR } else { X }, at)
+  }
+  const isWhole = as_ == "i64" || as_ == "f64" || as_ == "v128"
+  const kind = match as_ {
+    "i8" | "i16" | "i32" | "i64" => "i64"
+    "f32" => "f32"
+    "f64" => "f64"
+    "v128" => "v128"
+  }
+  const r = inOwn(a, x, kind, if isFloat { VX } else { X })
+  const code = match as_ {
+    "i8" => STORE_8
+    "i16" => STORE_16
+    "i32" => STORE_32
+    "i64" => STORE_64
+    "f32" => STORE_F32
+    "f64" => STORE_F64
+    "v128" => STORE_V128
+  }
+  access(a, code, r, at)
+  does(a, if isWhole { "copy" } else { "into" }, to, x, 0)
+}
+
+// ── branches ─────────────────────────────────────────────────────────────────
+
+// A branch or address whose distance to `label` is filled in later.
+function toLabel(a: Asm, word: i32, label: i32) {
+  a.fixes.push({ at: a.code.length, label, from: a.code.length })
+  put(a, word)
+}
+
+export function jump(a: Asm, label: i32) {
+  toLabel(a, GO, label)
+  does(a, "jump", NONE, NONE, label)
+}
+// A branch on a condition, which reaches 1 MB: `word`, or in a program that may need more, `not` past a jump.
+function branch(a: Asm, word: i32, not: i32, label: i32) {
+  const to = a.labels[label]
+  if !a.isFar || to >= 0 && a.code.length - to < 1000000 {
+    return toLabel(a, word, label)
+  }
+  put(a, aimWord(not, 8))
+  toLabel(a, GO, label)
+}
+export function goOnly(a: Asm, cc: i32, label: i32) {
+  branch(a, goWhere(cc), goWhere(cc ^ 1), label)
+  does(a, "branch", NONE, NONE, label)
+}
+export function goByZero(
+  a: Asm,
+  wide: boolean,
+  isZero: boolean,
+  r: i32,
+  label: i32,
+) {
+  branch(a, goZero(wide, isZero, r), goZero(wide, !isZero, r), label)
+  does(a, "branch", NONE, NONE, label)
+}
+
+// Puts the address of `label`, however far, in register `d`: that of its page, and then the rest.
+function labelTo(a: Asm, d: i32, label: i32) {
+  toLabel(a, addressOf(PAGE_ADDRESS, d), label)
+  toLabel(a, withImm(ADD, true, d, d, 0), label)
+}
+export function labelAddress(a: Asm, r: i32, label: i32) {
+  labelTo(a, own(r), label)
+  does(a, "into", r, NONE, 0)
+}
+
+export function jumpTo(a: Asm, r: i32, t: i32, to: i32[]) {
+  const table = newLabel(a)
+  does(a, "change", r, NONE, 0)
+  does(a, "into", t, NONE, 0)
+  toLabel(a, addressOf(ADDRESS, X), table)
+  put(a, atIndex(LOAD_SX32, Y, X, own(r), UXTX, true))
+  put(a, three(ADD, true, X, X, Y))
+  put(a, byReg(GO_TO, X))
+  for l in to { does(a, "branch", NONE, NONE, l) }
+  does(a, "stop", NONE, NONE, 0)
+  bind(a, table)
+  const from = a.code.length
+  for l in to {
+    a.fixes.push({ at: a.code.length, label: l, from })
+    put(a, 0)
+  }
+}
+
+// Fills in the distance to byte `to` at `f`: in an instruction, or in an entry of a table, which is 0 so far. The code
+// begins at a multiple of a page.
+export function aim(code: u8[], f: Fix, to: i32): boolean {
+  let word = 0
+  for k in 0 until 4 { word = word | code[f.at + k] as i32 << (8 * k) }
+  if word == 0 {
+    word = to - f.from
+  } else if (word & 0xff800000) == (withImm(ADD, true, 0, 0, 0) & 0xff800000) {
+    word = word | (to & 4095) << 10
+  } else {
+    const isPage = (word & 0x9f000000) == PAGE_ADDRESS
+    const by = if isPage { (to >> 12) - (f.at >> 12) } else { to - f.at }
+    if !canAim(word, by) { return false }
+    word = aimWord(word, by)
+  }
+  for k in 0 until 4 { code[f.at + k] = (word >> (8 * k)) as% u8 }
+  return true
+}
+
+// ── calls ────────────────────────────────────────────────────────────────────
+
+// Writes a call, and where it stands.
+function callLabel(a: Asm, label: i32) {
+  if a.rows.length == 0 || a.rows[a.rows.length - 1].at != a.place {
+    a.rows.push({ from: a.code.length, at: a.place })
+  }
+  toLabel(a, CALL, label)
+}
+export function call(a: Asm, label: i32, room: i32, kept: i32[] | null) {
+  callLabel(a, label)
+  does(a, "call", NONE, NONE, room, kept)
+}
+export function callSmall(a: Asm, label: i32, reads: i32[], lost: i32[]) {
+  callLabel(a, label)
+  for r in reads { does(a, "ask", NONE, r, 0) }
+  for r in lost { does(a, "into", r, NONE, 0) }
+}
+
+function pushOwn(a: Asm, r: i32) {
+  put(a, stepping(STORE_FIRST, r, own(STACK), -8))
+}
+function popOwn(a: Asm, r: i32) {
+  put(a, stepping(LOAD_AFTER, r, own(STACK), 8))
+}
+export function arrive(a: Asm) {
+  pushOwn(a, BACK)
+  wayBack(a, 0, 8)
+}
+export function depart(a: Asm) {
+  popOwn(a, BACK)
+  wayBack(a, 8, 0)
+}
+
+export function goOn(a: Asm, label: i32) {
+  depart(a)
+  toLabel(a, GO, label)
+  does(a, "leave", NONE, NONE, 0)
+}
+export function giveBack(a: Asm) {
+  depart(a)
+  put(a, RET)
+  does(a, "leave", NONE, NONE, 0)
+}
+
+export function push(a: Asm, r: i32) {
+  pushOwn(a, own(r))
+  does(a, "stack", NONE, NONE, -8)
+  does(a, "copy", memAt(STACK, 0), r, 0)
+}
+export function pop(a: Asm, r: i32) {
+  popOwn(a, own(r))
+  does(a, "copy", r, memAt(STACK, 0), 0)
+  does(a, "stack", NONE, NONE, 8)
+}
+
+function savedAt(i: i32): Mem { return memAt(FRAME, -8 * (i + 1)) }
+
+export function openFrame(a: Asm, x: FrameSize) {
+  push(a, FRAME)
+  move(a, FRAME, STACK, "i64")
+  if x.bytes > 0 { change(a, "sub", STACK, { bits: x.bytes as i64 }, true) }
+  for r, i in x.saved { move(a, savedAt(i), r, "i64") }
+}
+export function closeFrame(a: Asm, x: FrameSize) {
+  for r, i in x.saved { move(a, r, savedAt(i), "i64") }
+  move(a, STACK, FRAME, "i64")
+  pop(a, FRAME)
+}
+
+// ── steps ────────────────────────────────────────────────────────────────────
+
+// `d = n op v`, by way of `Y` where the instruction has no room for `v`.
+export function byConstant(
+  a: Asm,
+  op: i32,
+  wide: boolean,
+  d: i32,
+  n: i32,
+  v: i64,
+) {
+  if op == ADD || op == SUB || op == SUBS {
+    if fitsSum(v) { return put(a, withImm(op, wide, d, n, v)) }
+    const less = if wide { -v } else { -(v as% i32) as i64 }
+    if op != SUBS && fitsSum(less) {
+      return put(
+        a,
+        withImm(if op == ADD { SUB } else { ADD }, wide, d, n, less),
+      )
+    }
+  } else if fitsMask(v, wide) {
+    return put(a, withImm(op, wide, d, n, v))
+  }
+  putAll(a, constant(Y, if wide { v } else { v & 0xffffffff }))
+  put(a, three(op, wide, d, n, Y))
+}
+
+export function change(
+  a: Asm,
+  op: ChangeOp,
+  r: Place,
+  by: Source,
+  wide: boolean,
+) {
+  const t = if r is i32 { own(r) } else { X }
+  if !(r is i32) {
+    access(a, if wide { LOAD_64 } else { LOAD_U32 }, t, atOf(r))
+  }
+  const code = match op {
+    "add" => ADD
+    "sub" => SUB
+    "and" => AND
+    "or" => ORR
+    "xor" => EOR
+    "mul" => MADD
+    "shl" => LSL
+    "shr" => ASR
+    "shru" => LSR
+    "min" => CC_LT
+    "max" => CC_GT
+  }
+  const isShift = op == "shl" || op == "shr" || op == "shru"
+  if by is Bits && isShift {
+    put(a, shifted(code, wide, t, t, fitting(by.bits)))
+  } else if by is Bits && op != "mul" && op != "min" && op != "max" {
+    byConstant(a, code, wide, t, t, by.bits)
+  } else {
+    const m = if by is i32 { own(by) } else { Y }
+    if by is Bits {
+      constantTo(a, Y, by.bits)
+    } else if !(by is i32) {
+      access(a, if wide { LOAD_64 } else { LOAD_U32 }, Y, atOf(by))
+    }
+    if isShift {
+      put(
+        a,
+        two(
+          if op == "shl" { LSLV } else if op == "shr" { ASRV } else { LSRV },
+          wide,
+          t,
+          t,
+          m,
+        ),
+      )
+    } else if op == "mul" {
+      put(a, multiply(MADD, wide, t, t, m, ZR))
+    } else if op == "min" || op == "max" {
+      put(a, three(SUBS, wide, ZR, t, m))
+      put(a, choose(CSEL, wide, t, t, m, code))
+    } else {
+      put(a, three(code, wide, t, t, m))
+    }
+  }
+  if !(r is i32) {
+    access(a, if wide { STORE_64 } else { STORE_32 }, t, atOf(r))
+  }
+  if r is i32 && regOf(r) == STACK {
+    const k = if by is Bits { fitting(by.bits) } else { __trap__() }
+    return does(a, "stack", NONE, NONE, if op == "add" { k } else { -k })
+  }
+  does(a, "change", r, if by is Bits { NONE } else { by }, 0)
+}
+
+export function negate(a: Asm, r: i32) {
+  put(a, three(SUB, true, own(r), ZR, own(r)))
+  does(a, "change", r, NONE, 0)
+}
+
+export function take(a: Asm, r: i32, by: i32, asks: TakeAsk, to: i32) {
+  put(a, withImm(SUBS, true, own(r), own(r), by as i64))
+  does(a, "change", r, NONE, 0)
+  const cc = match asks {
+    "ltu" => CC_LO
+    "lt" => CC_LT
+    "eq" => CC_EQ
+  }
+  goOnly(a, cc, to)
+}
+
+export function goBySign(a: Asm, r: i32, above: i32, below: i32) {
+  put(a, withImm(SUBS, true, ZR, own(r), 0))
+  does(a, "ask", NONE, r, 0)
+  goOnly(a, CC_GT, above)
+  goOnly(a, CC_NE, below)
+}
+
+export function goUnlessMultiple(a: Asm, r: i32, bytes: i32, to: i32) {
+  put(a, withImm(ANDS, true, ZR, own(r), ((1 << bytes) - 1) as i64))
+  does(a, "ask", NONE, r, 0)
+  goOnly(a, CC_NE, to)
+}
+
+export function divideOut(a: Asm) {
+  put(a, two(UDIV, true, X, own(T0), own(T1)))
+  put(a, multiply(MSUB, true, own(T2), X, own(T1), own(T0)))
+  same(a, own(T0), X)
+  does(a, "change", T0, T1, 0)
+  does(a, "into", T2, T0, 0)
+}
+
+export function address(a: Asm, r: i32, at: Mem) {
+  addressTo(a, own(r), atOf(at))
+  does(a, "address", r, at, 0)
+}
+
+// Eight bytes at a time, then one.
+export function copyBytes(a: Asm) {
+  const to = own(A0)
+  const from = own(A1)
+  const n = own(T1)
+  const top = newLabel(a)
+  const rest = newLabel(a)
+  const one = newLabel(a)
+  const end = newLabel(a)
+  const step = (load: i32, store: i32, bytes: i32) => {
+    put(a, atDisp(load, X, from, 0))
+    put(a, atDisp(store, X, to, 0))
+    for r in [from, to] { put(a, withImm(ADD, true, r, r, bytes as i64)) }
+    for r in [A1, A0] { does(a, "change", r, NONE, 0) }
+  }
+  bind(a, top)
+  take(a, T1, 8, "ltu", rest)
+  step(LOAD_64, STORE_64, 8)
+  jump(a, top)
+  bind(a, rest)
+  put(a, withImm(ADD, true, n, n, 8))
+  does(a, "change", T1, NONE, 0)
+  bind(a, one)
+  goByZero(a, true, true, n, end)
+  step(LOAD_U8, STORE_8, 1)
+  put(a, withImm(SUB, true, n, n, 1))
+  does(a, "change", T1, NONE, 0)
+  jump(a, one)
+  bind(a, end)
+}
+
+export function system(a: Asm) {
+  // What the call gives comes in the register of its first argument.
+  same(a, X, own(A0))
+  put(a, SYSTEM_CALL)
+  same(a, own(T0), own(A0))
+  same(a, own(A0), X)
+  does(a, "change", T0, NONE, 0)
+}
+
+// The system has no such call for a file that is the same already.
+export function sameFile(a: Asm) {
+  const done = newLabel(a)
+  same(a, own(T0), own(A0))
+  does(a, "copy", T0, A0, 0)
+  put(a, three(SUBS, false, ZR, own(A0), own(A1)))
+  does(a, "ask", A0, A1, 0)
+  goOnly(a, CC_EQ, done)
+  constantTo(a, own(T2), 0)
+  constantTo(a, own(T0), 24)
+  does(a, "into", T2, NONE, 0)
+  system(a)
+  bind(a, done)
+}
+
+export function never(a: Asm) {
+  put(a, STOP)
+  does(a, "stop", NONE, NONE, 0)
+}
+
+const LINE = 64
+export function toLine(a: Asm) {
+  while a.code.length % LINE != 0 { put(a, NOP) }
+}
+
+// The program's stack is the system's until it has made its own. Every processor has what the code needs.
+export function checkProcessor(a: Asm, _bad: i32) {
+  put(a, withImm(ADD, true, own(STACK), SP, 0))
+}

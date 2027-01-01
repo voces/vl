@@ -40,7 +40,7 @@ compile was told of.
 - **A run's compile.** `compiler/cli_build.vl:buildRunArgv` spells the `vl build` a run is, for a
   file, `-e` and stdin alike. The seed sets its own build flags (`compiler/cli.vl:cliArm`), and the
   host what the environment says (`scripts/vl-host/src/main.rs:arm_instance`).
-- **A native program.** `vl build --target=linux-x64` compiles with the modules that `compiler/cli_build.vl:setNativeTarget`
+- **A native program.** `vl build --target=` compiles with the modules that `compiler/cli_build.vl:setNativeTarget`
   was given (`NativeTarget.arm`), and asks it for the file. No program can import those modules. `tools/vl/linux_target.vl` alone gives them, so a compiler that
   doesn't import it refuses the flag. Such a build neither reads nor leaves the kept records of its modules
   (`compiler/core_build.vl:keepClosed`). The host marks the file it writes as one that can be run.

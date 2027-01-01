@@ -4,7 +4,7 @@
 import { mapIndexed } from "std:array"
 import { i32ToStr } from "../ast"
 import { putSleb, putUleb } from "../wasm_names"
-import { BY_FRAME, NO_CALLER } from "./asm"
+import { BY_FRAME, DebugNumbers, Machine, NO_CALLER } from "./asm"
 import { putBits } from "./constants"
 import { Section } from "./elf"
 import { CodeMap, Spot, Stretch, lastFrom } from "./map"
@@ -97,6 +97,7 @@ export function debugSections(
   base: i64,
   size: i32,
   folder: string,
+  machine: Machine,
 ): Section[] {
   const texts = newTexts()
   const homes = homesOf(m)
@@ -168,7 +169,7 @@ export function debugSections(
     plain(".debug_ranges", ranges),
     plain(".debug_str", texts.bytes),
     plain(".debug_line", lines),
-    plain(".debug_frame", framesOf(m, base)),
+    plain(".debug_frame", framesOf(m, base, machine.debug, machine.entry)),
   ]
 }
 
@@ -476,26 +477,26 @@ function linesOf(m: CodeMap, base: i64, homes: i32[], files: Files): u8[] {
 
 // ── callers ──────────────────────────────────────────────────────────────────
 
-const RSP_NUMBER = 7
-const RBP_NUMBER = 6
-const RETURN_NUMBER = 16
-
 // How to find the caller of each function at each byte, by the rules of its code.
-function framesOf(m: CodeMap, base: i64): u8[] {
+function framesOf(m: CodeMap, base: i64, n: DebugNumbers, entry: i32): u8[] {
   const out: u8[] = []
-  // What holds as a function starts: only the return address stands between the stack pointer and its caller's stack.
-  putEntry(
-    out,
-    -1,
-    [1, 0, 1, 0x78, RETURN_NUMBER, 0x0c, RSP_NUMBER, 8, 0x80 | RETURN_NUMBER, 1],
-  )
+  // What holds as a function starts: at most the return address stands between the stack pointer and its caller's stack.
+  const start = [1, 0, 1, 0x78, n.back, 0x0c, n.stack, entry]
+  for b in if entry == 8 { [0x80 | n.back, 1] } else { [0x08, n.back] } {
+    start.push(b)
+  }
+  // As an expression, since LLDB passes over the short form.
+  if !n.isOwn {
+    for b in [0x16, n.stack, 2, 0x23, 0] { start.push(b) }
+  }
+  putEntry(out, -1, start)
   for s in m.stretches {
     if s.to == s.from { continue }
     const x: u8[] = []
     putBits(x, base + s.from as i64, 8)
     putBits(x, (s.to - s.from) as i64, 8)
     let at = s.from
-    let rule = 8
+    let rule = entry
     let i = lastFrom(m.rules.length, s.from, (k) => m.rules[k].from)
     if i < 0 { i = 0 }
     while i < m.rules.length && m.rules[i].from < s.to {
@@ -517,16 +518,20 @@ function framesOf(m: CodeMap, base: i64): u8[] {
         at = r.from
       }
       if r.at == NO_CALLER {
-        for b in [0x07, RETURN_NUMBER] { x.push(b as% u8) }
+        for b in [0x07, n.back] { x.push(b as% u8) }
       } else if r.at == BY_FRAME {
-        for b in [0x0c, RBP_NUMBER, 16, 0x80 | RBP_NUMBER, 2] {
-          x.push(b as% u8)
-        }
+        for b in [0x0c, n.frame, 16, 0x80 | n.frame, 2] { x.push(b as% u8) }
       } else {
-        for b in [0x0c, RSP_NUMBER] { x.push(b as% u8) }
+        for b in [0x0c, n.stack] { x.push(b as% u8) }
         putUleb(x, r.at)
         // `FRAME` is the caller's own.
-        if rule == BY_FRAME { x.push((0xc0 | RBP_NUMBER) as% u8) }
+        if rule == BY_FRAME { x.push((0xc0 | n.frame) as% u8) }
+      }
+      // The return address is in its register, or on the stack again.
+      if r.at == 0 {
+        for b in [0x08, n.back] { x.push(b as% u8) }
+      } else if rule == 0 && r.at != NO_CALLER {
+        for b in [0x80 | n.back, 1] { x.push(b as% u8) }
       }
       rule = r.at
     }

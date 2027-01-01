@@ -18,9 +18,11 @@ import { Import } from "../../../../compiler/core/record"
 import { FLOATS_MODULE } from "../../../../compiler/core/served"
 import { PLAIN, shapeOf } from "../../../../compiler/native/collect"
 import { nativeFile } from "../../../../compiler/native/program"
+import { forProcessor } from "../../../../compiler/native/system"
 import { Text, forgetTexts, sourcesOf, use } from "../../support/core_program"
 import { hostLines } from "../../support/host_use"
-import { ranNative } from "../../support/native_ir"
+import { scratchDir, writeProgram } from "../../support/harness"
+import { HERE, ranNative } from "../../support/native_ir"
 
 function read(path: string): string {
   const text = readTextFile(path)
@@ -43,7 +45,7 @@ function systemAs(key: string): Text[] {
     { key: "std:utf8", src: UTF8, uses: [] },
     {
       key,
-      src: read(FILE),
+      src: forProcessor(HERE, read(FILE)),
       uses: [
         use("reversed", "std:array"),
         use("Utf8Error", "std:utf8"),
@@ -96,7 +98,11 @@ function programOf(src: string): Text[] {
     {
       key: "m",
       src,
-      uses: [use("nowMillis", "std:time"), use("monotonicNanos", "std:time")],
+      uses: [
+        use("nowMillis", "std:time"),
+        use("monotonicNanos", "std:time"),
+        use("setLength", SYSTEM_MODULE),
+      ],
     },
   ]
 }
@@ -121,7 +127,12 @@ function result(src: string, moves: boolean, args: string[]): ProcessOutput {
   if closed == null {
     fail("does not compile: " + r.wrong.map((w) => w.text).join("\n"))
   }
-  const n = nativeFile(closed(), true, shapeOf(PLAIN.sizes, moves))
+  const n = nativeFile(
+    closed(),
+    true,
+    shapeOf(PLAIN.sizes, moves),
+    machine: HERE,
+  )
   if n.file.length == 0 {
     fail("has no native code for " + n.refused.join(", "))
   }
@@ -165,6 +176,15 @@ it("files, programs, trees and clocks are the host's", () => {
   const want = hostLines().map((l) => l + "\n").join("") + "0"
   expect(want.length > 2000).toEqual(true)
   for moves in [false, true] { expect(ran(src, moves, [])).toEqual(want) }
+})
+
+it("a file that is there is cut to a length", () => {
+  const path = writeProgram(
+    scratchDir("native_host_cut") + "/file",
+    "abcdef".bytes(),
+  )
+  const src = "const p = __args_get__(0)\nprint(setLength(p, 2)); print(__fs_size__(p)); print(setLength([], 2) < 0)\n"
+  expect(ran(src, false, [path])).toEqual("0\n2\ntrue\n0")
 })
 
 it(
@@ -238,6 +258,7 @@ it(
     const made = (variables: i64[], isTold: boolean) => nativeFile(
       closed,
       true,
+      machine: HERE,
       given: { variables, absent: (name) => if isTold { "no \{name}" } else { null } },
     )
     const n = made([-7, 0x3ff8000000000000], true)
