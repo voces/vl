@@ -270,7 +270,7 @@ With another message:
 - A module's function that calls one from another module is judged by what that one does in the program (N5.1a, M7.1): after a
   test of a `let` that an exported function writes, `run(g)` keeps the test if the program's `g` is harmless. So does a direct `g()` after an `is` test of a record. A `let` that only a
   function no other module can call writes loses its test, though it could keep it. So does a test of a field at a call of a function that the module
-  keeps to itself, of a type that an export takes too: `kept.f()` for `const kept: { f: F }` beside an exported `each(f: F)`. So does a test of a record
+  keeps in a list or a record that it passes on, of a type that an export takes too: `for f in kept { f() }` for `const kept: F[]` beside an exported `each(f: F)`. So does a test of a record
   that the function made itself. The other way round, a call keeps the test, and the program's function decides, for `f()` in
   `a<F>(o: Rec, f: F)`, and for the parameter of a lambda that is handed to an imported function.
 - Accepted, not refused: functions that give each other, where one gives only a part of the value (`return z.l`).

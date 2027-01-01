@@ -101,6 +101,8 @@ that is handed out come in, so does all in what comes in, and so does what can b
 at some type argument (`fits.vl:testsAtSome`).
 No walk asks this, so a type that an export takes may rest on any walk (`typeof`), and no answer
 depends on the order of the walks or of the declarations. Who imports the module doesn't decide either what comes in.
+A `const` of a module that holds a function, and a field of a record that the module keeps to itself (`own_records.vl:ownRecords`),
+have their function before another module can hand one in, so a call of one isn't counted under that name (`calls.vl:isOwnCallee`).
 
 **A host function that may call back** counts as a write of anything, in every walk, as does a call through a slot that a module
 above may fill (`Walk.guest`).
@@ -189,8 +191,8 @@ between a test and a read, or call functions inside others through others, and `
 - A function that calls one that came in doesn't say so to its callers, a lambda or a private helper between included:
   `const g = () => { f() }`, `g()` keeps the facts that `f()` ends.
 - A call through a type that fits what an export takes ends facts where the function called is always the module's own, too:
-  `kept.f()` for a private `kept: { f: () => void }` beside an exported `each(f: () => i32)`, or `f()` for a parameter of a private
-  function that only the module's own lambdas reach. Common types as `() => void` meet this most. Where the call decides what an export
+  beside an exported `each(f: () => i32)`, `for f in kept { f() }` for a private list, `kept.a.f()` for a record in a record, `kept.f()` where
+  the module also passes `kept` on, and `f()` for a parameter of a private function that only the module's own lambdas reach. Common types as `() => void` meet this most. Where the call decides what an export
   with no written result hands out, and that lets the function in, the call ends the fact. To remove this, follow which
   variables and fields a value that came in reaches.
 - A parameter of an export with no written type brings in nothing, since each call knows the functions that it gives one.
