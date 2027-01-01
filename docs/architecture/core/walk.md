@@ -75,8 +75,11 @@ stand (`settleModule`), and then they are closed: a later module reads them and 
 so that what it stores whatever it is called with counts as well. A module of `std` is walked only as far as a program
 uses it, so no other function of it counts. A top-level variable that no function holds and no import names is a local
 of the module's start. The walk of a cell begins with what the tests above its declaration showed of the variables that
-its first value names. The start finds that out (`handed_facts.vl:handToCell`), and where it is news the module is walked
-again, so the cell and the start see one type. A shared list that starts empty takes its type from the uses in its own module, and one whose
+its first value names (`Instance.shown`). The start finds that out (`handed_facts.vl:handToCell`). Once a round changes
+nothing else, `handsOver` gives each cell what is news, what uses gave the variables goes, and the module is walked again. A
+fact can rest on a type that a use gives, so none is taken from a round before that. Each such step settles
+the cells whose facts rest on settled ones, and `settleModule` allows as many as for the other types.
+A shared list that starts empty takes its type from the uses in its own module, and one whose
 slots can hold records with more fields is a slot of its written type.
 
 **A value read again.** A temp and the variable that an `if` leaves its value in are read once, and one that the
@@ -248,6 +251,7 @@ its function writes is never taken as known.
 - A body checked at one type and compiled at another.
 - A call on a union that runs another function than one on its member, but where `self` writes that member out.
 - A call refused for what it puts around a new value, at a place that takes the value alone, but for the cases above.
+- A variable that functions share at another type than the start of its module knows where it declares it.
 - A `let` whose type depends on whether its first value stands in the declaration or below it.
 - A cast whose constant, whole-number, float and low-bit forms disagree on the range of its target.
 - A second pass that adds conversions, or solves types again, after checking.
