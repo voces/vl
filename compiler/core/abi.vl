@@ -17,9 +17,9 @@ import { crossingOf } from "./crossing"
 import { deliver } from "./deliver"
 import { Export } from "./exports"
 import { madeKind } from "./fits"
-import { HostHelper } from "./host_entries"
 import { Walked } from "./module"
 import { Host } from "./record"
+import { HostHelper, Live } from "./live"
 import {
   isSmall,
   membersOf,
@@ -58,7 +58,8 @@ export type HostSide = {
   hosts: Host[],
   shown: Export[],
   helpers: string[],
-  // Those of them that are functions of the program's.
+  lives: Live[],
+  // Those of the helpers that are functions of the program's.
   own: HostHelper[],
   ownMemory: boolean,
   givenMemory: boolean,
@@ -128,7 +129,7 @@ export function abiOf(ts: Types, ls: Layouts, w: Walked, own: boolean): u8[] {
       for m in c.only { label(typeAt(ts, m).name) }
     }
     if k == ABI_REF {
-      const s = shapeOf(ts, t)
+      const s = shapeOf(ts, withoutNull(ts, t))
       if !refs.includes(s) { refs.push(s) }
       places.push(refs.indexOf(s) + 1)
     } else {
@@ -162,7 +163,8 @@ export function abiOf(ts: Types, ls: Layouts, w: Walked, own: boolean): u8[] {
     (x) => x.code != null
       && [...x.code.params, x.code.result].some((t) => isWide(t, ABI_LAST)),
   )
-  out.push((if wide { ABI_GEN_WIDE } else { ABI_GEN }) as% u8)
+  const isWideFile = wide || w.lives.length > 0
+  out.push((if isWideFile { ABI_GEN_WIDE } else { ABI_GEN }) as% u8)
   putUleb(out, functions.length)
   for x in functions {
     if x.code != null { row(x.name, x.code.params, x.code.result) }
@@ -174,11 +176,27 @@ export function abiOf(ts: Types, ls: Layouts, w: Walked, own: boolean): u8[] {
   for h in calls { row(h.name, h.params, h.result) }
   putUleb(out, taken.length)
   for h in taken { row(h.name, [], h.result) }
+  const last = places.length
+  // A value comes back only where an export takes it.
+  const signed = refs.length
+  if isWideFile { putUleb(out, w.lives.length) }
+  for x in w.lives {
+    out.push(if x.isList { 1 } else { 0 })
+    putUleb(out, refs.indexOf(shapeOf(ts, x.ty)) + 1)
+    putUleb(out, x.kids.length)
+    for k, i in x.kids {
+      label(if x.isList { "" } else { x.names[i] })
+      put(k)
+    }
+  }
   if refs.length == 0 { return out }
-  for i in 0 until crossing { putUleb(out, places[i]) }
+  for i in 0 until places.length {
+    if i < crossing || i >= last { putUleb(out, places[i]) }
+  }
   putUleb(out, refs.length)
   for from in refs {
     const to = refs
+      .slice(0, signed)
       .mapIndexed((t, i) => if mayGo(ts, ls, from, t) { i + 1 } else { 0 })
       .filter((x) => x > 0)
     putUleb(out, to.length)

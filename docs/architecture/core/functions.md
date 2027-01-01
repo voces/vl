@@ -46,6 +46,9 @@ is. That is how `map` and `filter` (`list_calls.vl`) and an un-annotated paramet
 type parameters are bound as those of a function around it are (`generics.vl:atWritten`), so its calls ask for the instances
 that calls with these arguments ask for. Its name ends in the arguments and counts as an inner one: a later build knows it
 only where a module makes it.
+A call that writes only the first ones has a signature with those in place of their type parameters (`generics.vl:atGiven`),
+and `boundBy` alone binds the rest, as if none were written (`Holes.told`). The type arguments at a call are those of the
+function that it calls: while `boundBy` asks what a function among the arguments gives, `values.vl:typeArgsAt` has none for it.
 
 **One of several functions.** A place with no type written has the set of functions that it may hold for its type, a union of
 known functions ([T9.14](../../spec/functions.md#t9-14)). A write adds to the set (`exprs.vl:store`), and the next round
@@ -289,6 +292,7 @@ that hands one over names both, and changes with neither the numbers nor the oth
 - A value given to one call of a function in an export's list, read by another as its own type (but see Gaps).
 - A `call_ref` that an engine can't inline: a call through a type is a branch to calls by name.
 - A function that takes one member of a union in place and another through a variable: `deliver.vl:agreeing` chooses for both.
+- A type argument written for one function and read by another that the same call hands over.
 
 ## How it is checked
 
@@ -313,6 +317,7 @@ Each of these is refused by name.
   `all[0] is { n: i32, v: i32 }`: no, whatever was given. For `v: v128 | v128[]`, stored as a `G`, yes, and a read can trap.
 - `let g = w; g = s` at `W | S`, where `s` fits `W` too. To remove it, ask which functions come to `W` (`looks.vl:functionsAt`).
 - Accepted, not refused: a return, a `let` or a field that joins functions to one type before such a union has them go as that.
+- Accepted, or "not built yet": a call that leaves out a type argument only the body names, where no result is written.
 - `void` as a written type argument, `call<void>(f)`: it is bound only where a function gives nothing.
 - Accepted, not refused: `const z: "x" = k` inside a function, for a `const k: string = "x"` of the module. A function reads such a `const` as its literal, since it has no variable there that could keep what a test showed.
 - Accepted, not refused: a function with no written result at a type that gives `never`, where every path of its body gives what a call that never comes back gives, `const h = () => panic("x")`.

@@ -1,6 +1,6 @@
 // Calls: which function, at which types, and what the call gives.
 
-import { findsShared, plainly } from "./costs"
+import { findsDebug, findsShared, plainly } from "./costs"
 import { nodeOr } from "./around"
 import { askBody } from "./bodies"
 import { callOneOf } from "./sets"
@@ -64,6 +64,7 @@ import {
   hostMayCallBack,
   paramDefaultIsCallsite,
 } from "../ast"
+import { OWN_TEXT, WITHOUT_NEW } from "../check_intrinsics"
 import { ovOf } from "../ir"
 import { Callee, LINE_END, call, end, let_, stmt, unwritten } from "./code"
 import { constAt, isFixed } from "./consts"
@@ -110,6 +111,7 @@ import {
 import { Try, blamedOf, isFresh, noteTries, settle, tryKey } from "./solve"
 import { floorCall } from "./floor"
 import { givenBy, givenValues } from "./machine"
+import { based } from "./newtypes"
 import { floorSigOf } from "./machine_sigs"
 import { externServed, servedHere } from "./served"
 import { hole, isWholeText, wholeText } from "./std_calls"
@@ -121,12 +123,14 @@ import {
   meaningsOf,
   publicsOf,
   rendererOf,
+  rendererWithin,
   strayRenderer,
   takersOf,
   takesSelf,
 } from "./overloads"
 import {
   Through,
+  atGiven,
   boundBy,
   isTaken,
   leftBy,
@@ -139,7 +143,6 @@ import {
   toldByBounds,
   unboundIn,
   unbounded,
-  writtenArgs,
 } from "./generics"
 import {
   handElements,
@@ -196,6 +199,7 @@ import {
   isPrint,
   keyOf,
   sharedNamed,
+  typeAt as writtenAt,
 } from "./tops"
 import {
   besideHoles,
@@ -248,6 +252,7 @@ import {
   isConstant,
   isGone,
   isNum,
+  isOfStd,
   isTemp,
   mayBeNull,
   meets,
@@ -262,6 +267,7 @@ import {
   readOf,
   takesType,
   twinsMeet,
+  typeArgsAt,
   unbuilt,
 } from "./values"
 import { asPlain } from "./tests"
@@ -272,6 +278,7 @@ import {
   endHere,
   handedKnown,
   mayWrite,
+  nullValue,
   sawAny,
   sawCallee,
   stillKnown,
@@ -296,7 +303,7 @@ export function callOf(w: Walk, n: Call, node: i32, want: i32): Value {
     const arg = n.callArgs[0]
     w.looks = lookedAtBy(node)
     const v = w.run.expr(w, arg, -1)
-    return hole(w, v, arg, (x) => texted(w, x, arg, node, n.callFn))
+    return hole(w, v, arg, (x) => texted(w, x, arg, node, n.callFn, null))
   }
   const own = bindingOf(w, name)
   if own != null {
@@ -315,6 +322,9 @@ export function callOf(w: Walk, n: Call, node: i32, want: i32): Value {
   const a = answerOf(w, w.m, name)
   if a.means == "absent" {
     if isPrint(w, name) { return print(w, n, node) }
+    if [OWN_TEXT, WITHOUT_NEW].includes(name) && isOfStd(w) {
+      return toInspect(w, name, n, node)
+    }
     if keyedNamed(name) != null { return newMap(w, name, n, node, want) }
     if name == "fromCodePoint" || name == "fromCodePoints" {
       if !isBare(w, n, name, node) { return noValue() }
@@ -337,15 +347,16 @@ export function callOf(w: Walk, n: Call, node: i32, want: i32): Value {
   return callTo(w, a, n, null, -1, node, null, want)
 }
 
-// What the `toString` of the type of `v`, the value of `arg`, makes of it, or null where it has none.
+// What `own`, else the `toString` of the type of `v`, the value of `arg`, makes of it, or null where it has none.
 function texted(
   w: Walk,
   v: Value,
   arg: i32,
   node: i32,
   callee: i32,
+  own: Answer | null,
 ): Value | null {
-  const a = if isGone(v.ty) { null } else { rendererOf(w, v.ty) }
+  const a = if isGone(v.ty) { null } else { own ?? rendererOf(w, v.ty) }
   const s = a?.sig ?? null
   if a == null || s == null { return null }
   const stray = strayRenderer(w, v.ty)
@@ -380,6 +391,19 @@ function texted(
   if isGone(got.ty) || shapeOf(w.ts, got.ty) == STR { return got }
   fault(w, arg, { q: "no string", on: got.ty })
   return noValue()
+}
+
+// What the call `n` of `__own_text__` or `__without_new__` gives.
+function toInspect(w: Walk, name: string, n: Call, node: i32): Value {
+  const arg = n.callArgs[0]
+  w.looks = lookedAtBy(node)
+  const v = w.run.expr(w, arg, -1)
+  if isGone(v.ty) { return noValue() }
+  if name == WITHOUT_NEW { return based(w, v) }
+  // The value is a member of `T` in `__own_text__<T>(x)`, which may have a union with a `toString` in it.
+  const around = callTyArgsOf(node).map((t) => writtenAt(w, t))
+  const own = if around.length == 0 { null } else { rendererOf(w, around[0]) ?? rendererWithin(w, around[0], v.ty) }
+  return texted(w, v, arg, node, n.callFn, own) ?? nullValue()
 }
 
 // The forms of types that hold no function.
@@ -1015,11 +1039,10 @@ function ran(
   if s == null { return noValue() }
   let types_: i32[] = []
   if callHasTyArgs(node) {
-    const given = writtenArgs(w, a, a.name, callTyArgsOf(node), node)
-    if given == null { return noValue() }
-    s = signatureAt(w, a, given, node)
-    if s == null { return noValue() }
-    types_ = given
+    const at = atGiven(w, a, node)
+    if at == null { return noValue() }
+    s = at.s
+    types_ = at.args
   }
   const via = if by == null || by.func < 0 { null } else { funcAt(w.ts, by.func) }
   if via != null && via.kids.length == s.params.length + 1 {
@@ -1184,6 +1207,7 @@ function ran(
   )
   if types_.length == 0 { reaches(w, s, gives, wrong, noted, node, want) }
   findsShared(w, a, nodes, vs, gives, want)
+  findsDebug(w, a, node)
   return gives
 }
 
@@ -1335,9 +1359,9 @@ export function callValue(
     return noValue()
   }
   const marks = vs.map((_v) => w.b.at.length)
-  const args = if callHasTyArgs(node) { writtenArgs(w, a, a.name, callTyArgsOf(node), node) } else { [] }
-  const at = if args == null { null } else if args.length == 0 { s } else { signatureAt(w, a, args, node) }
-  if args == null || at == null { return noValue() }
+  const given_ = if typeArgsAt(w, node).length > 0 { atGiven(w, a, node) } else { { s, args: [] } }
+  if given_ == null { return noValue() }
+  const { s: at, args } = given_
   if a.means == "machine" {
     sawAny(w, node)
     if isNumberOp(a.name) {
@@ -1682,6 +1706,7 @@ function run(
   let bare = s.params.map((_p) => false)
   // The type parameters that a result which isn't written has none of.
   let hidden: boolean[] | null = null
+  const isPartly = h != null && h.told.length > 0
   if h != null {
     const wide = boundBy(w, a, h, s, vs, node, want, textsAt(nodes, left_))
     if wide == null { return noValue() }
@@ -1836,7 +1861,9 @@ function run(
   // The instance's open parts are those of `askedAs` (`opens.vl:askedParts`). A written type with none of the call's type
   // parameters has only parts of the function around, which hears of the argument as it goes there.
   const isAsked = vs.mapIndexed(
-    (_v, k) => (holed[k] || s.params[k] < 0 || args.length > 0 && isGenericAt(w, a, k))
+    (_v, k) => (holed[k]
+      || s.params[k] < 0
+      || (args.length > 0 || isPartly) && isGenericAt(w, a, k))
       && isOpen(w.opens, askedAs[k]),
   )
   const types = vs.mapIndexed(

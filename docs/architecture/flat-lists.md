@@ -8,10 +8,13 @@
 **Spec:** none new. A program prints the same and traps the same whether a list is flat or boxed.
 
 **Invariant.** Under `-O`, a list's backing holds its records' fields side by side only where the
-record is 1 to 8 numbers of one type and no function of the module writes a field of such a record,
+record is 1 to 8 fields of one wasm number type and no function of the module writes a field of such a record,
 compares one by identity, or takes or returns one across the module's boundary.
 `compiler/ir_flat.vl:flatDecideUnits` answers it once, over the IR of every unit ([`ir-unit`](ir-unit.md)), by the reps
 of the list and its record, and a missing body leaves every list boxed.
+
+A `boolean` and an integer of 8 or 16 bits are an `i32` in the record, so they are one in the list and
+stand beside `i32` fields.
 
 **Class.** The cost of a list of small records does not include one object per record. A read makes
 a new record, a store copies the fields, and nothing in the program can tell a copy from the
@@ -54,8 +57,9 @@ compare through a union.
 - **Cost.** A list some read takes a whole record from stays boxed, since a boxed list hands over one
   reference there: a record kept in a variable set more than once, stored, pushed, returned, given to
   a callback, or passed to a parameter its function does more with than read fields. Any other list
-  stays boxed when its reads load more than 6 times the fields its writes store, counted over the
-  source.
+  stays boxed when its reads load more than 6 times the fields its writes store. Each read and write of
+  a function counts once, however many turns of a loop are written out (`compiler/ir_copy.vl:copyRun` marks
+  the further ones in `IrFn.irAgain`). A function copied in at several calls counts once for each call.
 - **Reads** (`compiler/ir_flat_help.vl:flatReadAt`): an indexed read loads the fields and
   makes the record where it stands. Binaryen leaves a helper called from several loops as a call,
   and a loop the chunk step copies calls it more than once.

@@ -1,5 +1,5 @@
 // A walk over the fields of a record type, `for field f: F in T { … }`, and the record that one builds,
-// `{ for field f: F in T: e }` (T9.12), or over the members of a union, `for member M in T { … }` (T9.12a). An
+// `{ for field f: F in T: e }` (T9.12, T9.12b), or over the members of a union, `for member M in T { … }` (T9.12a). An
 // instance has one type for `T`, so the body is walked once for each part, one copy after another, with the part's
 // own type for `F` or `M`.
 
@@ -7,14 +7,16 @@ import { Ident, Member, SHAPE_MEMBERS, ShapeForm } from "../ast"
 import { sortStable } from "../listutil"
 import { indexOf } from "std:array"
 import { lastIndexOf } from "std:str"
-import { isFinished } from "./building"
-import { eachArm, isIdle } from "./idle"
-import { forgetWritten, hasPassed } from "./nulls"
+import { isFinished, underWay } from "./building"
+import { eachArm } from "./idle"
+import { CALLED, bump, forgetWritten, hasPassed } from "./nulls"
 import { literalTree } from "./consts"
+import { ANYTHING } from "./through_writes"
 import { ovOf } from "../ir"
 import { fieldOf } from "./joins"
 import { FITS, holdsFunc, kindOf, knownAs, tests } from "./fits"
-import { lookedAt, within } from "./kinds"
+import { toldAt, within } from "./kinds"
+import { typeAt } from "./tops"
 import { newRecord, readField, recordNode } from "./records"
 import { inOrder, intoSlot } from "./lists"
 import { isNew, membersOf, same } from "./shapes"
@@ -31,6 +33,7 @@ import {
   bindingOf,
   bringIn,
   constant,
+  copyFor,
   fault,
   goneBy,
   isGone,
@@ -42,11 +45,6 @@ import {
 } from "./values"
 import { nodeAt } from "./tree"
 
-function walkedName(n: ShapeForm): string {
-  const s = nodeAt(n.shA)
-  return if s is Ident { s.identName } else { "" }
-}
-
 // Runs `body` for each field, or each member, of the type that `n`, at `node`, walks. Whether it is one that such
 // a walk takes. A turn that every path leaves is the last.
 function eachPart(
@@ -55,12 +53,17 @@ function eachPart(
   node: i32,
   body: (c: Copy) => void,
 ): boolean {
-  const of = walkedName(n)
-  if isIdle(w, of) {
+  const faults = w.faults.length
+  const of = typeAt(w, n.shA)
+  if w.faults.length > faults {
+    w.live = false
+    return false
+  }
+  if w.i.alone && of == UNKNOWN {
     anyPart(w, n, node, body)
     return false
   }
-  const t = lookedAt(w, of, node)
+  const t = toldAt(w, of, node, n.shKind == SHAPE_MEMBERS)
   if t == null { return false }
   const overMembers = n.shKind == SHAPE_MEMBERS
   const members = membersOf(w.ts, t)
@@ -96,7 +99,7 @@ function eachPart(
     }
     const types: Map<string, i32> = Map()
     // As the field is written: the body may write `F | null`, which takes more than the field gives.
-    types[n.shTy] = slotType(w.ts, ty)
+    if n.shTy != "" { types[n.shTy] = slotType(w.ts, ty) }
     w.copies.push(c)
     within(w, { body: n.shB, names: types }, () => { turn(w, n, node, c, body) })
     w.copies.pop()
@@ -136,7 +139,7 @@ function anyPart(w: Walk, n: ShapeForm, node: i32, body: (c: Copy) => void) {
     of: UNKNOWN,
   }
   const names: Map<string, i32> = Map()
-  names[n.shTy] = UNKNOWN
+  if n.shTy != "" { names[n.shTy] = UNKNOWN }
   w.copies.push(c)
   const left = w.left
   w.left = STAYED
@@ -203,7 +206,9 @@ export function partWalk(w: Walk, n: ShapeForm, node: i32): Value {
   const left = w.left
   w.left = STAYED
   eachPart(w, n, node, (_c) => { w.run.statement(w, n.shB) })
-  const mayLeave = isIdle(w, walkedName(n)) && w.left < w.loops.length
+  const mayLeave = w.i.alone
+    && typeAt(w, n.shA) == UNKNOWN
+    && w.left < w.loops.length
   if left < w.left { w.left = left }
   // A place that asks for a value has none to refuse where the code may not get there.
   return if !w.live { noValue() } else if mayLeave { goneBy([UNKNOWN]) } else { plain(VOID, ovOf(-1)) }
@@ -250,8 +255,7 @@ export function walkedField(w: Walk, n: ShapeForm, node: i32): Value {
   const v = w.run.expr(w, n.shA, -1)
   const c = copyFor(w, n.shName)
   if isGone(v.ty) || c == null { return noValue() }
-  // The field has the type that its name gives in `x` here, so a wider `x` gives no wrong value. A write
-  // (`walkedPlace`) needs the very type.
+  // The field has the type that its name gives in `x` here, so a wider `x` gives no wrong value.
   const x = nodeAt(n.shA)
   const b = if x is Ident { bindingOf(w, x.identName) } else { null }
   const isOne = same(w.ts, knownAs(w.ts, v.ty), knownAs(w.ts, c.of))
@@ -261,23 +265,34 @@ export function walkedField(w: Walk, n: ShapeForm, node: i32): Value {
     fault(w, n.shA, { q: "expected", to: c.of, from: v.ty, name: "" })
     return noValue()
   }
-  if holdsFunc(w.ts, c.ty) {
-    fault(w, node, { q: "walked function", on: c.ty, name: c.name })
-    return noValue()
-  }
   return readField(w, v, c.name, node)
 }
 
-// The field of `x` that `x.[f]` writes, where `x` is a variable, or null after a fault.
+// The field that `x.[f]` names where it is written, or null after a fault. It is written as `x.name` is: any `x` that
+// has the field will do. A record under construction is of the very type walked.
 export function walkedPlace(w: Walk, n: ShapeForm): Member | null {
-  const x = nodeAt(n.shA)
-  const b = if x is Ident { bindingOf(w, x.identName) } else { null }
   const c = copyFor(w, n.shName)
-  if b == null || isFinished(w, b, n.shA) || c == null || isGone(b.ty) {
+  const x = nodeAt(n.shA)
+  const at = if x is Ident { bindingOf(w, x.identName) } else { null }
+  if c == null || at != null && isFinished(w, at, n.shA) { return null }
+  if c.of == UNKNOWN {
+    bump(w, ANYTHING, CALLED)
     return null
   }
-  if !same(w.ts, knownAs(w.ts, b.ty), knownAs(w.ts, c.of)) {
-    fault(w, n.shA, { q: "expected", to: c.of, from: b.ty, name: "" })
+  const b = underWay(w, n.shA)
+  if b != null
+    && !isGone(b.ty)
+    && !same(w.ts, knownAs(w.ts, b.ty), knownAs(w.ts, c.of)) {
+    fault(
+      w,
+      n.shA,
+      {
+        q: "expected",
+        to: c.of,
+        from: b.ty,
+        name: "the record under construction",
+      },
+    )
     return null
   }
   return { memObj: n.shA, memProp: c.name, pos: n.pos }
@@ -296,14 +311,4 @@ export function ofField(w: Walk, of: i32, part: string): Value | null {
     )
   }
   return if part == "name" { plain(STR, { osRep: STR, osText: c.name }) } else { constant(literalTree(intText(c.index)), false) }
-}
-
-// The copy that is walked for field variable `name`, or null where that names something else.
-function copyFor(w: Walk, name: string): Copy | null {
-  const b = bindingOf(w, name)
-  if b == null { return null }
-  for c in w.copies {
-    if c.walk == b.node { return c }
-  }
-  return null
 }
