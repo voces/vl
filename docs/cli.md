@@ -107,10 +107,14 @@ loads.
 | code | meaning |
 |---|---|
 | `0` | success: the program ran, the module was written, the file is clean |
-| `1` | your program failed: a compile diagnostic, a runtime trap, a failing test, `fmt --check` drift |
+| `1` | your program failed: a compile diagnostic, a port that is in use already, a failing test, `fmt --check` drift |
 | `2` | usage: an unparseable command line, an unreadable input, an unknown flag |
 | `3` | `vl fmt` only: an internal formatter bug (the formatted output failed to re-parse) |
+| `134` | your program crashed: a runtime trap, such as an index out of range, or no memory left. A program from `vl build --target=linux-x64` ends with it too |
 | `70` | a vl bug, not your program's: the compiler crashed, refused a program `vl check` accepts, or wrote a module the engine refuses |
+
+A script that starts your program again after a crash can go by `134`, and stop at `1`, where a second start would
+fail in the same way.
 
 A wasm trap looks the same whichever module raised it, so a crash inside the compiler could
 look like your own out-of-range index. Exit `70` and a banner say which it is:

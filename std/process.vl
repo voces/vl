@@ -1,23 +1,30 @@
-// `std:process` — running another program, and this program's id, working directory and exit.
+// `std:process` — running other programs, and this program's id, working directory and exit.
 //
-//     import { runProgram, exit, ProcessOutput, IoError } from "std:process"
+//     import { runProgram, startProgram, startDetached, exit, IoError } from "std:process"
 //
-// `runProgram` waits for the program to finish and answers both of its output streams whole, as
-// bytes. There is no shell, so nothing expands a glob or splits on a space. A non-zero exit is an
-// answer, not an error: only a program that could not be started is one. A `cmd` with a `/` in it
-// starts from `cwd`, a bare one is found on `PATH`. No pipelines, no background processes.
+//     const r = runProgram("git", ["status"])         // waits for it
+//     const t = startProgram("git", ["fetch"])        // runs beside this program, which goes on: a `Task`
+//     const id = startDetached("bin/worker", [])      // outlives this program: a process id
+//
+// There is no shell, so nothing expands a glob or splits on a space. A non-zero exit is an answer, not an error: only a
+// program that could not be started is one. A `cmd` with a `/` in it starts from `cwd`, a bare one is found on `PATH`. What
+// a program prints can be read once it has ended, not before, and there are no pipelines.
 
 import {
   EILSEQ,
   EINVAL,
   ENOENT,
   ENOTDIR,
+  EPERM,
   IoError,
   errnoName,
   pathKind,
 } from "std:fs"
 import { toString } from "std:fmt"
 import { Utf8Error, decodeUtf8 } from "std:utf8"
+import { Task, finish, newTask } from "std:work"
+import { eachTurn, hold, release } from "std:loop"
+import { Timer, after, cancel } from "std:timer"
 
 // Re-exported so a caller can spell `runProgram`'s error arm and branch on the codes this
 // module answers with, without a second import. They are `std:fs`'s own names rather than
@@ -29,6 +36,7 @@ export {
   ENOENT,
   ENOTDIR,
   EPERM,
+  ESRCH,
   IoError,
   errnoName,
 } from "std:fs"
@@ -88,16 +96,16 @@ function argvBlock(cmd: string, args: readonly string[]): u8[] {
 }
 
 // The one message for a value that cannot cross the argument block intact.
-function nulMsg(what: string): IoError {
-  return {
-    code: EINVAL,
-    msg: "process.runProgram: \{what} contains a NUL byte",
-  }
+function nulMsg(op: string, what: string): IoError {
+  return { code: EINVAL, msg: "process.\{op}: \{what} contains a NUL byte" }
 }
 
 // The edits as one block of NUL-separated `NAME=VALUE` (set) and bare `NAME` (remove) entries,
 // or an IoError naming the first entry that cannot cross it.
-function envBlock(env: readonly EnvOverride[] | null): u8[] | IoError {
+function envBlock(
+  op: string,
+  env: readonly EnvOverride[] | null,
+): u8[] | IoError {
   const out: u8[] = []
   if env is null { return out }
   let i = 0
@@ -110,20 +118,90 @@ function envBlock(env: readonly EnvOverride[] | null): u8[] | IoError {
     if bad {
       return {
         code: EINVAL,
-        msg: "process.runProgram: environment name \{i} is empty or holds = or a NUL byte",
+        msg: "process.\{op}: environment name \{i} is empty or holds = or a NUL byte",
       }
     }
     if i > 0 { out.push(0) }
     pushBytes(out, e.name.bytes())
     const v = e.value
     if v is string {
-      if hasNul(v) { return nulMsg("environment value " + toString(i)) }
+      if hasNul(v) { return nulMsg(op, "environment value " + toString(i)) }
       out.push(61)
       pushBytes(out, v.bytes())
     }
     i = i + 1
   }
   return out
+}
+
+// What the host needs to start a program.
+type Start = { dir: u8[], argv: u8[], edits: u8[] }
+
+// The program that function `op` was given to start, or why no host could.
+function toStart(
+  op: string,
+  cmd: string,
+  args: readonly string[],
+  cwd: string | null,
+  env: readonly EnvOverride[] | null,
+): Start | IoError {
+  if cmd.length == 0 {
+    return { code: EINVAL, msg: "process.\{op}: the command is empty" }
+  }
+  if hasNul(cmd) { return nulMsg(op, "the command") }
+  let i = 0
+  while i < args.length {
+    if hasNul(args[i]) { return nulMsg(op, "argument " + toString(i)) }
+    i = i + 1
+  }
+  const edits = envBlock(op, env)
+  if edits is IoError { return edits }
+  let dir: u8[] = []
+  if cwd is string {
+    if cwd.length == 0 {
+      return {
+        code: EINVAL,
+        msg: "process.\{op}: the working directory is empty",
+      }
+    }
+    if hasNul(cwd) { return nulMsg(op, "the working directory") }
+    dir = cwd.bytes()
+  }
+  return { dir, argv: argvBlock(cmd, args), edits }
+}
+
+// Why function `op` could not start `cmd`, where the host said `e`.
+function notStarted(
+  op: string,
+  cmd: string,
+  cwd: string | null,
+  e: i32,
+): IoError {
+  if cwd is string && (e == ENOENT || e == ENOTDIR) {
+    // Asked only after the start failed, so a success costs nothing and cannot race it.
+    const k = pathKind(cwd)
+    let why = 0
+    if k is IoError { why = k.code }
+    else if k == "file" { why = ENOTDIR }
+    if why != 0 {
+      return {
+        code: why,
+        msg: "process.\{op} \{cmd}: working directory \{cwd}: \{errnoName(why)}",
+      }
+    }
+  }
+  return { code: e, msg: "process.\{op} \{cmd}: \{errnoName(e)}" }
+}
+
+// What the program that has just ended with `code` left behind.
+function outputOf(code: i32): ProcessOutput {
+  const cpu = __proc_cpu__()
+  return {
+    code,
+    stdout: __proc_out__(),
+    stderr: __proc_err__(),
+    cpuMicros: if cpu >= 0 { cpu } else { null },
+  }
 }
 
 // ── running another program ────────────────────────────────────────────────
@@ -155,58 +233,192 @@ export function runProgram(
   stdin: u8[] | null = null,
   env: readonly EnvOverride[] | null = null,
 ): ProcessOutput | IoError {
-  if cmd.length == 0 {
-    return { code: EINVAL, msg: "process.runProgram: the command is empty" }
-  }
-  if hasNul(cmd) { return nulMsg("the command") }
-  let i = 0
-  while i < args.length {
-    if hasNul(args[i]) { return nulMsg("argument " + toString(i)) }
-    i = i + 1
-  }
-  const edits = envBlock(env)
-  if edits is IoError { return edits }
-  let dir: u8[] = []
-  if cwd is string {
-    if cwd.length == 0 {
-      return {
-        code: EINVAL,
-        msg: "process.runProgram: the working directory is empty",
-      }
-    }
-    if hasNul(cwd) { return nulMsg("the working directory") }
-    dir = cwd.bytes()
-  }
-  const code = __proc_spawn__(dir, argvBlock(cmd, args), edits, stdin ?? [])
+  const start = toStart("runProgram", cmd, args, cwd, env)
+  if start is IoError { return start }
+  const { dir, argv, edits } = start
+  const code = __proc_spawn__(dir, argv, edits, stdin ?? [])
   // The errno decides, not the sign of `code`: an exit status is the child's own
   // number and a platform is free to make it negative.
   const e = lastErrno()
-  if e != 0 {
-    if cwd is string && (e == ENOENT || e == ENOTDIR) {
-      // Asked only after the spawn failed, so a success costs nothing and cannot race it.
-      const k = pathKind(cwd)
-      let why = 0
-      if k is IoError { why = k.code }
-      else if k == "file" { why = ENOTDIR }
-      if why != 0 {
-        return {
-          code: why,
-          msg: "process.runProgram \{cmd}: working directory \{cwd}: \{errnoName(why)}",
-        }
+  return if e != 0 { notStarted("runProgram", cmd, cwd, e) } else { outputOf(code) }
+}
+
+// ── programs that run beside this one ───────────────────────────────────────
+//
+// ```vl
+// import { IoError, startProgram } from "std:process"
+//
+// function sizes(files: string[]) {
+//   const all = files.map((f) => startProgram("wc", ["-c", f])) // all of them run
+//   for t in all {
+//     const r = await t
+//     print(if r is IoError { r.msg } else { r.stdout.length })
+//   }
+// }
+// ```
+//
+// Which one to take:
+// - `runProgram` waits, and nothing else of this program runs meanwhile. A server answers nobody.
+// - `startProgram` is for work that belongs to this program. Its `Task` gives what `runProgram` gives. It needs a native program
+//   or `vl run --engine=node`, `bun` or `deno`.
+// - `startDetached` is for work that goes on when this program has ended, however it ends. Save the id to find it again.
+//
+// What becomes of a program of `startProgram`:
+// - `cancel()` of the task ends it. It and all that it started are asked to end (`SIGTERM`), and if it is still there after 5
+//   seconds, it is ended by force (`SIGKILL`), with what it still has. The task ends at once, and this program stays until the other has ended.
+// - It ends with this program, also when this one calls `exit` or crashes. That is by force, and reaches only the program
+//   itself, not what it started. `.detach()` of the task doesn't change that: it only says that nobody wants the answer.
+//   Under Node, Bun and Deno it stays if this program is killed by `SIGKILL`.
+// - Until it ends, this program doesn't end by itself.
+// - The task has its answer once the program has ended and its output is closed. Something that it started and left running
+//   can hold the output open.
+
+// Starts `cmd` with `args` and goes on: the task gives what `runProgram` gives, and the parameters are the same. `cancel()` of
+// the task ends the program and what it started. It also ends when this program does; see above, and `startDetached` for
+// one that is to outlive it.
+export function startProgram(
+  cmd: string,
+  args: readonly string[],
+  cwd: string | null = null,
+  stdin: u8[] | null = null,
+  env: readonly EnvOverride[] | null = null,
+): Task<ProcessOutput | IoError> {
+  let n = -1
+  let force: Timer | null = null
+  const task = newTask<ProcessOutput | IoError>(() => {
+    __proc_end__(n, SIGTERM)
+    force = after(5000, (_) => { __proc_end__(n, SIGKILL) })
+  })
+  const start = toStart("startProgram", cmd, args, cwd, env)
+  if start is IoError {
+    finish(task, start)
+    return task
+  }
+  const { dir, argv, edits } = start
+  n = __proc_begin__(dir, argv, edits, stdin ?? [])
+  if n < 0 {
+    finish(task, notStarted("startProgram", cmd, cwd, -n))
+    return task
+  }
+  whenOver(n, (r) => {
+    force?.cancel()
+    finish(
+      task,
+      if r < 0 { notStarted("startProgram", cmd, cwd, -r) } else { outputOf(__proc_code__()) },
+    )
+  })
+  return task
+}
+
+// Who waits for the end of which program, where the host calls for all of them.
+const waiting: Map<i32, (i32) => void> = Map()
+let isAsking = false
+
+// Calls `f` once program `n` has ended, with what `__proc_step__` gives.
+function whenOver(n: i32, f: (i32) => void) {
+  if __is_native__() {
+    const s = hold(n, 1, (s, _) => {
+      const r = __proc_step__(n)
+      if r == 0 { return }
+      s.release()
+      f(r)
+    })
+    if s is i32 { f(s) }
+    return
+  }
+  waiting[n] = f
+  if isAsking { return }
+  isAsking = true
+  eachTurn(() => {
+    for k in waiting.keys() {
+      const g = waiting[k]
+      const r = if g == null { 0 } else { __proc_step__(k) }
+      if g == null || r == 0 { continue }
+      waiting.delete(k)
+      g(r)
+    }
+  })
+}
+
+// Starts `cmd` with `args` as a program that outlives this one, and gives its process id, for `isRunning` and `sendSignal`. It
+// reads nothing. What it prints, on both streams, is added to the file `output`, which is made if there is none, or is
+// dropped without one. `cwd` and `env` are as for `runProgram`, and `output` starts from this program's directory.
+export function startDetached(
+  cmd: string,
+  args: readonly string[],
+  cwd: string | null = null,
+  output: string | null = null,
+  env: readonly EnvOverride[] | null = null,
+): i32 | IoError {
+  const start = toStart("startDetached", cmd, args, cwd, env)
+  if start is IoError { return start }
+  const to = (output ?? "").bytes()
+  if output is string {
+    // So that an error says which of the two it is about.
+    const bad = if output.length == 0 || hasNul(output) { -EINVAL } else { __fs_write_at__(to, 0, [], 2) }
+    if bad != 0 {
+      return {
+        code: -bad,
+        msg: "process.startDetached \{cmd}: output \{output}: \{errnoName(-bad)}",
       }
     }
-    return { code: e, msg: "process.runProgram \{cmd}: \{errnoName(e)}" }
   }
-  const cpu = __proc_cpu__()
-  let measured: i64 | null = null
-  if cpu >= 0 { measured = cpu }
-  return {
-    code: code,
-    stdout: __proc_out__(),
-    stderr: __proc_err__(),
-    cpuMicros: measured,
+  const { dir, argv, edits } = start
+  const id = __proc_apart__(dir, argv, edits, to)
+  return if id < 0 { notStarted("startDetached", cmd, cwd, -id) } else { id }
+}
+
+// ── other processes ─────────────────────────────────────────────────────────
+//
+// The system gives the id of a process that has ended to another one, sooner or later. So an id that was saved long ago may name
+// a program that has nothing to do with yours. Delete a saved id when its program has ended, and after a restart of the
+// machine.
+
+// What `sendSignal` can send. `SIGTERM` asks a program to end, `SIGINT` does so as Ctrl-C does, and `SIGKILL` ends it by force.
+// What the others mean is up to the program; many read their settings again at `SIGHUP`.
+export type Signal = "SIGTERM"
+  | "SIGKILL"
+  | "SIGINT"
+  | "SIGHUP"
+  | "SIGUSR1"
+  | "SIGUSR2"
+
+const SIGKILL = 9
+const SIGTERM = 15
+
+// The signal's number on Linux, which every host takes.
+function numberOf(s: Signal): i32 {
+  return match s {
+    "SIGHUP" => 1
+    "SIGINT" => 2
+    "SIGKILL" => SIGKILL
+    "SIGUSR1" => 10
+    "SIGUSR2" => 12
+    "SIGTERM" => SIGTERM
   }
 }
+
+// Whether a process with this `id` runs, whoever started it.
+export function isRunning(id: i32): boolean {
+  // 0 and the numbers below name groups of processes.
+  if id <= 0 { return false }
+  const r = __proc_signal__(id, 0)
+  return r == 0 || r == -EPERM
+}
+
+// Sends the process with this `id` a signal, and gives null, or why it can't: `ESRCH` if there is no such process, `EPERM` if it
+// belongs to another user, and `EINVAL` for an `id` below 1. It doesn't wait: after `SIGTERM` the process may still run for a while,
+// or ignore it.
+export function sendSignal(
+  id: i32,
+  signal: Signal = "SIGTERM",
+): IoError | null {
+  const r = if id <= 0 { -EINVAL } else { __proc_signal__(id, numberOf(signal)) }
+  if r == 0 { return null }
+  return { code: -r, msg: "process.sendSignal \{id}: \{errnoName(-r)}" }
+}
+
+// ── this program ────────────────────────────────────────────────────────────
 
 // The operating system's id of the process that runs this program, as `ps` and `kill` name it. It
 // is unique only while the program runs.

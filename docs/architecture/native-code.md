@@ -240,7 +240,7 @@ made, or that a call of one of those made, is still open.
   limit before it makes its frame, and counts the frame in where that is over 16 KiB; the 64 KiB below the limit are for
   the others.
 - **Prints and traps.** `compiler/native/start.vl` has the first code, the prints, which wait in a buffer of 64 KiB, and
-  the traps, which send what waits, give wasm's reason on stderr and exit with 1. A build for coloured output
+  the traps, which send what waits, give wasm's reason on stderr and exit with 134. A build for coloured output
   (`nativeFile`'s `colors`) has the colours of numbers and booleans in its code, and takes `floats_colored.vl` for
   `floats.vl`.
 - **Places.** A trap names the source line of each frame on the way to it, up to 20, and those of the functions that were

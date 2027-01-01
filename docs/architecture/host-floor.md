@@ -68,6 +68,15 @@ loader counts the body while it comes and ends a request that passes the limit; 
 by its `AbortController`. Headers cross as their bytes, which a host's own text has one to a character, and a line feed separates
 them: `std/http.vl:headOf` refuses a control character in any part.
 
+**Programs beside this one.** `startProgram` of `std:process` is over the rows marked `later`, which a native program and the shim have. `__proc_begin__`
+gives a program a number, and `__proc_step__` moves its input and output and says whether it has ended. In a native program the number is a
+file that a poll can read when there is something to do (an epoll file over its pipes and its process), so `std/loop.vl:hold`
+waits for it as for a connection, and `__proc_spawn__` is the same steps with a wait of its own (`compiler/native/linux.vl:begin`, `step`). The shim has Node's events for
+that: it keeps what came, and when a program ends it calls `turn`, by the loader's `waitFor`, and std asks for each that it waits for (`std/process.vl:whenOver`).
+A native program has the system end its child with it (`PR_SET_PDEATHSIG`); the shim ends them where the engine tells it that it ends. To cancel, both find what the
+child started by the parents in `/proc`, and not by a process group, since a group of its own would take it out of the
+reach of Ctrl-C.
+
 **A build for a host.** `vl build --target=browser` and `--target=node` refuse a program that needs a row which
 `runtime/loader.js` lacks: one marked neither `loader`, `loader alone` nor `everywhere` (`compiler/core/host_calls.vl:lackingCalls`). The build
 finds the rows as the import section does, by `compiler/core/hosts.vl:floorSlot` of what the instances that run call, so an
@@ -136,6 +145,10 @@ The rows of one prefix are all marked `native` or none is, since the loader tell
 - The host agreement test checks names only; a row's permission entry in `NEEDS`, `deno_permissions` and `denoAllows` is
   hand-listed, so a new row can miss one. A host test that runs every row's std export on each
   engine would close it.
+- What a program of `startProgram` started survives a crash of the starter, and the program itself does so if an engine is ended by `SIGKILL`.
+- A cancel ends by force only the program itself and what is below it then: something that ignores the first signal and has lost its starter stays. On Windows it reaches only
+  the program itself, and `isRunning` and `sendSignal` stop the program with an error under `vl run`.
+- `vl run` has no `startProgram`, for the reason that it has no timers.
 - Child CPU time is unmeasured on the JS engines (`__proc_cpu__` answers -1, std's `null`).
 - On Node and Bun a child inherits a variable that is not UTF-8 with U+FFFD in its place, and one
   ended by a signal the engine does not name (a real-time one) answers 128. Node and Deno run an
