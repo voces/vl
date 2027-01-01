@@ -299,8 +299,9 @@ std calls once the top-level code has ended, one call at a time ([STD3.11](#std3
 
 > Why: A program that needs files can do nothing without them, so it is best to know before it starts, by the
 > name of the module that you imported. A program that loads on a host today still loads there later, because
-> what it can reach only gets smaller. Since none calls back before it returns, and std calls nothing
-> until the top-level code has ended, you can call them while the program starts, before every variable has its value ([statements.md §S3.2a](statements.md#s3-2a)).
+> what it can reach only gets smaller. Since no host function calls back before it returns,
+> and std calls nothing until the top-level code has ended, you can call them while the program starts, before every
+> variable has its value ([statements.md §S3.2a](statements.md#s3-2a)).
 
 > Status: partial: `std:time` and `std:random` need their host functions as soon as anything is imported from them,
 > also if it is not used, in a build without `-O`.
