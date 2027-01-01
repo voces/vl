@@ -6,12 +6,14 @@ import { every, find, includes, some } from "std:array"
 import { ObjLit } from "../ast"
 import { OImm, OStr, Opnd, ovOf, sIf } from "../ir"
 import {
+  BOX_ALONE,
   BOX_IS,
   BOX_LOOK,
-  BOX_MAY,
   BOX_PUT,
+  BOX_SHARED,
   BOX_SLOT,
   BOX_TAKE,
+  BOX_TELLS,
   BOX_VIEW,
   assign,
   binary,
@@ -46,6 +48,7 @@ import {
   readTwoWays,
   stands,
   storesWhole,
+  widens,
 } from "./fits"
 import {
   armName,
@@ -93,9 +96,12 @@ import {
   NEVER,
   NULL,
   STR,
+  TypeNode,
   Types,
+  U16,
   U32,
   U64,
+  U8,
   VOID,
   Way,
   begin,
@@ -1120,127 +1126,131 @@ export function anyWay(w: Walk, v: Value, build: (x: Value) => Opnd): Opnd {
   return rest.gives
 }
 
-// Whether `build` gives yes for what `v`, in a box, is as one of the members that it may be, each asked in turn.
+// Whether `build` gives yes for what `v`, in a box, is as one of the members that it may be, each asked until one does.
 export function someWay(w: Walk, v: Value, build: (x: Value) => Opnd): Opnd {
   const o = lasting(w, v.op)
   const out = local(w.b, BOOL)
   assign(w.b, out, imm(BOOL, 0))
   const ways = waysIn(w.ts, v.ty)
   for x in ways {
-    when(w.b, isOfWay(w, o, x, ways), () => {
-      const gives = build(plain(x.ty, take(w, o, v.ty, x)))
-      assign(
-        w.b,
-        out,
-        let_(w.b, BOOL, { poOp: "or", poArgs: [ovOf(out), gives] }),
-      )
+    const ask = () => when(w.b, isOfWay(w, o, v.ty, x, true), () => {
+      assign(w.b, out, build(plain(x.ty, take(w, o, v.ty, x))))
     })
+    if x == ways[0] {
+      ask()
+    } else {
+      when(w.b, binary(w.b, BOOL, "eq", ovOf(out), imm(BOOL, 0)), ask)
+    }
   }
   return ovOf(out)
 }
 
-// Whether a record of union `t` may be stored in a way that two of its members have and read apart: one that stores a
-// narrower number than a `readonly` field says, which the other member reads as another number type, or doesn't show. The
-// two have a field that may tell them apart.
-export function hasApart(ts: Types, t: i32): boolean {
-  return isBox(ts, t) && areApart(ts, waysIn(ts, t))
+// Whether a record in the box of a union `t` may have a layout that two members hold. Once the storage is known,
+// `by_layout.vl:sharesLayout` says it.
+export function mayShare(ts: Types, t: i32): boolean {
+  return isBox(ts, t) && sharedIn(ts, t).length > 0
 }
 
-function areApart(ts: Types, ways: Way[]): boolean {
-  const all = ways.filter((x) => isOwnRecord(ts, x.from))
-  if all.length < 2 { return false }
-  // A place may show two of them alike.
-  const own = all.map(
-    (x) => unionOf(ts, membersOf(ts, x.ty).map((m) => plainOf(ts, m))),
-  )
-  const isMarked = own.map((a) => marksOne(ts, a, []))
-  for a, i in own {
-    if !isMarked[i] { continue }
-    for b in own {
-      if a != b
-        && (areReadApart(ts, a, b) || hidesNumber(ts, a, b))
-        && mayTell(ts, a, b) {
-        return true
+// By place, the records of union `t` that may have a layout that another member holds: the fields that may tell it from
+// those members, as a record type, or `NEVER`. The map is kept, so no caller may change it.
+function sharedIn(ts: Types, t: i32): Map<i32, i32> {
+  const had = keptAt(ts, ts.sharing, t)
+  if had != null { return had }
+  const around = begin(ts)
+  const out: Map<i32, i32> = Map()
+  const ways = waysIn(ts, t).filter((x) => isOwnRecord(ts, x.from))
+  for x in ways {
+    const own = membersOf(ts, x.ty)
+    const others: i32[] = []
+    for y in ways {
+      if y == x { continue }
+      for m in membersOf(ts, y.ty) {
+        if own.some((k) => mayBeStoredAlike(ts, k, m)) { others.push(m) }
       }
     }
+    if others.length > 0 { out[x.from] = plainFields(ts, own, others, []) }
   }
-  return false
+  return keep(ts, ts.sharing, t, out, around)
 }
 
-// Whether a `readonly` field of record type `a` that holds a number, at any depth, is none of a `b`.
-function hidesNumber(ts: Types, a: i32, b: i32): boolean {
-  return membersOf(ts, a).some((m) => {
-    const n = kindOf(ts, m)
-    return n.names
-      .mapIndexed(
-        (name, i) => fieldOf(ts, b, name) < 0
-          && (n.marks[i] || marksOne(ts, n.kids[i], []))
-          && holdsNumber(ts, n.kids[i], []),
-      )
-      .includes(true)
-  })
+// The record that a place of type `m` holds.
+function recordIn(ts: Types, m: i32): TypeNode {
+  return typeAt(ts, structure(ts, slotType(ts, ownOf(ts, m))))
 }
 
-function holdsNumber(ts: Types, t: i32, seen: i32[]): boolean {
-  const s = shapeOf(ts, nameless(ts, t))
-  if seen.includes(s) { return false }
-  seen.push(s)
-  return membersOf(ts, s).some(
-    (m) => isNum(literalBase(ts, shapeOf(ts, m)))
-      || kindOf(ts, m).kids.some((k) => holdsNumber(ts, k, seen)),
-  )
-}
-
-// Whether records of types `a` and `b` have a field that both read alike.
-function mayTell(ts: Types, a: i32, b: i32): boolean {
-  return kindOf(ts, membersOf(ts, a)[0]).names.some((name) => {
-    const f = fieldOf(ts, a, name)
-    const g = fieldOf(ts, b, name)
-    return f >= 0 && g >= 0 && !readTwoWays(ts, f, g)
-  })
-}
-
-// Whether a record in `t`, at any depth, has a `readonly` field.
-function marksOne(ts: Types, t: i32, seen: i32[]): boolean {
-  const s = shapeOf(ts, knownAs(ts, t))
-  if seen.includes(s) { return false }
-  seen.push(s)
-  const n = typeAt(ts, structure(ts, rootOf(ts, s)))
-  return n.form == "record" && n.marks.includes(true)
-    || n.kids.some((k) => marksOne(ts, k, seen))
-}
-
-// Whether `o`, in a box, is `x`, one of its `ways`: mostly its layout says it. Where a layout may be of two records
-// (`hasApart`), each is asked whether it may have the layout, and whether the plain fields are its own.
-function isOfWay(w: Walk, o: Opnd, x: Way, ways: Way[]): Opnd {
-  const is_ = () => step(w, BOOL, BOX_IS, o, x.from)
-  if !isOwnRecord(w.ts, x.from) || !areApart(w.ts, ways) { return is_() }
-  const others: i32[] = []
-  for y in ways {
-    if y.from != x.from && isOwnRecord(w.ts, y.from) {
-      others.push(...membersOf(w.ts, y.ty))
-    }
+// Whether one layout may be that of an `a` and of a `b`, two records: no field of both has numbers, texts or booleans of
+// other kinds in them. Only a `readonly` field holds a number of another type than its own.
+function mayBeStoredAlike(ts: Types, a: i32, b: i32): boolean {
+  const x = recordIn(ts, a)
+  const y = recordIn(ts, b)
+  for name, i in x.names {
+    const k = y.names.indexOf(name)
+    if k < 0 || x.kids[i] == y.kids[k] { continue }
+    const p = onlyBase(ts, x.kids[i])
+    const q = onlyBase(ts, y.kids[k])
+    if p < 0 || q < 0 || p == q { continue }
+    if p == NEVER || q == NEVER || !isNum(p) || !isNum(q) { return false }
+    if !x.marks[i] && !y.marks[k] { return false }
   }
-  const told = plainFields(w.ts, membersOf(w.ts, x.ty), others, [])
-  if told == NEVER { return is_() }
-  const may = lasting(w, step(w, BOOL, BOX_MAY, o, x.from))
-  return binary(w.b, BOOL, "and", may, step(w, BOOL, BOX_LOOK, o, told))
+  return true
 }
 
-// The fields of records `ms`, at any depth, that hold numbers, texts or booleans and are of another type in one of
-// `others`, as a record type, or `NEVER` where there are none. `around` are the types that this one is in.
+// What a field of type `t` holds: the one type of its numbers, texts or booleans, `NEVER` for other values alone, or -1
+// where it may be null or several of these.
+function onlyBase(ts: Types, t: i32): i32 {
+  let out = -1
+  for m in membersOf(ts, nameless(ts, t)) {
+    const s = literalBase(ts, shapeOf(ts, m))
+    if s == NULL { return -1 }
+    const own = if typeAt(ts, s).form == "prim" { s } else { NEVER }
+    if out != -1 && own != out { return -1 }
+    out = own
+  }
+  return out
+}
+
+// Whether `o`, in the box of a union `from`, is `x`, one of its members. Mostly its layout says it. A record may have one that two members
+// hold, as one with an `i32` does where both have a `readonly` field of a wider number, and then its fields say it. Where
+// no field tells, it is one member alone, or each that holds the layout, `isEach`.
+function isOfWay(w: Walk, o: Opnd, from: i32, x: Way, isEach: boolean): Opnd {
+  const told = sharedIn(w.ts, from)[x.from]
+  if told == null || told == NEVER && !isEach {
+    return step(w, BOOL, BOX_IS, o, x.from)
+  }
+  const out = local(w.b, BOOL)
+  assign(w.b, out, step(w, BOOL, BOX_ALONE, o, x.from))
+  when(w.b, step(w, BOOL, BOX_SHARED, o, x.from), () => {
+    assign(
+      w.b,
+      out,
+      if told == NEVER { imm(BOOL, 1) } else { step(w, BOOL, BOX_TELLS, o, told) },
+    )
+  })
+  return ovOf(out)
+}
+
+const NUMBERS = [U8, U16, I32, U32, I64, U64, F32, F64]
+
+// The fields of records `ms`, at any depth, that hold numbers, texts, booleans or only null and are of another type in
+// one of `others`, as a record type, or `NEVER` where there are none. `around` are the types that this one is in.
 function plainFields(ts: Types, ms: i32[], others: i32[], around: i32[]): i32 {
-  const recordIn = (m: i32) => typeAt(ts, structure(ts, slotType(ts, ownOf(ts, m))))
-  const first = recordIn(ms[0])
+  const own = ms.map((m) => recordIn(ts, m))
+  const first = own[0]
   if first.form != "record" { return NEVER }
-  const typesAt = (all: i32[], name: string) => all
-    .map(recordIn)
-    .filter((n) => n.names.includes(name))
-    .map((n) => n.kids[n.names.indexOf(name)])
+  const rest = others.map((m) => recordIn(ts, m))
+  const typesAt = (all: TypeNode[], name: string) => {
+    const out: i32[] = []
+    for n in all {
+      const i = n.names.indexOf(name)
+      if i >= 0 { out.push(n.kids[i]) }
+    }
+    return out
+  }
   const out: { name: string, ty: i32, readonly_: boolean }[] = []
-  for name in first.names {
-    const kids = typesAt(ms, name)
-    const beside = typesAt(others, name)
+  for name, at in first.names {
+    const beside = typesAt(rest, name)
+    if beside.length == 0 { continue }
+    const kids = typesAt(own, name)
     if kids.length < ms.length
       || beside.every((k) => kids.every((t) => same(ts, t, k))) {
       continue
@@ -1248,14 +1258,15 @@ function plainFields(ts: Types, ms: i32[], others: i32[], around: i32[]): i32 {
     const t = nameless(ts, unionOf(ts, kids))
     const parts = membersOf(ts, t).filter((m) => m != NULL)
     let ty = NEVER
-    if parts.length > 0
-      && parts.every(
+    if parts.every(
         (m) => typeAt(ts, literalBase(ts, shapeOf(ts, m))).form == "prim",
       ) {
-      ty = t
-    } else if parts.length > 0
-      && parts.every((m) => isRecord(ts, m))
-      && !around.includes(t) {
+      // A `readonly` field may store a narrower number.
+      const more = NUMBERS.filter(
+        (n) => first.marks[at] && parts.some((m) => widens(n, shapeOf(ts, m))),
+      )
+      ty = unionOf(ts, [t].concat(more))
+    } else if parts.every((m) => isRecord(ts, m)) && !around.includes(t) {
       const records = beside.filter((k) => isRecord(ts, k))
       if records.length > 0 {
         ty = plainFields(ts, parts, records, around.concat([t]))
@@ -1279,11 +1290,10 @@ function oneOfWays(
   other: (() => Opnd) | null,
   ty: i32,
   build: (x: Way) => Opnd,
-  all: Way[] | null = null,
 ): Opnd {
   const x = ways[0]
   if ways.length == 1 && other == null { return build(x) }
-  const is_ = if isBox(w.ts, from) { isOfWay(w, o, x, all ?? ways) } else { isNull(w, o, from) }
+  const is_ = if isBox(w.ts, from) { isOfWay(w, o, from, x, false) } else { isNull(w, o, from) }
   const out = if ty == VOID { -1 } else { joinVar(w.b, ty) }
   const give = (v: Opnd) => {
     if out >= 0 { assign(w.b, out, v) }
@@ -1297,18 +1307,7 @@ function oneOfWays(
   w.live = live
   openBody(w.b)
   if ways.length > 1 {
-    give(
-      oneOfWays(
-        w,
-        o,
-        from,
-        ways.slice(1, ways.length),
-        other,
-        ty,
-        build,
-        all ?? ways,
-      ),
-    )
+    give(oneOfWays(w, o, from, ways.slice(1, ways.length), other, ty, build))
   } else if other != null {
     give(other())
   }

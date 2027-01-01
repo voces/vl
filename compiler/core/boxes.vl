@@ -20,6 +20,7 @@ import {
   Opnd,
   RRawOp,
   Rhs,
+  SIf,
   SLet,
   irVarNew,
   oiOf,
@@ -36,12 +37,14 @@ import {
   heapRef,
 } from "../heap_types"
 import {
+  BOX_ALONE,
   BOX_IS,
   BOX_LOOK,
-  BOX_MAY,
   BOX_PUT,
+  BOX_SHARED,
   BOX_SLOT,
   BOX_TAKE,
+  BOX_TELLS,
   BOX_VIEW,
   Code,
   WALK_COUNT,
@@ -50,6 +53,7 @@ import {
 } from "./code"
 import { Tree, constAt, literalTree, opTree } from "./consts"
 import { widens } from "./fits"
+import { sharesLayout } from "./by_layout"
 import { Ask, Look, PartAsk, byReference, isPlainLook } from "./looks"
 import { Making, let_, param, raw, stmt } from "./parts"
 import { Steps, addBefore, idsBefore, keptBefore } from "./retag"
@@ -139,14 +143,19 @@ export function hasSlots(c: Code): boolean {
 export function addBoxes(gen: Module, b: Boxing, s: Steps, c: Code) {
   const f = s.f
   const keys = textKeys(s, textTests(b, s, c), b.repOf(I32))
+  // The answers to `BOX_SHARED` that are always no. What is done on a yes has no code.
+  const never: Set<i32> = Set()
   for id in 0 until c.stmts.length {
     const n = f.irNodes[id]
+    if n is SIf && n.siCond is OVar && never.has(n.siCond.ov) {
+      f.irNodes[id] = sIf(n.siCond, [], n.siElse, n.siOut, n.siElseKw)
+      continue
+    }
     if !(n is SLet) { continue }
     const r = n.lRhs
     if !(r is RRawOp)
       || r.rwOp != "call"
-      || r.rwHeap != BOX_SLOT
-        && r.rwHeap != BOX_MAY
+      || ![BOX_SLOT, BOX_ALONE, BOX_SHARED, BOX_TELLS].includes(r.rwHeap)
         && (r.rwHeap > BOX_PUT || r.rwHeap < BOX_VIEW) {
       continue
     }
@@ -161,16 +170,38 @@ export function addBoxes(gen: Module, b: Boxing, s: Steps, c: Code) {
       lRhs: match r.rwHeap {
         BOX_PUT => putIn(gen, b, w, o, r.rwImm)
         BOX_TAKE => takenOut(gen, b, w, o, b.storage(typeOf(c, o)), b.storage(r.rwImm), to)
-        BOX_IS | BOX_MAY => isOneOf(
+        BOX_IS => isOneOf(
           b,
           w,
           o,
           b.storage(typeOf(c, o)),
-          heapsAt(gen, b, b.storage(typeOf(c, o)), r.rwImm, r.rwHeap == BOX_MAY),
+          heapsAt(gen, b, b.storage(typeOf(c, o)), r.rwImm),
         )
+        BOX_ALONE | BOX_SHARED => {
+          const at = b.storage(typeOf(c, o))
+          const heaps = recordsAt(gen, b, at, r.rwImm, r.rwHeap == BOX_SHARED)
+          if r.rwHeap == BOX_SHARED {
+            if heaps.length == 0 {
+              never.add(n.lDst)
+            } else if !sharesLayout(b.ts, b.ls, typeOf(c, o)) {
+              b.missing(
+                "a union whose storage doesn't say that two members share a layout",
+              )
+            }
+          }
+          isOneOf(b, w, o, at, heaps)
+        }
         BOX_VIEW => asHeap(o, refHeapOf(gen, to))
         BOX_SLOT => slotted(gen, b, s, o, typeOf(c, o), r.rwImm, id)
-        _ => looked(gen, b, f, w, o, { t: typeOf(c, o), x: r.rwImm }, keys[id])
+        _ => if r.rwHeap == BOX_TELLS && !sharesLayout(b.ts, b.ls, typeOf(c, o)) { { dvV: oiOf(b.repOf(BOOL), 0), dvOp: "retag" } } else { looked(
+          gen,
+          b,
+          f,
+          w,
+          o,
+          { t: typeOf(c, o), x: r.rwImm, isStored: r.rwHeap == BOX_TELLS },
+          keys[id],
+        ) }
       },
     }
   }
@@ -226,7 +257,7 @@ function textTests(b: Boxing, s: Steps, c: Code): TextTest[] {
     const q = if own is SLet { own.lRhs } else { null }
     const o = if q is RRawOp { q.rwArgs[0] } else { null }
     if !(o is OVar) { continue }
-    const l = b.look({ t: typeOf(c, o), x: r.rwImm })
+    const l = b.look({ t: typeOf(c, o), x: r.rwImm, isStored: false })
     if l.how != "one" || b.shared(typeOf(c, o)) { continue }
     const others = l.others
     if others == null { continue }
@@ -368,15 +399,8 @@ function asHeap(o: Opnd, heap: i32): Rhs {
 }
 
 // The heap types that a value stored at `r` may be on where it is the member written at layout `at`. One in
-// a narrower slot, read through a `readonly` view of that, is on the type of its own layout. `orOther` says whether a layout
-// that is another member's own is one of them too.
-function heapsAt(
-  gen: Module,
-  b: Boxing,
-  r: i32,
-  at: i32,
-  orOther: boolean = false,
-): i32[] {
+// a narrower slot, read through a `readonly` view of that, is on the type of its own layout.
+function heapsAt(gen: Module, b: Boxing, r: i32, at: i32): i32[] {
   const own = b.key(at)
   const out = [heapOf(gen, b, at)]
   const n = repAt(b.ls, r)
@@ -395,7 +419,7 @@ function heapsAt(
       continue
     }
     for l in layouts {
-      if !orOther && others.includes(b.key(l)) { continue }
+      if others.includes(b.key(l)) { continue }
       const heap = heapOf(gen, b, l)
       if !out.includes(heap) { out.push(heap) }
     }
@@ -403,8 +427,47 @@ function heapsAt(
   return out
 }
 
+// The heap types of the records in a box stored at `r` that the member written at layout `at`, which is in no box, holds:
+// those that no other such member holds, or the others, `isShared`.
+function recordsAt(
+  gen: Module,
+  b: Boxing,
+  r: i32,
+  at: i32,
+  isShared: boolean,
+): i32[] {
+  const own = b.key(at)
+  const n = repAt(b.ls, r)
+  const mine = [at]
+  const theirs: i32[] = []
+  if n is RBox {
+    const arms = b.ls.arms[r]
+    const isNamed = arms.some((a) => b.key(a.at) == own)
+    for a, i in arms {
+      if heldAt(b, a.at) != "own" { continue }
+      const all = [a.at].concat(
+        layoutsOf(b, n.rbArms[i]).map((l) => repType(b.ls, l)),
+      )
+      // Two slots that take each other's records are stored alike, and only one of them names the arm.
+      const isMine = if isNamed { b.key(a.at) == own } else { all.some((l) => b.key(l) == own) }
+      const to = if isMine { mine } else { theirs }
+      to.push(...all)
+    }
+  }
+  const beside = theirs.map((l) => heapOf(gen, b, l))
+  const out: i32[] = []
+  for l in mine {
+    const heap = heapOf(gen, b, l)
+    if beside.includes(heap) == isShared && !out.includes(heap) {
+      out.push(heap)
+    }
+  }
+  return out
+}
+
 // Whether `o`, stored at `r`, is on one of `heaps`.
 function isOneOf(b: Boxing, w: Writer, o: Opnd, r: i32, heaps: i32[]): Rhs {
+  if heaps.length == 0 { return { dvV: oiOf(b.repOf(BOOL), 0), dvOp: "retag" } }
   const x = if heaps.length == 1 { o } else { w.keep(b.rep(r), o) }
   return anyOf(
     b,

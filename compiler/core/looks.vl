@@ -61,8 +61,9 @@ import {
 import { Field, heldAt, listOf, recordOf, seenAs, slotType } from "./types"
 import { RBox, RLayouts, RNullable } from "../rep_node"
 
-// A test of a value of type `t` for type `x`.
-export type Ask = { t: i32, x: i32 }
+// A test of a value of type `t` for type `x`. It may go by what a record stores, `isStored`, and not by the member of the
+// box that it is at, since two may hold it.
+export type Ask = { t: i32, x: i32, isStored: boolean }
 
 // How a value is told: `one` against literals, `others` the rest it may be, null for any; `but` as none of some literals;
 // `maybe` looks for null first; `arms` by a box's member of type `at`, stored at `rep`, and `then`; `layouts` by layout `rep`;
@@ -87,7 +88,9 @@ export type Way = { at: i32, rep: i32, then: Look }
 export type PartAsk = { at: i32, ask: Ask }
 
 export function askKey(ts: Types, a: Ask): string {
-  return typeKey(ts, a.t) + " is " + typeKey(ts, a.x)
+  return typeKey(ts, a.t)
+    + (if a.isStored { " has " } else { " is " })
+    + typeKey(ts, a.x)
 }
 
 // How a value of type `a.t` is told to be an `a.x`.
@@ -121,12 +124,25 @@ export function lookOf(ts: Types, ls: Layouts, a: Ask): Look {
   let all = true
   for arm, i in ls.arms[r] {
     const { own, alone, named } = held[i]
-    const then = lookIn(ts, ls, n.rbArms[i], ms, own, a.x, alone, named)
+    const then = if a.isStored && armName(ts, arm.at) == "" { storedLook(ts, ls, n.rbArms[i], a.x) } else { lookIn(ts, ls, n.rbArms[i], ms, own, a.x, alone, named) }
     if then.how != "yes" { all = false }
     if then.how != "no" { arms.push({ at: arm.at, rep: n.rbArms[i], then }) }
   }
   if arms.length == 0 { return { how: "no" } }
   return if all { { how: "yes" } } else { { how: "arms", arms } }
+}
+
+// `lookOf` for a value stored at `r`, which is no box, by the types of its layouts alone.
+function storedLook(ts: Types, ls: Layouts, r: i32, x: i32): Look {
+  const n = repAt(ls, r)
+  const ways: Way[] = []
+  for l in if n is RLayouts { n.rlOf } else { [r] } {
+    const own = [repType(ls, l)]
+    const then = lookIn(ts, ls, l, own, own, x, false, hasNew(ts, own))
+    if then.how != "no" { ways.push({ at: -1, rep: l, then }) }
+  }
+  if ways.length == 0 { return { how: "no" } }
+  return if n is RLayouts { { how: "layouts", ways } } else { ways[0].then }
 }
 
 // Whether one of `ms` is at a slot of a nominal type.
@@ -504,7 +520,7 @@ function layoutLook(
     }
     const y = typeAt(ts, structure(ts, x))
     if n.form == "list" {
-      const ask = { t: heldAt(ts, n.kids[0]), x: y.kids[0] }
+      const ask = { t: heldAt(ts, n.kids[0]), x: y.kids[0], isStored: false }
       if fits(ts, ask) { return { how: "yes" } }
       // A list whose elements can none of them pass is no such list when it is empty either.
       if !membersOf(ts, ask.t).some(
@@ -519,7 +535,7 @@ function layoutLook(
       for f, i in y.names {
         const has = n.kids[n.names.indexOf(f)]
         if y.marks[i] && readsAs(ts, has, y.kids[i]) { continue }
-        const ask = { t: heldAt(ts, has), x: y.kids[i] }
+        const ask = { t: heldAt(ts, has), x: y.kids[i], isStored: false }
         if !fits(ts, ask) { parts.push({ at: stored.indexOf(f), ask }) }
       }
       sets.push(parts)
@@ -568,7 +584,7 @@ function entryAsks(ts: Types, own: i32[], asked: i32[]): PartAsk[] {
   const out: PartAsk[] = []
   for k, at in own {
     if k == NOTHING { continue }
-    const ask = { t: heldAt(ts, k), x: asked[at] }
+    const ask = { t: heldAt(ts, k), x: asked[at], isStored: false }
     if !fits(ts, ask) { out.push({ at, ask }) }
   }
   return out
@@ -662,7 +678,8 @@ function passesPast(
   met: Map<string, boolean>,
 ): boolean {
   if same(ts, k, t) || !holdsFunc(ts, k) { return false }
-  const key = askKey(ts, { t: k, x }) + askKey(ts, { t, x })
+  const key = askKey(ts, { t: k, x, isStored: false })
+    + askKey(ts, { t, x, isStored: false })
   const had = met[key]
   if had != null { return had }
   met[key] = false
@@ -740,7 +757,7 @@ function together(ts: Types, held: i32[]): i32 {
 // Whether a value of type `t` can pass a test for `x` or not by which functions are in it. `met` are the pairs
 // asked before.
 function splitByFunctions(ts: Types, t: i32, x: i32, met: string[]): boolean {
-  const key = askKey(ts, { t, x })
+  const key = askKey(ts, { t, x, isStored: false })
   if met.includes(key) { return false }
   met.push(key)
   const ms = membersOf(ts, slotType(ts, t))
