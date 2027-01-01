@@ -3,7 +3,7 @@
 // form of address, and the constants around the widths that they are written in.
 
 import { expect, fail, it, toEqual } from "std:test"
-import { writeFile } from "std:fs"
+import { IoError, listDir, readTextFile, writeFile } from "std:fs"
 import { split } from "std:str"
 import { mustRun, scratchDir } from "../support/harness"
 import {
@@ -14,7 +14,6 @@ import {
   AND,
   ANDNPS,
   ANDPS,
-  Asm,
   CC_A,
   CC_AE,
   CC_B,
@@ -215,9 +214,10 @@ import {
   UP,
   WITH_SIGN,
   XMM0,
+  XMM1,
+  XMM15,
   XOR,
   XORPS,
-  bind,
   call,
   casLocked,
   cmov,
@@ -229,12 +229,8 @@ import {
   jcc,
   jmp,
   jmpTable,
-  link,
-  memAt,
   mfence,
   movImm,
-  newAsm,
-  newLabel,
   pop,
   push,
   repMovsb,
@@ -251,6 +247,35 @@ import {
   ud2,
   unary,
 } from "../../../compiler/native/x64"
+import {
+  A0,
+  A1,
+  A2,
+  A3,
+  A4,
+  Asm,
+  F0,
+  F1,
+  F15,
+  FRAME,
+  HEAP_START,
+  S0,
+  S1,
+  S2,
+  STACK,
+  T0,
+  T1,
+  T2,
+  T3,
+  THREAD,
+  bind,
+  link,
+  memAt,
+  newAsm,
+  newLabel,
+  whenIs,
+} from "../../../compiler/native/asm"
+import { X64 } from "../../../compiler/native/x64_machine"
 import { Mem, Place } from "../../../compiler/native/machine"
 
 const AT = 0x401000
@@ -396,7 +421,7 @@ function check(name: string, s: Said) {
   expect(i).toEqual(s.lines.length)
 }
 
-function open(): Said { return { a: newAsm(), lines: [] } }
+function open(): Said { return { a: newAsm(X64), lines: [] } }
 
 const NEAR: Mem[] = [
   memAt(RAX, 0),
@@ -922,7 +947,54 @@ it("a function or loop starts at a multiple of 64", () => {
 })
 
 it("a label with no place does not link", () => {
-  const a = newAsm()
+  const a = newAsm(X64)
   jmp(a, newLabel(a))
   expect(link(a)).toEqual(false)
+})
+
+it("a compare keeps an operand that is in a scratch register", () => {
+  const s = open()
+  const to = newLabel(s.a)
+  whenIs(s.a, T1, "eq", 0x123456789a, to)
+  s.lines.push("movabs rax,0x123456789a", "cmp rcx,rax", "je \{hex(AT + 38)}")
+  whenIs(s.a, T0, "eq", 0x123456789a, to)
+  s.lines.push("movabs rcx,0x123456789a", "cmp rax,rcx", "je \{hex(AT + 38)}")
+  bind(s.a, to)
+  link(s.a)
+  check("compare", s)
+})
+
+it("the shared registers are the processor's own", () => {
+  expect([T0, T1, T2, T3, A0, A1, A2, A3, A4, S0, S1, S2]).toEqual(
+    [RAX, RCX, RDX, R11, RDI, RSI, R8, R9, R10, RBX, R12, R13],
+  )
+  expect([STACK, FRAME, HEAP_START, THREAD, F0, F1, F15]).toEqual(
+    [RSP, RBP, R14, R15, XMM0, XMM1, XMM15],
+  )
+})
+
+it("only the files of x86-64 name its instructions", () => {
+  const names = listDir("compiler/native")
+  if names is IoError { fail(names.msg) }
+  for name in names.filter((n) => !n.startsWith("x64")) {
+    const text = readTextFile("compiler/native/" + name)
+    if text is IoError { fail(text.msg) }
+    const rest = if name == "program.vl" { text.replaceAll("\"./x64_machine\"", "") } else { text }
+    if rest.includes("\"./x64") { fail(name + " imports a file of x86-64") }
+  }
+})
+
+it("nothing here prints by way of a host, as a checked cast would", () => {
+  // `vl` carries this code in a compiler that has no host to print with.
+  const names = listDir("compiler/native")
+  if names is IoError { fail(names.msg) }
+  for name in names {
+    const text = readTextFile("compiler/native/" + name)
+    if text is IoError { fail(text.msg) }
+    for l in text.split("\n") {
+      if l.includes(" as! ") && !l.trim().startsWith("//") {
+        fail("\{name}: \{l}")
+      }
+    }
+  }
 })
