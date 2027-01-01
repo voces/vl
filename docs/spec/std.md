@@ -293,6 +293,17 @@ leave out code that it can prove never runs. A later compiler never leaves out l
 is a native one, and the error names the module. So the JavaScript loader refuses a program that
 calls `readTextFile`, and names `std:fs`.
 
+**To find this out while you build**, use `vl build --target=browser` or `--target=node`. They build for the JavaScript
+loader, in a web page or in Node, and refuse such a program where your code uses the std module:
+
+```text
+[ERROR]: `readTextFile` needs `std:fs`, which a web page doesn't have: declare an `extern function` and have the page provide it
+```
+
+A program that only takes `errnoName` from `std:fs` builds, since that needs no host. Both targets refuse the same calls,
+because the loader gives a program no more in Node than in a page; `vl run --engine=node` gives it more. What the program can
+reach is decided before `-O` removes code. A program that is not refused becomes the same WebAssembly module as without a target.
+
 **No std host function calls back into your program** before it returns. It runs none of the
 program's exports, on every host, also on one that you write. What `std:timer` and `std:net` call later,
 std calls once the top-level code has ended, one call at a time ([STD3.11](#std3-11)).
@@ -304,7 +315,8 @@ std calls once the top-level code has ended, one call at a time ([STD3.11](#std3
 > variable has its value ([statements.md §S3.2a](statements.md#s3-2a)).
 
 > Status: partial: `std:time` and `std:random` need their host functions as soon as anything is imported from them,
-> also if it is not used, in a build without `-O`.
+> also if it is not used, in a build without `-O`. A build for a target names the start of the file, not the `export`,
+> where a program only exports a function of std again.
 
 ## <a id="std3"></a>STD3. The modules
 
