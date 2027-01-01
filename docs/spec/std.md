@@ -1270,8 +1270,10 @@ print("\{b.hp} \{b.pos.x} \{b.pos.y} \{b.target == null}") // prints 0 5 2 true
 - A record that leaves out a field of the one that is there is merged into it: what it leaves out keeps its value,
   also a field that can be `null`. The same goes for one whose inner record leaves out a field.
 - Any other value replaces the old one and goes in as it is. So `world.clone({ player: world.units[1] })` has that very
-  unit as its player. A whole record whose own type isn't that of the field, as `{ x: 1, y: 2 }` in a variable for two `f64`
-  fields, goes in as a new record with the same values, if each of them fits.
+  unit as its player.
+- A whole record that exists already is refused where it stores a field differently than the record there does, as an `i32` for
+  an `f64`, and so is one of another `new` type, as anywhere ([records.md §T4.5](records.md#t4-5),
+  [functions.md §T10.2](functions.md#t10-2)).
 - A list, a map, a set, a union and a record that may be `null` are never merged, so the changes give them whole. If `x` itself is
   no record, the changes are its new value.
 
@@ -1287,6 +1289,14 @@ const base: Unit = { hp: 10, pos: null }
 const a = base.clone({ hq: 0 }) // refused: this object literal sets `hq`, which Unit does not declare
 const b = base.clone({ hp: "x" }) // refused: field `hp`: expected i32, got "x"
 const c = base.clone({ pos: { x: 5 } }) // refused: this object literal leaves out `y`
+```
+
+```vl
+import { clone } from "std:copy"
+
+const base: { pos: { x: f64, y: f64 } } = { pos: { x: 1, y: 2 } }
+const v: { x: i32, y: i32 } = { x: 7, y: 8 }
+const b = base.clone({ pos: v }) // refused: they store field `x` differently
 ```
 
 The changes can also be a variable or a parameter without a type, for a function that makes test values:
@@ -1320,7 +1330,9 @@ print(unit.clone({ target: unit.target }).target === enemy) // prints true
 > `clone` and `with` check changes like this. A function of yours takes them as a parameter without a type.
 
 > Status: partial: `clone(changes: c, self: x)`, with the changes first, is refused for some changes that fit, and so
-> may be changes in a variable that hold a function. A value with a field whose type is a union of a list and a `readonly`
+> may be changes in a variable that hold a function. In changes that are a variable or a parameter, or that an `if` or a
+> `match` gives, a string literal for a choice of literals, as `"b"` for `"a" | "b"`, may be refused, and so may a whole record
+> written out with whole numbers for `f64` fields or with a `null`. Write them in the call, or give them their type first. A value with a field whose type is a union of a list and a `readonly`
 > list of the same elements cannot be copied.
 
 ### <a id="std3-11a"></a>**STD3.11a** What a value holds in two places, copied

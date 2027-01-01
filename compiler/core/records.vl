@@ -46,6 +46,7 @@ import {
   blind,
   erased,
   isBox,
+  isNew,
   leftOut,
   literalBase,
   membersOf,
@@ -403,8 +404,7 @@ function changed(
   )
 }
 
-// `changesAt` for changes that are a value, `v` of `node`. A record that gives all of a `t` goes in itself where it is one, and
-// else, as `{ x: 1 }` for an `f64`, as a new `t` with what it holds.
+// `changesAt` for changes that are a value, `v` of `node`. Of a nominal type, it is no part of another.
 export function changesOf(
   w: Walk,
   v: Value,
@@ -415,21 +415,17 @@ export function changesOf(
   if isGone(v.ty) || v.ty == UNKNOWN || v.ty == VOID { return v }
   const own = recordIn(w, t)
   const n = recordIn(w, v.ty)
-  const isAll = of != "" && givesAll(w, v.ty, t)
   if own == null
     || n == null
-    || isAll && deliver(w.ts, v.ty, t, false).how != "refused" {
+    || of != "" && givesAll(w, v.ty, t)
+    || isNew(w.ts, knownAs(w.ts, v.ty)) && !same(w.ts, v.ty, t) {
     return replacing(w, v, node, t, of)
   }
   const x = plain(v.ty, lasting(w, v.op))
   const p: Changed = { names: [], types: [], nodes: [], vs: [], marks: [] }
-  let known = true
   for name in n.names {
     const at = own.names.indexOf(name)
     if at < 0 {
-      // Only a whole record may have more fields.
-      if isAll { continue }
-      known = false
       fault(w, node, { q: "member", on: t, name })
       continue
     }
@@ -440,24 +436,29 @@ export function changesOf(
       own.kids[at],
       name,
     )
-    if isGone(f.ty) {
-      known = false
-      continue
-    }
+    if isGone(f.ty) { continue }
     addChange(w, p, name, inVariable(w, f), own.kids[at], node)
   }
-  return if known { changed(w, p, node, t, of, true) } else { noValue() }
+  return if p.names.length == n.names.length { changed(w, p, node, t, of, true) } else { noValue() }
 }
 
-// `v` as the whole `t` that field `of` holds from then on.
+// `v` as the whole `t` that field `of` holds from then on, by the rules of any place of type `t`.
 function replacing(w: Walk, v: Value, node: i32, t: i32, of: string): Value {
-  if isOpen(w.opens, v.ty) || deliver(w.ts, v.ty, t, false).how != "refused" {
-    return plain(t, intoSlot(w, v, t, node))
-  }
+  const isIn = isOpen(w.opens, v.ty)
+    || deliver(w.ts, v.ty, t, false).how != "refused"
   // A field whose own functions are known by their names takes one more, from the next round on.
-  if holdsFunc(w.ts, t) && blind(w.ts, v.ty) == blind(w.ts, t) {
+  if !isIn && holdsFunc(w.ts, t) && blind(w.ts, v.ty) == blind(w.ts, t) {
     setsTake(w, t, v.ty)
     return unbuilt(w, node, BY_NAME)
+  }
+  // What is written out just before still takes the type of its place, unless it has a nominal type already. Why another
+  // record doesn't is told there.
+  const isRecord = recordIn(w, t) != null && recordIn(w, v.ty) != null
+  if isIn
+    || (if v.made == null { isRecord } else { !isNew(w.ts, knownAs(w.ts, v.ty)) }) {
+    const faults = w.faults.length
+    const o = intoSlot(w, v, t, node)
+    return if w.faults.length > faults { noValue() } else { plain(t, o) }
   }
   fault(
     w,

@@ -1971,7 +1971,8 @@ print(fill(7, { a: 0, b: 0 }).b) // prints 7
 - building a record with `let r: T` and `r.[f] = v` ([statements.md §S2.3a](statements.md#s2-3a)) if a field's type has
   a function type anywhere in it.
 
-Reading such a field, or building the record with `{ for field f: F in T: … }`, is accepted:
+Reading such a field, assigning it in a finished record ([T9.12b](#t9-12b)), and building the record with
+`{ for field f: F in T: … }` are accepted:
 
 ```vl
 function sum<T>(x: T): i32 {
@@ -1990,6 +1991,11 @@ function sum<T>(x: T): i32 {
   return n
 }
 print(sum({ a: 1, onClick: () => 2 })) // prints 3
+```
+
+```vl
+function copy<T>(x: T): T { return { for field f: F in T: x.[f] } }
+print(copy({ a: 1, onClick: () => 2 }).onClick()) // prints 2
 ```
 
 A call for a type that is not a record is refused:
