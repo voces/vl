@@ -47,7 +47,9 @@ compiler in a worker losing another root's record.
   The host (`serve_batch`) drives each as a `vl run` session of its own (`case_module`), so a batch
   has no compile of its own. Cases compile a chunk at a time before that chunk's programs run,
   so a case does not see a file an earlier case's program writes. `tools/vl/native.vl:runBatch` does the same with
-  copies of itself, each a `vl run` that writes its program instead of running it.
+  copies of itself. Each serves one `vl run` after the other (`driver.vl:serveCommand`) and writes the programs instead
+  of running them. A copy that is done with one pauses until it is handed the next. A file that ends a copy which had
+  others before it is tried once more in a fresh one.
 - **A checked batch.** `vl check --batch` checks each root in a worker instance
   (`check_roots_pooled`), one with `--codegen`. A root the compiler traps on is tried once more in a
   fresh instance, then recorded with exit 70 (`compiler/cli.vl:cliBatchCrashed`), and the rest go on.

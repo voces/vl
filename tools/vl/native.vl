@@ -12,10 +12,11 @@ import {
   readTextFile,
   removeFile,
   removeTree,
+  rename,
   writeFile,
 } from "std:fs"
 import { flush, stderr, stdout, write, writeLine } from "std:io"
-import { IoError } from "std:process"
+import { IoError, processId } from "std:process"
 import { dirname, joinPath } from "std:path"
 import { join, split, trim } from "std:str"
 import { monotonicNanos } from "std:time"
@@ -40,7 +41,6 @@ import {
 import {
   closedProgram,
   keepClosed,
-  recordLen,
   recordTake,
   recordsKeep,
 } from "../../compiler/core_build"
@@ -80,9 +80,9 @@ import {
 import { Engine, commandOf, engineOf, notProvided, trapOf } from "./engine"
 import { carriedNative } from "./native_carried"
 
-// The names that this program starts itself by to compile files, before the path of what it writes for the first: the
-// program there, and beside it, where it made none, `.why`. By the first name it goes on with others (`Copy`), by the
-// second it ends.
+// The names that this program starts itself by to compile files. Behind them are its process and the path of what the
+// copy writes for the first file: the program there, or beside it `.why` it made none, and then `.done`. By the first
+// name it goes on with others (`Copy`), by the second it ends.
 const COMPILES = "vl compile "
 const COMPILES_ONE = "vl compile one "
 // The name that it starts itself by to check some of the files of a `vl check`. Behind it are the numbers of the first
@@ -93,8 +93,13 @@ const ownName = decodeUtf8Lossy(programName())
 let compilesTo = behind(COMPILES_ONE)
 const goesOn = compilesTo == ""
 if goesOn { compilesTo = behind(COMPILES) }
+if compilesTo != "" {
+  const at = compilesTo.indexOf(" ")
+  endWithStarter(parseI64(compilesTo.slice(0, at)) ?? 0)
+  compilesTo = compilesTo.slice(at + 1, compilesTo.length)
+  if goesOn { recordsKeep(1) }
+}
 const copiesAt = compilesTo
-if goesOn && compilesTo != "" { recordsKeep(1) }
 const checksSome = behind(CHECKS)
 function behind(name: string): string {
   return if ownName.startsWith(name) { ownName.slice(name.length, ownName.length) } else { "" }
@@ -118,7 +123,7 @@ function begin(given: string[]) {
   const cmd = if given.length == 0 { "" } else { given[0] }
   line = given
   roots = given.filter((a) => a.startsWith("--root="))
-  if compilesTo != "" || checksSome != "" { endWithStarter() }
+  if checksSome != "" { endWithStarter() }
   isMade = false
   if cmd == "check" { beginCheck() }
   if cmd != "test" { return }
@@ -151,8 +156,10 @@ function serveSystem(isTest: boolean) {
         serves: (name) => name == "extern" || nameIsFsIntrinsic(name),
       },
       { key: FLOATS_MODULE, serves: (name) => name == "print" },
-      { key: TESTS_MODULE, serves: (name) => isTest && name == "vltServe" },
-    ],
+      { key: TESTS_MODULE, serves: (name: string) => name == "vltServe" },
+    ].filter(
+      (h) => isTest || h.key != TESTS_MODULE,
+    ),
   )
 }
 
@@ -280,26 +287,42 @@ function awaitOne() {
   const e = nextEnded()
   if e.process < 0 { stop("cannot wait for a program: os error \{-e.process}") }
   const then = running[e.process]
-  if then == null || e.code == PAUSED && !copies.has(e.process) { return }
+  const copy = copies[e.process]
+  if e.code == PAUSED {
+    if then == null || copy == null { return }
+    // It paused before it saw what it has to do.
+    if !isDone(copy.exe) {
+      goOn(e.process)
+      return
+    }
+  } else if copy != null {
+    copies.delete(e.process)
+    idle = idle.filter((c) => c.process != e.process)
+  }
+  if then == null { return }
   running.delete(e.process)
   then(e.code)
 }
 
 // A copy of this program that compiles files, one at a time. What it has checked of `std` for one serves the next. Done
-// with a file, it pauses until the file at `next` has the path for its next program and the command line.
+// with a file, it pauses until there is a file at `next`, which has the path for its next program and the command line,
+// and which it removes. What wakes it says nothing, so each side looks for the other's file.
 type Copy = {
   process: i64,
+  exe: string, // where its program goes
   next: string,
   err: string, // what it writes to stderr
   said: i32,   // how much of that is of files before this one
-  isNew: boolean,
 }
 const copies: Map<i64, Copy> = Map()
 // Those that have paused, and have none to compile.
-const idle: Copy[] = []
+let idle: Copy[] = []
 function endIdle() {
-  for c in idle { endBeside(c.process) }
-  idle.clear()
+  for c in idle {
+    endBeside(c.process)
+    copies.delete(c.process)
+  }
+  idle = []
 }
 
 // Has a copy of this program write the program of command line `argv` to `exe`, and then calls `then` with what it said
@@ -309,24 +332,31 @@ function compile(
   argv: string[],
   goesOn: boolean,
   then: (said: string, code: i32) => void,
+  isFresh: boolean = false,
 ): i64 {
-  const c = idle.pop() ?? newCopy(exe, argv, goesOn)
-  if !c.isNew {
-    must(writeFile(c.next, join([exe, ...argvOfCopy(argv)], "\0").bytes()))
+  const had = if isFresh || !goesOn { null } else { idle.pop() }
+  const c = had ?? newCopy(exe, argv, goesOn)
+  if had != null {
+    c.exe = exe
+    const text = join([exe, ...argvOfCopy(argv)], "\0")
+    must(writeFile(c.next + ".new", text.bytes()))
+    must(rename(c.next + ".new", c.next))
     goOn(c.process)
   }
-  c.isNew = false
   running[c.process] = (code) => {
     const all = readFile(c.err)
     const text = if all is IoError { [] } else { all }
     const said = saidBy(decodeUtf8Lossy(text.slice(c.said, text.length)))
     c.said = text.length
-    if code == PAUSED { idle.push(c) } else { copies.delete(c.process) }
-    const isDone = code == PAUSED || code == 0
-    then(
-      said,
-      if !isDone { code } else if pathExists(exe + ".why") == true { 1 } else { 0 },
-    )
+    if code == PAUSED { idle.push(c) }
+    if isDone(exe) {
+      then(said, if pathExists(exe + ".why") == true { 1 } else { 0 })
+    } else if had != null {
+      // It may have ended for what it kept of other files, or while it had none, so a fresh one tries again.
+      compile(exe, argv, goesOn, then, true)
+    } else {
+      then(said, code)
+    }
   }
   return c.process
 }
@@ -334,29 +364,42 @@ function compile(
 function newCopy(exe: string, argv: string[], goesOn: boolean): Copy {
   const err = scratchFile()
   const name = if goesOn { COMPILES } else { COMPILES_ONE }
-  const process = startCopy(name + exe, argv, err)
-  const c: Copy = { process, next: exe + ".next", err, said: 0, isNew: true }
+  const process = startCopy("\{name}\{processId()} \{exe}", argv, err)
+  const c: Copy = { process, exe, next: exe + ".next", err, said: 0 }
   copies[process] = c
   return c
 }
 
-// How much a copy has kept of what it checked, and how much is too much to go on with.
-let keptBytes = 0
-const KEPT_AT_MOST = 67108864
+// Whether a copy has written what came of the file whose program goes to `exe`.
+function isDone(exe: string): boolean {
+  return pathExists(exe + ".done") == true
+}
+
+// The pages of memory that a copy may have and go on with another file: half of what `copiesAtOnce` counts for it.
+const PAGES_AT_MOST = 131072
+function pagesNow(): i32 {
+  const text = readTextFile("/proc/self/statm")
+  return if text is IoError { 0 } else { parseI32(split(text, " ")[1]) ?? 0 }
+}
 
 // The one that compiles a file is done with it: its next command line, or null where it ends.
 function done(): string[] | null {
   if compilesTo == "" { return null }
   if !isMade { why(cliAsked().data) }
-  if !goesOn { return null }
-  while recordTake() != 0 { keptBytes += recordLen() }
-  if keptBytes > KEPT_AT_MOST { return null }
-  pause()
-  const next = readTextFile(copiesAt + ".next")
-  if next is IoError { stop(next.msg) }
-  const words = split(next, "\0")
-  compilesTo = words[0]
-  return words.slice(1, words.length)
+  must(writeFile(compilesTo + ".done", []))
+  if !goesOn || pagesNow() > PAGES_AT_MOST { return null }
+  while recordTake() != 0 {}
+  const path = copiesAt + ".next"
+  while true {
+    const next = readTextFile(path)
+    if next is string {
+      must(removeFile(path))
+      const words = split(next, "\0")
+      compilesTo = words[0]
+      return words.slice(1, words.length)
+    }
+    pause()
+  }
 }
 
 function serve(cmd: i32, ask: CliAsk) {
@@ -919,6 +962,7 @@ function runCase(c: Case, isTimed: boolean, asks: string) {
     if why != null && bad != null { stop(bad.msg) }
     removeFile(c.exe)
     removeFile(c.exe + ".why")
+    removeFile(c.exe + ".done")
   }
   const fd = made(out)
   if c.why != null {

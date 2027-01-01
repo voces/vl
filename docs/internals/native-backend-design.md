@@ -239,8 +239,11 @@ streams, signals and the exit code are the program's own, no file is written, an
 there are processors and as the free memory allows. A copy pauses once it is done with a file, which wakes the driver,
 and goes on with the next that it is given (`native.vl:Copy`). It keeps what it checked of each module as records
 ([`core-reuse`](../architecture/core/reuse.md)), so `std`, `linux.vl` and `tests.vl` are checked once in each copy; the
-code of a program is made anew. The bytes are those of a copy that compiled nothing before. A file that ends its copy
-costs that file, and a new copy goes on.
+code of a program is made anew. The bytes are those of a copy that compiled nothing before. A file that ends a copy
+which had others before it is tried again in a fresh one, and one that ends a fresh copy costs that file. The driver
+writes a copy's next command line to a file (`.next`), and the copy writes one when it is done (`.done`): a pause or a
+wake alone says nothing, as Ctrl-Z and `fg` cause both. A copy with more than 512 MB goes on with no other file, and
+one whose starter is gone ends.
 
 **`vl test`** starts the program of each file once it is written, as many at once as there are processors
 (`linux.vl:startBeside`, `nextEnded`). The program runs its tests and reports each to a file, and one started anew goes
@@ -272,7 +275,7 @@ median of 5 to 9 runs on 4 cores:
 | `vl run`, one line | 14 ms | 41 ms | 4 ms |
 | `vl run scripts/fuzzgen.vl`, 1,409 lines | 107 ms | 290 ms | 7 ms |
 | `vl run bench/games/rts/main.vl` | 1.33 s | 1.97 s | 1.88 s |
-| `vl test`, 40 files of one small test | 0.39 s | 0.46 s | 0.04 s |
+| `vl test`, 40 files of one small test | 0.33 s | 0.46 s | 0.04 s |
 | `vl run --batch`, the same 40 files | 0.14 s | 0.41 s | 0.05 s |
 | `vl check tests/cases/maps` | 1.07 s | 1.51 s | 0.02 s |
 

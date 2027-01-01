@@ -167,6 +167,8 @@ through the same bytes (`record.vl:Saved`).
   builds at once each leave a whole one. The compiler reads a file's bytes as its own writing and checks
   nothing in them again. The folder's size limit and `VL_NO_CACHE` are those of the
   [caches](../../cli.md#caches).
+- **A copy of the native `vl` holds the records in memory** (`tools/vl/native.vl:Copy`). It compiles several files one
+  after the other, and each takes what the ones before it checked. It writes none to disk, and ends with its starter.
 - `VL_WALK_LOG=file` lists the modules that a command walked, one a line.
 
 ## Reading only what changed
@@ -193,6 +195,9 @@ where each opened moves by what a parse added (`ast.vl:pbOpenMoved`).
 - **A look through every body needs a note in `Facts` of whether there was anything to find**, as
   `Facts.twinsWithin` has for unions, and a finding asks for its place only where its words show one
   (`words.vl:ofFinding`), or it reads the bodies of the whole program in each build.
+- **What the whole text says of the modules it needs is in its `Outline`** (`lexer.vl:HomeCalls`), since a scan that
+  leaves bodies out doesn't see their words: the home modules of its method calls, and by key each module that serves
+  in place of a host (`driver.vl:HostModule`). An outline that lacks a key of this build isn't used (`modScan`).
 - An editor's builds, the formatter and the linter parse everything.
 
 ## Keeping the code of a function
