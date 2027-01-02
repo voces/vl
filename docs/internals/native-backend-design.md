@@ -312,21 +312,34 @@ median of 3 to 9 runs on 4 cores:
 | `vl run --batch`, the same 40 files | 0.16 s | 0.04 s | 0.55 s | 0.06 s |
 | `vl check tests/cases/maps` | 1.31 s | 0.05 s | 1.87 s | 0.02 s |
 
-**What the driver lacks**, of what the commands do under the Rust host. The driver runs every test file with the same
-results but those that use `std:wasm`. As the `vl` that the tests start it serves three files in four:
-`scripts/rust-host-files.txt` names the others, each with what it waits for, and `scripts/vl-test.sh` runs all but those
-natively where `$VL_NATIVE` names a driver (`scripts/build-native.vl` builds one). The files by what they wait for:
+**The gate on the driver.** `scripts/native-vl.sh` is the driver for a command line that names this tree's seed with
+`--compiler`, so `VL=$PWD/scripts/native-vl.sh scripts/gate.sh` runs the rows with no Rust host. The cost rows count
+instructions and allocations on Node (`scripts/lib/counted.vl`), and the corpus oracle runs its programs as machine code.
+`self-compile pair` is there one counted build of the compiler, which proves the fixpoint and gives the cost. Left out are
+the files of `scripts/rust-host-files.txt` and, in `other builds`, the saved records of modules.
 
-| command | lacks | files |
-|---|---|---|
-| `vl run`, `vl test` | `std:wasm` | 2 |
-| `vl run` | `--profile=perf`, `=jitdump` and `=lines`, `--profile` of a module | 2 |
-| `vl run` | a module to plant `$VL_FAULT_INJECT`'s fault in, as the program is machine code | 3 |
-| `vl --version` | the host's ABI and hash, and the seed, of which it has none | 3 |
-| all | `--compiler`, `vl seed --precompile` and the two like it | 15 |
-| all | `$VL_CHECK_KEEP_MODULES` and other looks at a module | 3 |
-| all | the counters (`$VL_FUEL`, `$VL_GC_STATS`), the Rust host's collectors, stacks, phases, traces and cache of machine code, and wasmtime | 21 |
-| `vl run` | nothing: a trap has its reason where `-O` leaves wasm none, and the place of the call at the top level | 5 |
+**No saved records.** The driver walks every module in each command. After an edit in one of 60 modules, 45,000 lines
+together, `vl check` takes 0.65 s there, and 0.48 s under the Rust host, which walks that module alone.
+
+**Tests.** `scripts/vl-test.sh` runs the test files with the driver, and has them start it as `vl`, where `$VL_NATIVE` names
+one (`scripts/build-native.vl` builds it). A test of the Rust host itself, its seed, its engine or its caches, is
+registered by `harness.vl:rustOnly`, and the driver skips it: it leaves with that host. `IS_NATIVE` marks where the two
+say the same in other words.
+
+**What the driver lacks**, of what the commands do under the Rust host:
+
+| command | lacks |
+|---|---|
+| `vl run`, `vl test` | `std:wasm` |
+| `vl run` | `--profile=perf`, `=jitdump` and `=lines`, and `--profile` of a module |
+| `vl run` | a module with a shared memory, which the JavaScript engines refuse too |
+| `vl run` | a module to plant `$VL_FAULT_INJECT`'s fault in, as the program is machine code |
+| `vl --version`, `vl seed` | the seed and the host's ABI and hash, as it has neither |
+| all | `--compiler` with another compiler than itself |
+| all | the counters (`$VL_FUEL`, `$VL_GC_STATS`), and the collectors, stacks and caches of wasmtime |
+| all | the file and the declaration of the user's program that the compiler was at when it trapped |
+
+A trap of the driver itself is a bug in vl: the report says so and the exit code is 70 (`linux.vl:isTool`). Running out of memory counts as one.
 
 A trap's report begins with its reason and has no trace of an engine's. `-O` and `-O3` change nothing for a program that
 runs as machine code, which is always optimized. `--no-capture` runs
@@ -348,8 +361,8 @@ that says so. The memory flags decide what the program's raw memory begins with 
 **Order.** Each step is a PR of its own. What a command does or prints changes for users only with the owner's yes.
 
 1. What `std:wasm` does natively is the owner's decision.
-2. `--compiler` in the gate: each row names a seed, and the driver is its own compiler. The rows that grade a wasm seed
-   keep an engine; the others leave the flag out.
+2. The rows and files that still need the Rust host: what the driver is to learn, and what tests only that host and leaves
+   with it.
 3. Which `std` a `vl` beside a checkout reads, the commit that `--version` names (`tools/vl/version.vl`, which a release
    has to write), and what users download. The owner decides on the last.
    The Rust host leaves with the last target of step 12.

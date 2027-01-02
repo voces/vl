@@ -7,11 +7,18 @@ import { ensureDir, readFile, readTextFile, realPath, stat } from "std:fs"
 import { IoError, ProcessOutput } from "std:process"
 import { endsWith, includes, startsWith } from "std:str"
 import { decodeUtf8Lossy } from "std:utf8"
-import { env, runIn, scratchDir, writeIn } from "../vl/support/harness"
+import {
+  IS_NATIVE,
+  env,
+  runIn,
+  scratchDir,
+  writeIn,
+} from "../vl/support/harness"
 import {
   checkBeside,
   checkDetached,
   checkNative,
+  checkStopped,
   checkStubborn,
 } from "../vl/support/processes"
 import { writeNativeEntry } from "../../scripts/lib/native_entry"
@@ -20,6 +27,8 @@ const root = env("VL_STD").slice(0, env("VL_STD").length - 4)
 const TARGET = "--target=linux-x64"
 const dir = scratchDir("native-target")
 const compiler = dir + "/compiler.wasm"
+// The native `vl` holds that compiler itself.
+const WITH = if IS_NATIVE { [] } else { ["--compiler", compiler] }
 
 // `vl` with that compiler and a cache of its own, so that the second build of a file meets what the first one kept.
 function ran(argv: string[]): ProcessOutput {
@@ -32,8 +41,7 @@ function ran(argv: string[]): ProcessOutput {
       "VL_CACHE_DIR=\{dir}/cache",
       env("VL_BIN"),
       ...argv,
-      "--compiler",
-      compiler,
+      ...WITH,
     ],
   )
 }
@@ -43,7 +51,7 @@ function text(r: ProcessOutput): string {
 
 const USES = "import { programArgs } from \"std:args\"\nimport { readTextFile } from \"std:fs\"\nconst own = readTextFile(\"part.txt\")\nif own is string { print(own) }\nconst a = programArgs()\nif a is string[] { for x in a { print(x) } }\nprint(2.5)\n"
 
-it("the released compiler builds programs that run by themselves", () => {
+function makeCompiler() {
   const entry = writeNativeEntry(root)
   if entry is IoError { fail(entry.msg) }
   const made = runIn(
@@ -61,6 +69,10 @@ it("the released compiler builds programs that run by themselves", () => {
     ],
   )
   if made.code != 0 { fail(decodeUtf8Lossy(made.stderr)) }
+}
+
+it("the released compiler builds programs that run by themselves", () => {
+  if !IS_NATIVE { makeCompiler() }
   writeIn(dir, "uses.vl", USES)
   writeIn(dir, "part.txt", "read")
   // A module before and after: neither build changes the other's file.
@@ -107,7 +119,8 @@ it("a program that runs can be built again, and a device stays one", () => {
     "waits.vl",
     "import { readLine, stdin } from \"std:io\"\nprint(stdin.readLine() ?? \"\")\n",
   )
-  const build = "\"$0\" build waits.vl --target=linux-x64 --compiler compiler.wasm -o"
+  const with = if IS_NATIVE { "" } else { " --compiler compiler.wasm" }
+  const build = "\"$0\" build waits.vl --target=linux-x64\{with} -o"
   const line = "\{build} waits; sleep 3 | ./waits & sleep 1; \{build} waits; wait; \{build} /dev/null; [ -c /dev/null ] && [ ! -x /dev/null ] && echo device"
   const said = text(runIn(dir, ["bash", "-c", line, env("VL_BIN")]))
   expect(said.includes("busy")).toEqual(false)
@@ -204,7 +217,7 @@ function net(name: string): string {
 }
 
 it("programs run beside this one, or outlive it", () => {
-  for name in ["beside", "detached", "tied", "stubborn", "held"] {
+  for name in ["beside", "detached", "tied", "stubborn", "held", "stopped"] {
     const built = ran(
       [
         "build",
@@ -221,6 +234,7 @@ it("programs run beside this one, or outlive it", () => {
   checkBeside("native", run)
   checkStubborn("native", run)
   checkNative(run)
+  checkStopped("native", run, true)
 })
 
 it("connections and timers are called after the top level, in order", () => {
@@ -231,6 +245,7 @@ it("connections and timers are called after the top level, in order", () => {
       + "before 0\ntick 1\ntick 2\ntick 3\n",
   )
   expect(net("late")).toEqual("0 250 300 400 500\n")
+  expect(net("many")).toEqual("0 3000\n")
   expect(net("background")).toEqual(
     "0 ended\ntop level ends\ngot 6 b3\nhad 2\n",
   )
@@ -305,7 +320,7 @@ it("a program asks servers as Node does, and checks their certificates", () => {
       "tests/vl-seed/net/fetch.sh",
       "\{dir}/fetch",
       env("VL_BIN"),
-      compiler,
+      if IS_NATIVE { "" } else { compiler },
     ],
   )
   const want = readTextFile("\{root}/tests/vl-seed/net/fetch.out")
@@ -318,7 +333,7 @@ it("a program asks servers as Node does, and checks their certificates", () => {
     text(
       runIn(dir, ["bash", "-c", "mkdir bare && cp fetch/fetch bare && \{bare}"]),
     ).includes(
-      "secure: 29 `https:` needs the system's C library and OpenSSL, which aren't here\n",
+      "secure: 29 TLS needs the system's C library and OpenSSL, which aren't here\n",
     ),
   ).toEqual(
     true,
@@ -332,7 +347,7 @@ it("a program asks servers as Node does, and checks their certificates", () => {
         ["bash", "-c", "mkdir bare/lib64 && cp \{loader} bare/lib64 && \{bare}"],
       ),
     ).includes(
-      "secure: 29 `https:` needs the system's C library and OpenSSL, which `\{loader}` can't load: /fetch: error while loading shared libraries: libc.so.6",
+      "secure: 29 TLS needs the system's C library and OpenSSL, which `\{loader}` can't load: /fetch: error while loading shared libraries: libc.so.6",
     ),
   ).toEqual(
     true,
@@ -374,7 +389,7 @@ it(
         "tests/vl-seed/net/names.sh",
         "\{dir}/names",
         env("VL_BIN"),
-        compiler,
+        ...WITH,
       ],
     )
     const want = readTextFile("\{root}/tests/vl-seed/net/names.out")
@@ -447,6 +462,8 @@ it(
     ).toEqual(
       true,
     )
+    // The native `vl` reads the `std` of a tree where `$VL_STD` names it, and runs what follows.
+    if IS_NATIVE { return }
     expect(ran(["check", "\{root}/std/net.vl"]).code).toEqual(0)
     writeIn(
       dir,

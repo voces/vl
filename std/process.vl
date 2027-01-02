@@ -1,13 +1,13 @@
-// `std:process` — running other programs, and this program's id, working directory and exit.
+// `std:process` — running other programs, and this program's id, working directory and exit, and when it is asked to stop.
 //
-//     import { runProgram, startProgram, startDetached, exit, IoError } from "std:process"
+//     import { runProgram, startProgram, startDetached, onStop, exit, IoError } from "std:process"
 //     const r = runProgram("git", ["status"])      // waits for it
 //     const t = startProgram("git", ["fetch"])     // runs beside this program: a `Task`; not under plain `vl run`
 //     const id = startDetached("bin/worker", [])   // outlives this program: a process id
+//     onStop(() => { save() })                     // for Ctrl-C and `SIGTERM`; not under plain `vl run`
 //
-// There is no shell, so nothing expands a glob or splits on a space. A non-zero exit is an answer, not an error: only a
-// program that could not be started is one. A `cmd` with a `/` in it starts from `cwd`, a bare one is found on `PATH`. What
-// a program prints can be read once it has ended, not before, and there are no pipelines.
+// There is no shell: nothing expands a glob or splits on a space, and there are no pipelines. A non-zero exit is an answer, not
+// an error. A `cmd` with a `/` in it starts from `cwd`, a bare one is found on `PATH`. Output can be read once a program has ended.
 
 import {
   EILSEQ,
@@ -391,13 +391,14 @@ export type Signal = "SIGTERM"
   | "SIGUSR2"
 
 const SIGKILL = 9
+const SIGINT = 2
 const SIGTERM = 15
 
 // The signal's number on Linux, which every host takes.
 function numberOf(s: Signal): i32 {
   return match s {
     "SIGHUP" => 1
-    "SIGINT" => 2
+    "SIGINT" => SIGINT
     "SIGKILL" => SIGKILL
     "SIGUSR1" => 10
     "SIGUSR2" => 12
@@ -424,6 +425,70 @@ export function sendSignal(
   if r == 0 { return null }
   return { code: -r, msg: "process.sendSignal \{id}: \{errnoName(-r)}" }
 }
+
+// ── being asked to stop ─────────────────────────────────────────────────────
+//
+// ```vl
+// import { close, serve, text } from "std:http"
+// import { onStop } from "std:process"
+// import { cancel, every } from "std:timer"
+//
+// let visits = 0
+// function save() { print("saved \{visits}") }
+//
+// const server = serve(
+//   (_) => {
+//     visits += 1
+//     return text("hello")
+//   },
+//   port: 8080,
+// )
+// const saver = every(60000, (_) => { save() })
+//
+// onStop((_) => {
+//   server.close() // the requests that have begun still get their answer
+//   saver.cancel()
+//   save()
+// })
+// ```
+//
+// Ctrl-C and the signal that a service manager sends end a program at once. With a function of `onStop`, the program calls that
+// instead, and goes on. It ends as ever, with exit code 0, when nothing is left that could call it: so end what would keep it.
+//
+// A second of these signals ends it at once, with 130 for `SIGINT` and 143 for `SIGTERM`. One that comes again within a few
+// milliseconds is still the first, since some tools send it twice. Under Node, Bun and Deno a second one that is sent to `processId()`
+// waits while the program is busy; one that is sent to `vl`, and Ctrl-C, doesn't.
+
+// What can ask a program to stop: Ctrl-C in its terminal, or a service manager, `docker stop` or `kill`.
+export type StopSignal = "SIGINT" | "SIGTERM"
+
+// What is to be called when the program is asked to stop, and by what it was.
+const stops: ((StopSignal) => void)[] = []
+let stoppedBy: StopSignal | null = null
+
+// Calls `f` with the signal when the program is asked to stop, which then doesn't end it. That is once, and between two other calls, so
+// not while the program is busy or waits in `runProgram` or for its input. Several run in the order in which they were added, and
+// none waits for an `await` of another; a crash in one ends the program, and the rest don't run. If the signal has come already, `f`
+// runs at once, before those still to come. By itself it keeps no program from ending. It needs a native program or `vl run --engine=node`, `bun` or `deno`.
+export function onStop(f: (StopSignal) => void) {
+  const s = stoppedBy
+  if s != null {
+    f(s)
+    return
+  }
+  stops.push(f)
+  if stops.length > 1 { return }
+  hear()
+  eachTurn(() => {
+    const n = hear()
+    if n == 0 { return }
+    const by: StopSignal = if n == SIGINT { "SIGINT" } else { "SIGTERM" }
+    stoppedBy = by
+    for g in stops { g(by) }
+  })
+}
+
+function hear(): i32 { return __proc_heard__() }
 
 // ── this program ────────────────────────────────────────────────────────────
 

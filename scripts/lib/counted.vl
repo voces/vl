@@ -1,0 +1,112 @@
+// Modules that count what they do (`alloc-rewrite.vl`), run on Node (`guest.mjs`): what a run costs, as numbers that
+// are the same on every run and every engine.
+// Kind: lib
+// Siblings: scripts/lib/alloc-rewrite.vl only writes the counting module; this runs it and reads the counts.
+
+import { IoError, readFile, readTextFile, realPath, writeFile } from "std:fs"
+import { parseI64 } from "std:fmt"
+import { EnvOverride } from "std:process"
+import { split, startsWith } from "std:str"
+import { Proc, die, envOr } from "./common"
+import { spawn } from "./corpus"
+import { RewriteOpts, instrument } from "./alloc-rewrite"
+
+// What a module counted, by the names of its exported globals.
+export type Counts = Map<string, i64>
+// How a program or a command line ended.
+export type Did = { code: i32, counts: Counts }
+
+// The instructions that ran, and the objects that were allocated with the bytes of their fields.
+export type Cost = { work: i64, objects: i64, bytes: i64 }
+
+const PLAIN: RewriteOpts = {
+  sites: false,
+  callsTo: [],
+  byFn: false,
+  work: true,
+}
+
+// Writes the module at `from` to `to`, counting its instructions and allocations.
+export function makeCounting(from: string, to: string) {
+  const plain = readFile(from)
+  if plain is IoError { die("counted: cannot read \{from} (\{plain.msg})", 1) }
+  const w = writeFile(to, instrument(plain, PLAIN))
+  if w is IoError { die("counted: cannot write \{to} (\{w.msg})", 1) }
+}
+
+// `guest.mjs` with `args`, and what it counted in the file `counted`.
+// It runs in the folder `dir`, where one is given.
+function guest(
+  args: string[],
+  counted: string,
+  dir: string = ".",
+  env: EnvOverride[] | null = null,
+): { ran: Proc, did: Did[] } {
+  // Deep programs need more than V8's 1 MB of stack; the system gives 8.
+  const script = realPath(envOr("AC_GUEST", "scripts/lib/guest.mjs"))
+  if script is IoError { die("counted: no guest.mjs (\{script.msg})", 1) }
+  const ran = spawn(
+    envOr("VL_NODE", "node"),
+    ["--stack-size=7000", script, ...args],
+    dir,
+    env,
+  )
+  const text = readTextFile(counted)
+  if text is IoError { die("counted: \{args.join(" ")}\n\{ran.err}", 1) }
+  const did: Did[] = []
+  for l in split(text, "\n") {
+    const at = l.indexOf(" ")
+    if at < 0 { continue }
+    const name = l.slice(0, at)
+    const n = parseI64(l.slice(at + 1, l.length)) ?? 0
+    if name == "exit" {
+      did.push({ code: n as! i32, counts: Map() })
+    } else {
+      did[did.length - 1].counts[name] = n
+    }
+  }
+  return { ran, did }
+}
+
+// Runs the program at `path` on Node, which reads the lines `input`. What it counted goes through the file `counted`.
+export function runCounted(
+  path: string,
+  counted: string,
+  input: string[],
+): { ran: Proc, counts: Counts } {
+  const r = guest(["run", path, counted, ...input], counted)
+  return { ran: r.ran, counts: r.did[0].counts }
+}
+
+// Serves each command line of `lines` with the compiler at `path` on Node, several at a time, in the folder `dir` where one is
+// given: `path` and `counted` are then whole paths.
+export function compileCounted(
+  path: string,
+  counted: string,
+  lines: string[][],
+  dir: string = ".",
+  env: EnvOverride[] | null = null,
+): { ran: Proc, did: Did[] } {
+  const args = ["vl", path, counted]
+  for l, k in lines {
+    if k > 0 { args.push("--") }
+    args.push(...l)
+  }
+  return guest(args, counted, dir, env)
+}
+
+// The cost of a run of a counting module.
+export function costOf(counts: Counts): Cost {
+  const sum = (kind: string): i64 => {
+    let n: i64 = 0
+    for name, v in counts {
+      if startsWith(name, kind) { n += v }
+    }
+    return n
+  }
+  return {
+    work: counts["__ac_work"] ?? 0,
+    objects: sum("__ac_c_"),
+    bytes: sum("__ac_b_"),
+  }
+}

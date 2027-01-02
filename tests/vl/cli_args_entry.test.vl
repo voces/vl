@@ -6,7 +6,15 @@
 import { fail, it } from "std:test"
 import { join, split, startsWith } from "std:str"
 import { decodeUtf8Lossy } from "std:utf8"
-import { env, mustRun, scratchDir, vlIn, writeIn } from "./support/harness"
+import {
+  IS_NATIVE,
+  env,
+  mustRun,
+  rustOnly,
+  scratchDir,
+  vlIn,
+  writeIn,
+} from "./support/harness"
 
 type Ran = { out: string, err: string[], code: i32 }
 
@@ -64,22 +72,25 @@ it("args entry: `--help` prints the command's help to stdout, exit 0", () => {
   expect("program's", "\{host(["run", "p.vl", "--help"]).code}", "2")
 })
 
-it("args entry: `vl seed` and `vl std` read each flag by one rule", () => {
-  const v = env("VL_COMPILER_WASM")
-  const twice = ["seed", "--compiler", "none.wasm", "--compiler", v]
-  expect("last seed", host(twice.concat(["--path"])).out, v + "\n")
-  const forms = host(twice.concat(["--cache-files"]))
-  expect("last seed's forms", "\{forms.code}", "0")
-  const dir = host(["seed", "--cache-dir"]).out
-  expect("--help", host(["seed", "--out", "--help", "--cache-dir"]).out, dir)
-  // Neither help nor `vl std` takes `--compiler`, so neither loads the seed it names.
-  expect("help", "\{host(["--help", "--compiler", "none.wasm"]).code}", "0")
-  expect(
-    "std",
-    lines(host(["std", "--compiler", "none.wasm"]).err, 1),
-    "vl std: unknown flag `--compiler`",
-  )
-})
+rustOnly(
+  "args entry: `vl seed` and `vl std` read each flag by one rule",
+  () => {
+    const v = env("VL_COMPILER_WASM")
+    const twice = ["seed", "--compiler", "none.wasm", "--compiler", v]
+    expect("last seed", host(twice.concat(["--path"])).out, v + "\n")
+    const forms = host(twice.concat(["--cache-files"]))
+    expect("last seed's forms", "\{forms.code}", "0")
+    const dir = host(["seed", "--cache-dir"]).out
+    expect("--help", host(["seed", "--out", "--help", "--cache-dir"]).out, dir)
+    // Neither help nor `vl std` takes `--compiler`, so neither loads the seed it names.
+    expect("help", "\{host(["--help", "--compiler", "none.wasm"]).code}", "0")
+    expect(
+      "std",
+      lines(host(["std", "--compiler", "none.wasm"]).err, 1),
+      "vl std: unknown flag `--compiler`",
+    )
+  },
+)
 
 // Bash runs each `$` line in a folder of the files below, `vl` being this host; under it are its
 // output and exit code. Past a `ulimit -f` a write fails part way, as on a full disk.
@@ -142,7 +153,21 @@ it("bad input ends a command with its reason and exit code", () => {
         + "\necho $?\n"
     }
   }
-  expect("transcript", mustRun("bash", ["-c", sh]), BAD_INPUT)
+  const want = if IS_NATIVE {
+    // Its standard streams are `std:io`'s own.
+    BAD_INPUT
+      .replaceAll(
+        "vl fmt: cannot read stdin: Is a directory (os error 21)",
+        "vl: cannot read the program's standard input: os error 21",
+      )
+      .replaceAll(
+        "Error: writing stdout",
+        "vl: cannot write the program's standard output: os error 28",
+      )
+  } else {
+    BAD_INPUT
+  }
+  expect("transcript", mustRun("bash", ["-c", sh]), want)
 })
 
 it("a misused flag or an empty path exits 2", () => {

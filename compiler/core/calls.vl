@@ -1,5 +1,6 @@
 // Calls: which function, at which types, and what the call gives.
 
+import { mayMean, notesCall, walkedHere } from "./readings"
 import { numbersGiven } from "./written_numbers"
 import { handedName } from "./comes_in"
 import { findsDebug, findsShared, plainly } from "./costs"
@@ -85,7 +86,9 @@ import {
   JOB,
   JOB_ENTRY,
   JOB_KEEPS,
+  JOB_LINKED,
   JOB_SENT,
+  NUMBERED,
   ROOM,
   SET_ROOM,
   STD_INTRINSICS,
@@ -200,7 +203,7 @@ import {
   parameterOf,
   parametersOf,
 } from "./says"
-import { grantOf } from "./grants"
+import { grantOf, wantedBy } from "./grants"
 import { givesAlone } from "./listed_bounds"
 import { grows } from "./growth"
 import {
@@ -234,7 +237,7 @@ import {
   keyedNamed,
   typeAt,
 } from "./table"
-import { knownFunc, seenAs, slotType, unproved } from "./types"
+import { isInText, knownFunc, seenAs, slotType, unproved } from "./types"
 import { isMathName } from "../check_builtin_names"
 import { isNumberOp, numberOp, numberOver } from "./numbers"
 import {
@@ -546,13 +549,14 @@ function toInspect(w: Walk, name: string, n: Call, node: i32): Value {
   const v = w.run.expr(w, arg, -1)
   if isGone(v.ty) { return noValue() }
   if name == WITHOUT_NEW { return based(w, v) }
-  if [JOB, JOB_KEEPS, JOB_SENT].includes(name) {
+  if [JOB, JOB_KEEPS, JOB_SENT, JOB_LINKED].includes(name) {
     return plain(BOOL, jobFact(w.b, name, w.i.key, v.ty, BOOL))
   }
   if name == JOB_ENTRY {
     return plain(I32, jobFact(w.b, name, w.i.key, v.ty, I32))
   }
-  if name == COPIES { return noCopies(w, v.ty, node) }
+  if name == COPIES { return noCopies(w, v.ty, node, false) }
+  if name == NUMBERED { return noCopies(w, v.ty, node, true) }
   if name == COPIES_OF {
     return copiesOf(w, v, writtenAt(w, callTyArgsOf(node)[0]))
   }
@@ -703,9 +707,33 @@ function methodOf(
   const all = if inner != null { [inner] } else if own == null || own.ahead { meaningsOf(w, name) } else { [] }
   const x = w.run.expr(w, of, selfFor(w, all, of))
   if x.open >= 0 { fault(w, of, { q: "unknown" }) }
-  const g = if isGone(x.ty) { goneBy([x.ty]) } else { grantOf(w, x.ty, name, n.callFn) }
-  if g != null {
+  const g = if isGone(x.ty) { goneBy([x.ty]) } else { grantOf(w, x.ty, name, n.callFn, called: true) }
+  const isMark = !isGone(x.ty)
+    && membersOf(w.ts, x.ty).some((m) => isInText(w.ts, m))
+  const isMeant = isMark
+    && (g == null || isGone(g.ty))
+    && mayMean(
+    w,
+    all,
+    x,
+    n.callArgs,
+    node,
+    false,
+    (a, self) => callTo(w, a, n, self, of, node, null, want),
+  )
+  if g != null && isMark && !isGone(g.ty) {
+    // The bound says what it takes.
+    const takes = wantedBy(w, x.ty, name)
+    for arg, k in n.callArgs {
+      w.run.expr(w, arg, if k < takes.length { takes[k] } else { -1 })
+    }
+    walkedHere(w, n.callArgs)
+  } else if g != null && !isMeant {
     handUnknown(w, n.callArgs, g.ty)
+  }
+  if isMark { bumpCall(w, null, "") }
+  if isMeant { return noValue() }
+  if g != null {
     if x.ty == UNKNOWN && w.run.all.probes {
       // A generic function of the name takes it, whatever it is.
       for a in all.filter(isUsable) {
@@ -1981,6 +2009,7 @@ function run(
       shown,
       false,
       walksArms(w.opens, all),
+      w.i.asText && types.some((t) => holdsFunc(w.ts, t)),
     )
     if i.asker == null && isFresh(i) {
       i.asker = w.i
@@ -1993,6 +2022,7 @@ function run(
       for name, t in within.types { i.types[name] = t }
       w.run.placed[i.key] = true
     }
+    if within != null { notesCall(w, node, a, i) }
     noteAsk(w.run.all, w.i, "call", a.home.key, i.key, i)
     return i
   }

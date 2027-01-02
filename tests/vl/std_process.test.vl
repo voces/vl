@@ -11,7 +11,14 @@ import { toString } from "std:fmt"
 import { decodeUtf8Lossy } from "std:utf8"
 import { indexOf, join, split } from "std:str"
 import { EnvOverride, ProcessOutput, runProgram } from "std:process"
-import { env, scratchDir, vlIn, writeIn } from "./support/harness"
+import {
+  IS_NATIVE,
+  env,
+  scratchDir,
+  vlIn,
+  writeIn,
+  writeOrFail,
+} from "./support/harness"
 import { checkDetached } from "./support/processes"
 
 type Ran = { code: i32, out: string, err: string }
@@ -296,30 +303,39 @@ it("std:process: a program can outlive its starter and take signals", () => {
   )
 })
 
-it("std:process: `vl run` and a page say where `startProgram` works", () => {
-  const dir = scratchDir("std-process-beside")
-  const said = (args: string[]) => {
-    const r = vlIn(
-      dir,
-      [
-        ...args,
-        "\{PROGRAMS}/tied.vl",
-        "--compiler",
-        env("VL_COMPILER_WASM"),
-      ],
-    )
-    wantCode(
-      { out: "", err: decodeUtf8Lossy(r.stderr), code: r.code },
-      1,
-      "refusal",
-    )
-    return decodeUtf8Lossy(r.stderr) + decodeUtf8Lossy(r.stdout)
-  }
-  for args in [["run"], ["build", "--target=node"], ["build", "--target=browser"]] {
-    const text = said(args)
-    if !text.includes("`startProgram`")
-      || !text.includes("`vl run --engine=node`") {
-      fail(args.join(" ") + ": " + text)
+it(
+  "std:process: `vl run` and a page say where `startProgram` and `onStop` work",
+  () => {
+    const dir = scratchDir("std-process-beside")
+    for call in ["startProgram(\"x\", []).detach()", "onStop(() => {})"] {
+      const name = call.slice(0, call.indexOf("("))
+      writeOrFail(
+        "\{dir}/\{name}.vl",
+        "import { \{name} } from \"std:process\"\n\{call}\n",
+      )
     }
-  }
-})
+    const said = (args: string[], name: string) => {
+      const r = vlIn(
+        dir,
+        [...args, name, "--compiler", env("VL_COMPILER_WASM")],
+      )
+      wantCode(
+        { out: "", err: decodeUtf8Lossy(r.stderr), code: r.code },
+        1,
+        "refusal",
+      )
+      return decodeUtf8Lossy(r.stderr) + decodeUtf8Lossy(r.stdout)
+    }
+    const builds = [["build", "--target=node"], ["build", "--target=browser"]]
+    // The native `vl run` has both.
+    for args in if IS_NATIVE { builds } else { [["run"], ...builds] } {
+      for name in ["startProgram", "onStop"] {
+        const text = said(args, name + ".vl")
+        if !text.includes("`\{name}`")
+          || !text.includes("`vl run --engine=node`") {
+          fail(args.join(" ") + ": " + text)
+        }
+      }
+    }
+  },
+)

@@ -4,26 +4,28 @@
 // instruments a seed and compiles `entry` on it. `--sites` adds list backings per allocating
 // function and calls to the `__grow_*` helpers; `--by-fn` (with `--self`) each function's list
 // headers and backings ($AC_ALL: all rows). Names come from the name section. `--wasm` takes
-// built modules; `--no-same-output` skips the reference run. `$VL` names the building host, `$AC_GUEST` the Node
-// script where the census runs outside a checkout.
+// built modules; `--work` adds the instructions that ran, the same number on every engine and run, in wasmtime's units of
+// fuel; `--no-same-output` skips the reference run; `--out` keeps what the seed built. `$VL` names the building host, `$AC_GUEST` the
+// Node script where the census runs outside a checkout.
 // Kind: census
 // Run by hand: to find where a change allocates; self-compile-time.sh and bench-fuel.vl run it.
 //
-//     vl run scripts/alloc-census.vl -- [--json] [--sites] [--no-same-output] [--wasm] <program>...
-//     vl run scripts/alloc-census.vl -- [--sites] [--by-fn] [--no-same-output] --self <seed> <entry>
+//     vl run scripts/alloc-census.vl -- [--json] [--work] [--sites] [--no-same-output] [--wasm] <program>...
+//     vl run scripts/alloc-census.vl -- [--sites] [--by-fn] [--no-same-output] [--out <file>] --self <seed> <entry>
 
-import { IoError, readFile, readTextFile, writeFile } from "std:fs"
+import { IoError, readFile, writeFile } from "std:fs"
 import { programArgs } from "std:args"
 import { exit, runProgram } from "std:process"
 import { getEnv } from "std:env"
-import { parseI32, parseI64, toFixed, toString } from "std:fmt"
-import { endsWith, padStart, split, startsWith } from "std:str"
+import { parseI32, toFixed, toString } from "std:fmt"
+import { endsWith, padStart, startsWith } from "std:str"
 import { sorted } from "std:array"
 import { decodeUtf8Lossy } from "std:utf8"
 import { die, envOr, jsonStr, mktempDirArgs } from "./lib/common"
 import { spawn } from "./lib/corpus"
 import { u32At } from "./lib/wasm-rewrite"
 import { instrument } from "./lib/alloc-rewrite"
+import { Counts, compileCounted, runCounted } from "./lib/counted"
 
 const KINDS = [
   "union_box", "value_box", "string", "string_bytes", "list", "list_backing",
@@ -34,7 +36,9 @@ let json = false
 let sites = false
 let byFn = false
 let noSame = false
+let work = false
 let prebuilt = false
+let keep = ""
 
 type Site = { fn: string, n: i64, bytes: i64, small: i64, smallBytes: i64 }
 type Row = { fn: string, n: i64, k: i64 }
@@ -114,9 +118,6 @@ function fnOf(names: Map<i32, string>, ex: string): string {
   return names[idx] ?? "#" + toString(idx)
 }
 
-// What a module counted, by the names of its exported globals.
-type Counts = Map<string, i64>
-
 function global(i: Counts, name: string): i64 {
   const v = i[name]
   if v == null { die("alloc-census: no global \{name}", 1) }
@@ -137,43 +138,36 @@ function instrumented(
     }
     if callsTo.length == 0 { callsTo.push(-1) }
   }
-  return instrument(inp, { sites: sites, callsTo: callsTo, byFn: perFn })
+  return instrument(inp, { sites: sites, callsTo: callsTo, byFn: perFn, work })
 }
 
 // A run's standard output, and what it counted.
 type Ran = { out: string, counts: Counts }
 
-// `module` run on Node in the directory `tmp`: as a program, or with `compiling` as a compiler of that file, whose
-// module is then `tmp`/out.wasm.
+// `module` run on Node in the directory `tmp`: as a program, or with `entry` as a compiler that builds it to
+// `tmp`/out.wasm.
 function runOnNode(
   module: u8[],
   tmp: string,
   what: string,
-  compiling: string | null = null,
+  entry: string | null = null,
 ): Ran {
   const path = tmp + "/guest.wasm"
-  const counted = tmp + "/globals"
   const w = writeFile(path, module)
   if w is IoError { die("alloc-census: cannot write \{path} (\{w.msg})", 1) }
-  // Deep programs need more than V8's 1 MB of stack; the system gives 8.
-  const args = ["--stack-size=7000", envOr("AC_GUEST", "scripts/lib/guest.mjs")]
-  if compiling is string {
-    args.push("compile", path, counted, compiling, "std", tmp + "/out.wasm")
-  } else {
-    args.push("run", path, counted)
+  const counted = tmp + "/globals"
+  if entry == null {
+    const r = runCounted(path, counted, [])
+    if r.ran.code != 0 { die("alloc-census: \{what}: \{r.ran.err}", 1) }
+    return { out: r.ran.out, counts: r.counts }
   }
-  const r = spawn(envOr("VL_NODE", "node"), args)
-  if r.code != 0 { die("alloc-census: \{what}: \{r.err}", 1) }
-  const text = readTextFile(counted)
-  if text is IoError { die("alloc-census: \{what}: \{text.msg}", 1) }
-  const counts: Counts = Map()
-  for l in split(text, "\n") {
-    const at = l.indexOf(" ")
-    if at > 0 {
-      counts[l.slice(0, at)] = parseI64(l.slice(at + 1, l.length)) ?? 0
-    }
-  }
-  return { out: r.out, counts }
+  const r = compileCounted(
+    path,
+    counted,
+    [["build", entry, "-o", tmp + "/out.wasm"]],
+  )
+  if r.did[0].code != 0 { die("alloc-census: \{what}: \{r.ran.err}", 1) }
+  return { out: r.ran.out, counts: r.did[0].counts }
 }
 
 // The kinds' counts and bytes: one JSON row with their totals, or one text line.
@@ -197,6 +191,11 @@ function report(
     text = text + " · \{k} \{toString(c)}/\{toString(b)}B"
     tc = tc + c
     tb = tb + b
+  }
+  if work {
+    const n = global(i, "__ac_work")
+    out = out + ",\"work\":\{n}"
+    text = text + " · \{n} instructions"
   }
   if !asJson { return text }
   return out
@@ -319,6 +318,10 @@ function runSelf(seedPath: string, entry: string, tmp: string) {
   const inst = instrumented(seed, names, byFn)
   const ins = runOnNode(inst, tmp, "the instrumented seed", entry).counts
   let same: boolean | null = null
+  if keep != "" {
+    const w = writeFile(keep, bytesOf(tmp + "/out.wasm"))
+    if w is IoError { die("alloc-census: cannot write \{keep} (\{w.msg})", 1) }
+  }
   if !noSame {
     const out = bytesOf(tmp + "/out.wasm")
     runOnNode(seed, tmp, "the seed", entry)
@@ -357,9 +360,14 @@ if argv is string[] {
     match argv[k] {
       "--json" => json = true
       "--sites" => sites = true
+      "--work" => work = true
       "--by-fn" => byFn = true
       "--no-same-output" => noSame = true
       "--wasm" => prebuilt = true
+      "--out" => {
+        keep = if k + 1 < argv.length { argv[k + 1] } else { "" }
+        k = k + 1
+      }
       "--self" => {
         self = argv.slice(k + 1, k + 3)
         k = k + 2

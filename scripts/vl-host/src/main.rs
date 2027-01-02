@@ -3648,8 +3648,9 @@ fn register_fs_imports(
                 );
             }
             if *mark == "later" {
+                let call = if name == "__proc_heard__" { "onStop" } else { "startProgram" };
                 bail!(
-                    "the program uses `startProgram` of `std:process`, which this engine does not provide: run it \
+                    "the program uses `{call}` of `std:process`, which this engine does not provide: run it \
                      with `vl run --engine=node`, or build it with `vl build --target=linux-x64`"
                 );
             }

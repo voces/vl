@@ -270,6 +270,9 @@ vl.instance;               // the raw instance
   loader's handle gives such a host `u8In` and `u8Out`, which cross a `u8[]` through the
   module's helpers.
 - **Start.** The program's top level runs after the instance exists, so an extern it calls can read `memory`.
+  Until it has ended, and for good if it failed, the loader refuses each export with a `VlLoadError`, since a variable may have no value
+  yet. An extern that the top level calls may use them: the compiler has made sure of the variables there (S3.2a). A host that
+  makes the instance by hand has no such guard.
   `vl.codeOffsetDelta` is how far that moved every code offset in a trap's stack.
 - **Later calls.** In a module with timers, sockets or requests the loader calls `__vl_turn__` from `setTimeout` and when something comes of its `WebSocket`s and requests
   ([host-floor](host-floor.md)), first after `load` has resolved. `vl.ended` is a promise for the timers, sockets and requests of the moment: it

@@ -114,7 +114,15 @@ import { AskedFit } from "./asked"
 import { TASK_COPY } from "./words"
 import { tokOf } from "./record"
 import { partKey, repeatedParts } from "./repeats"
-import { heldAt, listOf, mapOf, recordOf, slotType } from "./types"
+import {
+  heldAt,
+  isInText,
+  listOf,
+  mapOf,
+  recordOf,
+  setOf,
+  slotType,
+} from "./types"
 import {
   BY_NAME,
   Value,
@@ -559,16 +567,24 @@ export function saysType(w: Walk, t: i32): boolean {
   return !isGone(t) && t != UNKNOWN && !isOpen(w.opens, t)
 }
 
-// What `__copies__` gives for a value of type `t`, at `node`. A copy of a task would never end, so it is refused.
-export function noCopies(w: Walk, t: i32, node: i32): Value {
+// What `__copies__` gives for a value of type `t`, at `node`, or `__numbers__` where it `isNumbered`. A copy of a task would never end, so it is refused.
+export function noCopies(
+  w: Walk,
+  t: i32,
+  node: i32,
+  isNumbered: boolean,
+): Value {
   if holdsTask(w.ts, t) { fault(w, node, { q: "refuse", name: TASK_COPY }) }
   const of = repeatedParts(w.ts, t)
   if of.length == 0 { return nullValue() }
   const fields: NewField[] = []
   const vs: Opnd[] = []
   for r, i in of {
-    const made = if kindOf(w.ts, r).form == "list" { noLists(w, r, i) } else { noneOf(w, r) }
-    fields.push({ name: "of" + intText(i), ty: made.ty, readonly_: false })
+    const made = if isNumbered { noNumbers(w, r, i) } else if kindOf(w.ts, r).form == "list" { noLists(w, r, i) } else { noneOf(w, r, r) }
+    // A record's fields go by name, and its values are read in the order that they are made in: each number has five digits.
+    fields.push(
+      { name: "of" + intText(10000 + i), ty: made.ty, readonly_: false },
+    )
     vs.push(made.op)
   }
   w.b.node = node
@@ -598,14 +614,44 @@ function noLists(w: Walk, r: i32, at: i32): Value {
   )
 }
 
-function noneOf(w: Walk, r: i32): Value {
+function noNumbers(w: Walk, r: i32, at: i32): Value {
+  const n = kindOf(w.ts, r)
+  const kept = listOf(w.ts, r, false)
+  // What is read is written in a second step, whatever the type lets others do.
+  const own = if n.form == "list" { listOf(w.ts, n.kids[0], false) } else if n.form == "map" { mapOf(w.ts, n.kids[0], n.kids[1], false, n.name) } else if n.form == "set" { setOf(w.ts, n.kids[0], false, n.name) } else { r }
+  const made = listOf(w.ts, own, false)
+  const names = ["at", "done", "kept", "made"]
+  const types = [I32, I32, kept, made]
+  const vs = [
+    imm(I32, at),
+    imm(I32, 0),
+    let_(w.b, kept, { mlElems: [], mlIter: false }),
+    let_(w.b, made, { mlElems: [], mlIter: false }),
+  ]
+  if n.form != "list" {
+    const of = noneOf(w, r, I32)
+    names.push("of")
+    types.push(of.ty)
+    vs.push(of.op)
+  }
+  return newOf(
+    w,
+    names.mapIndexed(
+      (name, k) => ({ name, ty: types[k], readonly_: false }),
+    ),
+    vs,
+  )
+}
+
+// An empty `IdentityMap` from values of type `r` to those of type `to`.
+function noneOf(w: Walk, r: i32, to: i32): Value {
   const n = recordNode(w, r)
   // The key is only looked for, so it can be a record whose fields hold less than those of `r`.
   const key = if n == null { r } else { recordOf(
     w.ts,
     n.names.mapIndexed((name, k) => ({ name, ty: n.kids[k], readonly_: true })),
   ) }
-  const ty = mapOf(w.ts, key, r, false, BY_IDENTITY)
+  const ty = mapOf(w.ts, key, to, false, BY_IDENTITY)
   return plain(ty, let_(w.b, ty, { mnEmpty: true }))
 }
 
@@ -1243,7 +1289,12 @@ export function writeField(
   }
   const p = if o.ty == VOID || isGone(o.ty) { null } else { partOf(w, o.ty, to.memProp, n.binLeft) }
   if p == null {
-    w.run.expr(w, if both == null { n.binRight } else { both.binRight }, -1)
+    const v = w.run.expr(
+      w,
+      if both == null { n.binRight } else { both.binRight },
+      -1,
+    )
+    if both == null && isInText(w.ts, shown) { put(v.ty, v.ty) }
     return if o.ty == UNKNOWN { goneBy([o.ty]) } else { noValue() }
   }
   const x = if both == null { o } else { named(w, o) }

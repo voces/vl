@@ -49,14 +49,14 @@ Assert values with `print(x)` (`@run` tests must assert `@log` or `@trap`).
 - **Health caps**: `vl run scripts/check-health-caps.vl` enforces downward-only ceilings in `scripts/health-caps.json`.
 - **Architecture ratchets**: `vl run scripts/arch-ratchets-check.vl` compares `scripts/arch-ratchets.vl` and `scripts/phase-state-census.vl` against the merge-base (`scripts/ci-merge-base.sh`).
 - **Self-compile fuel**: `scripts/self-compile-time.sh` gates L2 fuel at `+1%` over base master's L2 (`scripts/self-compile-baseline.json`, `scripts/self-compile-ledger.txt`). `scripts/fuel-series.sh` lists what master's commits recorded.
-- **Generated-code cost**: `vl run scripts/plumb-shape-cost.vl -- --check` gates guest fuel (`+5%`) and live memory at compile end (`+5%`).
+- **Generated-code cost**: `vl run scripts/plumb-shape-cost.vl -- --check` gates the instructions (`+5%`) and allocated bytes (`+5%`), counted on Node.
 - **Wall-time vs fuel**: fuel is the deterministic tripwire; wall-time decisions use `scripts/perf/wall-ab.vl` (interleaved rounds, 95% CI below zero) or `scripts/perf/cache-reading.vl`.
 - **Seed size** (reported, not gated): `vl run scripts/seed-size.vl --compiler build/vl-compiler.wasm` against `scripts/seed-size-baseline.json`.
 - **Other ways to build**: `vl run scripts/other-builds.vl` builds the cases that run, the benchmarks and std's test files again, with `-O` and from the cache folder, and fails where one does something else. It also fails where the compiler works something out more often than `scripts/build-repeats.txt` allows. `--only P` takes the programs whose path starts with `P`.
 - **Lint & structural budgets**:
   - `scripts/budget.vl` counts lint reports against the `scripts/*-budget-baseline.json` files, per file and downward only. `scripts/lint-self.sh` runs it; `scripts/lint-self.sh --why` names the entries that moved and `--write-baseline` records a fall.
   - The kind-ladder, sentinel-index, comment and unused-state codes are at zero and gated at `info` by `scripts/lint-self.sh` ([`comment-style.md`](comment-style.md)); the rules read the closed sets, node fields and passes they know from `compiler/` on each run (`compilerFacts`, `scripts/lib/ladder-walk.vl`).
-- **Cost bisects**: bisect at both L1 and L2 with fixpoint seeds under `timeout 300 <build>` (sweep surviving `vl build` processes before retrying). Grade cost by `$VL_FUEL=1` and `tests/vl-scaling/scaling_shape.test.vl`, not wall time.
+- **Cost bisects**: bisect at both L1 and L2 with fixpoint seeds under `timeout 300 <build>` (sweep surviving `vl build` processes before retrying). Grade cost by `$VL_FUEL=1` (or `scripts/lib/counted.vl`, which needs no Rust host) and `tests/vl-scaling/scaling_shape.test.vl`, not wall time.
 
 ## Corpus, census & capability matrices
 

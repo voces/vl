@@ -56,7 +56,7 @@ call it again. This keeps out a call into the program while its code runs, and a
 since `std/loop.vl` alone orders what is due.
 
 **Sockets of the host's.** A page has no TCP connections, only whole WebSockets, so `connect` of `std:websocket` has two bodies:
-one over `std:net`, and one over the `__websocket_*` rows, marked `loader`. `__is_native__()`, a boolean that is known at compile time and that only std may ask,
+one over `std:secure`, and one over the `__websocket_*` rows, marked `loader`. `__is_native__()`, a boolean that is known at compile time and that only std may ask,
 picks one, and `compiler/core/stmts.vl:armWhere` leaves the other out of the program, with the rows that it needs. The loader
 (`runtime/loader.js:hostThings`) keeps what happens to its sockets in a queue and calls `turn`, which has std take the events
 one by one (`std/loop.vl:eachTurn`). A turn takes those that were there when it began. So no event of a socket calls into the program by itself, and none comes inside a call. An open
@@ -80,6 +80,21 @@ reach of Ctrl-C.
 
 A host signals the process of such a program only until it has asked the system for that process's end, since the id can be another's
 after that. What the program started may hold its output open longer, so the end of the process and the end of its output are two facts in each host.
+
+**Signals that the program hears.** `onStop` of `std:process` is over `__proc_heard__`, which std asks in each turn and once more before the
+program ends (`std/loop.vl:takeIn`). In a native program the system calls a few instructions of our own for a signal (`compiler/native/system.vl:writeSignalled`), which
+have it do the usual for the next one, also while the program is busy, and mark the action of the one that came. They write only where
+the system tells of the signal, since C may have the stack's register just then ([native-c](native-c.md)). So the system
+itself keeps which came, and `compiler/native/linux.vl:heard` asks for it. While the loop looks and begins to wait, `net_wait` holds both signals back, so
+that none comes unseen between the two. The shim has Node's events. A `vl run` that started an engine passes on what another process sends
+it, and waits for the engine (`js_engine.rs:run_through`, `compiler/native/linux.vl:passStops`); Ctrl-C reaches both by itself. If the signal ends the engine, `vl`
+ends by it too, so that a shell stops a loop around it.
+
+What stops a whole group of programs sends a program the signal twice within microseconds, as `timeout` does, so the same one counts
+once: for 10 ms in a native program, and for 50 ms in `vl` and the shim. An engine gets what goes to a group from the sender and from `vl`,
+however far apart. So `vl`, which gets each signal once, counts them, and ends the engine at a second one, and it leaves the
+file `passed` before it passes one on, by which the shim knows that one copy is to come. A copy that ends the engine on its way out
+changes nothing, since the shim has left the exit code in `ended`.
 
 **How a program ends.** A trap and a full memory give 134 (`compiler/native/start.vl:TRAP_CODE`, `main.rs:EXIT_TRAPPED`, `engine_shim.mjs:reportTrap`, and `tools/vl/native.vl:runModule` for an engine that it
 starts); output that can't be written gives 1 on each.
@@ -119,6 +134,8 @@ The rows of one prefix are all marked `native` or none is, since the loader tell
 - **A build for a host that passes a program which the host refuses at load:** both go by the rows that the running code calls.
 - **A signal from `cancel()`, or at this program's end, to a process that got the id of a child that has ended:** each host keeps
   the id by not asking for the end, or tests that it hasn't. Only the shell that ends a program after its engine can't test it, so the id is unprotected for the moment between the two ends.
+- **A signal that comes while the loop looks for one or begins to wait, or during the last call:** both signals are held back until the system waits, and the loop asks
+  once more before it ends.
 - **A call into the program while its code runs, and an order of timers that differs by host:** the host only calls
   `turn`, and `std/loop.vl` alone orders what is due.
 
@@ -126,7 +143,8 @@ The rows of one prefix are all marked `native` or none is, since the loader tell
 
 - **Producers:** `compiler/check_intrinsics.vl:FS_FLOOR`, the rows with their marks; `compiler/core/module.vl:walkProgram`,
   the call behind the top-level code and `Walked.turn`; `std/loop.vl:tellHost`, when the host is to call next;
-  `std/websocket.vl:takeEvents`, `std/http.vl:takeAnswers` and `std/process.vl:whenOver`, the calls for a host's sockets, requests and programs;
+  `std/websocket.vl:takeEvents`, `std/http.vl:takeAnswers` and `std/process.vl:whenOver`, the calls for a host's sockets, requests and programs; `__proc_heard__`, by `linux.vl:proc_heard` and the shim's `onStop`, for
+  `std/process.vl:onStop`;
   `runtime/loader.js:waitFor`, by which a host's own rows keep the program open and have `turn` called;
   `compiler/core/values.vl:isForNative`, whether a program is a native one, for `__is_native__` and the choice between `run` and `begin`.
 - **Readers:** the checker and the emitter through `fsIntrinsic*`; `scripts/vl-host/build.rs` and
@@ -161,10 +179,15 @@ The rows of one prefix are all marked `native` or none is, since the loader tell
 - A system older than Linux 5.3 has no file for the end of a process (`pidfd_open`). A native program there waits for a child's end once its output is closed, and does nothing else meanwhile.
 - Where the loop has no room to watch one more file, a native program ends the child it has just started and tells the error, but keeps its files until it ends itself.
 - Node, Bun and Deno don't say at once why a program didn't start, so the shim starts it again for the reason, and ends it after a millisecond if it does start then.
+- No test presses Ctrl-C in a terminal.
+- A first signal to the engine's process and a later one to `vl`, or the other way round, count as one. Where the engine is a script that starts the real one as its child, a signal reaches only the script.
+- `vl run --engine` ends by SIGINT or SIGTERM where the engine's code is 130 or 143, so also where the program itself calls `exit` with one of them.
+- A native `vl run --engine` that gets a signal between the start of the engine and `passStops` ends alone. A program that was started with a signal ignored, as a
+  shell script does with SIGINT for what it starts with `&`, hears it all the same after `onStop`.
 - A cancel ends by force only the program itself and what is below it then: something that ignores the first signal and has lost its starter stays. On Windows it reaches only
   the program itself, and `isRunning` and `sendSignal` stop the program with an error under `vl run`.
 - Where the shim needs `ps` and finds none that it can use, a cancel reaches only the program itself, and a program that has ended counts as running until its starter has waited for it.
-- `vl run` has no `startProgram`, for the reason that it has no timers.
+- `vl run` has no `startProgram` and no `onStop`, for the reason that it has no timers.
 - Child CPU time is unmeasured on the JS engines (`__proc_cpu__` answers -1, std's `null`).
 - On Node and Bun a child inherits a variable that is not UTF-8 with U+FFFD in its place, and one
   ended by a signal the engine does not name (a real-time one) answers 128. Node and Deno run an
