@@ -175,15 +175,7 @@ import { findsDeep, findsZero, plainly, walksList } from "./costs"
 import { LOGIC, cutAt, findsCut, seesCut } from "./cuts"
 import { answersNull, findsApart, findsArms } from "./dead_tests"
 import { atWritten, throughAt } from "./generics"
-import {
-  alsoSays,
-  noteArm,
-  noteDead,
-  noteOperator,
-  parameterOf,
-  saidOf,
-  wideAt,
-} from "./says"
+import { alsoSays, noteOperator, parameterOf, saidOf, wideAt } from "./says"
 import { grantOf, isUnwritable } from "./grants"
 import { OImm, OStr, Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
 import {
@@ -420,13 +412,14 @@ import {
   madeOne,
   severalAt,
 } from "./beside"
-import { getterOf } from "./overloads"
+import { getterOf, meaningsOf } from "./overloads"
 import { readGetter } from "./getters"
 import {
   asKnown,
   beforePart,
   beginsAs,
   beginsWith,
+  bumpCall,
   countWrite,
   findsNull,
   forget,
@@ -464,7 +457,6 @@ import {
   PartKnown,
   backAt,
   factsIn,
-  falling,
   fallsOut,
   forked,
   knowBeside,
@@ -477,7 +469,9 @@ import { bothLists, listLiteral, lookedAt } from "./build_lists"
 import {
   funcOf,
   heldAt,
+  isInText,
   listOf,
+  mayHoldNull,
   openedType,
   recordOf,
   slotType,
@@ -498,6 +492,7 @@ import {
   readPart,
 } from "./build_records"
 import { atBound, callOf } from "./calls"
+import { inText, mayMean, runsCode } from "./readings"
 import { callOwn, findsSeveral, leftFor, operatorOf } from "./operators"
 import { eitherTree } from "./one_choice"
 import { asString, atBase, based } from "./newtypes"
@@ -528,7 +523,11 @@ export function expr(w: Walk, node: i32, want: i32): Value {
   if cut != null { w.cut = cut }
   const around = w.gone
   w.gone = -1
-  const own = valued(w, node, want)
+  const as_ = valued(w, node, want)
+  if w.ts.inText.length > 0 && as_.ty == NEVER && w.live && runsCode(node) {
+    bumpCall(w, null, "")
+  }
+  const own = if w.ts.inText.length == 0 { as_ } else { inText(w, node, as_, guardOf(node) != null) }
   // What nothing is known of may give a value here, whatever the operation makes of it.
   const v = if own.ty == NEVER && w.live && w.gone == UNKNOWN { goneBy([UNKNOWN]) } else { own }
   w.gone = if v.ty == NEVER || around == NEVER { NEVER } else if v.ty == UNKNOWN { UNKNOWN } else { around }
@@ -627,13 +626,7 @@ function valued(w: Walk, node: i32, want: i32): Value {
     ArrayLit => madeInside(w, want, node, (t) => listLiteral(w, n, node, t, armType))
     Spread => unbuilt(w, node, "a spread")
     IsExpr => isTest(w, n, node)
-    MatchExpr => matchValue(
-      w,
-      n,
-      node,
-      want,
-      { of: armOf, given: armWith, choice, dead: noteDead },
-    )
+    MatchExpr => matchValue(w, n, node, want, { of: armOf, given: armWith, choice })
     AsExpr => castOf(w, n, node)
     FuncDecl => madeInside(w, want, node, (t) => lambda(w, node, t))
     WhileStmt | ForRange | ForIn => w.run.loopValue(w, node, want)
@@ -701,7 +694,7 @@ export function innerAt(w: Walk, node: i32): Answer | null {
     return null
   }
   const wrong = w.faults.length
-  const a = if n is FuncDecl { lambdaHere(w, at, w.sits[at] ?? -1) } else if b != null { calledLocal(w, b, at) } else { null }
+  const a = if n is FuncDecl { lambdaHere(w, at, w.sits[at] ?? -1) } else if b != null { calledLocal(w, b, at, asValue: true) } else { null }
   if a == null || w.faults.length > wrong { return null }
   const s = a.sig
   if s == null
@@ -752,7 +745,7 @@ function readName(w: Walk, n: Ident, node: i32): Value {
   if b.text != null { return nameOf(plain(b.ty, b.text)) }
   if b.func != null {
     const own = b.func.object
-    const of = () => calledLocal(w, b, node, asValue: own != null)
+    const of = () => calledLocal(w, b, node, asValue: true)
     const a = if own == null { of() } else { sinceDeclared(w, b.func.decl, of) }
     if a == null { return noValue() }
     if !callHasTyArgs(node) { return functionValue(w, a, node, own) }
@@ -1227,6 +1220,7 @@ function assignment(
       put[0] = to
       put[1] = value
     })
+    if isInText(w.ts, o.ty) { bumpCall(w, null, "") }
     if put[0] != NEVER { storedAt(w, at, put[0], put[1]) }
     partHolds(w, at, put[0], put[1], before, 2)
     return wrote
@@ -1408,11 +1402,17 @@ function element(w: Walk, n: Index, node: i32): Value {
     w.gotten[bare(node)] = true
     return callOwn(w, own, o, n.idxArr, [n.idxIndex], node, -1)
   }
+  if isInText(w.ts, o.ty) {
+    const i = expr(w, n.idxIndex, -1)
+    w.ready[n.idxIndex] = i
+    ofMark(w, "[]", o, n.idxArr, n.idxIndex, i, node)
+  }
   if findsSeveral(w, "[]", o, n.idxArr) { return noValue() }
   if isStr(w, o.ty) || w.i.types.length > 0 {
     finds(w, node, isStr(w, o.ty), plainly("reads byte", STR, node, ""))
   }
   const p = placeOf(w, n, asOne(w, lookedAt(w, o, -1)), false)
+  w.ready.delete(n.idxIndex)
   if p == null { return noValue() }
   if p.list.ty == UNKNOWN { return goneBy([UNKNOWN]) }
   // A read of what is there asks nobody what to do without it.
@@ -1570,6 +1570,32 @@ function wrongOperands(
   return noValue()
 }
 
+// Notes what operator `op` of `l`, the value of `lAt`, gives with `r`, that of `rAt`, where `l` is of a type parameter in a walk
+// of the text.
+function ofMark(
+  w: Walk,
+  op: string,
+  l: Value,
+  lAt: i32,
+  rAt: i32,
+  r: Value,
+  node: i32,
+) {
+  if !isInText(w.ts, l.ty) { return }
+  const had = w.ready.has(rAt)
+  w.ready[rAt] = r
+  mayMean(
+    w,
+    meaningsOf(w, op),
+    l,
+    [rAt],
+    node,
+    true,
+    (a, x) => callOwn(w, a, x, lAt, [rAt], node, -1),
+  )
+  if !had { w.ready.delete(rAt) }
+}
+
 function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
   const op = n.binOp
   if op == "=" { return assignment(w, n, node, true, null) }
@@ -1593,6 +1619,7 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
   if compares { sawTest(w, bare(n.binLeft), left.ty) }
   const mark = w.b.at.length
   const r = expr(w, n.binRight, -1)
+  ofMark(w, op, left, n.binLeft, n.binRight, r, node)
   stillKnown(w, left, left.tick)
   if isComparison(op) && !compares { sawLength(w, n.binRight) }
   if compares {
@@ -1698,6 +1725,7 @@ function combined(
   if op == "+" && !isGone(l.ty) {
     finds(w, node, isStr(w, l.ty), plainly("joins text", STR, lAt, ""))
   }
+  ofMark(w, op, l, lAt, rAt, r, node)
   if isGone(l.ty) || isGone(r.ty) { return goneBy([l.ty, r.ty]) }
   const own = operatorOf(w, op, l)
   if own != null {
@@ -1785,7 +1813,7 @@ function shortcut(w: Walk, n: BinExpr, node: i32): Value {
       true,
     ),
   )
-  knowPast(w, fork, skip, rulesOut(skip), ran, over, true)
+  knowPast(w, fork, skip, rulesOut(skip), ran, over)
   return plain(BOOL, ovOf(out))
 }
 
@@ -3449,11 +3477,9 @@ function armOf(w: Walk, node: i32, want: i32): Arm {
     w.run.block(w, list, (s) => {
       if leaves(s) {
         w.run.statement(w, s)
-        noteArm(w, node, s, NEVER)
       } else {
         arm.node = s
         arm.value = armValue(w, s, want)
-        noteArm(w, node, s, arm.value.ty)
       }
     })
   })
@@ -3473,7 +3499,7 @@ function armOf(w: Walk, node: i32, want: i32): Arm {
 function ifValue(w: Walk, n: IfStmt, node: i32, want: i32): Value {
   if typeTestAt(n.ifCond) >= 0 {
     if isIdleTest(w, n) {
-      return eachValue(w, testArms(n), (b) => armOf(w, b, want))
+      return eachValue(w, testArms(w, n), (b) => armOf(w, b, want))
     }
     const t = branchFor(w, n)
     let v = noValue()
@@ -3495,7 +3521,6 @@ function ifValue(w: Walk, n: IfStmt, node: i32, want: i32): Value {
   if rulesOut(yes) {
     hearDead(w, n.ifThen, yes)
     ruledOut(w, yes, () => { armOf(w, n.ifThen, want) })
-    noteDead(w, [n.ifThen], n.ifCond, true, () => {})
   }
   const a = if rulesOut(yes) { noArm(w, n.ifThen) } else { armOf(w, n.ifThen, want) }
   const thenKnown = knownSince(w, fork)
@@ -3507,7 +3532,6 @@ function ifValue(w: Walk, n: IfStmt, node: i32, want: i32): Value {
   if rulesOut(no) && n.ifElse >= 0 {
     hearDead(w, n.ifElse, no)
     ruledOut(w, no, () => { armOf(w, n.ifElse, want) })
-    noteDead(w, [n.ifElse], n.ifCond, true, () => {})
   }
   // With no `else` the value is null (E13.2).
   const b = if rulesOut(no) { noArm(w, node) } else if n.ifElse < 0 { armWith(w, node, () => nullValue()) } else { armOf(w, n.ifElse, want) }
@@ -3524,7 +3548,7 @@ function ifValue(w: Walk, n: IfStmt, node: i32, want: i32): Value {
       fork,
       thenKnown,
       elseKnown,
-      () => if rulesOut(no) { falling(n.ifElse) } else { [] },
+      () => rulesOut(no) && fallsOut(n.ifElse),
     )
   } else if elseEnds {
     knowBeside(
@@ -3532,7 +3556,7 @@ function ifValue(w: Walk, n: IfStmt, node: i32, want: i32): Value {
       fork,
       elseKnown,
       thenKnown,
-      () => if rulesOut(yes) { falling(n.ifThen) } else { [] },
+      () => rulesOut(yes) && fallsOut(n.ifThen),
     )
   }
   if rulesOut(yes) != rulesOut(no) {
@@ -3616,7 +3640,9 @@ function firstOf(
   const at = ways[ways.length - 1]
   if ways.length == 1 { return armValue(w, at, want) }
   w.asks = bare(at)
-  const own = expr(w, at, -1)
+  let own = expr(w, at, -1)
+  // A type parameter may be one with null.
+  if mayHoldNull(w.ts, own.ty) { own = plain(nullable(w.ts, own.ty), own.op) }
   if own.maybe == null && isGone(own.ty) {
     if own.ty == UNKNOWN { eachWay(w, ways, want) }
     return own
@@ -3685,7 +3711,7 @@ function firstOf(
   }
   const out = choice(w, has, a, b, node, want, outer)
   // Past it, the first way gave something or the others ran.
-  knowPast(w, fork, some, rulesOut(some), ran, !b.live, fallsOut(ways[0]))
+  knowPast(w, fork, some, rulesOut(some), ran, !b.live)
   return out
 }
 

@@ -15,30 +15,51 @@ the caller's.
 nothing for it, by the caller in a call by name, and at a written type by the function's own module if the type named
 there brings that method. Where a module that is asked has several for it, the bound is refused.
 
-**Invariant of failed casts.** A failed plain `as` hands back the value if the program's text gives it a union where the
-cast stands, and else `null`, whatever types the call has; where the text doesn't say it, the cast is refused.
+**Invariant of failed casts.** A failed plain `as` hands back the value where the text of its function gives it a union
+or a type with null, and else `null` ([E8.6](../../spec/expressions.md#e8-6)), whatever one call makes of it. The text
+is not read by rules of its own: a function of a module's top that has such a cast is walked once as its text has it,
+with a type of its own, a mark (`Types.inText`), for each type parameter and for each parameter without a type. The type
+that the operand has in that walk, after every test, choice, call and assignment on the way, is the answer for every
+call. So a value has one meaning there as anywhere else in the walk, and a mark needs only what no other type does: a
+test may hold for it or not, leaves it the tested type or the mark without that type (`joins.vl:splitInText`), which are
+the mark again where the two paths meet (`joins.vl:meetInText`), stay off in a function that captures it
+(`types.vl:keptInText`), and may be null for a `??`. A mark of a type parameter has the parts and methods that the bound
+names (`grants.vl:grantedBy`). Any other expression of which the walk makes nothing has what the function that it calls
+by name is written to give, and else a mark of its own (`readings.vl:inText`), so what an untyped callback gives is no
+union, nor what `xs.pop()` gives of an untyped `xs`. Each name, parameter and type parameter has a mark of its own, so a choice of two is a union.
 
-So it hands back the value where the text gives it a union, by a written
-type that it is read from, the result of a function called or the arms of a choice, once the tests that it passed took
-off what they name, and else `null` ([E8.6](../../spec/expressions.md#e8-6)). Where those tests aren't known, it is refused unless
-every answer that the text allows is the same. A type parameter that no test names stays, and a parameter without a type
-is as one of a type parameter. So a fact keeps the tests that showed it as the text writes them (`known.vl:Fact.told`),
-and `says.vl:leftSays` takes them off the text in order, and off what has the value first: a test of a field also takes
-the records of a union off that can't pass it (`Asks.field`). They don't go with the value to another name: a variable
-without a written type keeps what they left of the text (`record.vl:Binding.left`), apart from what is said for its
-methods. What is made of such values by a call, a literal or an operator is read out of the text twice, by one code: as
-written, and with `Walk.lefts.on`, where `saysIn` gives of a name or a step what `leftSays` has of it. One value inside
-of which that isn't known makes it unknown of the whole. So it is of a new list or record that gets a name, as something
-else may be put into it. Each arm of a choice notes what it gives where it ends, as what the tests there left of a value
-is known only there (`says.vl:noteArm`, in `Lefts.arms`). An arm that the types of the call rule out gives nothing where
-the text rules it out too or it leaves, and else what it says (`noteDead`). Where paths meet and the types of the call
-rule one out, what is told of a value holds for that one as well, if it comes to its end by the text
-(`paths.vl:toldBeside`). There, a type that a test took out of a type parameter is that type parameter's again, if it is
-left on the other path (`says.vl:backInto`); the arms of a choice keep their own types. A body without a written result is read by what tests
-left of the variables around it (`outerSays`); a test or a call in it makes what it gives unknown where nothing else
-says it. A function inside another is handed what the tests left of each variable around it where it is
-called, or where it is declared if it is read as a value (`says.vl:handsLeft`, in the types and the key of its instance,
-`functions.vl:leftsFor`): a fact that reaches it has lost its tests.
+What something unknown runs may write anything that another name reaches. So in such a walk a call, a method, an
+operator that a program can declare (E17.1), an index that is read or written and a text of a mark, a turn of a loop over
+one and a call of a function value end every test of such a place (`exprs.vl:runsCode`, `values.vl:Walk.isText`). A
+variable that no inner function writes keeps its tests, and so do the direct fields and elements of a `const` that a
+literal begins and that only its name reaches (`nulls.vl:notesAlone`). A function called with a function value that the text doesn't name has a walk of its
+own for this (`Instance.asText`). A call that hands in a function that writes nothing gets the same answer as one whose
+function writes: the value, if the place is of a union.
+
+A method or an operator of a mark runs as the ordinary call of each function that it can mean, with a receiver of the
+type that the function takes (`readings.vl:mayMean`). Each argument is walked at the type of its place there, or at that
+which the bound of a type parameter writes (`grants.vl:wantedBy`), and one that is or holds a mark goes to any place
+(`values.vl:deliveredNow`). If that is one function, the use gives what that call gives. A function that doesn't take the
+arguments isn't meant where another one does. Of several that do, and of an operator, which the language has too, the
+use gives a union if one of them alone gives a union, and else a mark, as no single call of it finds one.
+
+The walk reaches what a call may run: each arm of a `match` on a marked type (`idle.vl:isIdle`), the body of a loop over
+a mark or over its fields or members, and a function value that nothing in the text calls, as something unknown may
+(`readings.vl:callMade`). An instance that is walked while the readings of its function still go on is walked again after
+(`readings.vl:walkEarly`). Of several walks of one function value, those that the last round asked for answer, as an
+earlier one may have known less. A cast that no reading reaches is refused.
+
+These walks, and those of all that they call, leave nothing in what the walks of the program read
+(`record.vl:isAside`): no type in a variable, a list or a map that outlives them, nor a word of them in a message. Who
+asks for an instance decides this (`Instances.aside`), not its types, so one is walked again where the program calls it
+too. What they declare is their own (`common_records.vl:commonName`).
+A function that a build takes from the one before asks whether its casts find the same
+(`readings.vl:castsText`), as the type of a call doesn't say so.
+What a walk of a text called is never taken from that build, nor saved for the next.
+
+A function inside another is walked with it, at each set of facts that reaches it, and each of these walks is a reading
+with answers of its own. Where they differ, the name of a real instance ends with the readings that it stands for
+(`readings.vl:nameHere`): those of the code that calls it, or makes it as a value, at the same node.
 
 **Class prevented.** A failed cast whose result changes because a call made a type parameter a union, or because a test
 took the type of a type argument off the value. A bound met by one function and a body that calls another, or that calls
@@ -52,15 +73,12 @@ the caller's for a value of its own, and a function value that does what another
 | the functions that a call lends | `compiler/core/generics.vl:lentTo` | `calls.vl:run` |
 | the type parameter that the text says an expression is of | `compiler/core/says.vl:parameterOf`, `parametersOf` for the arguments of a call | `calls.vl:methodOf`, `calls.vl:run`, `generics.vl:boundBy` |
 | the type parameters that the type texts of a module name | `compiler/core/says.vl:textsOf`, by `kinds.vl:namedParts` where patterns name types | `says.vl:nameMarks` |
-| what the text says of a value | `compiler/core/says.vl:saidOf`; of a call and an operator what ran, by `noteCall` and `noteOperator` | `says.vl:parameterOf`, `beginSays`, `argumentsSay`, `handsBack` |
+| what the text says of a value | `compiler/core/says.vl:saidOf`; of a call and an operator what ran, by `noteCall` and `noteOperator` | `says.vl:parameterOf`, `beginSays`, `argumentsSay` |
 | whether a use of a variable leaves what is said of its parts | `compiler/core/says.vl:onlyReads` | `says.vl:everySays`, `lambdaSays`, `isChanging` |
 | the type that a small integer has where no type is written ([numbers](numbers.md)) | `compiler/core/says.vl:wideAt` | `unions.vl:asTaken`, `lists.vl:intoSlot`, `stands.vl`, `generics.vl:smallOrWide` |
-| whether a failed plain `as` hands back its value or null (E8.6) | `compiler/core/says.vl:handsBack` | `stmts.vl:missed` |
-| what is told of a value where paths meet, one of which the types of the call rule out | `compiler/core/paths.vl:toldBeside` | `paths.vl:knowBeside`, `knowPast` |
-| what each arm of a choice gives, by what tests left where it ends | `compiler/core/says.vl:noteArm`, `noteDead`, in `Walk.lefts`, which `exprs.vl:armOf`, `exprs.vl:ifValue` and `matches.vl:armsFrom` call | `says.vl:armsSay` |
-| the tests that showed what is known of a value, or null where they aren't known | `compiler/core/known.vl:Fact.told`, which `nulls.vl:tell` and `matches.vl:askArm` add to for each test and pattern, also one that says nothing new in this call | `nulls.vl:toldOf`, for `says.vl:leftSays` |
-| what the text says of what a call or an operator gives, by what tests left of its operands | `compiler/core/says.vl:noteMade`, in `Walk.lefts` | `says.vl:notedAt` |
-| whether a test or an assignment showed something of what a cast reads | `compiler/core/nulls.vl:testedTo` | `says.vl:handsBack` |
+| whether a failed plain `as` hands back its value or null (E8.6) | `compiler/core/readings.vl:handsBack`, from what `casts.vl:castOf` notes in the walk of the text | `stmts.vl:missed` |
+| which reading an instance of a function inside another stands for | `compiler/core/readings.vl:nameHere`, `notesCall` | `functions.vl:calledLocal`, `calls.vl:run` |
+| whether a function, or any of a module, has a plain `as` that a call may decide | `compiler/core/says.vl:castsIn`, `hasCasts` | `readings.vl` |
 | whether a method can only be the one that every list or map has | `compiler/core/says.vl:isBuiltIn`, asked before `calls.vl:methodOf` finds what runs | `says.vl:partSays`, `aheadSays` |
 | whether a module below has a public name | `compiler/core/tops.vl:isBelow`, which `reuse.vl:answerNow` answers again in a later build | `says.vl:isBuiltIn` |
 | which module meets the bounds of a function value | `compiler/core/lent.vl:namedIn`, which `tops.vl:functionOf` reads back | `generics.vl:metBy` |
@@ -94,7 +112,7 @@ the caller's for a value of its own, and a function value that does what another
   the text says nothing (`says.vl:loosened`). That holds of one that is given as a value of a callee's type parameter,
   which may write into it (`meetAt`), and of one that a call gives, which something else may hold (`resultSays`),
   unless the callee is of the same module and its body is one expression of which the text says the same
-  (`givesSays`), or a cast asks of one whose result is written (`resultOf`).
+  (`givesSays`).
 - A method of a list or a map counts as the language's own only where neither the function nor its module declares one
   of its name, and no module below has a public one (`isBuiltIn`): the type of the value may bring that by its name.
   Else the call is a use. A module above isn't asked: a value has a name of its types only where the text of the
@@ -175,30 +193,23 @@ the caller's for a value of its own, and a function value that does what another
 - A function with `self` that the calling function declares inside itself doesn't meet a bound.
 - Refused: a part of a list, a map or a set without a written type after a call of a method of the language for which a
   module below has a public name, whatever that takes.
-- A plain `as` in a function with type parameters, or with a parameter without a type, is refused where the tests
-  aren't known and the types of the call leave more than one answer (`handsBack`): after an assignment of the value,
-  or a write to a field of its name that the tests still hold for by the types of the call (`nulls.vl:stillTold`), for
-  a field tested itself that a lambda reads, in a function read as a value by an inner one that is called below the
-  test, for a new name of a tested value that is assigned, a named new list or record that holds one, or the result of
-  a call that takes a type argument from one, and past a test of the record that has it, if the value can no longer be
-  what the call gave a type parameter, or if two types of the text are one in the call; and, where a type argument is
-  a union, if nothing is said of the value. So is one of a value of which nothing is said in a lambda inside a
-  function or lambda that has a parameter without a type.
-- So is one where two types of the text are one in the call, and the text doesn't say which the value is: of what a
-  function without a written result gives whose body has several statements, a test, a type text that names a type
-  parameter around it or a call of another that has none, of a part of a new list or record that it gives and that has
-  a name (`r.v` for `const r = g()`), of a part of a named list or record that holds a tested value, also as an arm of
-  a choice, of a choice with a whole number, a constant or an operator for an arm (`x ?? 1`), of a loop variable or a
-  choice of one, past a path that the types of the call rule out and that tests or writes the value, also in a chain
-  (`if x is f64 { … } else if x is string { … }`, then `x as i32`), of a field of a `new` type with type arguments, and
-  of a variable that gets values of two types.
-- All this reads the text a second time beside the walk. The reading of casts (`Walk.lefts`, `toldBeside`, `mayTell`) goes
-  once the walk runs a body with a type of its own for each type parameter and notes what each cast reads.
-- A function inside another has an instance for each set of what tests left of the variables around it, so one that calls
-  itself below a test of each of ten has about a thousand, and takes seconds to build.
-- A lambda without parameter types whose place says no function type or has a type parameter that may take it has them
-  from its calls, so such an `as` in it is refused too, though each call may give one type. The key of an instance says
-  that its place had one (`functions.vl:PLACED`).
+- A plain `as` that fails is refused as not built in a lambda without a parameter type that no place says and no function
+  around it or `const` of the module holds (`f = (x) => x as i32`), and where one instance stands for readings with
+  different answers: for two values that one inner function gives below different tests, for
+  a lambda that two methods of a mark take at different types, and for a function inside a generic
+  inner one that is called at two types (`mk<V>(x: V)` that gives `() => x as i32`). The key of an instance says that the place of its lambda had a function type
+  (`functions.vl:PLACED`).
+- A compound write through a mark (`k.v += 1.0`) ends a test of every field of that name, as nothing says what type its
+  operator gives. So does a write to an index of a mark, for which a program may declare `[]=`.
+- A cast in a lambda that one method of a mark takes is refused where the lambda was walked for another of the name too,
+  which can't take the other arguments.
+- Where several methods of one name take a lambda at different types, each level of such calls of one mark in another
+  (`o.el((h) => o.el(…))`) is walked once for each of them, so ten levels take seconds.
+- A variable of the module without a written type, whose value rests on a call of the function with the cast, is refused
+  where only an arm that no call enters reads it.
+- A method of a mark that only the module of its type has (`o.val()`, not imported) gives a mark, which is no union.
+- A function inside another is walked in each reading of the one around it, and has an instance for each set of readings
+  that its calls stand for.
 - Refused, as the text doesn't say of which type parameter the value is: one whose written type is a union or an
   intersection with the type parameter other than `T | null`, the value of a `match` or of a block of several
   statements, what a lambda gives that is more than four deep in others, what a function without a written result

@@ -2,13 +2,24 @@
 // know more about a value than its place does.
 
 import { find, includes, some } from "std:array"
-import { TypeNode, Types, U8, intText, node, setBody, typeAt } from "./table"
+import {
+  I32,
+  NULL,
+  TypeNode,
+  Types,
+  U8,
+  intText,
+  node,
+  setBody,
+  typeAt,
+} from "./table"
 import {
   KINDS,
   allMembers,
   argumentOf,
   baseOf,
   hasOpenPart,
+  hasPart,
   isNew,
   leftOut,
   membersOf,
@@ -32,6 +43,15 @@ export function slotType(ts: Types, t: i32): i32 {
     "union" => if ts.bodies[t] >= 0 { ts.bodies[t] } else if n.kids.some((m) => isView(ts, m)) { unionOf(ts, n.kids.map((m) => slotType(ts, m))) } else { t }
     "prim" | "boolLit" | "intLit" | "strLit" | "numeral" | "list" | "map" | "set" | "record" | "func" | "known" | "new" | "alias" | "knot" => t
   }
+}
+
+// The type at which a function keeps a value of type `t` from around it: its slot's, but of a type parameter as a walk of
+// the text has it, what tests took off stays off.
+export function keptInText(ts: Types, t: i32): i32 {
+  const n = ts.nodes[t]
+  if ts.inText.length == 0 { return slotType(ts, t) }
+  if n.form == "proved" && n.kids.length > 2 { return t }
+  return if n.form == "union" && ts.bodies[t] < 0 { unionOf(ts, n.kids.map((m) => keptInText(ts, m))) } else { slotType(ts, t) }
 }
 
 // Whether `t` says more about a value than the type its place is written at.
@@ -234,8 +254,49 @@ export function seenAs(ts: Types, own: i32, known: i32): i32 {
   return node(ts, "seen", "", [], [], [own, as_])
 }
 
+// The type of its own that stands for what `of` names where a function is walked as its text has it.
+export function markOf(ts: Types, of: string): i32 {
+  const t = newtypeOf(ts, "mark " + of, [])
+  if !ts.inText.has(t) {
+    setBody(ts, t, recordOf(ts, [{ name: "?", ty: I32, readonly_: true }]))
+    ts.params.add(t)
+    ts.inText.add(t)
+  }
+  return t
+}
+
+// Whether `t` is or holds a type parameter as a walk of the text has it.
+export function holdsMark(ts: Types, t: i32): boolean {
+  return ts.inText.length > 0 && hasPart(ts, t, ts.inText.values())
+}
+
+// Whether `t` is a type parameter as a walk of the text has it (`Types.inText`), also out of a slot.
+export function isInText(ts: Types, t: i32): boolean {
+  if ts.inText.length == 0 { return false }
+  return ts.inText.has(unheld(ts, t))
+}
+
+// Whether a value of `t`, as a walk of the text has it, may be null by what a call gives a type parameter.
+export function mayHoldNull(ts: Types, t: i32): boolean {
+  return ts.inText.length > 0
+    && membersOf(ts, t).some((m) => {
+    const n = ts.nodes[shapeOf(ts, m)]
+    return isInText(ts, m)
+      && !(n.form == "proved" && n.kids.slice(2, n.kids.length).includes(NULL))
+  })
+}
+
+// Type `t` without what its slot or a test says of it.
+export function unheld(ts: Types, t: i32): i32 {
+  const s = shapeOf(ts, t)
+  const n = ts.nodes[s]
+  return if n.form == "held" || n.form == "proved" { unheld(ts, n.kids[0]) } else { s }
+}
+
 // A container of type `own` whose parts fit `known`, by a test.
 export function provedAs(ts: Types, own: i32, known: i32): i32 {
+  // Nothing but what the test named is known of a value of a type parameter.
+  if isInText(ts, own) { return known }
   const n = ts.nodes[own]
   if n.form == "proved" { return provedAs(ts, n.kids[0], known) }
   if shapeOf(ts, own) == shapeOf(ts, known) { return own }
