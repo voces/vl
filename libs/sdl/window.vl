@@ -86,8 +86,9 @@ export type WindowMode = "window" | "borderless" | "fullscreen"
 // - `wheel`: `dy` is positive upwards and `dx` to the right, as the player's settings turn them.
 // - `resized`: the window has other pixels now.
 // - `focus`: without it no keys come, and what was held has to count as let go.
-// - `mode`: what came of `setMode`, or what the player did by the system's own ways. `at` is when it happened on the clock of `now`, so a key's
-//   is when it was pressed, not when the game hears of it.
+// - `mode`: what came of `setMode`, or what the player did by the system's own ways.
+//
+// `at` is when it happened on the clock of `now`: when a key was pressed, not when the game hears of it.
 export type WindowEvent = { kind: "closeRequested" }
   | {
     kind: "key", key: i32, isDown: boolean, isRepeat: boolean, at: i64,
@@ -202,6 +203,7 @@ export const KEY = {
   rightAlt: 230,
 }
 
+// Buttons of the mouse.
 export const BUTTON = { left: 1, middle: 2, right: 3 }
 
 // An open window. Read `width` and `height`, in pixels, `mode`, `isOpen` and `isMouseLocked`; the rest is for the functions below.
@@ -232,17 +234,20 @@ export type Window = new {
 // A picture that one window can draw, `width` times `height` pixels large. It is gone once that window is closed.
 export type Picture = new {
   texture: TextureAt,
-  window: i32,
+  number: i32,
   width: i32,
   height: i32,
-  isOpen: boolean,
 }
 
 // ── opening and closing ────────────────────────────────────────────────────
 
 let opened = 0
 let current: Window | null = null
-let buffers: { event: Buf, put: Buf } | null = null
+const event = keptBuffer(EVENT_BYTES)
+const put = keptBuffer(64)
+// The pictures that there are, by their numbers.
+const pictures = Set<i32>()
+let made = 0
 
 function failed(c: Sdl, what: string): WindowError {
   return { msg: "\{what}: \{c.SDL_GetError().textAt()}" } as WindowError
@@ -256,6 +261,7 @@ function forC(self: string): string {
 // Opens a window of `width` times `height` points. In the modes `borderless` and `fullscreen` it fills the screen as it is, and that is
 // the size for a later `window`. `fps` is the most frames a second that `run` draws, and null stands for as many as the screen shows.
 // Without `vsync` a picture doesn't wait for the screen: it is there sooner, and may be torn.
+// Where the system refuses `mode` the window opens as `window`, which its field `mode` says; a refused `vsync` isn't told.
 export function openWindow(
   title: string,
   width: i32,
@@ -293,8 +299,6 @@ export function openWindow(
     return e
   }
   c.SDL_SetRenderDrawBlendMode(renderer, BLEND as u32)
-  const b = buffers ?? { event: keptBuffer(EVENT_BYTES), put: keptBuffer(64) }
-  buffers = b
   opened += 1
   const name = c.SDL_GetRendererName(renderer)
   const pace = newPace(
@@ -308,8 +312,8 @@ export function openWindow(
     sdl: c,
     at,
     renderer,
-    event: b.event,
-    put: b.put,
+    event,
+    put,
     number: opened,
     isOpen: true,
     isMouseLocked: false,
@@ -343,11 +347,18 @@ function measure(self: Window) {
   self.density = if d > 0.0 { d } else { 1.0 }
 }
 
+// Whether this is the window that is open. A copy of its record may still say so after `close`.
+function isLive(self: Window): boolean {
+  return self.isOpen && current != null && current.number == self.number
+}
+
 // Closes the window, and ends `run`.
 export function close(self: Window) {
-  if !self.isOpen { return }
+  const isLive = self.isLive()
   self.isOpen = false
+  if !isLive { return }
   current = null
+  pictures.clear()
   self.sdl.SDL_DestroyRenderer(self.renderer)
   self.sdl.SDL_DestroyWindow(self.at)
   self.sdl.SDL_QuitSubSystem(INIT_VIDEO as u32)
@@ -360,18 +371,18 @@ export function now(self: Window): i64 {
 
 // Whether nobody can see the window: it is covered, hidden or minimized.
 export function isHidden(self: Window): boolean {
-  return !self.isOpen
+  return !self.isLive()
     || (self.sdl.SDL_GetWindowFlags(self.at) & (WINDOW_UNSEEN as u64)) != 0
 }
 
 // Changes the text that the system shows as the name of the window.
 export function setTitle(self: Window, title: string) {
-  if self.isOpen { self.sdl.SDL_SetWindowTitle(self.at, title.forC()) }
+  if self.isLive() { self.sdl.SDL_SetWindowTitle(self.at, title.forC()) }
 }
 
 // Asks for another size in points. A `resized` event tells what came of it: some desktops decide for themselves.
 export function setSize(self: Window, width: i32, height: i32) {
-  if self.isOpen { self.sdl.SDL_SetWindowSize(self.at, width, height) }
+  if self.isLive() { self.sdl.SDL_SetWindowSize(self.at, width, height) }
 }
 
 // Asks for another mode, and gives the reason if that can't be; otherwise a `mode` event comes once it is so. For `fullscreen` the
@@ -382,7 +393,7 @@ export function setMode(
   width: i32 | null = null,
   height: i32 | null = null,
 ): WindowError | null {
-  if !self.isOpen { return closed() }
+  if !self.isLive() { return closed() }
   const c = self.sdl
   const was = self.mode
   let isDone = true
@@ -422,7 +433,7 @@ export function freeMouse(self: Window): WindowError | null {
 }
 
 function holdMouse(self: Window, isLocked: boolean): WindowError | null {
-  if !self.isOpen { return closed() }
+  if !self.isLive() { return closed() }
   if !self.sdl.SDL_SetWindowRelativeMouseMode(self.at, isLocked) {
     return failed(
       self.sdl,
@@ -448,11 +459,11 @@ export function gameFolder(): string {
 export function events(self: Window): WindowEvent[] {
   const out = self.own
   self.own = []
-  while self.isOpen && self.sdl.SDL_PollEvent(self.event) {
+  while self.isLive() && self.sdl.SDL_PollEvent(self.event) {
     const e = self.told()
     if e != null { out.push(e) }
   }
-  return if self.isOpen { out } else { [] }
+  return if self.isLive() { out } else { [] }
 }
 
 // The event that SDL wrote last, or null if it is of no use here.
@@ -533,7 +544,7 @@ function byte(n: i32): u8 {
 
 // Gives the whole window one color.
 export function clear(self: Window, red: i32, green: i32, blue: i32) {
-  if !self.isOpen { return }
+  if !self.isLive() { return }
   self.color(red, green, blue, 255)
   self.sdl.SDL_RenderClear(self.renderer)
 }
@@ -550,7 +561,7 @@ export function fill(
   blue: i32,
   alpha: i32 = 255,
 ) {
-  if !self.isOpen { return }
+  if !self.isLive() { return }
   self.color(red, green, blue, alpha)
   self.area(0, x, y, width, height)
   self.sdl.SDL_RenderFillRect(self.renderer, self.put)
@@ -575,7 +586,7 @@ export function write(
   blue: i32 = 255,
   alpha: i32 = 255,
 ) {
-  if !self.isOpen || size <= 0.0 { return }
+  if !self.isLive() || size <= 0.0 { return }
   const c = self.sdl
   const scale = (size / 8.0) as f32
   self.color(red, green, blue, alpha)
@@ -598,7 +609,7 @@ export function newPicture(
   pixels: readonly u8[],
   smooth: boolean = true,
 ): Picture | WindowError {
-  if !self.isOpen { return closed() }
+  if !self.isLive() { return closed() }
   if width <= 0
     || height <= 0
     || pixels.length as i64 != 4 * (width as i64) * (height as i64) {
@@ -629,7 +640,7 @@ export function readPicture(
   path: string,
   smooth: boolean = true,
 ): Picture | WindowError {
-  if !self.isOpen { return closed() }
+  if !self.isLive() { return closed() }
   const c = self.sdl
   const load = c.SDL_LoadSurface
   if load == null {
@@ -667,18 +678,20 @@ function ready(
     texture,
     if isSmooth { SCALE_LINEAR } else { SCALE_NEAREST },
   )
-  return { texture, window: self.number, width, height, isOpen: true } as Picture
+  made += 1
+  pictures.add(made)
+  return { texture, number: made, width, height } as Picture
 }
 
 // Gives back what the picture takes, before the window is closed.
 export function drop(self: Window, picture: Picture) {
   if !self.has(picture) { return }
-  picture.isOpen = false
+  pictures.delete(picture.number)
   self.sdl.SDL_DestroyTexture(picture.texture)
 }
 
 function has(self: Window, p: Picture): boolean {
-  return self.isOpen && p.isOpen && p.window == self.number
+  return self.isLive() && pictures.has(p.number)
 }
 
 // Draws `picture` with its upper left corner at `x`, `y`, as large as it is or in `width` times `height`. `part` is the area of it
@@ -714,7 +727,7 @@ export function draw(
 
 // Shows what was drawn, and waits for room before the screen. `run` does it itself after each `frame`.
 export function show(self: Window) {
-  if self.isOpen { self.sdl.SDL_RenderPresent(self.renderer) }
+  if self.isLive() { self.sdl.SDL_RenderPresent(self.renderer) }
 }
 
 // ── the rhythm of the frames ───────────────────────────────────────────────
@@ -843,15 +856,18 @@ function note(
   self.due = if next < shown { shown } else { next }
 }
 
-// The most frames a second that `run` draws from now on, or null for as many as the screen shows.
+// The most frames a second that `run` draws from now on, or null, as 0, for as many as the screen shows. A limit very near to
+// the rate of the screen, or to its half or third, means just that.
 export function setFps(self: Window, fps: i32 | null) {
+  if fps == self.pace.limit { return }
   self.pace.limit = fps
   self.pace.restart(self.pace.refresh)
 }
 
 // Whether a picture waits for the screen from now on. Gives the reason where the system doesn't allow the change.
 export function setVsync(self: Window, isOn: boolean): WindowError | null {
-  if !self.isOpen { return closed() }
+  if !self.isLive() { return closed() }
+  if isOn == self.pace.waits { return null }
   if !self.sdl.SDL_SetRenderVSync(self.renderer, if isOn { 1 } else { 0 }) {
     return failed(
       self.sdl,
@@ -874,11 +890,11 @@ export function run(
 ) {
   self.runs += 1
   const mine = self.runs
-  const isMine = () => self.isOpen && self.runs == mine
+  const isMine = () => self.isLive() && self.runs == mine
   const ask = () => {
     for e in self.events() {
       // What the last function didn't hear is for the next one.
-      if isMine() { event(e) } else if self.isOpen { self.own.push(e) }
+      if isMine() { event(e) } else if self.isLive() { self.own.push(e) }
     }
   }
   const pace = self.pace
@@ -900,7 +916,7 @@ export function run(
       if !isMine() { return }
     }
     frame(began)
-    if !self.isOpen { return }
+    if !self.isLive() { return }
     const drawn = self.now()
     self.show()
     const shown = self.now()
