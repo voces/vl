@@ -201,8 +201,8 @@ export function remade(w: Walk, v: Value, to: i32): boolean {
     return false
   }
   if v.read == null
-    && mayLack(w.ts, to, m.ty, Set())
-    && hasFieldsOf(w.ts, to, m.ty, true, Map()) {
+    && mayLack(w.ts, to, ownType(w, m), Set())
+    && hasFieldsOf(w.ts, to, ownType(w, m), true, Map()) {
     inPlace(w, m)
   }
   return true
@@ -227,6 +227,11 @@ export function isGivenInPlace(w: Walk, node: i32): boolean {
   const t = w.i.raised[factAt(w, node)]
   return t != null
     && (w.i.compared[besideFact(factAt(w, node))] ?? []).includes(t)
+}
+
+// Whether that type is also that of other literals, which one call took beside this one: it is of the whole type then.
+export function isTied(w: Walk, node: i32): boolean {
+  return (w.i.compared[besideFact(factAt(w, node))] ?? []).length > 2
 }
 
 // Whether each record in a `have` has a member of `to` that declares all of its fields and takes them as they are, or for
@@ -315,8 +320,8 @@ function lacksOne(
 }
 
 // Whether the literals in `v`, which meet a union only once they are made, are made for `place` from the next round on, as
-// where the place is known from the start: each goes to the member that `records.vl:declaring` picks. Of several that one of
-// them is chosen from, all are made there, or none.
+// where the place is known from the start: each goes to the member that `records.vl:declaring` picks. Those that share a type,
+// as the arms of a choice or the arguments of one type parameter, are all made there, or none.
 export function madeWhole(w: Walk, v: Value, place: i32): boolean {
   const arms = v.arms
   if v.read != null
@@ -325,7 +330,8 @@ export function madeWhole(w: Walk, v: Value, place: i32): boolean {
     || !holdsChoice(w.ts, place) {
     return false
   }
-  const all = arms ?? (if v.made == null { [] } else { [v.made] })
+  const own = arms ?? (if v.made == null { [] } else { [v.made] })
+  const all = if w.tied.length == 0 { own } else { withTied(w, own) }
   // One of a member's own type, with no field less than what is written, is made there.
   const isThere = (m: Made) => kindOf(w.ts, v.ty).names.length == kindOf(w.ts, m.ty).names.length
     && membersOf(w.ts, place).some((k) => same(w.ts, k, v.ty))
@@ -337,7 +343,23 @@ export function madeWhole(w: Walk, v: Value, place: i32): boolean {
     return false
   }
   for m in all { raiseWhole(w, m, place) }
+  if all.length > own.length {
+    for m in all {
+      for k in m.at {
+        noteCompared(holderOf(w, k), besideFact(k), [NEVER, place, place])
+      }
+    }
+  }
   return true
+}
+
+// `all`, and what calls took beside one of them (`Walk.tied`).
+function withTied(w: Walk, all: Made[]): Made[] {
+  const out = all.slice(0, all.length)
+  for m in all {
+    for k in m.at { out.push(...(w.tied[k] ?? [])) }
+  }
+  return out
 }
 
 // Whether `m` can be made for `place`, with all of its fields.
@@ -346,7 +368,9 @@ function goesWhole(w: Walk, m: Made, place: i32): boolean {
   // One that a new list hands out is made with that.
   if m.lists.length > 0 {
     return m.at.length == 0
-      && m.lists.every((l) => goesWhole(w, l.made, withElement(ts, l.ty, place)))
+      && m.lists.every(
+      (l) => goesWhole(w, l.made, withElement(ts, l.ty, place)),
+    )
   }
   return m.at.length > 0
     && hasFieldsOf(ts, place, ownType(w, m), true, Map())
@@ -357,11 +381,15 @@ function goesWhole(w: Walk, m: Made, place: i32): boolean {
       && mayTell(w, h)
       && (h.raised[k] == null || !m.named && !h.compared.has(besideFact(k)))
   })
-    && membersOf(ts, place).some((k) => m.held.every((h) => staysAt(ts, h, k)))
+    && membersOf(ts, place).some(
+    (k) => m.held.every((h) => staysAt(ts, h, k)),
+  )
 }
 
 // The type of new `m`, with what is known of each number and text in it.
-function ownType(w: Walk, m: Made): i32 { return withSmalls(w, m) ?? m.exact ?? m.ty }
+function ownType(w: Walk, m: Made): i32 {
+  return withSmalls(w, m) ?? m.exact ?? m.ty
+}
 
 function raiseWhole(w: Walk, m: Made, place: i32) {
   for l in m.lists { raiseWhole(w, l.made, withElement(w.ts, l.ty, place)) }
