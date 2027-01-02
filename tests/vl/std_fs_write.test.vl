@@ -18,7 +18,7 @@ import {
   removeTree,
 } from "std:fs"
 import { getEnv } from "std:env"
-import { env, scratchDir, writeIn } from "./support/harness"
+import { IS_NATIVE, env, scratchDir, writeIn } from "./support/harness"
 
 const SIZE = 67108864
 const WIN = 1048576
@@ -37,13 +37,21 @@ function trimEnd(s: string): string {
 
 const NO_COLOR = [{ name: "NO_COLOR", value: "1" }]
 
-// `vl build <dir>/<name>.vl` on the seed under test; the wasm path.
+// `vl build <dir>/<name>.vl` on the seed under test; the path of the module, or of the program in machine code.
 function build(dir: string, name: string, src: string): string {
   const entry = writeIn(dir, name + ".vl", src)
   const out = entry + ".wasm"
   const r = runProgram(
     env("VL_BIN"),
-    ["build", entry, "--compiler", env("VL_COMPILER_WASM"), "-o", out],
+    [
+      "build",
+      entry,
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+      "-o",
+      out,
+      ...if IS_NATIVE { ["--target=linux-x64"] } else { [] },
+    ],
     env: NO_COLOR,
   )
   if !(r is ProcessOutput) { fail("could not start vl: " + r.msg) }
@@ -87,8 +95,9 @@ function gnuTime(): string {
 // Run a built module; with a GNU `time` binary, also its peak RSS in KiB (-1 without).
 function runBuilt(wasm: string, time: string): Ran {
   const timed = time != ""
-  const cmd = if timed { time } else { env("VL_BIN") }
-  const args = if timed { ["-f", "RSSKIB %M", env("VL_BIN"), "run", wasm] } else { ["run", wasm] }
+  const run = if IS_NATIVE { [wasm] } else { [env("VL_BIN"), "run", wasm] }
+  const cmd = if timed { time } else { run[0] }
+  const args = if timed { ["-f", "RSSKIB %M", ...run] } else { run.slice(1, run.length) }
   const r = runProgram(cmd, args, env: NO_COLOR)
   if !(r is ProcessOutput) { fail("could not start " + cmd + ": " + r.msg) }
   const out = trimEnd(decodeUtf8Lossy(r.stdout))

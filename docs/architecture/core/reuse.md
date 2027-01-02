@@ -58,7 +58,8 @@ again from nothing with what the first found ([core-calls](calls.md)), and leave
 
 What a function of the module itself is follows from the text and the face, so it isn't asked
 (`isSettledByText`), but for one with type parameters or a default, which may be a constant of another
-module. Any other name is asked of once in a build (`Run.means`), but for one whose written types rest on a variable of
+module. What its body finds (`casts`, `guard`, `body`) is always asked, as that rests on the functions that it calls.
+Any other name is asked of once in a build (`Run.means`), but for one whose written types rest on a variable of
 its module, which is asked again once that has its type (`tops.vl:forgetTyped`), and so is an instance that has settled with no
 open part (`Instance.told`). A question that was found to hold is not asked again until instances are forgotten
 (`Ask.holds`): the answer stands then too, but the instance has to be made again.

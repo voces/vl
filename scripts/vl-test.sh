@@ -19,7 +19,8 @@
 # set it empty for a root that needs none).
 #
 # Where `$VL_NATIVE` names a native `vl` (build it first by scripts/build-native.vl), it runs the files and is the `$VL_BIN`
-# that they start, but for those in scripts/rust-host-files.txt, which <vl> runs. The exit code is `vl test`'s, except
+# that they start, but for those in scripts/rust-host-files.txt, which <vl> runs. Where <vl> is scripts/native-vl.sh there is
+# no Rust host, and they are left out. The exit code is `vl test`'s, except
 # that an empty walk, a missing summary line or zero passing tests is a failure here.
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -80,6 +81,7 @@ RUNS=("$(realpath "$VL")" test --compiler "$(realpath "$SEED")")
 STARTED="${RUNS[0]}"
 RUST=("${ROOTS[@]}")
 NATIVE=()
+[ "${RUNS[0]}" != "$PWD/scripts/native-vl.sh" ] || VL_NATIVE="${VL_NATIVE:-build/vl-native}"
 if [ -n "${VL_NATIVE:-}" ]; then
   RUST=()
   # Each file by its path from here, as the list has it, and once.
@@ -93,18 +95,6 @@ if [ -n "${VL_NATIVE:-}" ]; then
       NATIVE+=("$f")
     fi
   done < <(printf '%s\n' "$found" | xargs -d '\n' realpath -s --relative-to=. | sort -u)
-  # The native one is the compiler that a test's `--compiler $VL_COMPILER_WASM` names, and carries the `std` of this tree.
-  cat > "$TMP/vl" <<'E'
-#!/bin/bash
-out=()
-while [ $# -gt 0 ] && [ "$1" != -- ]; do
-  if [ "$1" = --compiler ] && [ "${2:-}" -ef "$VL_COMPILER_WASM" ]; then shift 2; else out+=("$1"); shift; fi
-done
-# A planted fault is put in by a script that is found beside `std`.
-[ "${VL_STD:-}" = "$VL_NATIVE_STD" ] && [ -z "${VL_FAULT_INJECT:-}" ] && unset VL_STD
-exec "$VL_NATIVE" "${out[@]}" "$@"
-E
-  chmod +x "$TMP/vl"
   VL_NATIVE="$(realpath "$VL_NATIVE")"
   export VL_NATIVE VL_NATIVE_STD="$PWD/std"
 fi
@@ -135,10 +125,12 @@ run_files() {
 }
 
 rc=0
-if [ "${#RUST[@]}" -gt 0 ]; then run_files "${RUST[@]}" || rc=$?; fi
+if [ "${#RUST[@]}" -gt 0 ] && [ "$(realpath "$VL")" = "$PWD/scripts/native-vl.sh" ]; then
+  printf 'vl-test.sh: left out, since only the Rust host runs it: %s\n' "${RUST[@]}"
+elif [ "${#RUST[@]}" -gt 0 ]; then run_files "${RUST[@]}" || rc=$?; fi
 if [ "${#NATIVE[@]}" -gt 0 ]; then
   RUNS=("$VL_NATIVE" test)
-  STARTED="$TMP/vl"
+  STARTED="$PWD/scripts/native-vl.sh"
   run_files "${NATIVE[@]}" || rc=$?
 fi
 exit "$rc"

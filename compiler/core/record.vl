@@ -22,7 +22,7 @@ import { Names, Reading, newReading } from "./annotations"
 import { NEVER, Remade, Types, UNKNOWN, VOID, intText, typeAt } from "./table"
 import { hasPart, namesKey, typeKey } from "./shapes"
 import { Puts, newPuts } from "./storage"
-import { varies } from "./types"
+import { holdsMark, varies } from "./types"
 import { Made } from "./made"
 import { nodeAt, nodeChildren, nodeTokOf } from "./tree"
 import { firstName, typeofsAt } from "./typeofs"
@@ -80,7 +80,7 @@ export type OpenType = {
   home: string,
   // The instance that it belongs to, as `ownerOf` gives it.
   owner: string,
-  // Whether that is `Instance.near`.
+  // Whether that one `isAside`.
   near: boolean,
   // The test in whose arm a use gave it a type, as a node, what that test says it is, and the type there of what holds it.
   // -1 where no arm did. It may stand in a called function.
@@ -212,6 +212,7 @@ export type About = "name"
   | "below" // whether a module below it has the name (`tops.vl:hasBelow`)
   | "guard" // what a test that calls it says of an argument (`nulls.vl:guardOf`)
   | "texts" // the unions of the program with a `toString` (`overloads.vl:unionTextsSay`)
+  | "casts" // what each cast finds in the walk of its text (`readings.vl:castsText`)
   | "code"
 export type Ask = {
   key: string,
@@ -238,6 +239,8 @@ export type Place = {
   asked: i32,
   small: boolean,
   arms: boolean,
+  asText: boolean,
+  aside: boolean,
   near: boolean,
 }
 
@@ -352,6 +355,11 @@ export type Walked = {
   alone: boolean,
   // Whether this walk goes into the arms of tests that no value of the arguments' types passes yet (`opens.vl:walksArms`).
   arms: boolean,
+  // Whether it is walked as its text has it, for a cast (`readings.vl`), and not at the types of a call. So is each function
+  // that such a walk makes, hands one or calls with a type of its own.
+  asText: boolean,
+  // Whether such a walk asked for it, whatever its types, or is it. No call of the program runs it then.
+  aside: boolean,
   // Whether a literal that a call inside took as an `i64` gave the result its type.
   wide: boolean,
   // Whether a `return` waits for a call that gives nothing yet.
@@ -620,10 +628,6 @@ export type Building = {
   given: boolean,
 }
 
-// See `Binding.left`.
-export const UNLOST = -1
-export const LOST = -2
-
 // A name in scope. `tree` is what a `const` of constants stands for wherever it is read. `width` is
 // the declaration of a `let` that a literal gave its type, which a use may widen, or -1. `text` is the string
 // that a `const` with no written type holds, where a literal gives it (T2.7).
@@ -652,9 +656,6 @@ export type Binding = {
   written: boolean,
   // Whether it is a `let` with neither a type nor a value: the first store gives it its type (S2.3).
   bare: boolean,
-  // What the tests that its value passed before it had this name left of what the text says of it, `UNLOST` where they took
-  // nothing off, or `LOST` where the text doesn't say what. Only a cast asks for it: whose methods it has, `declared` says.
-  left: i32,
   // What the text says of the values of one without a type, or of one that is a lambda's parameter or a loop's (`says.vl`),
   // or -1.
   declared: i32,
@@ -736,12 +737,6 @@ export type Local = {
 // The name that `Instance.types` has by what the text says of parameter `k` of lambda `decl` (`says.vl`).
 export function takenAt(decl: i32, k: i32): string {
   return "takes " + intText(decl) + " " + intText(k)
-}
-
-// The name that it has by what tests left of variable `b` around function `decl` (`Binding.left`): a type, the mark of a
-// value of which the text says nothing for `LOST`, and NEVER where they took nothing off.
-export function leftAt(decl: i32, b: Binding): string {
-  return "left " + intText(decl) + " " + intText(b.node) + " " + b.name
 }
 
 // A value known wherever it is read: a tree of constants, or an operand of type `ty`. `annotated` is `Value.annotated`.
@@ -1027,6 +1022,8 @@ export type Instances = {
   mark: i32,
   // The modules none of whose instances such a walk shares.
   apart: Set<string>,
+  // Whether what is asked for now is `Instance.aside`.
+  aside: boolean,
   // Whether they are `Instance.near`.
   near: boolean,
   // Those that are `near`, and of those all the others.
@@ -1058,6 +1055,7 @@ function instancesOf(near: boolean): Instances {
     marks: [],
     mark: 0,
     apart: Set(),
+    aside: false,
     near,
     others: null,
   }
@@ -1115,6 +1113,8 @@ export function placeOf(i: Instance): Place {
     asked: i.asked,
     small: i.small,
     arms: i.arms,
+    asText: i.asText,
+    aside: i.aside,
     near: i.near,
   }
 }
@@ -1352,6 +1352,8 @@ export function newInstance(
     alone: false,
     onlyReads: false,
     arms: false,
+    asText: false,
+    aside: false,
     wide: false,
     told: null,
     stuck: false,
@@ -1481,6 +1483,7 @@ export function instanceOf(
   shown: Shown[] | null = null,
   alone: boolean = false,
   arms: boolean = false,
+  asText: boolean = false,
 ): Instance {
   let key = home.key + "#" + name + "("
   const d = if decl < 0 { null } else { nodeAt(decl) }
@@ -1495,6 +1498,12 @@ export function instanceOf(
   if small { key = key + "i32" }
   if alone { key = key + "alone" }
   if arms { key = key + "arms" }
+  const isText = asText
+    || name.endsWith(AS_TEXT)
+    || ts.inText.length > 0
+    && params.concat(args).some((t) => holdsMark(ts, t))
+  const aside = isText || all.aside
+  if aside { key = key + (if isText { "text" } else { "aside" }) }
   const known = shown ?? []
   for s in known { key = key + shownKey(ts, s) }
   if asked >= 0 { key = key + "=" + givenKey(ts, asked) }
@@ -1517,6 +1526,8 @@ export function instanceOf(
   f.small = small
   f.alone = alone
   f.arms = arms
+  f.asText = isText
+  f.aside = aside
   f.near = all.near
   f.shown = known
   f.args = args
@@ -1526,6 +1537,18 @@ export function instanceOf(
   addInstance(all, f)
   return f
 }
+
+// Whether walk `i` leaves nothing in what the walks of the program read.
+export function isAside(i: Instance): boolean { return i.near || i.aside }
+
+// Ends the name of a function inside one that is walked as its text has it.
+export const AS_TEXT = "~text"
+
+// Before `AS_TEXT`, where the function is made as a value: the node that makes it follows.
+export const VALUE_AT = "~value@"
+
+// In the name of a function inside another, before the numbers of the readings that it stands for.
+export const READ_AS = "~read "
 
 export function shownKey(ts: Types, s: Shown): string {
   return "!"

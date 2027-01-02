@@ -44,19 +44,10 @@ import {
   typeofNames,
 } from "./free_names"
 import { handsAround } from "./receivers"
-import {
-  Answer,
-  Instance,
-  Shown,
-  Signature,
-  UNLOST,
-  leftAt,
-  takenAt,
-} from "./record"
+import { Answer, Instance, Shown, Signature, takenAt } from "./record"
 import { hasPart, membersOf, same, structure, typeKey, unionOf } from "./shapes"
 import { openedType, unproved } from "./types"
 import { captures, halfBuilt, isFinished } from "./building"
-import { AS_WRITTEN } from "./known"
 import { looksIn } from "./looked"
 import {
   cameKnown,
@@ -118,12 +109,12 @@ import { DISCARD, nodeAt, nodeChildren } from "./tree"
 import { ofLiteral } from "./unions"
 
 // In the name of a lambda whose place has a function type, which says what its parameters are.
-export const PLACED = "!"
+const PLACED = "!"
 
-// Whether what `w` walks is a lambda whose place has a function type (T8.3). Any other takes its types from its calls
+// Whether instance `i` is of a lambda whose place has a function type (T8.3). Any other takes its types from its calls
 // (T9.5).
-export function isPlaced(w: Walk): boolean {
-  return w.i.name.includes("@" + placeName(w, w.i.decl) + PLACED)
+export function isPlaced(w: Walk, i: Instance): boolean {
+  return i.name.includes("@" + placeName(w, i.decl) + PLACED)
 }
 
 // Lambda `decl`, which is walked where it is written, as an answer. Null after a fault. At a place of type
@@ -137,7 +128,7 @@ export function lambdaHere(w: Walk, decl: i32, want: i32): Answer | null {
   )
   const d = funcAt(decl)
   const f = b.func
-  if d == null || f == null { return calledLocal(w, b, decl) }
+  if d == null || f == null { return calledLocal(w, b, decl, asValue: true) }
   const place_ = placeFor(w, d, f, want)
   if place_ == null { return null }
   const { count, func } = place_
@@ -146,7 +137,7 @@ export function lambdaHere(w: Walk, decl: i32, want: i32): Answer | null {
       for _k in 0 until count { f.takes.push(-1) }
       f.key += "(" + intText(count) + ")"
     }
-    return calledLocal(w, b, decl)
+    return calledLocal(w, b, decl, asValue: true)
   }
   const place = typeAt(w.ts, structure(w.ts, func)).kids
   const written = asWritten(w.ts, func).kids
@@ -177,7 +168,7 @@ export function lambdaHere(w: Walk, decl: i32, want: i32): Answer | null {
       .joinText(",")
       + ")"
   }
-  return calledLocal(w, b, decl)
+  return calledLocal(w, b, decl, asValue: true)
 }
 
 // Whether parameter `p` of a lambda has no type written.
@@ -661,7 +652,7 @@ export function writtenHere(w: Walk, b: Binding | null) {
 // ── calls ───────────────────────────────────────────────────────────────────
 
 // What a call of `b`, which means a function, runs: the function as an answer, with the variables around it
-// that the call passes on. Null after a fault. `asValue`: its one object is asked for.
+// that the call passes on. Null after a fault. `asValue`: it is read as a value.
 export function calledLocal(
   w: Walk,
   b: Binding,
@@ -750,25 +741,23 @@ export function calledLocal(
     }
   }
   let types = f.within.types
-  const lefts = leftsFor(w, f, around, asValue)
-  if f.says.length > 0 || lefts.length > 0 {
+  if f.says.length > 0 {
     types = Map()
     for name, t in f.within.types { types[name] = t }
     for t, k in f.says { types[takenAt(f.decl, k)] = t }
-    for x in lefts { types[x.at] = x.left }
   }
   const said = around.filter((x) => isPassed(x) && x.declared >= 0)
+  // One that takes a constant of the module is told from the same function where nothing is known of it.
+  const name = f.key
+    + (if said.length == 0 { "" } else { "~" + saysKey(w, said.map((x) => x.declared)) })
+    + constantsIn(around)
+  // Each read of a name that has one object gives what its declaration made.
+  const made = if !asValue { -1 } else if f.object != null { f.decl } else { node }
+  const inside = around.map((x) => x.func?.decl ?? -1).filter((d) => d >= 0)
   return {
     means: "function",
     home: w.m,
-    // One that takes a constant of the module is told from the same function where nothing is known of it.
-    name: f.key
-      + (if said.length == 0 { "" } else { "~" + saysKey(w, said.map((x) => x.declared)) })
-      + lefts
-      .filter((x) => x.left != NEVER)
-      .map((x) => "~!" + x.of + "=" + typeKey(w.ts, x.left))
-      .joinText("")
-      + constantsIn(around),
+    name: name + w.run.nameHere(w, f.decl, inside, node, name, made),
     node: f.decl,
     sig: f.sig,
     known: null,
@@ -784,47 +773,6 @@ export function calledLocal(
     within: if asked.length == 0 && types === f.within.types { f.within } else { { args: f.within.args.concat(asked), types, of: f.within.of } },
     shown: [],
   }
-}
-
-// What tests left of the variables `around` function `f`, by `leftAt`, and of those of each function there that is read as
-// a value: the one object of that has what they left where it is declared.
-function leftsFor(
-  w: Walk,
-  f: Local,
-  around: Binding[],
-  asValue: boolean,
-): { at: string, of: string, left: i32 }[] {
-  const out: { at: string, of: string, left: i32 }[] = []
-  const add = (g: Local, all: Binding[], isValue: boolean) => {
-    for x, k in all {
-      if x.func != null { continue }
-      const at = leftAt(g.decl, x)
-      const here = () => w.run.handsLeft(w, x)
-      const left = if isValue { w.i.types[at] ?? sinceDeclared(w, g.decl, here) } else { here() }
-      if left != UNLOST && left != NEVER || g !== f {
-        out.push(
-          {
-            at,
-            of: (if g === f { "" } else { g.key }) + "." + intText(k),
-            left: if left < 0 { NEVER } else { left },
-          },
-        )
-      }
-    }
-  }
-  const casts = w.run.castsIn(w, f.decl)
-    || around.some(
-    (x) => x.func != null && w.run.castsIn(w, x.func.decl),
-  )
-  if !casts { return out }
-  add(f, around, asValue)
-  for x in around {
-    const g = x.func
-    if g != null && g !== f && g.object != null {
-      add(g, reachedBy(w, g), true)
-    }
-  }
-  return out
 }
 
 // What begins the path of a fact that stands where a function is declared, whose `Local.key` follows.
@@ -1018,7 +966,7 @@ export function bringAround(w: Walk, i: Instance, first: i32): Binding[] {
         const at = unproved(w.ts, ty)
         c = binding(b.name, b.node, at, param(w.b, at), true, -1)
         // What a test around the call showed of it ends as it does for a parameter.
-        if at != ty { cameKnown(w, c, ty, AS_WRITTEN) }
+        if at != ty { cameKnown(w, c, ty) }
         c.written = true
         // A use here says what a new list or record around the function is made as.
         c.brought = k
@@ -1029,11 +977,7 @@ export function bringAround(w: Walk, i: Instance, first: i32): Binding[] {
       c.starts = b.starts
       k += 1
     }
-    if b.func == null {
-      c.declared = b.declared
-      const left = i.types[leftAt(i.decl, b)] ?? NEVER
-      c.left = if left == NEVER { UNLOST } else { left }
-    }
+    if b.func == null { c.declared = b.declared }
     own.push(c)
   }
   // Each parameter comes before the other variables.
