@@ -44,4 +44,4 @@ reasons a list has.
   before `wasm-opt` runs would be copied with it.
 - A list of records that hold anything but numbers and booleans, or whose type is also an arm of a union, stays boxed and
   gets no reason.
-- `tools/vl/native.vl` has no `--profile=lines`.
+- `tools/vl/native.vl`, which is the Linux download, has no `--profile=lines`.
