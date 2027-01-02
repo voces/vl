@@ -884,9 +884,10 @@ print(isStrings([])) // prints true
 print(isStrings(pick(true))) // prints false
 ```
 
-**A type test decides last.** If none of the uses above decides, the first `is` in the file that tests
-the list gives it the tested type. An open `Map()` or `Set()` works the same way
-([T7.2](#t7-2)), and so does an empty list, map or set in a field:
+**A type test decides last.** If none of the uses above decides, the first `is` or pattern in the file that
+the list passes gives it the tested type. What counts is the place in the file, also for a function that
+runs later or never. An open `Map()` or `Set()` works the same way ([T7.2](#t7-2)), and so does an empty
+list, map or set in a field:
 
 ```vl
 const s = Set()
@@ -902,9 +903,9 @@ if xs is string[] { print("strings") }
 if xs is i32[] { print("numbers") } // refused: this empty value is no i32[]
 ```
 
-**A call counts as a test** if the function tests the list that you pass. In the function, the first test
-that passes is the one that decides, and the others are false for this call. A later call is refused if the
-list can pass none of its tests:
+**A call counts as a test** if the function tests the list that you pass. The first test in the function
+decides, and later tests of that parameter are false for this call. A later call is refused if the list can
+pass none of its tests:
 
 ```vl
 function describe(x) {
@@ -919,8 +920,24 @@ print(describe([1])) // prints numbers
 print(isNumbers(xs)) // refused: this empty value is no i32[]
 ```
 
-**Uses outside the block of a test come first**, even if they are further down. The list has that type from the
-start, so a test for another type is false:
+**Sometimes no test is first for certain:** another field can make a test fail, a condition in the called
+function can skip it, or the call runs one of several functions. If such tests ask for different types, they
+give the list none. It then passes each of them, can be read, and cannot be written. A test for a union of
+several list types gives none either.
+
+```vl
+type Ok = { ok: true, errors: string[] }
+type Bad = { ok: false, errors: i32[] }
+function describe(r) {
+  if r is Ok { return "ok \{r.errors.length}" }
+  if r is Bad { return "bad \{r.errors.length}" }
+  return "unknown"
+}
+print(describe({ ok: false, errors: [] })) // prints bad 0
+```
+
+**Uses where no test of the list holds come first**, even if they are further down. The list has that type
+from the start, so a test for another type is false:
 
 ```vl
 const xs = []
@@ -928,6 +945,9 @@ if xs is string[] { print(xs.length) } // the write below fixes `xs` first, so t
 xs.push(1)
 print(xs.length) // prints 1
 ```
+
+A list that a function gives back, or that another module exports, comes with the type that the code there
+gave it.
 
 **Reading an element of an open list** adds nothing where values meet. Below, `ys` has no type, so
 `xs` gets its type as if you had written `xs[0] = 5`:
@@ -942,9 +962,12 @@ print(xs[0]) // prints 5
 
 > Why: The code that tests a list says what it expects the list to be, so no annotation is needed. Two tests
 > that ask for different types have no one answer, and a silent `false` would hide that. Inside one
-> function the later tests are there for other calls, so they are no mistake.
+> function the later tests of a parameter are there for other calls, so they are no mistake. Uses come
+> before tests so that a test which only asks never changes what the rest of the program stores.
 
-> Status: partial: `??` between an open list and a list that has a type gives the open list no type.
+> Status: partial: `??` between an open list and a list that has a type gives the open list no type. Two
+> tests for different types are not always refused if the list is in a record inside another record, or if two
+> other modules import it. A use after a block that returns does not always come first.
 
 > Open question: the type of an empty list joined with lists of two element types
 > ([Q27](OPEN-QUESTIONS.md#q27)). Today it takes the first one's.

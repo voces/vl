@@ -39,16 +39,19 @@ import {
 } from "./made"
 import {
   adopted,
+  beginTests,
   besideNulls,
   clashOf,
   decides,
   findAnew,
   forgetFed,
-  forgetTests,
   given,
+  isKept,
   isOpen,
+  keepsApart,
   keptBy,
   ownerOf,
+  sometimes,
 } from "./opens"
 import {
   ArrayLit,
@@ -143,7 +146,15 @@ import {
   namedTree,
 } from "./consts"
 import { handToCell, knowHanded } from "./handed_facts"
-import { Answer, Event, Instance, bodiesOf, restOn, takenAt } from "./record"
+import {
+  Answer,
+  Event,
+  Instance,
+  OpenType,
+  bodiesOf,
+  restOn,
+  takenAt,
+} from "./record"
 import {
   BOOL,
   F64,
@@ -1281,7 +1292,7 @@ function statementArms(
     ruledOut(w, yes, then)
     w.live = false
   } else {
-    armWhere(w, c, true, then)
+    sometimes(w.opens, rulesOut(no), () => { armWhere(w, c, true, then) })
   }
   const a = closeBody(w.b, outer)
   const thenKnown = knownSince(w, fork)
@@ -1298,7 +1309,7 @@ function statementArms(
     ruledOut(w, no, other)
     w.live = false
   } else {
-    armWhere(w, c, false, other)
+    sometimes(w.opens, rulesOut(yes), () => { armWhere(w, c, false, other) })
   }
   const b = closeBody(w.b, outer)
   const elseKnown = knownSince(w, fork)
@@ -1540,6 +1551,7 @@ function giveNow(w: Walk, v: Value, arg: i32, node: i32, empty: boolean) {
     && (if tree != null && isNum(unnamed(w.ts, known)) { beside(tree, unnamed(w.ts, known)) != unnamed(w.ts, known) } else { deliver(w.ts, v.ty, known, v.ty == NULL).how == "refused"
     && (made == null || !fitsNew(w, made, v.ty, known)) })
   const ty = if own { v.ty } else { known }
+  if w.live && w.opens.isArm { w.opens.mayEnd = true }
   w.given.push({ value: v, ty, node: if arg < 0 { node } else { arg }, empty })
   w.b.node = node
   if ty == VOID {
@@ -1579,6 +1591,7 @@ function boundValue(w: Walk, v: Value, arg: i32, node: i32) {
   const back = plain(at, ovOf(-1))
   back.made = v.made
   back.read = v.read
+  if w.live && w.opens.isArm { w.opens.mayEnd = true }
   w.given.push({ value: back, ty, node: arg, empty: false })
   w.b.node = node
   giveValue(w.b, o)
@@ -1768,7 +1781,7 @@ function jump(w: Walk, label: string, node: i32, out: boolean, gives: boolean) {
 
 // Runs `turn`, the walk of the innermost loop's body.
 function eachTurn(w: Walk, turn: () => void) {
-  turn()
+  sometimes(w.opens, false, turn)
   const l = w.loops[w.loops.length - 1]
   if l.next >= 0 && w.live { l.turns.push(w.unset) }
 }
@@ -2446,7 +2459,7 @@ function walkRounds(run: Run, i: Instance, declared: Answer | null) {
     // What open lists took from the type that something new had in the round before is found anew.
     if remakes { findAnew(w.opens) }
     besideNulls(w.opens)
-    forgetTests(i.opens.values().filter((o) => o.reader != "module"))
+    beginTests(w.opens)
     w.opens.firm = firm
     if i.leans.length > 0 {
       i.leans = []
@@ -2531,9 +2544,19 @@ function walkRounds(run: Run, i: Instance, declared: Answer | null) {
       rounds = 0
       continue
     }
-    if w.again || decides(i.opens.values().filter((o) => o.reader == "walk")) {
-      continue
+    if w.again { continue }
+    const tested = i.opens
+      .values()
+      .filter((o) => o.reader == "walk" && o.ty < 0 && o.tests.length > 0)
+    const later = tested.filter((o) => isKept(w.opens, t, o))
+    for o in later {
+      if !run.tested.includes(o) { run.tested.push(o) }
     }
+    if decides(run.ts, tested.filter((o) => !later.includes(o))) { continue }
+    const ends = i.opens
+      .values()
+      .filter((o) => o.reader != "module" && !later.includes(o))
+    if keepsApart(w.opens, ends) { continue }
     if w.opens.skips {
       firm = true
       continue
@@ -2564,7 +2587,7 @@ function walkRounds(run: Run, i: Instance, declared: Answer | null) {
     judgeClosings(w)
     for key, o in i.opens {
       // What a call says of a type parameter is another's in the next call.
-      if o.reader == "walk" && !startsWith(key, "type ") {
+      if o.reader == "walk" && !o.isLeft && !startsWith(key, "type ") {
         const wrong = clashOf(run.ts, o)
         if wrong != null {
           // That says why the test never passes.
