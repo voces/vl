@@ -701,6 +701,8 @@ function settleModule(
         takeWritten(run, start, () => reached(shown))
       }
     }
+    // While something changes, the round after may still fill what is empty.
+    if !run.stale && !isStd(m) { walkLoose(run, m) }
     // A function that captured a part which got a type is past, and the round after makes the one that takes its place.
     const isFilled = filledText(run) == filled
     const tellsMore = !run.stale
@@ -1270,8 +1272,7 @@ function statementsOf(m: Module): i32[] {
 // Walks the functions of `m` whose parameters' types are all written, and gives them.
 function walkRest(run: Run, m: Module): Instance[] {
   const out: Instance[] = []
-  const open = m.cells.filter((c) => c.open)
-  const loose = open.some((c) => !isFixed(c.decl))
+  const loose = m.cells.some((c) => c.open && !isFixed(c.decl))
   eachFunction(run, m, (sig, at, node, _top) => {
     // What a function stores whatever it is called with counts for the variables too.
     const whole = isWhole(sig)
@@ -1280,17 +1281,21 @@ function walkRest(run: Run, m: Module): Instance[] {
     if whole && !m.dep { out.push(i) }
     walkAsked(run)
   })
+  return out
+}
+
+// Walks the exported functions of `m` whose types are not all written, where a list or map is still empty. What a module
+// above may call at written types comes first (`export_slots.vl:fillShown`).
+function walkLoose(run: Run, m: Module) {
+  const open = m.cells.filter((c) => c.open)
   const { opens } = newWalk(run, startOf(m))
   const isEmpty = (c: Instance) => isOpen(opens, given(opens, c.result))
-  // While something changes, the round after may fill it from these.
-  if loose || run.stale || !open.some(isEmpty) { return out }
-  // A list that stays empty has its type from the exported ones, which nothing in `m` may call.
+  if open.some((c) => !isFixed(c.decl)) || !open.some(isEmpty) { return }
   eachFunction(run, m, (sig, at, node, top) => {
     if isWhole(sig) || hasBound(node) || !declHasExportKw(top) { return }
     at(NEVER)
     walkAsked(run)
   })
-  return out
 }
 
 function isFixed(decl: i32): boolean {

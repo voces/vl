@@ -7,7 +7,7 @@ it could. Each entry names a program that shows it. A case is under `tests/cases
 
 ### Silent wrong answers
 
-33 rows: 3 in ordinary code, 22 in rare code, and 8 that wait for a rule on the names of `new` types. The kind goes by the
+26 rows: 3 in ordinary code and 23 in rare code. The kind goes by the
 program that one has to write to meet the fault. The order is the order of repair. Those of hexadecimal numbers and of literals
 in a join are in the last table of this page.
 
@@ -38,14 +38,7 @@ in a join are in the last table of this page.
 | rare | a use in an arm is lost where a test of a literal field has the module walked again ([T6.1a](../spec/records.md#t6-1a), [T4.10](../spec/records.md#t4-10)) | past `for r in b.r { print(match r.k { 1 => "one", _ => "o" }) }` in the arm of `b is { r: { w: i32[] }[] }`, and `for z in 0 until 1 { const m = Map(); m["a"] = b.v }` in that of `b is { v: i32[], r: { w: i32[], k: i32 }[] }`, `b is { v: string[] }` is true for `const b = if q { { v: [], r: [{ w: [], k: 1 }] } } else { 5 }` | write the type of `b` |
 | rare | of two `new` values whose type argument a call left open, one takes the type that an arm wrote, not the one of the use outside it that comes before ([T6.1a](../spec/records.md#t6-1a)) | `const c = mk()`, `if c is M<f64> { c.v.push(2.5) }`, `c.v.push(5)` and the same for `const d = mk()`, where `mk` gives a `type M<T> = new { v: T[] }`: `c is M<i32>` is false | `const c: M<i32> = mk()` |
 | rare | a use past an arm that returns, or in its `else`, gives no type to an undecided list in one of several records, so the arm runs though the use says another type, and a place in the arm that asks for the list at that type is refused ([T6.1a](../spec/records.md#t6-1a)) | `if b is { v: i32[] } { print(7); return }` and then `take(b)`, for `take(x: { v: string[] } \| { k: string })` and `const b = if q { { v: [] } } else { { k: "s" } }`, prints 7; `if b is { v: (string \| null)[] } { take(b) } else { take(b) }` is refused | write the type of `b` |
-| waits for a rule | past a test for a union at the base of a `new` type, as `{ v: i32 \| null }`, a field that its record's type in the union hides counts as none of that type in `is` ([N2.2a](../spec/narrowing.md#n2-2a)) | `if x is { v: i32 \| null } { print(x is { v: Id }) }` is false for `x: { v: Id \| null, p: i32 } \| { b: i32 }`, given `h` with `const h = { b: 1, v: 7 as Id }` | test for `{ v: i32 }`, or compare with `==` |
-| waits for a rule | in `==` of two new lists, a number or a text written out as an element lets another element of no such type take its base too: a list has one element type ([E3.1a](../spec/expressions.md#e3-1a)) | `[x, 1] == [y, 1]` is true for `type Ot = new i32`, `x: Ot \| boolean` and `y: i32 \| string \| boolean` that hold 1 | compare the values, as in `x == y` |
-| waits for a rule | `==` of a list made from one that a test took at the base of a `new` type, or that has such a part, goes by the base: false beside the type itself, and true beside another `new` type ([E3.1a](../spec/expressions.md#e3-1a)) | `[...xs] == ks`, and `xs + xs`, `xs.slice(0, 1)`, `xs.filter(f)` and `xs.map(f)`, past `xs is (i32 \| string)[]` for `xs` and `ks` of `(Id \| string)[]` that hold 1. `[a.x, a.y].map((v) => v) == [b.y, b.x]` is true past `{ x: i32, y: i32 }` for an `Id` and an `Ot` that hold 1 | `xs == ks`, or make the list before the test |
-| waits for a rule | a choice of a `new` type and a list or a record that is stored alike, but is `readonly` or has a field of more types, tells neither arm in `==` ([T10.2](../spec/functions.md#t10-2)) | `[if c { rd } else { w }] == [r]` is true for `w: { a: i32 \| null }` and `rd`, `r` of `type Rd = new { a: i32 }` that all hold 1, where `w` is given | compare in each arm |
-| waits for a rule | a list or a record written out in one arm of a choice, with something read in it or beside an arm that reads one, isn't compared as the `new` type beside it ([E3.1a](../spec/expressions.md#e3-1a)) | `(if c { [l] } else { w }) == r` is false for `l: i32[]`, `w: { a: i32 }`, `type Ll = new i32[][]` and `r: Ll \| { a: i32 }` that holds `[l]` | compare in each arm |
-| waits for a rule | a literal list or record in one arm of a choice in a new list or record isn't compared as the `new` type beside it where another arm gives a number, a text or a `boolean` that is no constant ([T10.2](../spec/functions.md#t10-2)) | `[if c { { a: 1 } } else { n }] == [r]` is false for `n: i32`, `type Rc = new { a: i32 }` and `r: Rc \| i32` that holds `{ a: 1 }` | compare in each arm |
-| waits for a rule | `==` of a choice in a new list of a record with more fields and one written out goes by the fields of both ([T10.2](../spec/functions.md#t10-2)) | `[if c { w } else { { a: 1 } }] == [r]` is true for `w: { a: i32, c: string }`, `type Tw = new { a: i32, c: string }` and `r: Tw \| { a: i32 }` that hold the same | compare in each arm |
-| waits for a rule | `==` of two new records is false where each has a part that a test took at its base beside a union with the type ([E3.1a](../spec/expressions.md#e3-1a)) | `{ m: a.x, v: k } == { m: ks, v: a.x }` past `a is { x: i32 }` for `a.x` and `k` of an `Id` and `ks: Id \| string` that all hold 1 | compare the fields |
+| rare | what a loop reads of a list that a test showed has no name of a `new` type once a choice, a `let` or a new record holds it, nor has a choice of a tested value and one of another type once a `const` or a parameter holds it ([E3.1a](../spec/expressions.md#e3-1a)) | `y == m` for `for x in a { const y = if c { x } else { x } }`, an `a: N[]` past `is i32[]` and an `m: M` past `is i32`, with `N` and `M` each a `new (i32 \| string)`, is answered and not refused | `const y = x`, or compare `x` itself |
 
 ### Crashes of the program or the compiler
 
@@ -287,23 +280,6 @@ With another message:
   `q.push(() => { print(q.length) })`. Write its type, or a first element.
 - An exported function that keeps its own results in a list and gives a function which uses that list, with no result type
   written: `if n > 0 { kids.push(node(n - 1)) }`, then `return { n, size: () => kids.length }` in `node`.
-- `==` of a part of a `new` type, read past a test at its base, where only that type tells which record of the union it was read
-  of, as the program stores it and its base, or two `new` types, in records that both have the fields of one: `x.v == k` past
-  `x is { v: i32 }` for `x: { v: Id } | { b: i32 }`, given `{ b: 1, v: 2 }` from a variable and one whose `v` is an `Id`
-  (`known/D18926`).
-- `==` of a choice, a new list or a new record with a part that a test took at its base, where the records or arms that the part
-  may come from have it at two types, beside one that may be of its `new` type: `[x.v] == [k]` and `x == { v: x.v }` past
-  `x is { v: i32 }` for `x: { v: Id } | { b: i32 }`, `k: Id`, and `(if c { x.v } else { n }) == k` for `n: i32` or a
-  text for `n`. Compare `x.v` alone. So with `x?.v`, and with such a part beside one of another `new` type where both may be of a third type: `[x.v] == [o]`
-  for `x.v` of `Id | string` and `o: Ot | string`. So with lists that hold parts of two `new` types over one base,
-  `[a.x, a.y] == [b.x, b.y]`, and with lists in lists, `[[x.a], [x.a]] == [[g], [k]]` for a `g: string | i32` and a `k: i32 | null`.
-  So with a choice of lists or records, one of whose arms has such a part: `(if c { [a.x] } else { [a.y] }) == [b.x]`.
-- `==` of a new list or record with a choice in it that has a constant in an arm, or a list or a record written out, beside a
-  `new` type over a list or a record that an arm reads, or writes out with something in it that has a name:
-  `[w ?? { a: 2 }] == [r]` and `[w ?? "s"] == [r]` for `w: { a: i32 } | null`, `type Rc = new { a: i32 }` and `r: Rc | string`,
-  and `[if c { [n] } else { "s" }] == [k]` for an `n: i32` or a constant `n` and `k` of a `new i32[]` or a text. So with a `new`
-  type in what an arm writes out, `[if c { [1] } else { "s" }] == [k]` for `k: Id[] | string`. Write the `==` in each arm.
-- `==` of a new record with a field named `"|"`, which counts as an arm of a choice, beside a `new` type.
 - A variable or list that gets functions made from what it held (`h = logged(h)`) is refused where they have no written type
   and the program calls them at several types or never ([self-made.md](../architecture/core/self-made.md)).
 - A test of a float beside other types narrows nothing (N2.3): in `if x == 2.5 { return x * 2.0 }`, an `f64 | null` stays one.
@@ -404,4 +380,3 @@ Each has a `Status:` line at its rule. The first waits for the owner, who may ch
 | [T6.2a](../spec/records.md#t6-2a), an element that holds a list literal, used at an `i64[]` | `const a = [1]`, `const m = [a]`, `const c: i64[] = m[0]` | refused, as for a field `r.list` | takes it, and all have an `i64[]` |
 | [E3.1](../spec/expressions.md#e3-1), a choice of numbers beside a map value of a `new` type over `i64` | `m[k] == if c { 1 } else { 2 }` for a `Map<string, Id>` with `type Id = new i64` | compares at `Id`, as `m[k] == 1` | refused: "cannot compare Id \| null with i32" |
 | [E3.1](../spec/expressions.md#e3-1), a number beside a union that holds a `new` union with another one inside | `v == 5` for `const v: P \| null = 5`, `type P = new (M \| N)`, `type M = new i32`, `type N = new (string \| f64)`; also `P \| boolean` and `new (P \| boolean)` | true, as for a `P` alone | false |
-| [E3.1](../spec/expressions.md#e3-1), a named number in a record of a list written out, beside a union of records | `l == [v, { b: "b", a: c4, z: 1 }]` for `const c4 = 4`, an `l: X[]` and a `v: X`, `X = { b: boolean, a: M } \| { b: string, a: M \| null, z: i32 }`, `type M = new i32` | compares, as with `4` | refused as a type error |

@@ -414,8 +414,9 @@ print(p == q) // refused: cannot compare P with Q
 
 - **With a union**, each member of one side is compared with each member of the other. If one pair
   shares a value, the comparison is allowed. The other pairs are then not refused, only not equal, even
-  where comparing the two types directly is refused. Two values are equal when they are one value that
-  belongs to both members. For empty lists, see [E3.1b](#e3-1b).
+  where comparing the two types directly is refused. The one exception is a pair that only the name of a
+  `new` type keeps apart, described below. Two values are equal when they are one value that belongs to both
+  members. For empty lists, see [E3.1b](#e3-1b).
 
 ```vl
 function u(k: i32): i32[] | string[] | string {
@@ -446,14 +447,54 @@ print(w(0) == w(0)) // prints true
 These rules apply at every depth. Fields that a type does not show are compared as
 [records.md §T4.3](records.md#t4-3) says.
 
+**Types that only a name keeps apart.** A `new` type is stored as its base and leaves no mark on a value
+([functions.md §T10.2](functions.md#t10-2)). So `==` is refused if a value of one side could be equal to a
+value of the other side in everything but the name of its type. That may be a member of a union, or a part
+of a list, map, set or record. What a test has ruled out no longer counts, so testing first can make a
+comparison allowed. A `new (i32 | string)` that a test showed to be an `i32` can be compared both with an `i32`
+and with its own `new` type. Put into a new list or record, it has its `new` type alone: write `[a as i32]` to
+compare that with an `i32[]`. To compare the two sides, declare both with one type:
+
+```vl
+type UserId = new i32
+type Post = { title: string, author: UserId | null }
+function by(p: Post, me: i32 | null): boolean {
+  return p.author == me // refused: `UserId` and `i32` are the same at run time, and only the name tells them apart
+}
+```
+
+```vl
+type UserId = new i32
+type Post = { title: string, author: UserId | null }
+function by(p: Post, me: UserId | null): boolean { return p.author == me }
+print(by({ title: "a", author: 7 }, 7)) // prints true
+print(by({ title: "b", author: null }, 7)) // prints false
+```
+
+A single value can also be converted with `as`. For a union, take the member first, as in
+`if me == null { null } else { me as UserId }`. For a list, convert each element.
+
+A literal has no name yet and takes that of the other side, so `p.author == 7` is allowed. So does a `const`
+without a written type that holds a literal, and a literal in a list, a record, an `if` or a `match` written in
+the comparison. Everything else keeps its own type there, also a variable of a literal type, such as `"a" | "b"`:
+
+```vl
+type UserId = new i32
+function isOnly(ids: UserId[], n: i32): boolean {
+  return ids == [n] // refused: `UserId` and `i32` are the same at run time, and only the name tells them apart
+}
+```
+
+Nothing in the running program could tell two such values apart, and a silent `false` would hide the mistake.
+This rule never refuses two sides of the same type, nor two types that are both members of each side.
+
 > Why: A comparison of types that share no value is always false, so it is a mistake. A union is a set of
 > values, so `==` asks whether two values are the same, not which member they came from. Records with other
 > field names are refused by choice, so that `==` only compares fields that both types show.
 
-> Status: partial: no warning where a narrowing makes a comparison impossible for a record, list, map or set
-> with a `new` type in it, if the narrowing asked for the base of that type. Two lists or records that are both
-> written in the comparison, or made there by `.map`, are compared although their number types differ, if one of
-> these types holds the numbers of both.
+> Status: partial: two lists or records that are both written in the comparison, or made there by `.map`, are
+> compared although their number types differ, if one of these types holds the numbers of both. An `if` or a
+> `match` that gives number literals is refused beside a union with two `new` number types.
 
 ### <a id="e3-1b"></a>**E3.1b** Comparing empty lists, maps and sets
 
@@ -1102,6 +1143,26 @@ function g(a: A | null): C | null {
   return a as? C // refused: `as C` names a type that is not a member of A | null
 }
 ```
+
+**If only the name of a `new` type decides**, the cast is refused, as a test is
+([narrowing.md §N2.2](narrowing.md#n2-2)). Take the member by its own type first, and then convert it:
+
+```vl
+type UserId = new i32
+function id(me: i32 | null): UserId | null {
+  return me as? UserId // refused: `as? UserId` can't be decided: `i32` and `UserId` are the same at run time
+}
+```
+
+```vl
+type UserId = new i32
+function id(me: i32 | null): UserId | null {
+  return if me == null { null } else { me as UserId }
+}
+print(id(7)) // prints 7
+```
+
+With `as!` or a plain `as`, cast to the member first: `(me as! i32) as UserId`.
 
 > Why: Errors are ordinary values in VL, and there are no exceptions. A failed number cast returns `null`
 > from the same place, so one form covers both.
