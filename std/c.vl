@@ -39,7 +39,8 @@ export { keptBuffer } from "std:buffer"
 // | C | here |
 // | --- | --- |
 // | `int8_t` to `uint64_t`, `float`, `double` | `i8` to `u64`, `f32`, `f64` |
-// | `int`, `unsigned int`, `char`, `size_t` | `i32`, `u32`, `i8`, `u64` |
+// | `int`, `unsigned int`, `size_t` | `i32`, `u32`, `u64` |
+// | `char` | `i8`, but `u8` on Linux with ARM |
 // | an `enum` | `i32`, or a type of its own by `new i32` |
 // | `long`, `unsigned long` | `CLong`, `CULong` |
 // | `bool` | `boolean` |
@@ -54,6 +55,7 @@ export { keptBuffer } from "std:buffer"
 // - **Text that C keeps** after the call: put its bytes and a 0 in a `keptBuffer`. Of a `string`, C would keep the address of a copy
 //   that the next call's text overwrites.
 // - **A pointer to a pointer,** as in `sqlite3_open(name, &db)`: pass a `Buffer(8)`, then take `b.loadRow<Db>(0)`.
+//   A null is address 0 there and in structs: look at `db as CAddress as i64 == 0`, or at what the function returned, before you use it.
 // - **Structs:** `storeRow` and `loadRow` of `std:buffer` put the fields of a `flat type` one behind the other, without C's gaps. Only
 //   `readAt` checks that, so fill gaps with fields.
 
@@ -77,6 +79,9 @@ let next = 0
 
 // Behind the last byte of raw memory that held a text of any call.
 let reach = 0
+
+// How far behind the last `Buf` the texts begin: C may give the address of its end, as `mempcpy` does.
+const GAP = 8
 
 // Opens the first of `files` that is there and gives its functions as a `T`, as the table above says. `T` is a record
 // type whose fields have the names of the functions in C; one that not every version of the library has is `| null`. The files are names
@@ -703,7 +708,7 @@ function begin(size: i32): i32 {
   __library_ready__()
   if size == 0 { return -1 }
   const m = bufferMark()
-  next = Buffer(size).base
+  next = Buffer(size + GAP).base + GAP
   return m
 }
 
@@ -832,7 +837,7 @@ function given(f: Found, got: i64): CAddress {
   if got == 0 {
     __trap__("std:c: `\{f.name}` gave null: declare its result with `| null`")
   }
-  const from = bufferMark()
+  const from = bufferMark() + GAP
   if __library_is_lent__(got, from, max(reach - from, 0)) != 0 {
     __trap__(
       "std:c: `\{f.name}` gave an address in a text or a list that C had for one call: pass a `Buf` for what C keeps",
@@ -875,7 +880,7 @@ export function readAt<T>(self: CAddress): T {
   return v
 }
 
-// A copy of the `length` bytes that C keeps at `self`.
+// A copy of the `length` bytes that C keeps at `self`: for 0 an empty list, even at a null address. A `length` below 0 stops the program.
 export function bytesAt(self: CAddress, length: i32): u8[] {
   if length < 0 { __trap__("std:c.bytesAt: a length of \{length}") }
   if length == 0 { return [] }

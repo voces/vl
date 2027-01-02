@@ -42,13 +42,14 @@ one list `homes.vl:SAVES`.
   the addresses. A call is `__c_call__`, which `core/floor.vl:callOfC` turns into a host function with a letter for each argument in its name:
   `b`, `h`, `w` and `l` for whole numbers of 1, 2, 4 and 8 bytes, `s` and `d` for floats, `p` for a list. From the letters alone
   `system.vl:callWith` puts each argument where C looks for it: in a register of its kind, or on C's stack, where macOS packs them.
-  A type made by `new` counts as what it was made from, on the way in (`cKind`) and out (`std/c.vl:result`): std alone may ask for that by the
+  A type made by `new` counts as what it was made from, on the way in (`cKind`) and out (`std/c.vl:result`, which refuses one that it has no arm for): std alone may ask for that by the
   pattern `Named<infer U>`, and for a function's parameters and result by `(a: infer A) => infer R`. There is an arm for each number of parameters, as no type
   stands for a list of them.
   Only the last step takes the address of a list, and no object is made between that and C's first instruction.
 - **What the types can't show.** The program declares C's functions, and C can write anywhere. `readAt` refuses a `flat type`
   whose fields stand elsewhere than in C (`core/flat.vl:unlikeC`); what goes through a `Buf` isn't checked. `std/c.vl` stops the program where C gives null that isn't
-  declared, or an address in a list, or behind the last `Buf` in raw memory, where only texts for calls have been. C writes only to a `Buf`, which is raw memory and never moves.
+  declared, or an address in a list, or behind the last `Buf` in raw memory, where only texts for calls have been. Those begin 8 bytes further on, as C may give the end of a `Buf`.
+  It isn't refused once a new `Buf` lies there, or where C leaves it in a struct. C writes only to a `Buf`, which is raw memory and never moves.
 - **Floats.** C takes an `f64` in a register of its own, so `writeOutside` puts the bits of the third argument there too, and keeps
   what is in that register when C comes back behind the way back, for `c.vl:floatGiven`.
 - **Addresses.** C gets no address of an object but of bytes for one call, and never calls the program, so the collector

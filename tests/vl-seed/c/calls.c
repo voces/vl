@@ -70,4 +70,5 @@ int opens(void **out) { *out = &entry; return 0; }
 static const char *held;
 void hold(const char *s) { held = s; }
 const char *heldNow(void) { return held; }
+uint8_t *endOf(uint8_t *p, int n) { return p + n; }
 void says(const char *s) { printf("%s, says C\n", s); }
