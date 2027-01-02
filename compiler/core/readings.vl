@@ -22,6 +22,8 @@ import {
   Signature,
   VALUE_AT,
   instanceOf,
+  isMade,
+  noteAsk,
 } from "./record"
 import { castsIn, hasCasts } from "./says"
 import { membersOf, shapeOf, unionOf } from "./shapes"
@@ -60,11 +62,14 @@ function isReading(w: Walk, r: TextWalks): boolean {
 // The readings of the function of the top that `w` walks or is inside of, or null where no cast in it asks for them.
 function readingsOf(w: Walk): TextWalks | null {
   if w.i.decl < 0 || !hasCasts(w) { return null }
-  const name = topName(w.i)
+  return if w.i.name.includes("/") || castsIn(w, w.i.decl) { readingsAt(w, topName(w.i)) } else { null }
+}
+
+// The same of function `name` of the module that `w` walks.
+function readingsAt(w: Walk, name: string): TextWalks | null {
   const key = w.i.home.key + "#" + name
   const had = w.run.readings[key]
-  if had != null { return had }
-  if !w.i.name.includes("/") && !castsIn(w, w.i.decl) { return null }
+  if had != null && stillMade(w, had.top) { return had }
   const a = answerOf(w, w.i.home, name)
   const d = if a.node < 0 { null } else { nodeAt(a.node) }
   const sig = a.sig
@@ -75,7 +80,7 @@ function readingsOf(w: Walk): TextWalks | null {
     (p, k) => if p < 0 { markOf(w.ts, key + " of " + intText(k)) } else { p },
   )
   const out: TextWalks = {
-    top: "",
+    top: null,
     all: [],
     params,
     args,
@@ -86,8 +91,18 @@ function readingsOf(w: Walk): TextWalks | null {
     walked: Set(),
   }
   w.run.readings[key] = out
+  // What the build before, or an answer that is over, left of such walks notes nothing here.
+  for i in w.run.all.list {
+    if i.asText
+      && i.at == SETTLED
+      && i.home === w.i.home
+      && topName(i) == name {
+      beginAgain(i)
+      i.at = NEW
+    }
+  }
   const top = w.run.walkedAt(w.run, w.i.home, a.node, name, params, args)
-  out.top = top.key
+  out.top = top
   callMade(out)
   // The last round says what calls what: an earlier one may have known less.
   const live: Set<string> = Set()
@@ -118,6 +133,13 @@ function readingsOf(w: Walk): TextWalks | null {
   out.done = true
   walkEarly(w, out.early)
   return out
+}
+
+function stillMade(w: Walk, top: Instance | null): boolean {
+  const { all } = w.run
+  return top == null
+    || isMade(all, top)
+    || all.others != null && isMade(all.others, top)
 }
 
 // Walks those of `all` again whose first walk came before the text had said what their casts hand back. One that is still
@@ -353,8 +375,23 @@ function told(w: Walk, t: i32): "value" | "null" {
   return if membersOf(w.ts, all).length > 1 || mayBeNull(w.ts, all) { "value" } else { "null" }
 }
 
+// What the walk of the text of function `name` of the module that `w` walks says of each cast and call in it, as text.
+export function castsText(w: Walk, name: string): string {
+  const r = if hasCasts(w) { readingsAt(w, name) } else { null }
+  if r == null { return "none" }
+  return r.all
+    .map(
+      (x) => join(x.casts.values().map((c) => c as string), " ")
+        + ":"
+        + x.calls.values().map((c) => c.join(",")).join(" "),
+    )
+    .join(";")
+}
+
 // Whether the walks of the text that `r` holds still go on, which `w` then notes to be walked again after.
 function isEarly(w: Walk, r: TextWalks): boolean {
+  // The next build asks whether the answers stay, which the types of a call don't say.
+  noteAsk(w.run.all, w.i, "casts", w.i.home.key, topName(w.i), null)
   if !r.done && !r.early.some((i) => i === w.i) { r.early.push(w.i) }
   return !r.done
 }

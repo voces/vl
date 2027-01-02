@@ -53,6 +53,8 @@ These walks, and those of all that they call, leave nothing in what the walks of
 (`record.vl:isAside`): no type in a variable, a list or a map that outlives them, nor a word of them in a message. Who
 asks for an instance decides this (`Instances.aside`), not its types, so one is walked again where the program calls it
 too. What they declare is their own (`common_records.vl:commonName`).
+A function that a build takes from the one before asks whether its casts find the same
+(`readings.vl:castsText`), as the type of a call doesn't say so.
 
 A function inside another is walked with it, at each set of facts that reaches it, and each of these walks is a reading
 with answers of its own. Where they differ, the name of a real instance ends with the readings that it stands for
