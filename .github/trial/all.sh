@@ -10,6 +10,7 @@ for how in none exit TERM KILL; do
   mkdir tied-$how; (cd tied-$how; t 60 $b/tied $([ $how = none ] || echo $how); echo "code $?"
   sleep 1; if kill -0 $(cat id) 2>/dev/null; then echo "still runs"; else echo gone; fi) > $o/tied-$how 2>&1
 done
+mkdir r; (cd r; t 60 $b/reader > $o/reader 2>&1)
 for n in order late background times stops slow unread mesh http hostile addr unix dial websocket; do
   mkdir net-$n; (cd net-$n; t 90 $b/$n; echo "code $?") > $o/net-$n 2>&1 &
   [ $n = mesh ] && wait
