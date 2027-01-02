@@ -7,7 +7,7 @@ it could. Each entry names a program that shows it. A case is under `tests/cases
 
 ### Silent wrong answers
 
-28 rows: 2 in ordinary code and 26 in rare code. The kind goes by the
+27 rows: 2 in ordinary code and 25 in rare code. The kind goes by the
 program that one has to write to meet the fault. The order is the order of repair. Those of hexadecimal numbers and of literals
 in a join are in the last table of this page.
 
@@ -25,7 +25,6 @@ in a join are in the last table of this page.
 | rare | a number written out in a record for a generic function counts as an `i32` where the members of a union differ in its type, also where only one that has it as an `f64` declares all of the fields ([T3.1a](../spec/types.md#t3-1a)) | `g({ v: 4, x: "s" })` for `type U<T> = { v: f64, x: T } \| { v: i32 }` and `function g<T>(u: U<T>): boolean { return u is { x: T } }` is false | `g({ v: 4.0, x: "s" })` |
 | rare | a whole number given for a parameter stays an `i32`, though the function puts it in an `i64`, where it goes through a variable, a list or a map that began empty to another one that did ([T9.5a](../spec/functions.md#t9-5a)): `known/D21191` | `a = x`, `b = a ?? 0` in functions inside for a `let a = null` and a `let b = null`: `x + 1` is -2147483648 for an `x` of 2147483647 | `let b: i64 \| null = null` |
 | rare | a call that leaves a type parameter open is accepted where nothing expects its result at another type, though the body returns what another member of the union took (T9.6) | `G(5)` for `function G<A>(v: A \| i32): A { return v }` gives the 5 | `function G(v: i32): i32` |
-| rare | a type test gives a `readonly` list in a field back as one to write, so a function can change a constant ([T6.2](../spec/records.md#t6-2)) | `if u is O { u.l.push(9) }` for `type O = { readonly l: i32[] }`, `u: {} \| O` and a record of type `{ readonly l: readonly i32[] }` given as `{}` | `readonly i32[]` in `O` |
 | rare | a set or a map takes two records for one key whose hidden fields hold one number at two types, where another member of the union has that field ([T7.3](../spec/records.md#t7-3)): `known/D21181` | `s.add(a)` and `s.add(b)` into a `Set<{ k: "x", readonly n: i64 } \| { k: "y" }>` that has a record of the first kind with an `i32` in `n`, for an `a: { k: "y", n: i64 }` and a `b: { k: "y", n: i32 }` that both hold 3, adds one | give the two records fields of one type |
 | rare | `return f()` where `f` returns nothing is accepted in a function with an `await` whose result is a `Task<i32 \| null>`, if no other `return` gives a value but `null` ([S8.1](../spec/statements.md#s8-1)): `known/D21184` | `await t`, then `return save()` | a plain `return` after the call |
 | rare | an empty list that `filter`, `slice`, `map` or `values` takes out of a tested list of lists joins at any type ([T6.1a](../spec/records.md#t6-1a)) | `if c is i32[][] { c.filter((e) => true)[0] } else { y }` for `const c = [[]]` and a `y: string[]` that holds two gives `y` | `const c: i32[][] = [[]]` |
