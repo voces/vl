@@ -34,6 +34,7 @@ import {
   stateOf,
   sys,
   textAt,
+  threadCount,
   zeros,
 } from "std:native/linux"
 
@@ -337,7 +338,7 @@ export type Library = {
 
 // Loads `l` and gives the addresses of its functions, or why that can't be. A loader ends the program where something is missing or
 // wrong, and so may a library, so a copy of the program does it first, and goes on with `begin` there, which may make no
-// prints. What fails is tried anew by the next call.
+// prints. Once the program has more than one thread, there is no copy. What fails is tried anew by the next call.
 export function functionsOf(
   l: Library,
   begin: (found: i64[]) => void,
@@ -359,7 +360,9 @@ export function functionsOf(
   let why = ""
   for isOld in [false, true] {
     if why != "" { break }
-    const said = tried(loader, isOld, l, begin)
+    // A copy has only this thread, and a lock that another one holds stays shut in it. C's libraries start threads of their own.
+    const isAlone = loaded.length == 0 || threadCount() <= 1
+    const said = if isAlone { tried(loader, isOld, l, begin) } else { null }
     if said == null {
       if loaded.length == 0 { loaded = load(loader, isOld) ?? [] }
       if loaded.length > 0 { return opened(l) }
@@ -426,8 +429,8 @@ function tried(
   return if last == "" { "it ends with code \{how >> 8 & 255}" } else { last }
 }
 
-// Opens `l`, and gives the addresses of its functions, or why that can't be.
-function opened(l: Library): i64[] | string {
+// Opens `l`, or says why that can't be. The loader runs already.
+export function libraryOf(l: Library): i64 | string {
   let library: i64 = 0
   // Of a file that is there and can't be used, why.
   let said: string | null = null
@@ -445,10 +448,22 @@ function opened(l: Library): i64[] | string {
   if library == 0 {
     return if said == null { "\{l.user} needs the system's \{l.name}, which isn't there: \{l.hint}" } else { "the system's \{l.name} can't be loaded: \{said}" }
   }
+  return library
+}
+
+// The address of function `name` of `library`, or 0.
+export function functionOf(library: i64, name: readonly u8[]): i64 {
+  const b: u8[] = [...name, 0]
+  return call(loaded[1], library, __bytes_address__(b))
+}
+
+// Opens `l`, and gives the addresses of its functions, or why that can't be.
+function opened(l: Library): i64[] | string {
+  const library = libraryOf(l)
+  if library is string { return library }
   const out: i64[] = []
   for n in l.functions {
-    const b: u8[] = [...n.bytes(), 0]
-    const f = call(loaded[1], library, __bytes_address__(b))
+    const f = functionOf(library, n.bytes())
     if f == 0 { return "the system's \{l.name} has no `\{n}`" }
     out.push(f)
   }
@@ -467,6 +482,12 @@ export function call(
 ): i64 {
   return __call_c__(f, a, b, c, d, e, stack)
 }
+
+// The folders where libraries lie: the loader knows them by itself.
+export const PLACES: readonly string[] = [""]
+
+// Where the stack for C begins.
+export function stackForC(): i64 { return stack }
 
 // The bits of the `f64` that the last call gave.
 export function floatGiven(): i64 { return longAt(stack - __way_back__() + 8) }
