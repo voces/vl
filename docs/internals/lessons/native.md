@@ -59,6 +59,7 @@ Read before changing `compiler/native/`, `tools/vl/` or `vl build --target`. How
 - `nextEnded` also tells of children that the process inherited. A program started beside others resets `SIGCHLD`, closes other files on exec and sets `PR_SET_PDEATHSIG`.
 - Never tell how a program ended from its text. A small wasm module can be valid UTF-8, and a pipe can be read once.
 - A running program can't be written over: remove the file and write it again.
+- The driver for ARM runs under `qemu-aarch64-static`, registered with `binfmt_misc` so that it can start what it makes. There a program that can't start ends with 127, and `--profile` sees nothing, as that emulator has no `ptrace` and gives a child a copy of the memory. A whole ARM Linux in `qemu-system-aarch64` has neither fault, and runs `tests/vl` in about half an hour.
 
 ## Debug data and profiles
 

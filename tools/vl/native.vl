@@ -1,4 +1,4 @@
-// `vl` for Linux on x86-64 with no other host: the driver, and `vl run` and `vl test` by machine code. It is built by
+// `vl` for Linux with no other host: the driver, and `vl run` and `vl test` by machine code. It is built by
 // `scripts/native.vl`. A program that `vl run` made takes the place of this one. For many files (`vl test`,
 // `vl run --batch`, `vl check`) it starts itself again: a copy writes the program of one file, or checks some.
 
@@ -45,6 +45,7 @@ import { FLOATS_MODULE, TESTS_MODULE } from "../../compiler/core/served"
 import { HostModule, setHostModules, setOptimized } from "../../compiler/driver"
 import {
   PAUSED,
+  PROCESSOR,
   TESTS,
   become,
   closeFile,
@@ -74,9 +75,11 @@ import {
   userId,
   variables,
 } from "../../compiler/native/linux"
+import { ARM_64 } from "../../compiler/native/elf"
 import { Native } from "../../compiler/native/program"
 import { NO_ROOM, TOOL_STOPPED, TRAPPED } from "../../compiler/native/start"
-import { SERVED } from "../../compiler/native/system"
+import { SERVED, moduleText, textFor } from "../../compiler/native/system"
+import { ARM64 } from "../../compiler/native/arm64_machine"
 import { X64 } from "../../compiler/native/x64_machine"
 import { spFold, spJoin, spParent } from "../../compiler/src_paths"
 import {
@@ -157,6 +160,8 @@ function behind(name: string): string {
 let line: string[] = []
 let passed: string[] = []
 let forThroughput = false
+// The processor that this program runs on, and so what it runs.
+const machine = if PROCESSOR == ARM_64 { ARM64 } else { X64 }
 // Whether the program of a `vl run` prints its values in colour, as `--color=` or else the terminal says.
 let inColor = false
 // The modules that stand in for a host in what is compiled now. No other program can import one.
@@ -165,11 +170,14 @@ let served: HostModule[] = []
 function source(name: string): string | null {
   const key = "std:\{name}"
   if !served.some((h) => h.key == key) { return null }
-  const own = if inColor && key == FLOATS_MODULE { "\{name}_colored" } else { name }
-  for m in carriedNative {
-    if m.name == own { return m.src }
-  }
-  return null
+  return moduleText(machine, key, carried)
+}
+
+// The file `name` of `compiler/native/`, where that for floats depends on whether they get a colour.
+function carried(name: string): string {
+  const own = "native/"
+    + if inColor && name == "floats" { "floats_colored" } else { name }
+  return carriedNative.find((m) => m.name == own)?.src ?? __trap__()
 }
 
 function begin(given: string[]) {
@@ -214,7 +222,7 @@ function serveSystem(isTest: boolean) {
   ].filter(
     (h) => isTest || h.key != TESTS_MODULE,
   )
-  setHostModules(served)
+  setHostModules(served, textFor(machine, carried))
 }
 
 // Stops where a fault is to be planted in the wasm module of a program that has none.
@@ -235,7 +243,7 @@ function program(
   defines: readonly Define[],
   isTest: boolean,
 ): Native | NoProgram {
-  return machineCode(X64, inColor, null, forThroughput, (externs) => {
+  return machineCode(machine, inColor, null, forThroughput, (externs) => {
     const variables = valuesOf(externs, defines, isTest, compilesTo == "")
     if variables is Wrong {
       return {
@@ -318,7 +326,7 @@ function startAgain(program: u8[], fields: string[]) {
 
 // Runs a program beside this one, writes where its time went to `path`, and ends as it did.
 function profiled(made: Native, argv: u8[][], path: string): never {
-  const p = newProfile(made.map())
+  const p = newProfile(made.map(), machine.registers)
   const compiled_ = monotonicNanos() - started
   const process = startWatched(made.file, argv)
   if process < 0 { stop("cannot start the program: os error \{-process}") }

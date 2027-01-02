@@ -6,9 +6,10 @@
 // Siblings: scripts/refresh-compiler.sh makes the wasm compiler of the same sources; scripts/native.vl makes a native
 // program of any file, and grades them
 //
-//     vl run --compiler build/vl-compiler.wasm scripts/build-native.vl [-- --fresh]
+//     vl run --compiler build/vl-compiler.wasm scripts/build-native.vl [-- [--fresh] [--arm64]]
 //
 //   --fresh   by the seed in any case
+//   --arm64   `build/vl-native-arm64`, for Linux on 64-bit ARM; where this machine can't run it, it isn't tried
 //
 // `VL_NATIVE=build/vl-native bash scripts/vl-test.sh` runs the tests with it.
 
@@ -32,7 +33,6 @@ import {
 import { decodeUtf8Lossy } from "std:utf8"
 import { die, envOr, exists, hasFlag, vlFilesIn } from "./lib/common"
 
-const OUT = "build/vl-native"
 const MAIN = "tools/vl/native.vl"
 const host = envOr("VL_BIN", "scripts/vl-host/target/release/vl")
 const seed = envOr("VL_COMPILER_WASM", "build/vl-compiler.wasm")
@@ -71,7 +71,11 @@ function sources(): string {
 
 const args = programArgs()
 if !(args is string[]) { die("build-native: " + args.msg, 2) }
+const isArm = hasFlag(args, "--arm64")
 const isFresh = hasFlag(args, "--fresh")
+// What builds it, if it is there.
+const OWN = "build/vl-native"
+const OUT = if isArm { "build/vl-native-arm64" } else { OWN }
 
 must(host, ["run", "--compiler", seed, "scripts/gen-std.vl"])
 // A build belongs to its sources where the file beside it has both digests.
@@ -88,20 +92,36 @@ const next = OUT + ".next"
 const ownBuild = [
   "build",
   MAIN,
-  "--target=linux-x64",
+  if isArm { "--target=linux-arm64" } else { "--target=linux-x64" },
   "--gc=throughput",
   "-o",
   next,
 ]
-const byItself = !isFresh && exists(OUT) && ran(OUT, ownBuild).code == 0
+// For another processor it is done by the one of these sources or not at all.
+const byItself = !isFresh
+  && exists(OWN)
+  && (!isArm || readTextFile(OWN + ".key") == keyOf(OWN))
+  && ran(OWN, ownBuild).code == 0
 if !byItself {
   must(
     host,
-    ["run", "--compiler", seed, "scripts/native.vl", "--", "build", MAIN, next],
+    [
+      "run",
+      "--compiler",
+      seed,
+      "scripts/native.vl",
+      "--",
+      ...(if isArm { ["--arm64"] } else { [] }),
+      "build",
+      MAIN,
+      next,
+    ],
   )
 }
-const says = ran(next, ["run", "-e", "print(6 * 7)"])
-if decodeUtf8Lossy(says.stdout) != "42\n" {
+const says = runProgram(next, ["run", "-e", "print(6 * 7)"], env: std)
+if says is IoError {
+  if !isArm { die("build-native: " + says.msg, 2) }
+} else if decodeUtf8Lossy(says.stdout) != "42\n" {
   die(
     "build-native: \{next} doesn't run a program:\n\{decodeUtf8Lossy(says.stderr)}",
     1,
@@ -111,5 +131,5 @@ removeFile(OUT + ".key")
 const bad = rename(next, OUT) ?? writeTextFile(OUT + ".key", keyOf(OUT))
 if bad != null { die("build-native: " + bad.msg, 2) }
 print(
-  "build-native: made \{OUT} by \{if byItself { "itself" } else { "the seed" }}",
+  "build-native: made \{OUT} by \{if byItself { "the native one" } else { "the seed" }}",
 )
