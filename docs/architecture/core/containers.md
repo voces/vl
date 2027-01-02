@@ -20,7 +20,8 @@ A record literal is made at a member of its place that declares every field it g
   `compiler/core/list_methods.vl:listMethod` is a method call on one, or on one of several stored as one.
 - `compiler/core/records.vl:recordLiteral` makes a record, `walks.vl:walkedRecord` one that walks a type's fields, and
   `build_records.vl:newOf` one built field by field. `declaring` leaves out the members of a literal's place that lack a
-  field it gives, and `checkFields` tells one that all lack. `values.vl:madeWhole` remakes one that meets its place later.
+  field it gives, and `checkFields` tells one that all lack. `into_places.vl:madeWhole` has one that meets its place later
+  made there.
 - `compiler/core/maps.vl`: `newMap` makes a map or a set, `readEntry` and `writeEntry` are `m[k]`, `mapMethod` is a
   method call on one, and `walked` and `keyAt` are what a walk reads.
 - `compiler/core/overlaps.vl`: `overlap` answers whether two types have a value in common. For two places, `haveOtherNames`
@@ -33,7 +34,7 @@ A record literal is made at a member of its place that declares every field it g
 - `compiler/core/made.vl`: `madeAt` answers the type a new value can be made at.
 - `compiler/core/fixed_records.vl`: `fixedSet` decides which variables hold a constant record;
   `compiler/core/unit.vl:objectOf` makes it the variable's first value and `readFixed` has the code read it.
-- `compiler/core/values.vl:Maybe` is a read that may find nothing.
+- `compiler/core/walk_state.vl:Maybe` is a read that may find nothing.
 
 ## How it works
 
@@ -45,7 +46,7 @@ a record. It delivers the value, which is where a mistake is reported, at the va
 **What a place knows, and what a value is.** After `const k: K = w`, `k.x` reads the record `w` itself, whose type may
 have more fields than `K`. The view keeps both types: the one its place knows says which fields the text may name, and
 its own says where they are. A `let`, a written result or a parameter that is assigned has the one record's type while
-it only ever holds that record, and "what a slot of `K` gives" once two meet (`compiler/core/values.vl:oneOf`).
+it only ever holds that record, and "what a slot of `K` gives" once two meet (`compiler/core/into_places.vl:oneOf`).
 
 **Writes.** `compiler/core/lists.vl:intoPart` judges a write to a part.
 
@@ -93,7 +94,7 @@ written out still open. Where a place refuses the value as it is, `madeAt` answe
 walk makes it so. A call whose result is new asks for another instance, which makes it at the type asked for.
 
 What a value is made of goes where the value goes. An element, or a map's value, names the container it came out of
-(`Made.lists`), so a place that gives the element a type gives it to the container (`compiler/core/values.vl:findMade`). A
+(`Made.lists`), so a place that gives the element a type gives it to the container (`compiler/core/into_places.vl:findMade`). A
 choice is made of both its arms, and a null arm adds nothing. A call that gives an argument back is made of that argument, and
 so is one whose result and one parameter are written as the same type (`compiler/core/calls.vl:onlyFrom`), `T[]` and `readonly
 T[]` counting as one: what the place asks of the result it asks of the argument. The result of a list that began empty is not
@@ -124,7 +125,7 @@ from `r`, and `c.fs = x` is refused for a `readonly` `x`.
 
 **An empty container that goes to a place with open parts,** as `const m = Map()` after `m["a"] = 1` in a call of
 `f<V>(m: Map<string, V>)`. The place's own parts have no type before the next round either, so this round asks nothing
-of how the container is made (`compiler/core/values.vl:remade`). The instance's parts are paired with those of the type
+of how the container is made (`compiler/core/into_places.vl:remade`). The instance's parts are paired with those of the type
 that it was asked with, by the slot that `anyOpen` gave each place, two where one part stands at two places
 (`compiler/core/opens.vl:askedParts`), and the call joins the argument's to them (`calls.vl:run`). So no part is paired
 with another one of the instance. A part inside a declared function's type has no slot and keeps its name. A parameter
@@ -134,7 +135,7 @@ one a part of the module too, since it outlives the walk (`compiler/core/opens.v
 
 **An empty container that a function's result captured.** In `function store() { const log = []; return { add: (n: i32) =>
 { log.push(n) } } }` the walk of `add` comes after that of `store` has ended. What it gives `log` is kept in `Run.filled`,
-and the next round of the module walks `store` with it (`compiler/core/values.vl:noteRises`). Where that
+and the next round of the module walks `store` with it (`compiler/core/into_places.vl:noteRises`). Where that
 holds another open part, as after `log.push([])`, a round more puts in what uses gave this one
 (`compiler/core/opens.vl:fillInside`). A variable that functions share keeps the functions it was given from round to round,
 so the lists that those captured begin with their types too (`compiler/core/values.vl:raise`). Where `add` is an
@@ -165,7 +166,7 @@ so with no bounds check (`countStored`), and no one can see the elements that ar
 loop's variable, or a function of the block that names the list leaves plain pushes.
 
 **Reads that may find nothing.** `xs.pop() ?? d`, `xs.get(i) == null` and a `pop()` as a statement say what happens
-then, so the read hands them its test and the code that takes the value (`compiler/core/values.vl:Maybe`), and no value
+then, so the read hands them its test and the code that takes the value (`compiler/core/walk_state.vl:Maybe`), and no value
 that may be null is made. That a list holds something ([N3.5](../../spec/narrowing.md#n3-5)) is a fact about a part of
 it (`compiler/core/nulls.vl:filledAt`), so conditions, paths, loops and functions treat it as they treat any other. A
 test of its length (`compiler/core/nonempty.vl:givesEmpty`) and a `push` that is a statement of its own show it.
@@ -274,7 +275,7 @@ into. A layout whose part the field's storage can't hold or convert is another m
 - Two values that `==` finds equal though no type of one place's is the other's, or unequal though one type has both:
   `haveOtherNames` alone says that the places of parts count, and `areOfOne` alone where they stop to.
 - Numbers of two types that a `==` finds equal in one part of two unions: `haveOtherNumbers` makes that compare strict,
-  and `overlaps.vl:areNeverOne` says for two members (`exprs.vl:unlike`) whether they are never equal.
+  and `overlaps.vl:areNeverOne` says for two members (`equality.vl:unlike`) whether they are never equal.
 - Two empty lists, maps or sets of one union that a `==` finds equal and a `==` of parts or keys doesn't: `joining` alone
   answers for all of them.
 
@@ -298,7 +299,8 @@ directly. Random values of one type are compared, and used as keys, where the an
 - `has`, `add` and `delete` on one of several sets of records are refused as not built.
 - A record literal for a parameter with type parameters is made before its place is known, and keeps a field that its member
   lacks where `checkFields` can't see it: at a field left out, or at what a variable or a call gives. Making it later ends this.
-- So does one in one of several members that differ there, in a lambda there, read out of a new record, or in some `if`s.
+- So does one in one of several members that differ there, in a lambda there, or read out of a new record. Others that are
+  made before they meet their place are listed in [core-open-work.md](../../internals/core-open-work.md#faults).
 - A test of a record or a list that holds a container of a nominal type, as `{ m: N | B }` for `{ m: B }`, takes it for a
   `B`. A read of it can then trap, and a write put in what `N` does not hold.
 - A write to or `delete` on `Map<string, C> | Map<string, C | null>` out of a slot is refused, as not built or for a null
