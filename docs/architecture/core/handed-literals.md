@@ -54,9 +54,10 @@ as any other. One that is refused then too, or that nothing needs as an `i64` an
 begins anew without what it gave, never again with that number at an `i64`. All numbers of a round are judged in it, so
 that is two new beginnings for all of them, and more only where one waits for another.
 
-One call may run several functions, so a number goes by the function too: where it is written, its type arguments and the
-types that it captured. A type whose own name changes from round to round is left out (`calls.vl:LEFT_OUT`), so two
-functions may share a name. What one of them refused is then asked of the other all the same.
+Each round knows a number by where it is written, by the function around the call (`calls.vl:callerName`), and by the one
+called with the types that it captured, since one call may run several. A type whose own name changes from round to round
+is left out of that (`calls.vl:LEFT_OUT`), so two functions may share a name. What one of them refused is then asked of
+the other all the same.
 
 What is wrong at an `i64` may come from another number, of the same call or of another call in the ring: in a function
 that calls itself, both `f(1)`, whose result is refused as an `i64`, and `f(2147483647)` run the same body. If each
