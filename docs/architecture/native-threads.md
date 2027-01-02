@@ -63,7 +63,7 @@ while it cancels some. Others cancel jobs just as they are done, and run where n
 
 ## Gaps
 
-- On macOS the library keeps a little for each helper of a loop whose job stopped, at most seven, until the program ends.
+- On macOS the library keeps a little for each helper of a loop that ended early, at most seven, until the program ends.
 - CI runs no program on a Mac. Nothing in the repository delays the ender between its steps, and the test where addresses run out is for Linux alone.
 - What a call wrote into the shared mapping, and the heap of each thread, stay until the program ends. So a large call costs its memory once more, and once for each
   thread that reads its input.
