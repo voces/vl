@@ -23,10 +23,6 @@ export PATH
 export VL_GNU_TIME=gtime VL_BINARYEN=$at/bin VL_WASM_TOOLS=$at/bin/wasm-tools TMPDIR=/private/tmp/t
 mkdir -p "$TMPDIR"
 scripts/unpack-side.sh && mv build/vl-native-macos build/vl-native
-# The files of `core` compile one after another, since two of them together need more memory than such a Mac has.
-failed=0
-# shellcheck disable=SC2046
-VL_JOBS=1 run $(find tests/vl/core -name '*.test.vl' | sort) || failed=1
-# shellcheck disable=SC2046
-run tests/vl-seed/native_target.test.vl $(find tests/vl -name '*.test.vl' ! -path 'tests/vl/core/*' | sort) || failed=1
-exit $failed
+# Eight files at a time: compiling many of the larger ones in one run needs more memory than such a Mac has.
+{ echo tests/vl-seed/native_target.test.vl; find tests/vl -name '*.test.vl' | sort; } \
+  | xargs -n 8 bash scripts/vl-test.sh "$PWD/scripts/native-vl.sh" build/vl-compiler.wasm
