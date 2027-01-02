@@ -39,7 +39,7 @@ import {
 import { includes, mapIndexed, some } from "std:array"
 import { Names, namesOne, unwrapped } from "./annotations"
 import { looks } from "./bodies"
-import { matchesType, namesParts, typeTestAt } from "./kinds"
+import { isForStd, matchesType, namesParts, typeTestAt } from "./kinds"
 import { bare } from "./walk_state"
 import { isWriter } from "./into_places"
 import {
@@ -73,6 +73,7 @@ type Look = {
   walks: ShapeWalk[],
   // Whether an answer rests on what another module declares.
   abroad: boolean,
+  isStd: boolean,
 }
 
 // `for field name in T`, whose body has the nodes between `first` and `last`. The name is "" in `for member M in T`.
@@ -87,6 +88,7 @@ export function formFaults(
   root: i32,
   names: Names,
   uses: i32[],
+  isStd: boolean,
 ): { said: Said[], abroad: boolean } {
   const l: Look = {
     names,
@@ -96,6 +98,7 @@ export function formFaults(
     scope: [],
     walks: [],
     abroad: false,
+    isStd,
   }
   look(l, root)
   return { said: l.said, abroad: l.abroad }
@@ -386,6 +389,9 @@ function pattern(l: Look, p: i32) {
   if n.isVariant == "{}" {
     tell(l, p, "`{}` is not a type pattern: use `record`")
   }
+  if n.isVariant == "void" && !l.isStd {
+    tell(l, p, "`void` has no value, so only a function's result can be `void`")
+  }
   const own: string[] = []
   for r in shapeInferRows(p) {
     const name = shapeTyAt(r)
@@ -400,7 +406,7 @@ function pattern(l: Look, p: i32) {
     }
     own.push(name)
   }
-  if own.length > 0 && !namesParts(p) {
+  if own.length > 0 && (!namesParts(p) || isForStd(p) && !l.isStd) {
     tell(
       l,
       p,
@@ -498,9 +504,10 @@ export function unionAt(at: i32, names: Names, vars: string[]): UnionFound {
   return { ts: -1, abroad }
 }
 
-// A function that looks at its own type parameter and returns a value says what of (E13.1).
+// A function that looks at its own type parameter and returns a value says what of (E13.1). In std it may give
+// a type for each it is asked with.
 function annotated(l: Look, n: FuncDecl, ix: i32) {
-  if n.fnRet >= 0 || n.fnTyParams.length == 0 || !gives(n) { return }
+  if l.isStd || n.fnRet >= 0 || n.fnTyParams.length == 0 || !gives(n) { return }
   const does = looks(n.fnBody, n.fnTyParams)
   if does == "" { return }
   tell(
