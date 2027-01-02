@@ -51,6 +51,7 @@ listed as the same on both.
 
 ## Proof
 
+Each night the tests of `vl` run on a Mac with Apple silicon, natively (`scripts/native-tests-nightly.sh`).
 `tests/vl/native/macho.test.vl` reads a file back by the format's rules and has `sha256sum` make the digests again.
 `vl run scripts/native.vl -- --macos pack <folder>` writes the programs of `tests/cases`, each with the output, the errors
 and the exit code of the x86-64 one, to compare on a Mac; with `--moves` every object moves at each allocation.
@@ -75,4 +76,4 @@ and the exit code of the x86-64 one, to compare on a Mac; with `--moves` every o
 - Names of hosts are looked up as on Linux, by `/etc/hosts` and `/etc/resolv.conf`, so a name that macOS finds by other ways
   (`.local`, some VPNs) is not found.
 - The file has no names and lines for debuggers. A trap names its source lines all the same.
-- CI runs no program on a Mac.
+- CI runs no program on a Mac for a pull request.
