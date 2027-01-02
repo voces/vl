@@ -115,7 +115,7 @@ import {
   typeAt,
 } from "./table"
 import { isPlace } from "./tops"
-import { AskedFit } from "./asked"
+import { AskedFit, AskedPart } from "./asked"
 import { TASK_COPY } from "./words"
 import { tokOf } from "./record"
 import { partKey, repeatedParts } from "./repeats"
@@ -876,7 +876,8 @@ function elementsOf(n: ArrayLit): i32[] {
 // Whether no record of `t` has to be told to lack a field that the literal at `node` gives (T4.4): none declares them
 // all, or those that do can't take what is written out in a field that another has too. `written` is `t` before the
 // call put types for its type parameters `holes`: one of these declares no field, so a literal at one keeps all of its
-// own. With `placing`, what is in a literal that one member can be gets a place of its own, and is told there.
+// own. `has` is the type of the value there, or -1, which says more of a
+// name or a call in it. With `placing`, what is in a literal that one member can be gets a place of its own, and is told there.
 export function checkFields(
   w: Walk,
   node: i32,
@@ -884,6 +885,7 @@ export function checkFields(
   written: i32,
   holes: i32[],
   placing: boolean = false,
+  has: i32 = -1,
 ): boolean {
   if node < 0
     || t < 0
@@ -900,11 +902,12 @@ export function checkFields(
   }
   const either = (all: i32[]) => if all.length == 0 { -1 } else { unionOf(w.ts, all) }
   if n is ArrayLit {
+    const one = if has < 0 || elementsOf(n).length != 1 { -1 } else { elementOf(w.ts, has) }
     const each = (of: i32) => either(
       allMembers(w.ts, of).map((m) => elementOf(w.ts, m)).filter((e) => e >= 0),
     )
     return !elementsOf(n)
-      .map((x) => checkFields(w, x, each(t), each(written), holes))
+      .map((x) => checkFields(w, x, each(t), each(written), holes, false, one))
       .includes(false)
   }
   if !(n is ObjLit) { return true }
@@ -913,10 +916,10 @@ export function checkFields(
   const gives = fieldNodes(n)
   const names = gives.keys()
   const lacks = (m: i32, name: string) => fieldOf(w.ts, m, name) < 0
-  const has = (m: i32) => !names.some((name) => lacks(m, name))
+  const declares = (m: i32) => !names.some((name) => lacks(m, name))
   const kept: Map<i64, boolean> = Map()
   const takes = (m: i32, name: string) => mayTake(w, fieldOf(w.ts, m, name), gives[name] ?? -1, kept)
-  const full = all.filter(has)
+  const full = all.filter(declares)
   // What is wrong in a field that they share, as a tag, says that another is meant.
   const less = if full.some((f) => names.every((name) => takes(f, name))) { null } else { all.find((m) => {
     const own = names.filter((name) => !lacks(m, name))
@@ -941,14 +944,93 @@ export function checkFields(
     return false
   }
   if full.length == 1 && placing { return true }
-  const said = recordsIn(w, written).filter(has)
+  const fieldHas = (name: string) => if has < 0 { -1 } else { fieldOf(w.ts, has, name) }
+  if holes.length > 0 && !placing {
+    const lost = lostAt(w, node, all, full, gives, fieldHas)
+    if lost != null {
+      fault(w, lost.at, lost.asked)
+      return false
+    }
+  }
+  const said = recordsIn(w, written).filter(declares)
   const part = (of: i32[], name: string) => either(of.map((m) => fieldOf(w.ts, m, name)))
   return !names
     .filter((name) => choices(gives[name] ?? -1).some(isMade))
     .map(
-      (name) => checkFields(w, gives[name] ?? -1, part(full, name), part(said, name), holes),
+      (name) => checkFields(
+        w,
+        gives[name] ?? -1,
+        part(full, name),
+        part(said, name),
+        holes,
+        false,
+        fieldHas(name),
+      ),
     )
     .includes(false)
+}
+
+// What keeps the members `full` of a union, those of `all` with each field that a literal `gives`, from taking it, where one
+// with fewer fields would (T4.4); or null. `has` says what type each field has, or -1.
+function lostAt(
+  w: Walk,
+  node: i32,
+  all: i32[],
+  full: i32[],
+  gives: Map<string, i32>,
+  has: (name: string) => i32,
+): { at: i32, asked: AskedPart | AskedFit } | null {
+  const names = gives.keys()
+  const kept: Map<i64, boolean> = Map()
+  const isTaken = (m: i32, name: string) => {
+    const to = fieldOf(w.ts, m, name)
+    const at = gives[name] ?? -1
+    const from = has(name)
+    return mayTake(w, to, at, kept)
+      && (from < 0
+      || saidAt(w, at) >= 0
+      || choices(at).length != 1
+      || isMade(bare(at))
+      || isOpen(w.opens, from)
+      || isOpen(w.opens, to)
+      || deliver(w.ts, from, to, true).how != "refused")
+  }
+  const leftOut = (m: i32) => {
+    const k = recordNode(w, m)
+    return if k == null { null } else { k.names.find(
+      (name) => !names.includes(name) && !isNullable(w.ts, fieldOf(w.ts, m, name)),
+    ) }
+  }
+  const takes = (m: i32) => leftOut(m) == null
+    && names.every((name) => fieldOf(w.ts, m, name) < 0 || isTaken(m, name))
+  const less = if full.some(takes) { null } else { all.find((m) => !full.includes(m) && takes(m)) }
+  if less == null { return null }
+  const m = full.find((x) => leftOut(x) == null) ?? full[0]
+  const wrong = names.find((name) => !isTaken(m, name))
+  if wrong == null {
+    return {
+      at: bare(node),
+      asked: { q: "missing", on: m, name: leftOut(m) ?? "" },
+    }
+  }
+  const at = gives[wrong] ?? node
+  const said = saidAt(w, at)
+  const from = if said < 0 { has(wrong) } else { said }
+  // A list or a record there takes more words than the field that would be lost.
+  if from < 0 {
+    return {
+      at: bare(node),
+      asked: {
+        q: "extra",
+        on: less,
+        name: names.find((name) => fieldOf(w.ts, less, name) < 0) ?? "",
+      },
+    }
+  }
+  return {
+    at,
+    asked: { q: "expected", to: fieldOf(w.ts, m, wrong), from, name: "" },
+  }
 }
 
 // The member of union `t` that the fields of `n` and the literals among them leave as the only one, so that

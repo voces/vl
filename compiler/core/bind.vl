@@ -18,6 +18,7 @@ import { arrive, deliver, mayBeIn } from "./deliver"
 import {
   FITS,
   NEVER_FITS,
+  declaresAll,
   functionsIn,
   holdsAnyValue,
   holdsCalled,
@@ -226,13 +227,10 @@ function saysSame(a: Met, b: Met): boolean {
 // some types. `own` is the type of one that is written out there, with each literal as it is, or -1. Of those, where a member `free` takes it, the ones whose values may be of that member too, but not the
 // reverse.
 function closest(w: Walk, held: i32[], free: i32[], t: i32, own: i32): Near {
-  const takes = free.filter(
-    (x) => deliver(w.ts, if own < 0 { t } else { own }, x, own >= 0).how != "refused",
-  )
+  const takes = free.filter((x) => deliver(w.ts, t, x, false).how != "refused")
   // One alone has no other to be told from.
-  if takes.length == 0 && held.length == 1 {
-    return { from: t, at: held, closest: false, key: 0 }
-  }
+  const isOne = takes.length == 0 && held.length == 1
+  if isOne && own < 0 { return { from: t, at: held, closest: false, key: 0 } }
   const is_ = (a: i32, b: i32) => testsAtSome(w.ts, a, b)
   const at = held.filter((h) => {
     const any = atUnknown(w.opens, h)
@@ -243,7 +241,19 @@ function closest(w: Walk, held: i32[], free: i32[], t: i32, own: i32): Near {
       && (takes.length == 0
       || takes.some((x) => is_(any, x) != NEVER_FITS && is_(x, any) != FITS))
   })
-  return { from: t, at, closest: takes.length > 0, key: 0 }
+  // Numbers and texts that are written out may be made for a member without a type parameter, where none takes them as they are.
+  if takes.length == 0
+    && at.length == 0
+    && own >= 0
+    && free.some((x) => deliver(w.ts, own, x, true).how != "refused") {
+    return { from: t, at, closest: true, key: 0 }
+  }
+  return {
+    from: t,
+    at: if isOne { held } else { at },
+    closest: takes.length > 0,
+    key: 0,
+  }
 }
 
 // Whether `t` and `h` are types of one `new` declaration, whatever their type arguments.
@@ -415,10 +425,7 @@ function declaringAll(ts: Types, ms: i32[], t: i32): i32[] {
     .map((x) => kindOf(ts, x))
     .filter((x) => x.form == "record")
   if has.length == 0 { return ms }
-  const isWhole = (m: i32, x: TypeNode) => {
-    const k = kindOf(ts, m)
-    return k.form == "record" && x.names.every((name) => k.names.includes(name))
-  }
+  const isWhole = (m: i32, x: TypeNode) => declaresAll(ts, m, x.names)
   if !has.every((x) => ms.some((m) => isWhole(m, x))) { return ms }
   return ms.filter(
     (m) => kindOf(ts, m).form != "record" || has.some((x) => isWhole(m, x)),
