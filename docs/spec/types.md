@@ -979,7 +979,7 @@ const v: Person | Company = { name: "Ann" } // refused: this object literal fits
 > `x = 1; x is 1` should be true wherever `1` is a member. A constant that fits both float types takes
 > `f64`, which loses nothing and is the default float.
 
-> Status: partial: in a call of a generic function, a whole number in a record literal is an `i32` if any member has the field as an `i32`, also one that lacks another field of the literal. So is one in a literal inside another, where the Status of T4.4 says that an extra field can be accepted.
+> Status: partial: in a call of a generic function, a whole number in a record literal is an `i32` if any member has the field as an `i32`, also one that lacks another field of the literal. So is one in a literal inside another, where the Status of [T4.4](records.md#t4-4) says that an extra field can be accepted.
 
 ### <a id="t3-2"></a>**T3.2** Literal types
 
