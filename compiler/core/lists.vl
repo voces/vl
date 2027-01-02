@@ -3,6 +3,7 @@
 // small integer type is an `i32` once it is read.
 
 import {
+  ARM,
   Held,
   Made,
   Origin,
@@ -25,7 +26,7 @@ import {
 } from "./opens"
 import { deliver } from "./deliver"
 import { BinExpr, Ident, Index } from "../ast"
-import { OVar, Opnd, RListGet, Rhs, ovOf } from "../ir"
+import { OImm, OStr, OVar, Opnd, RListGet, Rhs, ovOf } from "../ir"
 import {
   assign,
   end,
@@ -48,9 +49,12 @@ import {
   blind,
   erased,
   isBox,
+  isLiteral,
   isNew,
   membersOf,
+  nameless,
   same,
+  shapeMembers,
   shapeOf,
   typeKey,
   unionOf,
@@ -59,6 +63,7 @@ import {
   asWritten,
   functionsIn,
   holdsFunc,
+  holdsName,
   isOneOf,
   kindOf,
   knownAs,
@@ -127,13 +132,17 @@ import {
   wrote,
 } from "./values"
 import {
+  constantLit,
   heldAt,
   listOf,
   mapOf,
+  openedType,
   provedAs,
   setOf,
   slotType,
+  strLit,
   unproved,
+  writtenAs,
 } from "./types"
 import { asSeen, eachWay, landsAs, literalOf, noneSuch, putAs } from "./unions"
 import { nodeAt } from "./tree"
@@ -547,6 +556,97 @@ function isPlain(w: Walk, v: Value): boolean {
     && !isShared(w, m)
 }
 
+// Whether `v`, or a part of it that is written out, is a choice.
+export function holdsChoice(v: Value): boolean {
+  const isOne = (p: Part): boolean => p.chosen || p.parts.some((x) => isOne(x))
+  return v.chosen != null
+    || (v.arms ?? [v.made]).some((m) => (m?.parts ?? []).some(isOne))
+}
+
+// The type that `v` has whatever it is compared with: by its name, and for what is written out with a constant as its own
+// literal, or as `NOTHING` where no literal type is it. What is written out is of no nominal type yet (`writtenAs`).
+// Where a test found what a nominal type is made of, it is that too, if `shown`.
+export function saidType(w: Walk, v: Value, shown: boolean): i32 {
+  const ts = w.ts
+  const name = nameIn(v)
+  const isPart = name < 0 || !same(ts, nameless(ts, openedType(ts, name)), v.ty)
+  const own = if shown && isPart { v.ty } else if name >= 0 { name } else { unproved(ts, v.ty) }
+  if own < 0 { return NOTHING }
+  // A round before may have made a constant at the type that it goes to.
+  const o = v.op
+  if v.tree == null && !v.annotated && o is OImm | OStr && !holdsName(ts, own) {
+    const lit = if o is OStr { strLit(ts, o.osText) } else { literalOf(ts, v) }
+    return if lit >= 0 { constantLit(ts, lit) } else { NOTHING }
+  }
+  const literal = if v.annotated { -1 } else { literalOf(ts, v) }
+  if literal >= 0 {
+    return if isLiteral(ts, literal) { constantLit(ts, literal) } else { NOTHING }
+  }
+  if v.tree != null || shapeOf(ts, own) == NULL { return NOTHING }
+  const all = v.chosen
+  if all != null { return ofAll(ts, all.map((x) => saidType(w, x, shown))) }
+  const arms = v.arms ?? (if v.made == null { [] } else { [v.made] })
+  if !isMadeHere(v) || arms.some((m) => m.parts == null) { return own }
+  const each: i32[] = []
+  for m in arms {
+    const parts = m.parts ?? []
+    if parts.some((p) => p.name == ARM) {
+      for p in parts { each.push(saidAs(ts, m.ty, p.parts, shown)) }
+    } else {
+      each.push(saidAs(ts, m.ty, parts, shown))
+    }
+  }
+  return ofAll(ts, each)
+}
+
+// What values that each have one of `all` have. Both constants of a `boolean` say no more than a number does.
+function ofAll(ts: Types, all: i32[]): i32 {
+  const isTruth = (t: i32) => typeAt(ts, t).form == "boolLit" && typeAt(ts, t).marks.length > 0
+  const truths = all.filter(isTruth)
+  const rest = if truths.some((t) => t != truths[0]) { all.filter((t) => !isTruth(t)) } else { all }
+  return if rest.length == 0 { NOTHING } else { unionOf(ts, rest) }
+}
+
+// List or record type `t` with what `parts` say in it.
+function saidAs(ts: Types, t: i32, parts: Part[], shown: boolean): i32 {
+  const n = kindOf(ts, t)
+  if !["record", "list", "map", "set"].includes(n.form) { return t }
+  if n.form != "record" && parts.length == 0 { return NOTHING }
+  const last = n.kids.length - 1
+  const kids = n.kids.mapIndexed((kid, i) => {
+    if n.form != "record" && i != last { return kid }
+    const name = if n.form == "record" { n.names[i] } else { "" }
+    const own = parts.filter((p) => p.name == name)
+    if own.length > 0 { return ofAll(ts, own.map((p) => p.says(shown))) }
+    return if n.form == "record" { ofConstants(ts, kid) } else { NOTHING }
+  })
+  return writtenAs(ts, n, kids)
+}
+
+// What a `t` says that is written out with nothing but constants in it.
+function ofConstants(ts: Types, t: i32): i32 {
+  const ms = shapeMembers(ts, t)
+  if ms.length > 1 { return ofAll(ts, ms.map((m) => ofConstants(ts, m))) }
+  return if isLiteral(ts, t) { constantLit(ts, t) } else if kindOf(ts, t).form == "record" { saidAs(ts, t, [], false) } else { NOTHING }
+}
+
+// Whether `v` is written out there: something new, or a choice of such or of constants, that no name has.
+export function isMadeHere(v: Value): boolean {
+  if v.read != null { return false }
+  if v.arms != null { return !v.arms.some((m) => m.named) }
+  return if v.made == null { v.constants != null } else { !v.made.named }
+}
+
+// The type of `v`, by its name where a test left a part of it, also for an `==` of what a loop reads of a tested list.
+export function byName(v: Value): i32 {
+  const name = nameIn(v)
+  return if name >= 0 { name } else { v.ty }
+}
+
+function nameIn(v: Value): i32 {
+  return if v.named >= 0 { v.named } else { v.read?.nominal ?? -1 }
+}
+
 // Part `name`, which is `v`, with no parts of its own.
 function partAs(
   w: Walk,
@@ -556,15 +656,14 @@ function partAs(
   ty: i32,
   exact: i32,
 ): Part {
-  const { also } = v
   return {
     name,
     comes,
     ty,
     exact,
     parts: [],
-    also: if also != null { unionOf(w.ts, also.each.map((x) => x.ty)) } else if v.named >= 0 { v.named } else { -1 },
-    unsure: also != null,
+    says: (shown) => saidType(w, v, shown),
+    chosen: v.chosen != null,
   }
 }
 
@@ -584,7 +683,7 @@ function valuesOf(w: Walk, v: Value, name: string, exact: i32): Part[] | null {
     const parts = arm.parts
     // What a test took at a base is a part of something, and stays as it is.
     if parts == null {
-      return if v.named >= 0 || v.also != null { one("fixed", v.ty) } else { null }
+      return if v.named >= 0 { one("fixed", v.ty) } else { null }
     }
     const isApart = m != null && isShared(w, m)
     const comes: Origin = if v.read != null { if isApart { "fixed" } else { "named" } } else if isApart { "shared" } else if isHandedBack(arm) { "given" } else { "written" }
@@ -595,8 +694,8 @@ function valuesOf(w: Walk, v: Value, name: string, exact: i32): Part[] | null {
         ty: if isApart || m == null { v.ty } else { m.ty },
         exact: if m != null { exact } else { exactly(w, arm).exact ?? -1 },
         parts,
-        also: -1,
-        unsure: false,
+        says: (shown) => saidType(w, v, shown),
+        chosen: v.chosen != null,
       },
     )
   }
@@ -608,8 +707,8 @@ function valuesOf(w: Walk, v: Value, name: string, exact: i32): Part[] | null {
         ty: NULL,
         exact: NULL,
         parts: [],
-        also: -1,
-        unsure: false,
+        says: (_shown) => NOTHING,
+        chosen: false,
       },
     )
   }
@@ -738,7 +837,6 @@ export function rightSide(
   }
   const x = named(w, v)
   x.named = v.named
-  x.also = v.also
   writtenLike(x, v)
   x.wide = v.wide
   x.beside = v.beside
@@ -757,7 +855,6 @@ export function assignedValue(
   if !isBeside(w, v, stored.ty, node) { return stored }
   const x = plain(v.ty, lasting(w, v.op))
   x.named = v.named
-  x.also = v.also
   x.wide = v.wide
   x.beside = v.beside
   return x

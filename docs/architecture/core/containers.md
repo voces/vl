@@ -189,8 +189,8 @@ and any other key by trying each. Records are equal by their fields, whatever ty
 ([T4.3](../../spec/records.md#t4-3)): a side that may have several layouts is first told apart by its layout, and fields
 that its place does not name count. So the type of a slot rules out only what no layout there can equal
 (`overlaps.vl:canBeEqual`). Where the two types that the program compares name other fields in the records at one place,
-or a `new` type there beside another type, those are unequal ([E3.1a](../../spec/expressions.md#e3-1a)), which nothing
-stored says: such a compare reads both sides at the types of their places (`Mode.placed`). Two parts that one member of
+those are unequal ([E3.1a](../../spec/expressions.md#e3-1a)), which nothing stored says: such a compare reads both sides
+at the types of their places (`Mode.placed`). Two parts that one member of
 both types takes are compared by what they hold (`overlaps.vl:areOfOne`), asked again at each union on the way down. A
 field that no place shows is unequal to one with numbers of another type (`Mode.strict`), as its two stored types say.
 So are numbers in a part of several types, which is compared member by member (`tests.vl:pair`). Only its place or the
@@ -326,17 +326,11 @@ directly. Random values of one type are compared, and used as keys, where the an
   a new form is not found missing by the compiler.
 - A write that would break a record names the first place that puts one of that type in a slot, an import's before others.
 - `function f(p) { return p.length.nosuch }` is accepted while nothing calls it: no type is known for `p.length`.
-- `x == y` is false where nothing stored says which member of its union a value is, and only the first of them is kept
-  apart from the other side by a `new` type: for one `{ z: A }` as an `{ readonly z: i32 } | { z: A }` and as an
-  `{ readonly z: A } | { z: A }`, `type A = new i32`.
 - An `i32[]` seen as a `readonly f64[]` is unequal to the same numbers in a list with elements of several types, as an
   `(f64 | string)[]`: its elements are told apart from an `f64` as they are stored.
 - Refused as not built: a constant in a list or a record written out beside a union of which several members could take it,
   one of them with a `new` type, as `p == [four]` for `M[] | u8[]`, `X | f64[]` or `M[] | (M | null)[]`; a text beside
   `{ a: S | null } | { a: string | f64 }`; a null and a number for `(M[][] | N[] | f64)[]` with `N` as `new (M | null)`.
-- So is a choice of two records written out beside a `new` type where a part is a constant in one arm and a variable of the
-  base in the other, as `u == if c { { id: 1 } } else { { id: i } }` for a `u: { id: Id }`. Two lists of such records are refused
-  too; two lists of plain values have the type of the variable and are unequal.
 - So are some choices whose arms are made as one type, beside a union with a `new` type in it (`type Id = new i32`), where
   the parts of each arm are not told apart. Examples of `x == if c { … } else { … }`:
   - the same fields, a whole number in one: `{ k: 1 }` and `{ k: 2.5 }`, `x: { k: Id } | { k: f64 }`;
