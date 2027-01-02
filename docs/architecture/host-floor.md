@@ -180,6 +180,7 @@ The rows of one prefix are all marked `native` or none is, since the loader tell
 - Where the loop has no room to watch one more file, a native program ends the child it has just started and tells the error, but keeps its files until it ends itself.
 - Node, Bun and Deno don't say at once why a program didn't start, so the shim starts it again for the reason, and ends it after a millisecond if it does start then.
 - No test presses Ctrl-C in a terminal.
+- A first signal to the engine's process and a later one to `vl`, or the other way round, count as one. Where the engine is a script that starts the real one as its child, a signal reaches only the script.
 - `vl run --engine` ends by SIGINT or SIGTERM where the engine's code is 130 or 143, so also where the program itself calls `exit` with one of them.
 - A native `vl run --engine` that gets a signal between the start of the engine and `passStops` ends alone. A program that was started with a signal ignored, as a
   shell script does with SIGINT for what it starts with `&`, hears it all the same after `onStop`.

@@ -460,6 +460,12 @@ fn pass_stops() {
         }
     }
     extern "C" fn pass(signal: i32, info: *mut libc::siginfo_t, _: *mut libc::c_void) {
+        #[cfg(target_vendor = "apple")]
+        let errno = unsafe { libc::__error() };
+        #[cfg(not(target_vendor = "apple"))]
+        let errno = unsafe { libc::__errno_location() };
+        // What runs just then may be about to read it.
+        let had_errno = unsafe { *errno };
         let mut at = libc::timespec { tv_sec: 0, tv_nsec: 0 };
         unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut at) };
         let now = at.tv_sec as i64 * 1000 + at.tv_nsec as i64 / 1_000_000;
@@ -478,6 +484,7 @@ fn pass_stops() {
                 send(libc::SIGKILL);
             }
         }
+        unsafe { *errno = had_errno };
     }
     let handler: extern "C" fn(i32, *mut libc::siginfo_t, *mut libc::c_void) = pass;
     for signal in [libc::SIGINT, libc::SIGTERM] {

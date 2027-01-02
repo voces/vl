@@ -340,9 +340,9 @@ let copies = 0;
 let until = 0;
 function onStop(name) {
   if (first !== "") {
+    if (name === first && performance.now() < until) return;
     copies += 1;
-    const isCopy = name === first &&
-      (performance.now() < until || (copies === 1 && fs.existsSync(path.join(dir, "passed"))));
+    const isCopy = name === first && copies === 1 && fs.existsSync(path.join(dir, "passed"));
     // Deno lets a program signal itself only if it may run others, so this is the code that a shell gives for the signal.
     if (!isCopy) process.exit(name === "SIGINT" ? 130 : 143);
     return;
@@ -376,7 +376,11 @@ function tie(p) {
 }
 process.on("exit", (code) => {
   // The copy can still come, and end the process in place of this.
-  if (first !== "") fs.writeFileSync(path.join(dir, "ended"), String(code));
+  try {
+    if (first !== "") fs.writeFileSync(path.join(dir, "ended"), String(code));
+  } catch {
+    // Then that changes the exit code, and nothing else.
+  }
   for (const p of beside.values()) if (isOurs(p)) sendTo(p.child.pid, 9);
 });
 
