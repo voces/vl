@@ -20,8 +20,8 @@ stack of its own, and no object is made before it comes back. `machine.vl:mistak
 
 - **OpenSSL.** `compiler/native/tls.vl` is the module `std:native/tls`, which serves the `__tls_*` rows of the
   [host floor](host-floor.md) with the system's OpenSSL. So the file stays static and starts without a C library, and a
-  program that never opens an `https:` address needs none.
-- **The system's loader.** The first `https:` address maps it into the program and has it load a program of 1 KiB from
+  program that never opens an `https:` or `wss:` address needs none.
+- **The system's loader.** The first such address maps it into the program and has it load a program of 1 KiB from
   memory, which needs the C library and has `dlopen`, `dlsym` and `dlerror` put where vl code finds them (`tls.vl:load`).
   The loader goes on at that program's first code, which is the program's own way back.
 - **Errors of loading.** A loader that finds something missing or wrong ends the program that it runs in, and a library can do
@@ -36,7 +36,7 @@ stack of its own, and no object is made before it comes back. `machine.vl:mistak
 - **Addresses.** C gets no address of an object but of bytes for one call, and never calls the program, so the collector
   neither runs during a call nor leaves C an address that is out of date.
 - **Waiting.** OpenSSL reads and writes only in memory (`BIO_s_mem`), and `std/secure.vl` moves those bytes over
-  `std:net`, so C never waits and many connections go at once.
+  `std:net`, so C never waits and many connections go at once. `connect` of `std:websocket` is over it too.
 - **Requests.** `std/client.vl` is HTTP/1.1 over `std/secure.vl`, and shares what it reads with `serve` through
   `std/message.vl`, so both refuse a body that could be read in two ways.
 - A program that doesn't use this has none of its code.
@@ -47,6 +47,7 @@ stack of its own, and no object is made before it comes back. `machine.vl:mistak
 foreign and for another name, answers that break the rules, limits and cancelling; the cases that Node can do too must give the same
 there. Its first `https:` request holds numbers in the kept float registers. The program runs in a system without a loader as well, in
 one where the loader has no C library, and where the loader is asked only to report.
+`tests/vl-seed/net/wss.vl` opens WebSockets through the same server, natively alone.
 
 ## Gaps
 
