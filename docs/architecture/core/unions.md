@@ -196,11 +196,11 @@ choice or a shift that has one of these in it. A sum of constants (`four + 1`) i
 (`values.vl:isWritten`). Code that makes a constant of another one has to say whether a name was in it
 (`values.vl:constant`). Whatever makes a type of two new values, or makes one at the type of a place, asks both.
 
-**Type parameters.** A union with a type parameter is one of its own in each instance. In a call, a member without one takes
-what it can, and the rest binds the parameter (`bind.vl:addIn`): a member that names all of a record before one that names a
-part (`sayings`), and the parameter by itself last. A value that may pass the test for a narrower member at some type binds it
-there (`closest`, by `fits.vl:testsAtSome`, which looks into what a list, map or record inside a callback holds too) and has to pass it at the types bound (`goesNear`). No other that names as much may say another type. Where
-these don't fit the call, each type said in it is tried (`pickedFor`, `MOST_WAYS`), then the place's. No `void` binds one.
+**Type parameters.** In a call, a member without one takes what it can, and the rest binds the parameter (`bind.vl:addIn`): a
+member that names all of a record before one that names a part (`sayings`), the parameter by itself last. A value that may pass
+the test for a narrower member at some type binds it there, alone (`closest`), and has to pass it at the types bound (`goesNear`).
+Where these don't fit, each type said in a member is tried (`pickedFor`, `MOST_WAYS`). Where an argument is refused at them, the
+type of the one that takes all is used, in any order (`takingAll`), and the place's last. No union is made.
 
 **Equality.** Two values are equal where a member of each has the value (`tests.vl:pair`). Two records that may be of one
 member of both sides are compared by what they hold (`overlaps.vl:membersOfBoth`), unless a `new` type keeps some values of a
@@ -223,6 +223,7 @@ arm may give a number, a text or a `boolean` of no `new` type, all of the choice
 - A choice that is two types for `==` and one for a join, where `==` names no literal type: `isTold` reads what `==` noted.
 - A mistyped literal, or constant of one, that widens the literal types in a list beside it, if the result has no `T`.
 - A value of the base that gets a `new` type in a new record or list: `meetsNew` asks `Made.parts` where two get a type.
+- A call that is refused only because two values swap places: `takingAll` asks which type takes all (but see Gaps).
 - A union that a meeting or a read makes of a `new` type and its base: `expr`, `armType`, `boundBy`, `asTyped` ask for it.
 - A test of a fixed text that walks the text again: it compares a length or the string's hash, unless two of the texts share it.
 - A test that says yes where a read of the same value goes to another member: `split` gives both.
@@ -253,8 +254,7 @@ asks what `is` asks, by `split` and `tests.vl:testOf`, so the two can't differ. 
 stops, `as?` gives null, and `as` has `stmts.vl:missed` return the value as what is left of its type, or null where the text
 gives it no union, whatever a call gives a type parameter ([bounds](lent.md)). A cast that names no member is refused where the
 type of its operand is written. In a call of a function whose parameter took its type from the call, it is a miss. `Value.room`
-says how many bits hold a whole number by what wrote it (`& 0xFF`, `>>> 24`, `% 200` of one of those, a choice of them). A cast
-to a type with that room converts and can't miss.
+says how many bits hold a whole number by what wrote it (`& 0xFF`, `>>> 24`, `% 200`): a cast to such a type can't miss.
 
 What a test or a cast shows of a record, a list or a map is for reading it alone (N1.2, E8.6). A cast makes no copy: it gives
 the object it was given, and a place of the cast's type refuses it with the code of a copy (`words.vl:ofUnnamed`), as deep as
@@ -263,9 +263,8 @@ write another kind of element, the program is refused by name. A place with no t
 declared with, or that of the member which the test's type is within (`values.vl:asDeclared`, `unions.vl:atArm`), and a place
 that asks for the narrower type is refused with the copy to write (`words.vl:ofShown`).
 
-The value after `??` joins the one before it as the arms of an `if` do, so `xs ?? [1]` for a `boolean[]` is a
-`boolean[] | i32[]`. A lambda and a list of nothing but nulls there say too little to have a type of their own, and take the
-type before them (`exprs.vl:takesType`).
+The value after `??` joins the one before it as the arms of an `if` do: `xs ?? [1]` for a `boolean[]` is a `boolean[] | i32[]`.
+A lambda and a list of nothing but nulls there say too little, and take the type before them (`exprs.vl:takesType`).
 
 ## Gaps
 
@@ -273,6 +272,7 @@ What gives a wrong answer without a message is in [core-open-work.md](../../inte
 
 **Numbers and constants**
 
+- What a function takes makes a type parameter wider if it comes first, or is a wider number or record. See T9.6 for lambdas.
 - A radix constant is read with no place in a record at a union of records, in `[x] == [0xFF]`, left of a `??` and for a
   type parameter ([rows](../../internals/core-open-work.md)).
 - A mistyped literal beside literal types is taken where a result that isn't written could hold it, as the index of a `(1 |

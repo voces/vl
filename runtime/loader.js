@@ -1801,6 +1801,14 @@ export async function load(source, options = {}) {
   // code of the program runs. Before it returns, and when the first timer changes, `turnIn` hears when to call it next.
   let isStarted = false;
   let isOver = false;
+  // Why no export may be called now, or "". Until the start has ended a variable may have no value yet, which the
+  // compiler rules out only for calls from an extern: `inExterns` counts those that run.
+  let tooEarly = startExport ? "before the program's start has ended" : "";
+  let inExterns = 0;
+  /** @param {string} what */
+  const mayUse = (what) => {
+    if (inExterns === 0) throw new VlLoadError(`${what} was used ${tooEarly}`);
+  };
   let nextIn = -1;
   /** @type {any} what `setTimeout` gives, which differs by host */
   let nextTurn;
@@ -2096,8 +2104,11 @@ export async function load(source, options = {}) {
       // A trap's reason streams through `__print_char__` before `__trap_flush__`; a print's line
       // follows its characters, so a failure dropped here meets the next send instead.
       const quiet = name === "__trap_flush__" || name === "__print_char__" ? 1 : 0;
+      // The clocks and the entropy call nothing back, so the compiler lets them run before a variable has its value.
+      const mayCallBack = mod === imports.extern && !Object.hasOwn(defaultExterns, name) ? 1 : 0;
       mod[name] = (/** @type {unknown[]} */ ...a) => {
         drain(quiet);
+        inExterns += mayCallBack;
         // An index trap the import caught is over; one it lets through is still on its way.
         try {
           const r = f(...a);
@@ -2106,6 +2117,8 @@ export async function load(source, options = {}) {
         } catch (e) {
           if (!(e instanceof WebAssembly.RuntimeError)) clearIndex();
           throw e;
+        } finally {
+          inExterns -= mayCallBack;
         }
       };
     }
@@ -2126,6 +2139,7 @@ export async function load(source, options = {}) {
     for (const row of abi.exports) {
       const f = raw[row.name];
       exports[row.name] = (/** @type {unknown[]} */ ...args) => {
+        if (tooEarly) mayUse(`export \`${row.name}\``);
         if (args.length !== row.params.length) {
           throw new VlLoadError(`export \`${row.name}\` takes ${row.params.length} arguments, not ${args.length}`);
         }
@@ -2147,7 +2161,10 @@ export async function load(source, options = {}) {
       const g = raw[row.name];
       Object.defineProperty(exports, row.name, {
         enumerable: true,
-        get: () => outbound(row.result, g.value, `global \`${row.name}\``, cx, row.keys[0]),
+        get: () => {
+          if (tooEarly) mayUse(`global \`${row.name}\``);
+          return outbound(row.result, g.value, `global \`${row.name}\``, cx, row.keys[0]);
+        },
       });
     }
   } else {
@@ -2159,7 +2176,9 @@ export async function load(source, options = {}) {
   if (startExport) {
     try {
       raw[startExport]();
+      tooEarly = "";
     } catch (e) {
+      tooEarly = "after the program's start failed; load the program anew";
       isOver = true;
       for (const t of things) t.drop();
       failed(e);
