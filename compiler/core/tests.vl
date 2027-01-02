@@ -67,7 +67,14 @@ import {
   unnamed,
 } from "./shapes"
 import { openedType, slotType } from "./types"
-import { areNeverOne, haveOtherNames, namesPart } from "./overlaps"
+import {
+  areNeverOne,
+  haveOtherNames,
+  isSaidByType,
+  namesApart,
+  namesPart,
+  overlap,
+} from "./overlaps"
 import { literalText } from "./strings"
 import {
   BOOL,
@@ -119,6 +126,7 @@ import {
   namedFrom,
   noValue,
   plain,
+  unbuilt,
 } from "./values"
 import { nodeAt, nodeChildren } from "./tree"
 import { firstName, typeofsAt } from "./typeofs"
@@ -195,7 +203,7 @@ export function untold(ts: Types, t: i32, x: i32): string {
     ts,
     ts.untold,
     key,
-    if holdsAnyValue(ts, t) || holdsAnyValue(ts, x) { ANY_TEST } else if tellsFunctions(ts, t, x) { "a test between two function types" } else if tellsViews(ts, t, x) { "a test for a list that may be seen by a `readonly` one" } else if tellsNumbers(ts, t, x) { "a test between records that read a `readonly` field as numbers of two types" } else { "" },
+    if !isSaidByType(ts, t, x) && namesApart(ts, t, x, "test") != null { ONLY_NAMED } else if holdsAnyValue(ts, t) || holdsAnyValue(ts, x) { ANY_TEST } else if tellsFunctions(ts, t, x) { "a test between two function types" } else if tellsViews(ts, t, x) { "a test for a list that may be seen by a `readonly` one" } else if tellsNumbers(ts, t, x) { "a test between records that read a `readonly` field as numbers of two types" } else { "" },
     around,
   )
 }
@@ -205,6 +213,49 @@ function tellsNumbers(ts: Types, t: i32, x: i32): boolean {
   return membersOf(ts, t).some(
     (m) => readAt(ts, m).some((k) => readsOther(ts, k, x, false, false, [])),
   )
+}
+
+// What `untold` says of a test that only the name of a nominal type decides.
+export const ONLY_NAMED = "a test that only a name decides"
+
+// Whether only a name decides a test of a `t` for an `x`, or a cast by `op`, which is refused at `node`. It is asked before
+// what the types say: a value that no name lets pass may be one that fits but for its name.
+export function refusesNamed(
+  w: Walk,
+  node: i32,
+  t: i32,
+  x: i32,
+  op: string,
+): boolean {
+  if untold(w.ts, t, x) != ONLY_NAMED { return false }
+  refusesTest(w, node, ONLY_NAMED, t, x, op)
+  return true
+}
+
+// Reports at `node` that a test of a `t` for an `x`, or a cast by `op`, tells nothing, for the reason `why`.
+export function refusesTest(
+  w: Walk,
+  node: i32,
+  why: string,
+  t: i32,
+  x: i32,
+  op: string,
+): Value {
+  const apart = if why == ONLY_NAMED { namesApart(w.ts, t, x, "test") } else { null }
+  if apart == null { return unbuilt(w, node, why) }
+  fault(
+    w,
+    node,
+    {
+      q: "only named",
+      left: t,
+      right: x,
+      part: apart.part,
+      beside: apart.beside,
+      op,
+    },
+  )
+  return noValue()
 }
 
 // What is said of a test of a value that may be of any type.
@@ -321,7 +372,6 @@ export function mayBe(w: Walk, node: i32, t: i32, x: i32, s: Split): boolean {
 
 // The type that the place of `node`, a value of type `own`, has whatever is known of it, or `UNSAID`.
 export function placeAt(w: Walk, node: i32, own: i32): i32 {
-  if w.isUnplaced { return own }
   const said = declaredAt(w, node)
   return if said == -1 { wholeAt(w, node, own) } else { said }
 }
@@ -749,6 +799,30 @@ export function equalTells(
   }
 }
 
+// Refuses an equality of an `a` and a `b`, which have no value in common. Two lists, maps or records that only their
+// numbers keep apart are refused for these, by the names that they have where the sides go without theirs (`Walk.bare`).
+export function refusesApart(w: Walk, node: i32, op: string, a: i32, b: i32) {
+  const ts = w.ts
+  const other = (t: i32) => if mayBeNull(ts, t) { split(ts, t, NULL).no } else { t }
+  const x = other(a)
+  const y = other(b)
+  const no = overlap(ts, x, y)
+  if no.how != "numbers"
+    || kindOf(ts, x).form == "prim"
+    || kindOf(ts, y).form == "prim" {
+    fault(w, node, { q: "disjoint", left: a, right: b, op })
+    return
+  }
+  const own = (t: i32) => shapeOf(ts, nameless(ts, t))
+  const named = w.bare
+  const said = if named != null && own(named.part) == no.a && own(named.beside) == no.b { named } else { { part: no.a, beside: no.b } }
+  fault(
+    w,
+    node,
+    { q: "part equality", left: said.part, right: said.beside, op },
+  )
+}
+
 // Whether `l`, the value of `lAt`, equals `r`, the value of `rAt`, where one is of several types or of literals;
 // null where neither is. A constant among them is a number of type `at`, as `landsOn` says. `same` compares two values of
 // one type each, and `shared` the two as they are, or gives null where each pair of members is told apart here. Two that
@@ -769,8 +843,9 @@ export function equalSeveral(
   // The types of their places, with their nominal types: a test may leave what one is made of, which is of both.
   const p = untested(w, l, lAt)
   const q = untested(w, r, rAt)
-  // A number written out has gone to the type that the other side has for it.
-  const apart = (a: Value, b: Value, m: i32, k: i32) => a.tree == null
+  // A number written out has gone to the type that the other side has for it. Names keep nothing apart in a bare `==`.
+  const apart = (a: Value, b: Value, m: i32, k: i32) => w.bare == null
+    && a.tree == null
     && b.tree == null
     && namesPart(w.ts, m, k)
     && namesPart(w.ts, namedIn(w.ts, p, a.ty), namedIn(w.ts, q, b.ty))
@@ -804,7 +879,7 @@ export function equalSeveral(
     // What is null by its type is a test for null that never holds (E3.1).
     const isNull = l.ty == NULL || r.ty == NULL
     if !isNull && c != UNSAID && d != UNSAID && !haveCommon(w.ts, c, d) {
-      fault(w, node, { q: "disjoint", left: a, right: b, op })
+      refusesApart(w, node, op, a, b)
       return noValue()
     }
     // A call gave a variable its type: numbers of two types are never equal, though they may read the same (E3.1).
@@ -814,7 +889,7 @@ export function equalSeveral(
     if !isNull
       && (c == UNSAID || d == UNSAID)
       && !haveCommon(w.ts, given[0], given[1]) {
-      fault(w, node, { q: "disjoint", left: a, right: b, op })
+      refusesApart(w, node, op, a, b)
       return noValue()
     }
     // What a test left of a nominal type's value may still be the other's, by what both are made of (T10.2).
@@ -829,7 +904,7 @@ export function equalSeveral(
       && !isOfConstants(l)
       && !isOfConstants(r)
       && !haveCommon(w.ts, whole(lAt, l.ty), whole(rAt, r.ty)) {
-      fault(w, node, { q: "disjoint", left: a, right: b, op })
+      refusesApart(w, node, op, a, b)
       return noValue()
     }
   }

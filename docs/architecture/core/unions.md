@@ -14,17 +14,18 @@ what they can (`joins.vl:split`), and one look at the value answers the rest (`l
 |---|---|---|
 | what a test leaves of a type on either side | `compiler/core/joins.vl:split` | `is`, `match`, `==`, `??` and the facts of `nulls.vl` |
 | what a part of a nominal type is for a test that doesn't name it | `compiler/core/joins.vl:passedPart` | a read past the test (`shownPart`), what stays of it past the test (`pastTest`, `ownAgain`), a second test (`askedOf`), two records that meet (`passedAs`) |
-| what a part that a test took at a base is by its name, which a read, a choice, `!`, `??` and a new list or record of it carry | `compiler/core/overlaps.vl`, in `Value.named`, or in `Value.also` where the records differ: `partsBehind` of a field, an element or an entry, `passNames` of what a test, `!` or `??` leaves | deliveries (`nameFor`), `namesMeeting`, new lists and records (`Part.also`), `==` (`byName`, `equalPair` with `hasName`, `clashOf`) |
+| what a value is by its name where a test, `!` or `??` left a part of a `new` type over several | `compiler/core/overlaps.vl:passNames`, for a part of what was tested `namesPartOf`, in `Value.named`; a loop keeps it in `Binding.nominal` for `==` alone, where nothing assigns to the variable, and a `const` that copies it has it too (`exprs.vl:begins`); `==` takes each part for either (`overlaps.vl:sidesApart`) | deliveries (`nameFor`), `namesMeeting`, `==` (`lists.vl:byName`) |
+| whether only the name of a `new` type keeps two values apart, at any depth | `compiler/core/overlaps.vl:namesApart`, over two types, and `sidesApart` in an `==`, part by part where tests found something; what is written out is such a type too (`lists.vl:saidType`): a constant is a marked literal (`constantLit`), a list or a record takes the name beside it (`writtenAs`), and what says no type is `NOTHING` | `==` (`exprs.vl:equalPair`), `is`, `match` and casts (`tests.vl:untold`) |
 | what to look at in the value | `compiler/core/looks.vl:lookOf`, by what each arm of a box may hold, asked once a type (`compiler/core/looks.vl:boxedAt`) | `unit.vl`, which has `boxes.vl` write it |
 | whether a test can be written at all | `compiler/core/tests.vl:mayPass` | `is` and `match` |
 | whether a literal is a member beside a `new` type | `compiler/core/fits.vl:isLiteralMember`, `literalsOf` | `split`, looks, `==`, casts |
 | whether a test before left a `new` type in parts | `compiler/core/joins.vl:inParts` | `is`, `match`, casts |
 | how a value is held at another type | `compiler/core/unions.vl:restored` | every delivery and every read at what a test showed |
 | the member a number written out goes to | `compiler/core/unions.vl:landsAs`; beside `==` `tests.vl:landsOn`, which asks it before a `new` type is opened | deliveries; `toldBy` and `pair` for what `==` gives, `equalTells` for what it shows |
-| what an arm of a choice in a new list or record gives: written out, read, or either | `compiler/core/lists.vl:eachOrigin`, in `Part.comes` | `beside.vl:one`, `exprs.vl:clashOf` |
+| what an arm of a choice in a new list or record gives: written out, read, or either | `compiler/core/lists.vl:eachOrigin`, in `Part.comes` | `beside.vl:one` |
 | which types `==` has each arm of a choice of new values made at | `compiler/core/values.vl:madeInstead`, in `Instance.compared` | `isTold`, by which two arms stay apart (`exprs.vl:metNow`) |
 | which records of a union a new one may be | `compiler/core/deliver.vl:contenders`, `tornBetween` where several are left; for a value made elsewhere, which is of no nominal type, `usualIn` | `landRecord`, `isBetween` for values that meet (after `records.vl:onlyOne`), the message of `values.vl:tornAt` |
-| whether two types can hold one value | `compiler/core/tests.vl:haveCommon`, by what a place knows each as | `equalSeveral`, `exprs.vl:namesApart`, `areShownApart` |
+| whether two types can hold one value | `compiler/core/tests.vl:haveCommon`, by what a place knows each as | `equalSeveral`, `areShownApart` |
 | whether two members are one type when the program runs | `compiler/core/joins.vl:twinsIn` | written unions, `values.vl:twinsMeet` for values |
 | whether a write can undo what a test found | `compiler/core/looked.vl:looksOf`, and `leaves` for one write | the facts of `is` and `match`, `writes.vl:brokenTrusts` |
 | whether a length or a hash tells one of a few fixed texts | `compiler/core/text_keys.vl:needsMore`, `isApart` | `textKeys` for the tests of a variable, `boxes.vl:areTold` for any other |
@@ -107,8 +108,8 @@ doesn't name isn't seen written, so a write of another type to it in a record th
 that fits both as either (`by_layout.vl:sharesLayout`). A record of one type that fails a test by one field alone has
 nothing it asked for (`nulls.vl:onlyField`). A test that would write a [`readonly`](readonly.md) field tells nothing.
 
-**A test with a nominal type inside** is answered by the types (`fits.vl:unionTest`): a part of a nominal type passes as
-what it is made of, and nothing else passes as a nominal type ([T10.2](../../spec/functions.md#t10-2)) but one with
+**A test with a nominal type inside** is refused where only the name decides (`tests.vl:refusesNamed`), and else answered by
+the types (`fits.vl:unionTest`): a part of a nominal type of several types passes as the one it is, and nothing else passes as a nominal type ([T10.2](../../spec/functions.md#t10-2)) but one with
 [undecided arguments](tested-empty.md). Nothing in a value says a nominal type, so the program looks at the types without
 them (`shapes.vl:nameless`). Beside literals of its base, a value equal to one of them is that member and any other is of
 the nominal type: `split` gives a literal to its own member alone, and the look asks for none of them
@@ -210,8 +211,8 @@ number written out is of the one member that it would be put in as, so `==` and 
 place of the other side's type: of several records that have the same types for its fields, the one with just those. Where the
 types leave several (`beside.vl:severalAt`), the compare is not built. A variable in it keeps its type, so an `i32` one beside
 an `i64` is refused as two such numbers are. No value of a `new` type is of its base or of another `new` type
-(`overlaps.vl:namesPart`), so an `M | null` and an `i32 | null` are equal only where both are null, and `M` with `i32` is
-refused. A constant (`isOfConstants`) is compared as the `new` type beside it (`nominalFor`). What another arm of its choice
+(`overlaps.vl:namesPart`), so `M` with `i32` is refused, and so is an `M | null` with an `i32 | null`, which only the name
+keeps apart (`overlaps.vl:namesApart`). A constant (`isOfConstants`) is compared as the `new` type beside it (`nominalFor`). What another arm of its choice
 reads is not: where the two may be stored alike (`lists.vl:eachOrigin`, by `Value.constants`), the compare is not built. If an
 arm may give a number, a text or a `boolean` of no `new` type, all of the choice is compared at the type that it has.
 
@@ -236,9 +237,11 @@ arm may give a number, a text or a `boolean` of no `new` type, all of the choice
 - Two unions with different numbers for one member: the number comes from the layout alone.
 - A value that differs from itself: two parts of one member of both places are compared by content (`overlaps.vl:areOfOne`).
 - A `==` that is always false as a place knows one member as several types: `haveCommon` and `equals.vl:oneOf` ask each.
-- A `==` that is false only as a test took a part at its base, alone or in a new list or record, or that differs from its swapped
-  one: `hasName` finds the record before the other side runs, for a hidden field by the name there (without one it is the base).
-  Chosen, in `typeBeside`: a part may equal one of its base, as may what is made of it; one of `new (A | B)` only alone, tested to an A.
+- A `==`, a test or a cast of values whose types show that only the name of a nominal type answers: all ask `overlaps.vl:namesApart` and are refused
+  ([E3.1a](../../spec/expressions.md#e3-1a), [N2.2](../../spec/narrowing.md#n2-2)). `==` then keeps the
+  names, since they tell which of two number types a constant takes, and compares without them (`exprs.vl:bareSide`) where
+  only they keep a constant in an arm, or two members of one side, apart.
+  The types alone answer a test of a value of one type, as a generic function asks it (`overlaps.vl:isSaidByType`).
 - A test that takes a value for one of another nominal type: `fits.vl:namesTest` says where a look can't tell.
 - A variable for each link of a chain of numbers: one has the way taken, and `values.vl:pickOperand` alone reads it.
 
@@ -293,26 +296,14 @@ type of the base, and is then refused beside `m`. A value of the type before it,
 - `if a { m } else if b { null } else { 3 }`, and a choice of texts in a record beside a `new string`. One of numbers runs.
 - `[l, three]` for an `l` of a `new i64` and `three` a constant or an `i32` variable, compared with a list.
 
-**Comparisons that are refused**
-
-- A list or a record that is written out beside a value of a nominal type over several types, as `new (i32[] | null)`, also
-  in a new list, a choice, results and `includes`. A written type or a test for null before it helps.
-- A text or boolean that is computed, as `"a" + ""`, with a value of a nominal type over several.
-- A record written out in a field of a `new` type: `{ f: { id: 3 } }` in an `{ f: NB }` for `NB` a `new { id: i64 }`.
-- `[v] == [x]` for an `i32` beside an `i64`, as `v == x` is, and an `(i32 | null)[]` with an `(i64 | null)[]`. So is `==`
-  where a call gives a function's variables numbers of two types, as an `i64 | string` and a `3`.
-- Beside an arm that has a type, a named constant or a choice or sum of texts: `if b { k } else { c }`.
-- A new list or record with a choice in it that tells neither arm: `[w ?? { a: 2 }]` beside a `new { a: i32 }`.
-- `x == y` or `x == 3` where a test left a member that shares nothing with the other side (`newtypes.vl:atBase`). Where the
-  places share a type E3.1a asks for a warning.
-- A record in a variable that holds an `i32[]`, with a union of which a member has an `i64[]` there, is not built.
-- A field that all records of a nominal type over several have is read only past a test: `s.k == "a"`.
-- A literal of a nominal record type that holds itself, in a list: `xs[0] == { a: 5, next: null }`.
+Comparisons that are refused are in [union-compares.md](union-compares.md#comparisons-that-are-refused).
 
 **Tests and members**
 
 - A test, pattern or cast for a `new` type is refused where a test before left only what it is made of, also in a part
   (`joins.vl:inParts`): `x is N` past `if x is i32 { … }` for `N` a `new (i32 | f64)`, and `r.b is M` past `r is { b: i32 }`.
+- A field that the member of the value hides is told by its name as the program stores it (`looks.vl:namesSay`), and not
+  refused: `x is { v: Id }` is false for `{ b: 1, v: 7 }` given as `x: { b: i32 } | { v: Id, c: string }`.
 - A test that only a nominal type inside a record, a list or a map decides is refused where some value that the program
   makes asks for that. One such value counts in every slot of its type: a `User` and an `Order` pushed to one `{ name:
   string }[]` have a test of `User | { name: string }` for `User` refused.
@@ -320,11 +311,9 @@ type of the base, and is then refused beside `m`. A value of the type before it,
   test is refused. As a part it passes as each type that it has the fields of.
 - A `new` type over one type counts only where all else in two members is the same: `(M | string)[] | i32[]` is accepted,
   and a value whose parts are all `M` passes the test for each (`alike.vl:isSeveral`). So with records and maps.
-- Past a test at the base of a nominal part, a variable made of the part, one that another member may hide, or a list made of a
-  tested one (`[...xs]`, `slice`) is of the base. A guard in both arms of an `if` that test other fields too is forgotten.
-- A kept `o` or `o.n` is of its declared type again past such a test, so its `a` is an `M`. Where another member of `o` has an
-  `n: { a: i32 }` or hides a nested one, that `a` may be either and is refused. So is a choice of two such, one of three types
-  two records deep, and `w.t` of a `const w = o` past `o is { a: i32 | null, t: i32 }` where another member has no `t`.
+- What a method gives of a tested `N[]` with `type N = new (i32 | string)`, as `.slice` or the parameter of a `.filter`, is an `i32`
+  and no `N`.
+- A whole number written out beside a nominal `i32` and an `f64` is the `f64`, in an `==` as in a place.
 - Past `o is { a: "d" | null }`, `o is R` doesn't make `o` an `R` where `R` has an `a: K | null` for `K` a `new string` and another
   member of `o` has one too. Nor is a link `o.next`, past two tests, of its own type where another member may hide it.
 - `if r.b is N { n(r.b) }` is refused for a field `b` of a `new (N | string)`, and so are `if b is N { b } else { null }`
