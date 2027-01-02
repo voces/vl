@@ -38,7 +38,7 @@ import {
   isWaiting,
 } from "../ast"
 import { OImm, OStr, OVar, Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
-import { commonNumber, join, twinText, twinsIn } from "./joins"
+import { commonNumber, fieldOf, join, twinText, twinsIn } from "./joins"
 import {
   ConstWhy,
   EXACT,
@@ -82,6 +82,7 @@ import {
   Deed,
   Drop,
   Event,
+  Grown,
   Head,
   Host,
   Instance,
@@ -186,6 +187,7 @@ import {
   fill,
   fillNext,
   given,
+  givenShown,
   hasRest,
   isNullSoFar,
   isOpen,
@@ -228,11 +230,13 @@ import {
   isView,
   oneFunc,
   openedType,
+  provedAs,
+  recordOf,
   seenAs,
   slotType,
   varies,
 } from "./types"
-import { codeText } from "./around"
+import { Path, codeText } from "./around"
 import { Fact, Known, newKnown } from "./known"
 import {
   DISCARD,
@@ -705,6 +709,27 @@ export type Walk = {
   passed: i32,
   // The expression that the code around it only looks at, which decides nothing of an empty container (T6.1a).
   looks: i32,
+  // The innermost of those around what is walked, where its value is asked for.
+  looked: i32,
+  // The expression that the code around it only looks at and takes values out of to use them, the way to each, and the same
+  // for what is walked.
+  drawn: i32,
+  drawnAt: Path[],
+  waysOut: Path[],
+  // By call of a built-in method, where uses are noted: what it hands out of its receiver (`yieldOf`).
+  yields: Map<i32, string>,
+  // The last expression whose value is good for a look alone: a use of it takes another.
+  lent: i32,
+  // What is good for a look alone, and what is taken out of it then is too: what a loop goes over, by the node of the loop,
+  // and what a `?.` guards, by its own.
+  lends: Map<i32, Receiver>,
+  // Whether what the code uses of the function's parameters is noted in `Instance.usedOf`: of any that
+  // has some or gets something from around it. `handing` is what this one gives others to use.
+  notes: boolean,
+  handing: Handed[],
+  // What the instance had for the walk, where that took a value that is used for one only looked at: it is given up, and
+  // leaves nothing but that (`receivers.vl:usesOut`).
+  before: Grown | null,
   // The copies of field walks that the walk is in, the innermost last.
   copies: Copy[],
   // The value of each expression that is evaluated already, for a call that takes its node.
@@ -723,6 +748,18 @@ export type Walk = {
 // Whether `w` walks code of std's, also of a std file that is opened by its path, which is the program's entry.
 export function isOfStd(w: Walk): boolean {
   return isStd(w.m) || !w.m.dep && w.run.entryIsStd
+}
+
+// What the walk found at `node`, whose value is `x`. `isLent` says that it is good for a look alone.
+export type Receiver = { node: i32, x: Value, isLent: boolean }
+
+// What function `decl` gets as its parameter `k`, counted from the end where that is below 0: what container `r` holds, or
+// variable `b` of a function around it.
+export type Handed = {
+  decl: i32,
+  k: i32,
+  r: Receiver | null,
+  b: Binding | null,
 }
 
 // The copy of a field walk's body that is walked for field `name`, at place `index`, of type `ty`, of record
@@ -1238,6 +1275,16 @@ function madeWalk(run: Run, i: Instance): Walk {
     chose: Set(),
     passed: -1,
     looks: -1,
+    looked: -1,
+    drawn: -1,
+    drawnAt: [],
+    waysOut: [],
+    yields: Map(),
+    lent: -1,
+    lends: Map(),
+    notes: false,
+    handing: [],
+    before: null,
     ready: Map(),
     bare: null,
     passing: -1,
@@ -1248,10 +1295,16 @@ function madeWalk(run: Run, i: Instance): Walk {
       i,
       all: run.opens,
       rose: false,
+      paused: false,
+      beside: [],
+      marks: false,
+      had: Map(),
       open: run.open,
       shared: false,
       itself: false,
       remakes: false,
+      hearsMore: false,
+      shows: false,
       endless: false,
       others: [],
       filled: run.filled,
@@ -2294,6 +2347,11 @@ export function raise(w: Walk, h: Instance, node: i32, to: i32) {
     }
   }
   h.raised[at] = to
+  const isHeard = w.i.opens.length > 0
+    && functionsIn(w.ts, to).some(
+    (m) => (w.run.held[typeKey(w.ts, m)] ?? []).some((t) => isShown(w.opens, t)),
+  )
+  if isHeard { w.opens.hearsMore = true }
   changed(w, h)
 }
 
@@ -2540,7 +2598,7 @@ function findMade(
 }
 
 // Notes that the open parts of `t` meet a `with_` at `node`, and in the arm of which test.
-function used(w: Walk, t: i32, with_: i32, node: i32) {
+function used(w: Walk, t: i32, with_: i32, node: i32, hears: boolean) {
   if isGone(with_) || with_ == NOTHING || namesOpen(w.opens, with_) { return }
   const n = kindOf(w.ts, t)
   const others = membersOf(w.ts, with_)
@@ -2555,28 +2613,42 @@ function used(w: Walk, t: i32, with_: i32, node: i32) {
     (m) => isOpen(w.opens, m)
       && (w.opens.all.has(m) || kinds.some((k) => isOneForm(k, madeKind(w.ts, m)))),
   )
-  if isTold || with_ == UNKNOWN { usedAt(w, t, with_, node) }
+  if isTold || with_ == UNKNOWN { usedAt(w, t, with_, node, hears) }
 }
 
-function usedAt(w: Walk, t: i32, with_: i32, node: i32) {
+function usedAt(w: Walk, t: i32, with_: i32, node: i32, hears: boolean) {
   // What a caller's test shows is told at the function.
   const here = if w.i.decl < 0 { w.m.root } else { w.i.decl }
   usedIn(
     w.opens,
     t,
     with_,
-    w.known.facts.map(
-      (f) => ({ at: if f.by < 0 { here } else { f.by }, ty: f.ty }),
-    ),
+    w.known.facts
+      .filter((f) => isShown(w.opens, f.ty))
+      .map((f) => ({ at: if f.by < 0 { here } else { f.by }, ty: f.ty })),
     node,
+    hears,
   )
+}
+
+// Whether the built-in method `name` of a list, a map or a set writes to it.
+export function isWriter(name: string): boolean {
+  return ["push", "pop", "clear", "set", "add", "delete"].includes(name)
+}
+
+// What built-in method `name` of a list, a map or a set gives of what that holds: nothing, one of it, or a new container of it.
+// One that isn't named here counts as a use of all.
+export function yieldOf(name: string): "none" | "one" | "each" | "all" {
+  if ["has", "keys", "map"].includes(name) { return "none" }
+  if name == "get" { return "one" }
+  return if ["slice", "filter", "values"].includes(name) { "each" } else { "all" }
 }
 
 // Notes that code at `node` puts something in container `v`. Where that is outside every arm, what arms said of it goes
 // before the value is read at that type. It says nothing of an empty container that `v` holds.
 export function fills(w: Walk, v: Value, node: i32) {
   if !kindOf(w.ts, v.ty).kids.some((k) => w.opens.all.has(k)) { return }
-  usedAt(w, v.ty, UNKNOWN, node)
+  usedAt(w, v.ty, UNKNOWN, node, false)
   noteRises(w)
 }
 
@@ -2606,8 +2678,11 @@ export function noteRises(w: Walk) {
 // of the other are that no use gave a type yet.
 export function meets(w: Walk, have: i32, want: i32, by: OpenBy, node: i32) {
   if by != "view" && node >= 0 {
-    if isOpen(w.opens, have) { used(w, have, want, node) }
-    if isOpen(w.opens, want) { used(w, want, have, node) }
+    // What goes to a place is used there, also where the place tells it nothing.
+    if isOpen(w.opens, have) {
+      used(w, have, want, node, by != "place" && by != "slot")
+    }
+    if isOpen(w.opens, want) { used(w, want, have, node, true) }
   }
   // A value that is only null so far tells its place that alone, and hears nothing from it.
   const of = (t: i32) => if isNullSoFar(w.opens, t) { NULL } else { t }
@@ -2654,12 +2729,40 @@ export function goesOn(w: Walk, v: Value, node: i32) {
   if !isShown(w.opens, v.ty) { return }
   const shown = shownIn(w, v.ty)
   meets(w, v.ty, shown, "place", node)
-  const now = given(w.opens, v.ty)
+  const now = givenShown(w.opens, v.ty)
   // A use outside every arm that has yet to say its type decides instead.
   if isShown(w.opens, now) { return }
   // This round is walked again with that type, so nothing is made of the value at another one.
   v.ty = now
   v.made = null
+}
+
+// The same for what is at `way` in `v` alone, as far as that leads through records: of a list of records, all that it holds.
+export function goesAlong(w: Walk, v: Value, way: Path, node: i32) {
+  const ts = w.ts
+  // Another member that it may be says all its fields, so each that a test showed is told by itself.
+  for m in membersOf(ts, v.ty) {
+    if ["proved", "seen"].includes(typeAt(ts, m).form) {
+      const known = partAlong(ts, knownAs(ts, m), way)
+      goesOn(w, plain(provedAs(ts, ownOf(ts, m), known), v.op), node)
+    }
+  }
+}
+
+// Type `t` without the fields beside `way`.
+function partAlong(ts: Types, t: i32, way: Path): i32 {
+  const ty = if way.length == 0 { -1 } else { fieldOf(ts, t, way[0]) }
+  if ty < 0 { return t }
+  return recordOf(
+    ts,
+    [
+      {
+        name: way[0],
+        ty: partAlong(ts, ty, way.slice(1, way.length)),
+        readonly_: false,
+      },
+    ],
+  )
 }
 
 // Delivers `v` to a place of type `to`: the operand it has there.
@@ -2880,7 +2983,11 @@ function deliveredNow(
     }
     return operand(w, v, node)
   }
-  if !slot { meets(w, v.ty, to, "place", node) }
+  if !slot {
+    // A result of a written type that knows what the value is asks for that type.
+    const asks = if isShown(w.opens, to) { shownIn(w, to) } else { to }
+    meets(w, v.ty, asks, "place", node)
+  }
   w.run.tellsFunctions(w, v.ty, to, node)
   if isLeftOf(w.ts, v.ty, to) { return heldAs(w, v.op, v.ty, to) }
   // A number that goes where null may be too takes the width of the number there.
