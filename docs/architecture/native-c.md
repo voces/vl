@@ -20,8 +20,8 @@ stack of its own, and no object is made before it comes back. `machine.vl:mistak
 
 - **OpenSSL.** `compiler/native/tls.vl` is the module `std:native/tls`, which serves the `__tls_*` rows of the
   [host floor](host-floor.md) with the system's OpenSSL. So the file stays static and starts without a C library, and a
-  program that never opens an `https:` address needs none.
-- **The system's loader.** The first `https:` address maps it into the program and has it load a program of 1 KiB from
+  program that never opens an `https:` or `wss:` address needs none.
+- **The system's loader.** The first such address maps it into the program and has it load a program of 1 KiB from
   memory, which needs the C library and has `dlopen`, `dlsym` and `dlerror` put where vl code finds them (`tls.vl:load`).
   The loader goes on at that program's first code, which is the program's own way back.
 - **Errors of loading.** A loader that finds something missing or wrong ends the program that it runs in, and a library can do
