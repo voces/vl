@@ -891,8 +891,6 @@ After a call fails, a host reads them and then sets the length back to -1. The m
 > Why: The index and the length usually show the bug. Most programs use an index, so with an import nearly
 > every host would have to provide one. An export costs nothing to a host that ignores it.
 
-> Status: partial: `std:wasm` gives no reason for a guest whose start function fails.
-
 ### <a id="d6-6"></a>**D6.6** Running out of stack or memory
 
 A program stops, as at any trap, if its calls are nested too deep or if it needs more memory than the host

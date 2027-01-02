@@ -190,7 +190,7 @@ FUEL_RUNG=next
 # warm (the ladder climbs on) costs CPU, never a wrong sidecar: each is keyed on its seed.
 early_warm() {
   # shellcheck disable=SC2086  # an empty $WARM_FUEL is no argument
-  { sleep 2; VL="$VL" nice -n 10 scripts/warm-seed.sh --guest $WARM_FUEL "$1"; } &
+  { sleep 2; VL="$VL" nice -n 10 scripts/warm-seed.sh $WARM_FUEL "$1"; } &
   EARLY_WARM=$!
 }
 

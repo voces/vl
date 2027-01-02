@@ -70,7 +70,7 @@ callers, but not the values of variables. That is a quarter to a third of the fi
 it, and the program never loads it. `strip app` takes it out.
 
 A native program has no host, so
-one that uses `std:wasm` or declares an `extern` of its own is refused with a message that names it. So are the flags
+one that declares an `extern` of its own is refused with a message that names it. So are the flags
 about a module (`--wat`, `--source-map`, `--dts`, the memory layout and others). Native programs are always optimized, so
 `-O` and `-O3` change nothing and need no binaryen.
 
