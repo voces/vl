@@ -66,8 +66,8 @@ one list `homes.vl:SAVES`.
   bytes that it was read from, of which the map has its own copy. `std/signature.vl` gives
   it a key only from the two numbers, which `derPublicKey` takes out of the bytes: it refuses weak ones and writes the bytes anew, so
   OpenSSL reads none that a program passes. A key that isn't held, as it was
-  used too long ago or made by hand, goes that way too when it's used. Before the first key, both the copy and the program check a
-  known signature of each kind, and a library that takes a wrong one isn't used. What is wrong with a signature is forgotten after each
+  used too long ago or made by hand, goes that way too when it's used. Before the first key, the program checks a known signature of each
+  kind, and so does the copy where there is one. A library that takes a wrong one isn't used. What is wrong with a signature is forgotten after each
   check, as `tls.vl` reads the same list of errors.
 - **Waiting.** SQLite waits for its files, and the program with it. OpenSSL reads and writes only in memory (`BIO_s_mem`), and `std/secure.vl` moves those bytes over
   `std:net`, so many connections go at once. `connect` of `std:websocket` is over it too.
@@ -102,7 +102,9 @@ Two stand-ins for SQLite, an older one and, on Linux, one that crashes, give err
   system module keeps what such a call gives.
 - Where the system lets the program make no copy of itself, as with a limit on processes, no library can be used. Where it has no
   `pidfd_open`, as before Linux 5.3, the copy has no limit of time. What goes well in the copy and wrong afterwards isn't
-  caught, nor is a library that crashes as it opens while the program has other threads. A library of `LD_PRELOAD` starts in the copy too, so twice.
+  caught, nor is a library that crashes as it opens or is first tried while the program has other threads. A library of `LD_PRELOAD` starts in the copy too, so twice.
+- A library of `std:c` that is opened first and brings its own `libcrypto.so.3`, or the like for `libssl` and SQLite, leaves that one for
+  `std:signature`, `https:` and `std:sqlite` too, as the system's loader has one library of a name.
 - One step of SQLite's can take longer than a limit of time, which then is only missed.
 - An OpenSSL built for a C library other than that of the system's shell isn't found.
 - While OpenSSL runs, a debugger and a profile see its functions without names and no callers, and an error in its code
