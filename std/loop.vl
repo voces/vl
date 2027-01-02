@@ -17,7 +17,8 @@ export type Timer = new {
   call: (Timer) => void,
 }
 
-// An open socket. `asks` is what to tell of it: 1 that it can be read, 4 that it can be written.
+// What keeps the loop going: an open socket or a program that runs, or what `stay` made, whose `fd` is -1. `asks` is what to
+// tell of: 1 that it can be read, 4 that it can be written.
 export type Source = {
   fd: i32,
   tag: i64,
@@ -78,6 +79,30 @@ export function hold(
   return s
 }
 
+// Keeps `run` going until `release`, while the host works on something that a function of `eachTurn` will take. The result goes to
+// `release` only, never to `ask`. It doesn't wake the loop: the host has to. Where the host waits by itself, it changes nothing.
+export function stay(): Source {
+  const s: Source = {
+    fd: -1,
+    tag: next(),
+    asks: 0,
+    owner,
+    ready: (_s, _n) => {},
+  }
+  sources[s.tag] = s
+  return s
+}
+
+// Gives a function that calls its `f` at once, as the owner of the code that called `asOwner`. So what `f` makes belongs to that
+// owner, who stays the owner until the loop's next call.
+export function asOwner(): (f: () => void) => void {
+  const to = owner
+  return (f) => {
+    owner = to
+    f()
+  }
+}
+
 // Changes the kinds that are told of, and gives 0. With 0, none are. Where the system has no room to watch a socket
 // again that had none, it gives the system's number below 0, and nothing changes.
 export function ask(self: Source, asks: i32): i32 {
@@ -87,7 +112,7 @@ export function ask(self: Source, asks: i32): i32 {
   return r
 }
 
-// Forgets a socket, which the caller closes.
+// Forgets a socket, which the caller closes, or ends a `stay`.
 export function release(self: Source) { sources.delete(self.tag) }
 
 const MOST_MILLIS = 4000000000000
@@ -211,14 +236,14 @@ function patience(): i64 {
 // Ends when nothing is left that could call the program.
 export function run() { runFor(0, -1) }
 
-// How many timers and sockets of owner `from` and those above it are left.
-export function left(from: i32): { timers: i32, sockets: i32 } {
-  const n = { timers: 0, sockets: 0 }
+// How many timers, and how many sources (sockets, programs and jobs), of owner `from` and those above it are left.
+export function left(from: i32): { timers: i32, sources: i32 } {
+  const n = { timers: 0, sources: 0 }
   for t in timers {
     if t.owner >= from { n.timers += 1 }
   }
   for _, s in sources {
-    if s.owner >= from { n.sockets += 1 }
+    if s.owner >= from { n.sources += 1 }
   }
   return n
 }
@@ -226,7 +251,7 @@ export function left(from: i32): { timers: i32, sockets: i32 } {
 function isLeft(from: i32): boolean {
   if from == 0 { return timers.length > 0 || sources.length > 0 }
   const n = left(from)
-  return n.timers > 0 || n.sockets > 0
+  return n.timers > 0 || n.sources > 0
 }
 
 // Calls what is to be called until nothing of owner `from` and those above it is left, which gives true, or for `ms`

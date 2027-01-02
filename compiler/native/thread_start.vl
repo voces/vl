@@ -2,7 +2,7 @@
 // it ends. Each has a stack, a block, a heap and raw memory of its own, so nothing that it runs reaches what another one writes.
 import { Gen, STACK_LIMIT, blockBytes, fnLabel, globalAt } from "./gen"
 import { STACK_BYTES, STACK_SPARE, makeHeap, mapMemory } from "./start"
-import { HELPER_AT, MAPPED_AT, SERVES_AT } from "./collect"
+import { HELPER_AT, MAPPED_AT } from "./collect"
 import { mostRoom } from "./chains"
 import { NONE } from "./machine"
 import {
@@ -25,7 +25,6 @@ import {
   enter,
   memAt,
   mov,
-  movBits,
   movImm,
   newLabel,
   stand,
@@ -38,6 +37,9 @@ import { JOB_ENTRIES } from "../check_intrinsics"
 // number at an address, and a 0 once it is gone.
 const AS_THREAD = 0x350f00
 
+// Where the line of a thread says which signals it holds back while it makes its constants (`threads.vl:LOUD`).
+export const SIGNALS_AT = 48
+
 // Writes the code of `Runtime.startThread`, `runJob` and `over`. `first` is the label of what the variables begin with.
 export function writeThreads(g: Gen, first: i32) {
   const { jobs } = g.p
@@ -47,9 +49,7 @@ export function writeThreads(g: Gen, first: i32) {
   const room = mostRoom(g, [...jobs.ready, jobs.serve])
   const child = newLabel(a)
   const back = newLabel(a)
-  const gone = newLabel(a)
-  const left = newLabel(a)
-  const serve = newLabel(a)
+  const own = newLabel(a)
   enter(a, g.runtime.startThread, "__start_thread__")
   for r in [S0, S1] { a.m.push(a, r) }
   mov(a, S0, A0)
@@ -85,28 +85,41 @@ export function writeThreads(g: Gen, first: i32) {
   a.m.address(a, A0, globalAt(0))
   movImm(a, T1, 8 * g.p.globals.length as i64)
   a.m.copyBytes(a)
-  makeHeap(g, () => { a.m.jump(a, gone) })
+  makeHeap(g, () => { a.m.jump(a, g.runtime.over) })
   movImm(a, FRAME, 0)
   if room > 0 { changeBy(a, "sub", STACK, room) }
+  // From here on the thread can end as one whose job stopped does.
+  movImm(a, A0, 2)
+  mov(a, A1, memAt(THREAD, HELPER_AT))
+  changeBy(a, "add", A1, SIGNALS_AT)
+  movImm(a, T2, 0)
+  movImm(a, A4, 8)
+  system(a, a.m.calls.sigprocmask)
   for s in jobs.ready { callOf(a, fnLabel(g, s), room) }
-  movBits(a, memAt(THREAD, SERVES_AT), "i64", 1)
-  a.m.jump(a, serve)
-  // A job stopped. What it left on the stack is over, and `serve` makes no object from here on. Where the code that makes the constants
-  // stopped, nothing may be served.
+  mov(a, A0, memAt(THREAD, HELPER_AT))
+  callOf(a, fnLabel(g, jobs.serve), room)
+  // A job stopped, or the code that makes the constants, or there is no memory for them. What the thread left on the stack is over. `serve`
+  // hears of it by the same address below 0, and makes no object then.
   bind(a, g.runtime.over)
   a.m.address(a, STACK, memAt(THREAD, -room))
   movImm(a, FRAME, 0)
-  whenIs(a, memAt(THREAD, SERVES_AT), "eq", 0, left)
-  bind(a, serve)
   mov(a, A0, memAt(THREAD, HELPER_AT))
+  a.m.negate(a, A0)
   callOf(a, fnLabel(g, jobs.serve), room)
-  bind(a, left)
   unmap(g, () => { mov(a, A0, memAt(THREAD, MAPPED_AT)) }, null)
-  bind(a, gone)
   // Without a stack from here on.
   unmap(g, () => { a.m.address(a, A0, memAt(THREAD, -STACK_BYTES)) }, size)
   movImm(a, A0, 0)
   system(a, a.m.calls.endThread)
+  does(a, "stop", NONE, NONE, 0)
+  // The signal that ends the thread of a job that is cancelled. Another program may send it to this program's own
+  // thread, which ends with the code that a shell gives for it.
+  enter(a, g.runtime.ended, "__ended__", false)
+  whenIs(a, memAt(THREAD, HELPER_AT), "eq", 0, own)
+  a.m.jump(a, g.runtime.over)
+  bind(a, own)
+  movImm(a, A0, 128 + 64)
+  system(a, a.m.calls.exit)
   does(a, "stop", NONE, NONE, 0)
   enter(a, g.runtime.runJob, "__run_job__")
   for e in jobs.entries {
