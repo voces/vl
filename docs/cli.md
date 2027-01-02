@@ -61,8 +61,8 @@ Both refuse the same calls, also those that `-O` would remove. The module is the
 `--target=linux-arm64` one for Linux on 64-bit ARM: one file that needs nothing else installed, but for the system's OpenSSL where it asks an `https:` or `wss:` address. It works from every system that runs `vl`. Copy the file to the machine and run it;
 where it was written on Windows or copied without its rights, `chmod +x app` first.
 
-`--target=macos-arm64` writes one for Macs with Apple silicon, macOS 11 or later. Only `https:` and `wss:`
-addresses don't work there yet: opening one fails with an error that says so. The file carries an
+`--target=macos-arm64` writes one for Macs with Apple silicon, macOS 11 or later. `https:` and `wss:`
+addresses don't work there yet: opening one fails with an error that says so. Nor do names of hosts that end in `.local` or that only a VPN knows. The file carries an
 ad-hoc signature, which macOS needs to start it. One that a browser downloaded is held back until `xattr -d com.apple.quarantine app`.
 
 A file for Linux names its functions and source lines, so gdb, LLDB, `perf` and editors that use them can stop at a line, step and show

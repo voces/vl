@@ -13,7 +13,8 @@ A program that a later macOS breaks: Apple keeps the functions of its library an
 value lost in a call of C: one routine makes them all and keeps every register that C may change but the one with the result
 and two that `Machine.system` gives up on every system, so the collector has to know of no such call. An error missed: that routine turns C's
 -1 and `errno` into the number below 0 that the shared code reads on Linux. A number of Linux in the code for macOS: what is
-written for Linux alone is taken out whole, and the values that differ are named in one list, which a test compares with the code.
+written for Linux alone is taken out whole, and the values that differ are named in one list. A test fails for a constant of the shared code that is neither there nor
+listed as the same on both.
 
 ## Interface
 
@@ -49,6 +50,10 @@ and the exit code of the x86-64 one, to compare on a Mac; with `--moves` every o
 
 - `https:` and `wss:` addresses fail with an error that says so (`compiler/native/mac_tls.vl`).
 - What `vl` itself needs of the system, to run tests and programs in its place, is for Linux alone.
-- A "tied" program lives on if the shell that waits for the end is ended first.
+- A "tied" program lives on if the shell that waits for the end is ended first or can't be started.
+- A program's own file at the path `compiler/native/linux.vl` counts as ours (`check_intrinsics.vl:isSystemModule`) and keeps Linux's numbers.
+- macOS lets 128 connections wait at a listener, and refuses more at a Unix socket, where Linux has them wait.
+- Names of hosts are looked up as on Linux, by `/etc/hosts` and `/etc/resolv.conf`, so a name that macOS finds by other ways
+  (`.local`, some VPNs) is not found.
 - The file has no names and lines for debuggers. A trap names its source lines all the same.
 - CI runs no program on a Mac.

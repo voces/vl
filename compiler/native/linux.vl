@@ -77,6 +77,8 @@ const L_EADDRINUSE = 98
 const L_ECONNREFUSED = 111
 const L_EINPROGRESS = 115
 const L_ELOOP = 40
+// What macOS says where a socket's file is opened.
+const L_EOPNOTSUPP = 95
 const EBADF = 8
 const EFAULT = 21
 const EFBIG = 22
@@ -640,17 +642,23 @@ function home(): u8[] | null {
   return homeOf(sys(GETUID))
 }
 
-// Whether directory `real` is never removed: the root, the user's home, or one that the program is in and deeper.
+// Whether directory `real` is never removed: the root, the user's home, or one that the program is in and deeper. It may have
+// other names, as where the system takes `a` and `A` for one, so the directories are compared and not their names.
 function isKept(real: u8[]): boolean {
-  if real.length == 1 { return true }
+  const own = zeros(STAT_BYTES)
+  const at = zeros(STAT_BYTES)
+  if stat(0, real, own) < 0 { return true }
+  const isIt = (path: u8[]) => stat(0, path, at) == 0
+    && word(at, 0) == word(own, 0)
+    && long(at, AT_INODE) == long(own, AT_INODE)
   const h = home()
-  const own = if h == null { null } else { realPath(h) }
-  if own is u8[] && same(own, real) { return true }
+  if isIt(['/']) || h != null && isIt(h) { return true }
   const cwd = realPath(['.'])
-  return cwd is u8[]
-    && cwd.length > real.length
-    && cwd[real.length] == '/'
-    && same(cwd.slice(0, real.length), real)
+  if cwd is i64 { return false }
+  for c, i in cwd {
+    if i > 0 && c == '/' && isIt(cwd.slice(0, i)) { return true }
+  }
+  return false
 }
 
 // Removes what is in the open directory `fd`, never by way of a link, and closes it.
@@ -669,7 +677,7 @@ function empty(fd: i64): i64 {
         if bad == 0 {
           bad = sys(UNLINKAT, fd, __bytes_address__(p), REMOVES_FOLDER)
         }
-      } else if sub == -L_ENOTDIR || sub == -L_ELOOP {
+      } else if sub == -L_ENOTDIR || sub == -L_ELOOP || sub == -L_EOPNOTSUPP {
         bad = sys(UNLINKAT, fd, __bytes_address__(p), 0)
       } else {
         bad = sub
@@ -1153,8 +1161,8 @@ function step(b: Beside): boolean | i64 {
   ranErr = b.got[1]
   ranCode = exitCode(word(status, 0))
   ranCpu = (long(used, 0) + long(used, 16)) * 1000000
-    + long(used, 8)
-    + long(used, 24)
+    + (long(used, 8) & 0xffffffff)
+    + (long(used, 24) & 0xffffffff)
   return true
 }
 
@@ -1313,7 +1321,7 @@ export function factsOf(path: u8[]): FileFacts | null {
   const s = zeros(STAT_BYTES)
   if stat(0, path, s) < 0 { return null }
   return {
-    device: long(s, 0),
+    device: long(s, 0) & 0xffffffff,
     inode: long(s, AT_INODE),
     mode: word(s, AT_MODE),
     owner: word(s, AT_OWNER),
@@ -1531,13 +1539,14 @@ function withAddress(n: i32, fd: i64, a: u8[]): i64 {
   return sys(n, fd, __bytes_address__(a), a.length as i64)
 }
 
-// Whether the path of `a` is a socket that no program listens at.
+// Whether the path of `a` is a socket that no program has. Where one has it, this asks for a socket of another kind than
+// that, which is refused with another error, also while as many wait there as may.
 function isLeft(a: u8[]): boolean {
   const s = zeros(STAT_BYTES)
   const isSocket = stat(OF_LINK, a.slice(2, a.length - 1), s) == 0
     && (word(s, AT_MODE) & 0o170000) == 0o140000
   if !isSocket { return false }
-  const fd = newSocket(1, true)
+  const fd = newSocket(1, false)
   if fd < 0 { return false }
   const r = withAddress(CONNECT, fd, a)
   close(fd)
