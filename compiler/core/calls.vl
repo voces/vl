@@ -2225,7 +2225,11 @@ function run(
       -1,
     )
   }
-  const at = chosen(w, ask, s.params, loose, nodes, left_, vs, node)
+  const of = () => a.home.key
+    + "#"
+    + intText(a.node)
+    + types_.map((t) => " " + plainName(w, t)).join("")
+  const at = chosen(w, ask, of, s.params, loose, nodes, left_, vs, node)
   const hands = handedOn(loose, vs)
   if at == null {
     if idle { return goneBy([UNKNOWN]) }
@@ -2834,6 +2838,7 @@ type Choice = { i: Instance | null, types: i32[], tried: Instance[] }
 function chosen(
   w: Walk,
   ask: (types: i32[]) => Instance | null,
+  of: () => string,
   params: i32[],
   loose: boolean[],
   nodes: i32[],
@@ -2852,7 +2857,7 @@ function chosen(
     )
   }
   if !told.some((t) => t) { return ask(types) }
-  const near = nearest(w, ask, types, told, vs, node)
+  const near = nearest(w, ask, of, types, told, vs, node)
   const i = near.i
   if i == null || w.i.near { return i }
   settle(w.run.solve, i, w.i, w.run.walk)
@@ -2862,7 +2867,7 @@ function chosen(
     return i
   }
   const first = searched(w, () => {
-    const c = nearest(w, ask, types, told, vs, node)
+    const c = nearest(w, ask, of, types, told, vs, node)
     const from = c.i
     return {
       types: c.types,
@@ -2909,11 +2914,35 @@ function builtAt(w: Walk, v: Value, ty: i32, to: i32): i32 {
   return if v.tree != null && constAt(v.tree, to).amiss == "none" { to } else { -1 }
 }
 
+// What stands in a name for a type whose own name changes from round to round.
+const LEFT_OUT = "?"
+
+// The name of `t` in every round.
+function plainName(w: Walk, t: i32): string {
+  return if isPlainBeside(w.opens, t, -1) { intText(t) } else { LEFT_OUT }
+}
+
+// The name of the function being walked in every round. Its key has the types it is asked at, each by its own name.
+function callerName(w: Walk): string {
+  const i = w.i
+  const types = i.params.concat(i.args)
+  if i.shown.length == 0
+    && types.concat([i.asked]).every((t) => isPlainBeside(w.opens, t, -1)) {
+    return i.key
+  }
+  return i.home.key
+    + "#"
+    + intText(i.decl)
+    + types.map((t) => " " + plainName(w, t)).join("")
+    + LEFT_OUT
+}
+
 // The choice of `chosen` by what the function called does itself with each parameter that is `told`: those whose
-// argument is new in the call.
+// argument is new in the call. `of` names that function, whatever it is asked at.
 function nearest(
   w: Walk,
   ask: (types: i32[]) => Instance | null,
+  of: () => string,
   given_: i32[],
   told: boolean[],
   vs: Value[],
@@ -2927,8 +2956,25 @@ function nearest(
     return i
   }
   const done = (i: Instance | null, types: i32[]): Choice => ({ i, types, tried })
-  const own = at(types)
+  // The numbers that the module begins with at an `i64`. No walk at an `i32` comes first, which would give places that type.
+  // Functions made at one place go by what they captured.
+  const madeOf = () => callerName(w) + " " + of() + given_.map((t) => "," + plainName(w, t)).join("")
+  const longOf = (k: i32) => placeName(w, node) + " " + intText(k) + " " + madeOf()
+  const begun: i32[] = if w.i.near || w.run.longs.length == 0 { [] } else { told
+    .mapIndexed(
+      (t, k) => if t && w.run.longs[longOf(k)] == true { k } else { -1 },
+    )
+    .filter((k) => k >= 0) }
+  const own = at(
+    types.mapIndexed(
+      (t, k) => if begun.includes(k) { I64 } else { t },
+    ),
+  )
   if own == null { return done(own, types) }
+  const beginsAnew = (k: i32, isLong: boolean) => {
+    w.run.relongs[longOf(k)] = isLong
+    w.run.drops = true
+  }
   // By what a literal that stays an `i32` is noted. One call may run several functions, or one made at several types, and
   // each says for itself.
   const noteOf = (k: i32) => placeName(w, node) + " " + intText(k) + " " + own.key
@@ -2947,22 +2993,32 @@ function nearest(
       types[k] = ty
     } else if isSaid
       && types[k] == I32
+      && need.wide
+      // Where the name leaves something out, another function of this call may be the one that refused.
+      && (w.run.longs.length == 0 || w.run.longs[longOf(k)] != false || madeOf().includes(LEFT_OUT))
       && !w.i.shorts.has(noteOf(k))
-      && firmOf(k) != false
-      && need.wide {
+      && firmOf(k) != false {
       wide.push(k)
     }
+  }
+  for k in begun {
+    if wide.includes(k) { continue }
+    // At an `i64` nothing asks for one, as past a test of its type.
+    if w.run.stale { types[k] = I64 } else { beginsAnew(k, false) }
   }
   if wide.length == 0 || w.run.solve.crowded >= 0 {
     return done(at(types), types)
   }
   // Notes that the try of `k` at an `i64` is dropped. What it gave the variables that functions share goes with it.
-  const dropped = (k: i32) => {
+  const dropped = (k: i32, isNarrow: boolean) => {
     const by = w.i.key + " " + noteOf(k)
     // Where the module begins anew, the try met places of the old sizes, and is made again.
     if w.i.near || w.run.resized || w.run.dropped.has(by) { return }
     w.run.dropped.add(by)
     w.run.drops = true
+    // What refused it may have its type from the walk at an `i32`, so the module begins anew with an `i64`, once.
+    if begun.includes(k) { beginsAnew(k, false) }
+    else if !isNarrow && w.run.longs[longOf(k)] == null { beginsAnew(k, true) }
   }
   // Where a use needs the result as an `i32`, those that make it an `i64` stay `i32`s.
   if w.i.narrow.has(factAt(w, node)) {
@@ -2974,7 +3030,7 @@ function nearest(
     const result = resultAt(types)
     wide = wide.filter((k) => {
       if resultAt(withAt(types, k, I64)) == result { return true }
-      dropped(k)
+      dropped(k, true)
       return false
     })
   }
@@ -2985,6 +3041,8 @@ function nearest(
   while rest.length > 0 {
     const most = at(types)
     if most == null
+      // Whether one that began as an `i64` stays one is known once the places have their types.
+      || begun.length > 0 && w.run.stale
       || isRight(w, most) && rest.every((k) => firmOf(k) == null) {
       break
     }
@@ -3014,7 +3072,7 @@ function nearest(
     for k in short {
       types[k] = I32
       w.i.shorts.add(noteOf(k))
-      dropped(k)
+      dropped(k, false)
     }
     rest = rest.filter((k) => !short.includes(k))
   }

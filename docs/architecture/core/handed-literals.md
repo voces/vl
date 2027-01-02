@@ -23,6 +23,7 @@ reached the function first, but for what Gaps says of variables that functions s
 | the first place alone of an exported function's parameter, which is its type for the host | `Use.first` (`compiler/core/values.vl:asked`) | `exports.vl:toldByBody` |
 | whether a use needs an `i32` of what a call or a variable gives | `Instance.narrow` (`compiler/core/values.vl:narrowed`) | `calls.vl:nearest`, `exprs.vl:store` |
 | which numbers of a call stay `i32`s, since what runs refuses an `i64` | `Instance.shorts` | `calls.vl:nearest` |
+| which numbers of calls the module begins with at an `i64`, and which are never tried at one again | `Run.longs` (`calls.vl:nearest`, from the next round on by `Run.relongs`) | `calls.vl:nearest` |
 | which numbers of the calls in a ring are `i64`s, and which stay `i32`s | `Solve.firm` (`compiler/core/solve.vl:asksFirm`) | `calls.vl:nearest` |
 | the instances that calls ask for from here on | `compiler/core/walk_state.vl:askAmong` | `calls.vl:searched`, `stmts.vl:walkInstance`, `module.vl:newRun`, `reuse.vl:answerNow` |
 
@@ -40,10 +41,23 @@ doesn't go to by itself it takes the one that converts to the others (`values.vl
 neither the order of the uses nor the function that they are in has a say. Where there is none of these and one puts it
 in an `i64`, it tries the number as an `i64`, and keeps that where nothing is wrong in what runs. A try that is dropped
 may have given a variable that functions share a type, so the first one of each call has the module begin its rounds
-again without those types (`Run.dropped`, `module.vl:settleModule`). Where a use of the result needs an `i32`, the walk
-of the caller notes it for the call (`Instance.narrow`), and the number is an `i64` only if the result stays as it is.
-Of the uses of a function that is being walked in the same ring of calls nothing may be known yet: the walks go on until
-no answer changes, and each of them asks again.
+again without those types (`Run.dropped`, `module.vl:settleModule`).
+
+Where a use of the result needs an `i32`, the walk of the caller notes it for the call (`Instance.narrow`), and the number
+is an `i64` only if the result stays as it is. Of the uses of a function that is being walked in the same ring of calls
+nothing may be known yet: the walks go on until no answer changes, and each of them asks again.
+
+What refused the `i64` may itself have its type from the walk at an `i32` that came before: a variable that began as
+`null`, or a new record or list that went into an empty one. So the module begins anew with that number at an `i64` from
+its first round on (`Run.longs`), and no walk at an `i32` comes first. Once the places have their types, it is asked for
+as any other. One that is refused then too, or that nothing needs as an `i64` any more, is an `i32`, and the module
+begins anew without what it gave. No round begins with that number at an `i64` again. All numbers of a round are judged in it, so
+that is two new beginnings for all of them, and more only where one waits for another.
+
+Each round knows a number by where it is written, by the function around the call (`calls.vl:callerName`), and by the one
+called with the types that it captured, since one call may run several. A type whose own name changes from round to round
+is left out of that (`calls.vl:LEFT_OUT`), so two functions, called or around the call, may share a name. What one of them refused is then asked of
+the other all the same.
 
 What is wrong at an `i64` may come from another number, of the same call or of another call in the ring: in a function
 that calls itself, both `f(1)`, whose result is refused as an `i64`, and `f(2147483647)` run the same body. If each
@@ -91,10 +105,13 @@ once the program's instances are filled.
 
 ## Gaps
 
-- A whole number stays an `i32` where the function stores it in a list, a map or a field that began with an `i32`. So
-  it does in a variable of the module that began with `null`, and in a new record or list that goes into an empty one
-  from outside the function: the walk at an `i32` gave these their type, and the try at an `i64` meets it. So it does
-  where a lambda in the same call shares its type parameter: `ap(2147483647, (v) => v)`.
+- A whole number stays an `i32` where the function stores it in a list, a map or a field that has an `i32` from another
+  number, as in `const l = [0]`, `l.push(x)`. No place says whether its type was written or came from a number, so the two
+  refuse an `i64` alike. Where a variable of the module that began as `null`, or a list that began empty, gets an
+  `i32` from another number, the order of the calls and statements decides: if the `i32` comes first, the number stays
+  one, and if it comes after, the number is an `i64`. It stays an `i32` too where a lambda in the same call shares its
+  type parameter: `ap(2147483647, (v) => v)`. And where one call runs two functions that share a name as above, and one of
+  them refuses the `i64`, the number stays an `i32` in the other if that stores it in such a place.
 - Where a use needs the result of a call as an `i32`, an unannotated variable that the function stored the
   number in stays an `i64`.
 - What a try of a literal at another type calls through a function type counts as run in the check of what a start reads
