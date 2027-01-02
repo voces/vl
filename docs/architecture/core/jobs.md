@@ -2,7 +2,7 @@
 
 [Architecture](../README.md) › [`core`](README.md) › `core-jobs`
 
-**Status:** partial. `std:thread` asks for it. Helpers run jobs in pages, in Node and in native programs on Linux; everywhere else the caller's thread runs all.
+**Status:** partial. `std:thread` asks for it. Helpers run jobs in pages, in Node and in native programs; everywhere else the caller's thread runs all.
 
 A job is a function that may run on another thread, with a copy of its input, and that gives back a copy of its result. So it
 may only calculate: its result has to rest on its input alone, or it would depend on when and where the job ran.
@@ -127,7 +127,7 @@ A call gives the same results, the same stop and the same raw memory on any numb
 the size of the memory may differ, which the message of a failed `Buffer` names.
 
 In a page, in Node and in Bun, workers help with a call. `std/thread.vl:sent` and `sentInto` are the caller's side, `serve` is the helper's,
-`std/parcel.vl` writes values as bytes and reads them, and `runtime/loader.js:helpersFor` has the workers and the shared bytes. A native program on Linux has threads in place of
+`std/parcel.vl` writes values as bytes and reads them, and `runtime/loader.js:helpersFor` has the workers and the shared bytes. A native program has threads in place of
 workers ([`native-threads`](../native-threads.md)), and `compiler/native/threads.vl` in place of the loader, by the same rules.
 
 **The caller is the plain loop.** It goes through the parts of the loop from the first to the last, and runs each, unless a
