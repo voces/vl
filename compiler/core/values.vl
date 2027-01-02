@@ -2051,6 +2051,8 @@ export function asked(w: Walk, v: Value, at: i32) {
   const places = shapeMembers(w.ts, to).filter((m) => m != NULL)
   const u = w.i.uses[from]
   if places.length == 1 && places[0] == I64 { u.wide = true }
+  // Where a test shows which number it is, its place says nothing of the others that it may be.
+  if v.read == null || typeAt(w.ts, v.ty).form == "intLit" { return }
   // A place of whole numbers alone that an `i32` doesn't go to by itself says which one a literal is.
   const isWhole = (m: i32) => isSmall(m) || isInteger(literalBase(w.ts, m))
   if places.length > 0 && places.every(isWhole) {
@@ -4127,15 +4129,15 @@ export function resizes(run: Run, i: Instance): "none" | "function" | "module" {
   let isOwn = false
   for h in if isAside(i) { run.commons.values() } else { [] } {
     if !isAside(h) || (run.begunAt[sizesOf(h)] ?? 0) < since { continue }
-    isOwn = isOwn || h.raised.values().some((t) => isShort(run, t))
+    isOwn = isOwn || h.raised.values().some((t) => isShort(run, t, Set()))
     h.raised = Map()
     sized(run, h)
     const rec = run.commonNow[h.key]
     if rec != null { run.outdated.add(rec) }
   }
   isOwn = isOwn
-    || i.opens.values().some((o) => isShort(run, o.ty))
-    || i.raised.values().some((t) => isShort(run, t))
+    || i.opens.values().some((o) => isShort(run, o.ty, Set()))
+    || i.raised.values().some((t) => isShort(run, t, Set()))
   return if isOwn { "function" } else { "none" }
 }
 
@@ -4143,16 +4145,26 @@ export function resizes(run: Run, i: Instance): "none" | "function" | "module" {
 export function resizesAll(run: Run, start: Instance): boolean {
   return run.resizes.length > 0
     && (isShortSince(run, 0)
-    || start.opens.values().some((o) => isShort(run, o.ty)))
+    || start.opens.values().some((o) => isShort(run, o.ty, Set())))
 }
 
-function isShort(run: Run, t: i32): boolean { return hasPart(run.ts, t, [I32]) }
+// Whether `t`, or a part of it past the types `seen`, may be of a number before a use gave it another size: an `i32`, one
+// that a test showed, or an `f64`.
+function isShort(run: Run, t: i32, seen: Set<i32>): boolean {
+  if t == I32 || t == F64 { return true }
+  if t < 0 || seen.has(t) { return false }
+  const { form, kids } = typeAt(run.ts, t)
+  if form == "intLit" { return true }
+  if kids.length == 0 { return false }
+  seen.add(t)
+  return kids.some((k) => isShort(run, k, seen))
+}
 
 // Whether one of the types that `Run.learned` has from `since` on has an `i32` in it.
 function isShortSince(run: Run, since: i32): boolean {
   return run.learned
     .slice(since, run.learned.length)
-    .some((t) => isShort(run, t))
+    .some((t) => isShort(run, t, Set()))
 }
 
 // Notes where in `Run.learned` `i` began, if it is new since the module began anew.

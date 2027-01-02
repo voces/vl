@@ -75,14 +75,16 @@ without a type.
 decimal is no constant: it takes the count modulo the size of its place or cast
 ([E6.2](../../spec/expressions.md#e6-2)), so `(1 << k) as% i32` is 256 for a `k` of 40.
 
-**A `let` that a number begins.** Its type can change to the other one of its kind ([T2.5](../../spec/types.md#t2-5)). A
-use asks for that by `values.vl:widen`, from the type of the place that the variable goes to: where the place takes an
-`i64` and no `i32`, or an `f32` and no `f64`, whatever else it takes. `goesTo` asks it for each value that is stored and
-for an arm of a choice whose place is known. A choice says itself which variables its arms read (`Value.reads`, which
-`namesMeeting` notes), for a place that is known only later, as the element type of a generic call is. A value that a
-cast or a store makes says nothing of it. One that a test made known does (`nulls.vl:goesAs`). A copy that the compiler
-makes of a value (`lists.vl:named`, `values.vl:inVariable`) still says what it read. A `const` that the program begins
-with it is a variable of its own, whose uses say nothing of the first.
+**A `let` that a number begins.** Its type can change to the other one of its kind ([T2.5](../../spec/types.md#t2-5)).
+A use asks for that by `values.vl:widen`, from the type of the place that the variable goes to: where the place takes
+an `i64` and no `i32`, or an `f32` and no `f64`, whatever else it takes. `goesTo` asks it for each value that is
+stored and for an arm of a choice whose place is known. A choice says itself which variables its arms read
+(`Value.reads`, which `namesMeeting` notes), for a place that is known only later, as the element type of a generic
+call is. A value that a cast or a store makes says nothing of it. One that a test made known does (`nulls.vl:goesAs`),
+but only that it has to be an `i64`: the literal type that the test gives it, and any smaller place below the test,
+say nothing of the other numbers that the variable may be. A copy that the compiler makes of a value
+(`lists.vl:named`, `values.vl:inVariable`) still says what it read. A `const` that the program begins with it is a
+variable of its own, whose uses say nothing of the first.
 
 **Needs of functions inside.** A function that is handed a number from around it says what it needs the number as, and
 the function that hands it over takes that as a use of its own. The needs stand under the name of the one that has them
@@ -102,11 +104,12 @@ later. So no place is mended by itself: once a use gives a number another size, 
 with the new one known from the start. `Run.sizes` keeps the sizes, and `values.vl:sized` gives them to each walk as it
 begins. At the end of a walk `values.vl:resizes` says what that is:
 
-- the function that declares the number, if nothing outside it was given an `i32` since it began. Its walk starts over
-  without what its rounds found.
-- the module otherwise, or what is asked for once the module has its types (`module.vl:askStill`), as the old size may be in a shared variable, in a list of another function or in what a function
-  was made for. `Run.learned` has the types that uses gave such places, and `Run.begunAt` where in it each walk and each
-  shared variable began.
+- the function that declares the number, if nothing outside it was given a type of the old size since it began: an
+  `i32`, a literal type of a whole number or an `f64` (`values.vl:isShort`). Its walk starts over without what its
+  rounds found.
+- the module otherwise, or what is asked for once the module has its types (`module.vl:askStill`), as the old size may
+  be in a shared variable, in a list of another function or in what a function was made for. `Run.learned` has the
+  types that uses gave such places, and `Run.begunAt` where in it each walk and each shared variable began.
 
 A walk that `isAside` leaves nothing in what others read, so it starts over alone, with the shared variables that it made.
 
@@ -196,6 +199,8 @@ inside, `tests/cases/inference/place-that-a-function-inside-fills-follows-a-numb
 - A `u8 | null` beside a `u32` in a new list becomes an `i32 | null`: `smallsWidened` looks at the whole type of the small one.
 - The range of `u32` and `u64` is spelled in `casts.vl:numberOf`, `shapes.vl:kindsWith`, `consts.vl` and `words.vl` each.
 - `std:json` refuses a `u32` and a `u64`, and `std` has no functions of its own for them.
+- A number of a module's own variable stays an `i32` where only a function that another module passes in needs it as an
+  `i64`: that module is done by then.
 - What a function value that nothing calls does with a number says nothing of it: `{ add, save: () => to64(total) }`
   where only `add` is called.
 - A `let` that goes back to an `i32` for one use wraps in arithmetic without a message: `to64(n)`, `to32(n)`, `n + 1`.
