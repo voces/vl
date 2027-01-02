@@ -18,6 +18,7 @@ import {
   S0,
   S1,
   S2,
+  SAME_SIGNAL,
   STACK,
   T0,
   T1,
@@ -39,7 +40,7 @@ import {
   whenIs,
 } from "./asm"
 import { mapIndexed } from "std:array"
-import { join } from "std:str"
+import { includes, join } from "std:str"
 import { i32ToStr } from "../ast"
 import {
   SYSTEM_MODULE,
@@ -50,29 +51,46 @@ import {
 import { FLOATS_MODULE } from "../core/served"
 import { RCall } from "../ir"
 
-// The modules that a program for `m` has in place of a host, with the names that each serves.
-export function servedFor(
-  m: Machine,
-): { key: string, serves: (name: string) => boolean }[] {
-  const all = [
-    { key: FLOATS_MODULE, serves: (name: string) => name == "print" },
-  ]
-  if m.linux != null {
-    all.push(
-      {
-        key: SYSTEM_MODULE,
-        serves: (name: string) => name == "extern" || nameIsFsIntrinsic(name),
-      },
-      { key: TLS_MODULE, serves: (name: string) => name.startsWith(TLS_PREFIX) },
-    )
-  }
-  return all
+// The modules that a program has in place of a host, with the names that each serves.
+export const SERVED: readonly { key: string, serves: (name: string) => boolean }[] = [
+  {
+    key: SYSTEM_MODULE,
+    serves: (name) => name == "extern" || nameIsFsIntrinsic(name),
+  },
+  {
+    key: TLS_MODULE,
+    serves: (name) => name.startsWith(TLS_PREFIX),
+  },
+  {
+    key: FLOATS_MODULE,
+    serves: (name) => name == "print",
+  },
+]
+
+// The line of `linux.vl` or `mac.vl` from which on the text is about that system alone.
+function isHeading(line: string): boolean {
+  return line.startsWith("// ── ") && line.includes(" alone ──")
 }
 
-// The text of `linux.vl` for the processor of `m`, whose value each of its constants has that `m.linux` names.
-export function forProcessor(m: Machine, text: string): string {
-  const lines = text.split("\n")
-  for c in m.linux ?? __trap__() {
+// The text of module `key` for the processor and system of `m`, where `read` gives that of `compiler/native/<name>.vl`. Each constant
+// of `m.constants` has its value from there.
+export function moduleText(
+  m: Machine,
+  key: string,
+  read: (name: string) => string,
+): string {
+  if key == TLS_MODULE && m.isMac { return read("mac_tls") }
+  const text = read(key.slice("std:native/".length, key.length))
+  if key != SYSTEM_MODULE { return text }
+  let lines = text.split("\n")
+  if m.isMac {
+    const own = read("mac").split("\n")
+    lines = [
+      ...lines.slice(0, lines.findIndex(isHeading)),
+      ...own.slice(own.findIndex(isHeading), own.length),
+    ]
+  }
+  for c in m.constants {
     const head = "const " + c.name + " = "
     const at = lines.findIndex(
       (l) => l.startsWith(head) || l.startsWith("export " + head),
@@ -260,15 +278,18 @@ export function writeStartProgram(g: Gen) {
 // What the action of a signal has among its flags once it came (`SA_RESTART`, which says nothing where the system does the usual).
 const CAME = 0x10000000
 
-// How long the same signal that comes again is still the first, in nanoseconds.
-const SAME = 10000000
-
 // Writes the code that the system calls for a signal that the program hears (docs/architecture/host-floor.md, "Signals that the
 // program hears"). It ignores the signal for a moment, to drop a repeat, and then has the system do the usual for both. Since C may have
 // the stack's register just then, it writes only to the `siginfo_t` at `A1`, which nobody reads.
 export function writeSignalled(g: Gen) {
   const a = g.a
   enter(a, g.runtime.signalled, "__signalled__", false)
+  const own = a.m.onSignal
+  if own != null {
+    own(a)
+    does(a, "stop", NONE, NONE, 0)
+    return
+  }
   mov(a, S0, A0)
   mov(a, S1, A1)
   const words = (all: i64[]) => {
@@ -277,7 +298,7 @@ export function writeSignalled(g: Gen) {
       mov(a, memAt(S1, 8 * i), T0)
     }
   }
-  words([0, SAME])
+  words([0, SAME_SIGNAL])
   mov(a, A0, S1)
   movImm(a, A1, 0)
   system(a, a.m.calls.nanosleep)

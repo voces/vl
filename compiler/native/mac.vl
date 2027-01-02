@@ -1,0 +1,429 @@
+// What `linux.vl` leaves to each system, for macOS. In a program for a Mac the text below the heading takes the place of
+// what stands below the one for Linux there (`system.vl:moduleText`), so the two files are one module.
+//
+// A system call is a function of the system's library here, by its number in `arm64_mac.vl:FUNCTIONS`, whose names these
+// constants have. Their numbers here stand for nothing.
+
+// ── macOS alone ──────────────────────────────────────────────────────────────
+
+const WHY = 0
+const READDIR_R = 0
+const FDOPENDIR = 0
+const CLOSEDIR = 0
+const GETCWD = 0
+const GETPWUID = 0
+const GETENTROPY = 0
+const PIPE = 0
+const SPAWN = 0
+const SPAWN_ATTR = 0
+const SPAWN_ATTR_END = 0
+const SPAWN_FLAGS = 0
+const SPAWN_USUAL = 0
+const SPAWN_FILES = 0
+const SPAWN_FILES_END = 0
+const SPAWN_DUP2 = 0
+const SPAWN_CHDIR = 0
+const KQUEUE = 0
+const KEVENT = 0
+const ACCEPT = 0
+const CHILDREN_OF = 0
+const ABOUT_PROCESS = 0
+
+// Each number of the system for an error, and behind it WASI's.
+const wasi: readonly i32[] = [
+  1, 63, 2, 44, 3, 71, 4, 27, 9, 8, 11, 16, 12, 48, 13, 2, 14, 21, 16, 10, 17,
+  20, 18, 75, 20, 54, 21, 31, 22, 28, 23, 41, 24, 33, 26, 10, 27, 22, 28, 51,
+  29, 70, 30, 69, 31, 34, 32, 64, 35, 6, 45, 58, 47, 5, 48, 3, 49, 4, 50, 38,
+  51, 40, 53, 13, 54, 15, 55, 42, 56, 30, 57, 53, 60, 73, 61, 14, 62, 32, 63,
+  37, 64, 23, 65, 23, 66, 55, 69, 19, 77, 46, 78, 52, 84, 61, 92, 25, 102, 58,
+]
+
+function argumentsAt(): i64 { return longAt(__start_address__() + 8) }
+function variablesAt(): i64 { return longAt(__start_address__() + 16) }
+
+// Why the last function that gave no address failed, as the system's number below 0.
+function whyNone(): i64 {
+  const at = sys(WHY)
+  return -(longAt(at) & 0xffffffff)
+}
+
+function workingDir(): u8[] | i64 {
+  const buf = zeros(4096)
+  if sys(GETCWD, __bytes_address__(buf), buf.length as i64) == 0 {
+    return whyNone()
+  }
+  return buf.slice(0, ends(buf, 0))
+}
+
+// Where the text at index `from` of `b` ends.
+function ends(b: u8[], from: i32): i32 {
+  let at = from
+  while b[at] != 0 { at += 1 }
+  return at
+}
+
+// The home directory is the eighth part of what the system says of a user (`struct passwd`).
+function homeOf(id: i64): u8[] | null {
+  const user = sys(GETPWUID, id)
+  return if user == 0 { null } else { textAt(longAt(user + 48)) }
+}
+
+function randomInto(b: u8[]): i64 {
+  return sys(GETENTROPY, __bytes_address__(b), b.length as i64)
+}
+
+function namesIn(fd: i64): u8[][] | i64 {
+  // The library closes the one that it reads.
+  const own = sys(FCNTL, fd, F_DUPFD_CLOEXEC, 3)
+  if own < 0 { return own }
+  const folder = sys(FDOPENDIR, own)
+  if folder == 0 {
+    const why = whyNone()
+    close(own)
+    return why
+  }
+  const out: u8[][] = []
+  // `struct dirent`, whose name is behind 21 bytes, and the address of the one that was read, or 0 behind the last.
+  const e = zeros(1048)
+  const read = zeros(8)
+  let r: i64 = 0
+  while true {
+    r = sys(READDIR_R, folder, __bytes_address__(e), __bytes_address__(read))
+    if r < 0 || long(read, 0) == 0 { break }
+    const name = e.slice(21, ends(e, 21))
+    const isDots = name[0] == '.'
+      && (name.length == 1 || name.length == 2 && name[1] == '.')
+    if !isDots { out.push(name) }
+  }
+  sys(CLOSEDIR, folder)
+  return if r < 0 { r } else { out }
+}
+
+// ── other programs ───────────────────────────────────────────────────────────
+
+// Has no program that is started get file `fd`, and where it `waits` for nothing, no call on it wait.
+function kept(fd: i64, waits: boolean): i64 {
+  if fd >= 0 {
+    sys(FCNTL, fd, 2, 1)
+    if !waits { sys(FCNTL, fd, 4, O_NONBLOCK) }
+  }
+  return fd
+}
+
+function pipeInto(two: u8[]): i64 {
+  const r = sys(PIPE, __bytes_address__(two))
+  if r < 0 { return r }
+  for at in [0, 4] { kept(word(two, at) as i64, true) }
+  return r
+}
+
+// What `posix_spawn` is told: that a write to a pipe that nobody reads ends the program as usual, and that it gets a
+// session of its own.
+const USUAL_SIGNALS = 4
+const OWN_SESSION = 0x400
+
+// By a tied program, what ends it when this program ends, and the pipe that it waits at.
+const ties: Map<i64, { keeper: i64, pipe: i64 }> = Map()
+
+function startIn(
+  files: u8[][],
+  dir: u8[],
+  args: u8[][],
+  env: u8[][],
+  bond: Bond,
+  streams: i64[],
+): i64 {
+  let paths = files
+  if dir.length > 0 {
+    // A path that begins nowhere begins in the program's directory.
+    const from = realPath(dir)
+    if from is i64 { return from }
+    if kindOf(from) != 1 { return -L_ENOTDIR }
+    from.push('/')
+    paths = files.map(
+      (f) => if f.length > 0 && f[0] == '/' { f } else { [...from, ...f] },
+    )
+  }
+  const pid = spawn(
+    startBlock(paths, dir, args, env, bond),
+    paths.length,
+    bond == "apart",
+    streams,
+  )
+  if pid > 0 && bond == "tied" { tie(pid) }
+  return pid
+}
+
+function spawn(block: u8[], files: i32, isApart: boolean, streams: i64[]): i64 {
+  const how = zeros(8)
+  const fds = zeros(8)
+  const pipes = zeros(4)
+  pipes[1] = 0x10
+  const pid = zeros(8)
+  place(block)
+  const inside = long(block, 8)
+  const args = long(block, 16)
+  const env = long(block, 24)
+  let r = sys(SPAWN_ATTR, __bytes_address__(how))
+  if r < 0 { return r }
+  r = sys(SPAWN_FILES, __bytes_address__(fds))
+  if r < 0 {
+    sys(SPAWN_ATTR_END, __bytes_address__(how))
+    return r
+  }
+  const flags = USUAL_SIGNALS | if isApart { OWN_SESSION } else { 0 }
+  sys(SPAWN_FLAGS, __bytes_address__(how), flags as i64)
+  sys(SPAWN_USUAL, __bytes_address__(how), __bytes_address__(pipes))
+  for k in 0 until 3 {
+    const bad = sys(SPAWN_DUP2, __bytes_address__(fds), streams[k], k as i64)
+    if bad < 0 { r = bad }
+  }
+  if inside != 0 {
+    const bad = sys(SPAWN_CHDIR, __bytes_address__(fds), inside)
+    if bad < 0 { r = bad }
+  }
+  if r == 0 {
+    // Where no file is there, that is why; or else that one may not be run.
+    r = -L_ENOENT
+    for k in 0 until files {
+      const file = long(block, 48 + 8 * k)
+      const s = __system__(
+        SPAWN,
+        __bytes_address__(pid),
+        file,
+        __bytes_address__(fds),
+        __bytes_address__(how),
+        args,
+        env,
+      )
+      if s == -L_ENOENT || s == -L_ENOTDIR { continue }
+      r = s
+      if s != -L_EACCES { break }
+    }
+  }
+  sys(SPAWN_FILES_END, __bytes_address__(fds))
+  sys(SPAWN_ATTR_END, __bytes_address__(how))
+  return if r < 0 { r } else { word(pid, 0) as i64 }
+}
+const L_EACCES = 13
+
+// Has `pid` end when this program ends, in any way: the system has nothing for that, so a shell waits at a pipe that closes then.
+function tie(pid: i64) {
+  const p = pipe()
+  if p is i64 { return }
+  const none = openFile("/dev/null".bytes(), O_RDWR)
+  const args = [
+    "sh".bytes(),
+    "-c".bytes(),
+    "read x; kill -9 $0".bytes(),
+    digitsOf(pid),
+  ]
+  const block = startBlock(["/bin/sh".bytes()], [], args, [], "apart")
+  const keeper = if none < 0 { none } else { spawn(block, 1, true, [p[0], none, none]) }
+  close(p[0])
+  if none >= 0 { close(none) }
+  if keeper < 0 { close(p[1]) } else { ties[pid] = { keeper, pipe: p[1] } }
+}
+function untie(pid: i64) {
+  const t = ties[pid]
+  if t == null { return }
+  ties.delete(pid)
+  sys(KILL, t.keeper, 9)
+  sys(WAIT4, t.keeper)
+  close(t.pipe)
+}
+
+// What `kqueue` tells of: what can be read, room to write, the end of a program, and what this program says itself.
+const TO_READ = -1
+const TO_WRITE = -2
+const PROCESS = -5
+const OWN = -10
+const BEGIN = 1
+const END = 2
+// Either end is closed.
+const IS_CLOSED = 0x8000
+const EVENT_BYTES = 32
+
+// Changes what `poll` tells of `what`, for `filter`: `facts` say more of it.
+function tell(
+  poll: i64,
+  what: i64,
+  filter: i32,
+  how: i32,
+  facts: i64,
+  tag: i64,
+): i64 {
+  const e = zeros(EVENT_BYTES)
+  putLong(e, 0, what)
+  putLong(e, 8, filter as i64 & 0xffff | how as i64 << 16 | facts << 32)
+  putLong(e, 24, tag)
+  return sys(KEVENT, poll, __bytes_address__(e), 1, 0)
+}
+
+function newPoll(): i64 { return kept(sys(KQUEUE), true) }
+
+function watchIn(poll: i64, how: i64, fd: i64, asks: i32, tag: i64): i64 {
+  let r: i64 = 0
+  for filter, k in [TO_READ, TO_WRITE] {
+    const isOn = how != 2 && (asks & [1, 4][k]) != 0
+    if !isOn && how == 1 { continue }
+    const one = tell(poll, fd, filter, if isOn { BEGIN } else { END }, 0, tag)
+    // It wasn't watched for that.
+    if one < 0 && !(one == -L_ENOENT && !isOn) { r = one }
+  }
+  return r
+}
+
+// Reading and writing are told apart here, and are one for the caller.
+function waitIn(
+  poll: i64,
+  into: u8[],
+  millis: i64,
+  _hears: boolean = false,
+): i64 {
+  const most = into.length ~/ 12
+  const e = zeros(most * EVENT_BYTES)
+  const time = zeros(16)
+  if millis > 0 {
+    putNanos(
+      time,
+      (if millis > 0x7fffffff { 0x7fffffff } else { millis }) * 1000000,
+    )
+  }
+  const r = __system__(
+    KEVENT,
+    poll,
+    0,
+    0,
+    __bytes_address__(e),
+    most as i64,
+    if millis < 0 { 0 } else { __bytes_address__(time) },
+  )
+  if r < 0 { return r }
+  let n = 0
+  for k in 0 until r as% i32 {
+    const at = k * EVENT_BYTES
+    const isOver = (word(e, at + 8) >> 16 & IS_CLOSED) != 0
+    // For a writer, an error is what Linux says then.
+    const what = if word(e, at + 8) as% i16 as i32 == TO_WRITE { if isOver { 12 } else { 4 } } else { 1 }
+    const tag = long(e, at + 24)
+    let to = 0
+    while to < n && long(into, 12 * to + 4) != tag { to += 1 }
+    if to == n {
+      n += 1
+      into[12 * to] = 0
+      putLong(into, 12 * to + 4, tag)
+    }
+    into[12 * to] = (into[12 * to] as i32 | what) as% u8
+  }
+  return n as i64
+}
+
+// It stays ready, since nobody takes the news out of it. The system may tell of the end a moment before it gives the exit code.
+function endOf(pid: i64): i64 {
+  const poll = newPoll()
+  if poll < 0 { return poll }
+  const EXITS: i64 = 0x80000000
+  const r = tell(poll, pid, PROCESS, BEGIN, EXITS, 0)
+  if r == -L_ESRCH {
+    // It has ended already.
+    tell(poll, 0, OWN, BEGIN, 0, 0)
+    tell(poll, 0, OWN, 0, 0x1000000, 0)
+  } else if r < 0 {
+    close(poll)
+    return r
+  }
+  return poll
+}
+
+function isOver(pid: i64): boolean {
+  // `struct proc_bsdshortinfo`, also of one that nobody has asked for yet.
+  const s = zeros(64)
+  const r = __system__(
+    ABOUT_PROCESS,
+    pid,
+    13,
+    1,
+    __bytes_address__(s),
+    s.length as i64,
+    0,
+  )
+  return r > 0 && word(s, 12) == 5
+}
+
+function withAllBelow(pid: i64): i64[] {
+  const out = [pid]
+  let k = 0
+  while k < out.length {
+    const some = zeros(4 * 4096)
+    const n = sys(
+      CHILDREN_OF,
+      out[k],
+      __bytes_address__(some),
+      some.length as i64,
+    )
+    for i in 0 until some.length ~/ 4 {
+      const below = word(some, 4 * i) as i64
+      if i as i64 >= n || below < 1 { break }
+      out.push(below)
+    }
+    k += 1
+  }
+  return out
+}
+
+// The system can't end a program with the one that started it.
+export function endWithStarter(_starter: i64 = 0) {}
+
+// What tells which signal came, and is ready from then on, so the wait for sockets ends by it too. It sees a signal whatever the
+// program does with it, and the code that the system calls for one (`arm64_mac.vl:onSignal`) has the next one end the program.
+let signals: i64 = -1
+const SIGNAL = -6
+function hear() {
+  signals = newPoll()
+  const main = pollHere()
+  const need = (r: i64) => {
+    if r < 0 { stop("vl: cannot wait for signals", r) }
+  }
+  need(signals)
+  need(main)
+  for n in HEARD { need(tell(signals, n as i64, SIGNAL, BEGIN, 0, 0)) }
+  need(tell(main, signals, TO_READ, BEGIN, 0, -1))
+  // The address, which signals wait meanwhile, and that the system goes on with a call that one interrupts.
+  const action = zeros(16)
+  putLong(action, 0, __signal_address__())
+  putLong(action, 8, 0x4002 | 2 << 32)
+  for n in HEARD { sys(SIGACTION, n as i64, __bytes_address__(action)) }
+}
+function heard(): i32 {
+  const e = zeros(EVENT_BYTES)
+  const now = zeros(16)
+  const n = __system__(
+    KEVENT,
+    signals,
+    0,
+    0,
+    __bytes_address__(e),
+    1,
+    __bytes_address__(now),
+  )
+  if n < 1 { return 0 }
+  close(signals)
+  return word(e, 0)
+}
+
+// ── sockets ──────────────────────────────────────────────────────────────────
+
+function newSocket(family: i32, isStream: boolean): i64 {
+  return kept(sys(SOCKET, family as i64, if isStream { 1 } else { 2 }), false)
+}
+// The system ends a waiting connection that it has no file number left for. So this looks for one first, and leaves it waiting.
+function acceptAt(fd: i64): i64 {
+  const room = sys(FCNTL, fd, F_DUPFD_CLOEXEC, 3)
+  if room < 0 { return room }
+  close(room)
+  return kept(sys(ACCEPT, fd), false)
+}
+function kindOfAddress(family: i32, size: i32): u8[] {
+  return [size as% u8, family as% u8]
+}
