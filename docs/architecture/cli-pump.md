@@ -53,7 +53,8 @@ compile was told of.
   rule for and reads the module with the readers of `compiler/wasm_read.vl`, which fail on a number that none has.
 - **A write that fails** leaves a plain file as it was, and no new file (`driver.vl:write`, `main.rs:write_file`).
 - **Its kept results** (`tools/vl/compile_cache.vl`). A kept result is served only where every fact that its compile was
-  told, of a file, a folder, a tool or by way of another kept result, has the same digest again. Each fact has a key:
+  told, of a file, a folder, a tool or by way of another kept result, has the same digest again: a length and xxh64,
+  which tell an edit, but not two files made to collide. The names of an action and a result are sha256. Each fact has a key:
   `driver.vl` notes it as the compiler is told it (`noteRead`), and `driver.vl:askAgain` asks for it anew, without ending
   or saying anything. What a lookup rests on is noted for whatever takes its result (`compile_cache.vl:kept`). Readers:
   `driver.vl:beginSession` (a whole command), `lookUpStep` (`-O`), and `native.vl:compileOrTake` (a test file, a case).
@@ -110,8 +111,8 @@ compile was told of.
   apply `-t` themselves, until the compiler hands the driver its plan (`cli.vl:cliTestPlanRun`).
 - Two judges can differ on a module: an engine accepts instructions that the validator has no rule for, all of which
   the compiler never writes. The engine's verdict goes with the Rust host.
-- `tools/vl/compile_cache.vl` has a copy of the cache's rules: which variables count, where the folder is, what is removed
-  from it, and the form of its files. The Rust host's copy (`compile_cache.rs`) goes with that host.
+- `tools/vl/compile_cache.vl` has a copy of the cache's rules: which variables count, where the folder is, and what is removed
+  from it. The form of its files is its own. The Rust host's copy (`compile_cache.rs`) goes with that host.
 - A tool is known by its path, its bytes and what it says of its version, so what else it reads (another program, a file,
   a variable) is not seen. The Rust host knows a tool by the same.
 - Which `vl` compiled is known by what the system says of its file, not by its bytes, so two builds to which a file system

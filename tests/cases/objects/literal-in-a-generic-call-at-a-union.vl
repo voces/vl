@@ -1,0 +1,122 @@
+// @run
+// A record written out for a union with a type parameter in it goes to the member that declares all of its fields, as at a
+// variable of the union's type, and says there what the type parameter is (T4.4, T9.6c).
+type Sized<T> = { v: f64, x: T } | { v: i32 }
+function isSized<T>(u: Sized<T>): boolean { return u is { x: T } }
+// @log true
+print(isSized({ v: 4, x: "s" }))
+
+// The type of a field that only the other member has says nothing of it.
+type Tagged<T> = { v: "b", n: string, m: i32 } | { v: T, m: u8 }
+function second<T>(u: Tagged<T>, _t: T): boolean { return u is { v: T, m: u8 } }
+// @log false
+print(second({ v: "b", n: "s", m: 3 }, 2.5))
+
+// A field may be left out that may be null.
+type Less = { v: f64[] }
+type More = { v: f64[], n: f64, m: f64 | null }
+const more: Less | More = { v: [1.5], n: 1.5 }
+function both<T>(a: T, b: T): boolean { return a == b }
+function last<T>(u: { v: T[] } | { v: T[], n: T, m: T | null }, _t: T): string {
+  return if u is { n: T } { "with n" } else { "without n" }
+}
+// @log true true with n
+print(
+  "\{[more].includes({ v: [1.5], n: 1.5 })} \{both({ v: [1.5], n: 1.5 }, more)} \{last({ v: [1.5], n: 1.5 }, 2.5)}",
+)
+
+// A record inside one goes to its own member, where the outer one fits several.
+type In = { v: i32 } | { v: i64, n: i32 }
+type Out = { k: "a", o: In } | { k: "b", o: In | null }
+function outer(k: "a", x: i32): Out { return { k, o: { v: x, n: 2 } } }
+const inner = outer("a", 1).o
+// @log true
+print(inner is { v: i64, n: i32 })
+
+// What a function returns may have a field more, as a variable may.
+type Ok<T> = { value: T }
+type Bad = { error: string }
+function valueOr<T>(r: Ok<T> | Bad, d: T): T {
+  return if r is Ok<T> { r.value } else { d }
+}
+function load(x: i32) { return { value: x, ms: 12 } }
+// @log 3
+print(valueOr(load(3), 2))
+
+// A member that takes a number as it is comes before one that takes it at another type.
+type Float = { v: f64 }
+type Any<T> = { v: T }
+function values<T>(u: Float | Any<T>): T[] {
+  return if u is Any<T> { [u.v] } else { [] }
+}
+// @log 1
+print(values({ v: 3 }).length)
+
+// A field that may be null counts the same left out and written as `null`.
+type Label<T> = { w: T, label: string | null }
+function labels<T>(u: { w: f64 } | Label<T>): T[] {
+  return if u is Label<T> { [u.w] } else { [] }
+}
+// @log 1 1
+print("\{labels({ w: 3 }).length} \{labels({ w: 3, label: null }).length}")
+
+// A member that can't take one of the fields says nothing, though it declares them all.
+type Res<T> = { value: T, err: string }
+  | { value: T | null, err: i32 }
+  | { value: T }
+function other<T>(_u: Res<T>, d: T): T { return d }
+// @log x
+print(other({ value: null, err: 3 }, "x"))
+
+// Nor does one that has the type parameter at a field that others have as a tag, and lacks the function.
+type Kind<T> = { kind: T } | { kind: "b", m: (x: i32) => T }
+function hasKind<T>(u: Kind<T>): boolean { return u is { m: (x: i32) => T } }
+// @log true
+print(hasKind({ kind: "b", m: (x) => x }))
+
+// What a function gives is heard beside null too.
+type Later<T> = { m: i32 } | { v: () => T, m: i32 } | null
+function isLater<T>(u: Later<T>): boolean { return u is { v: () => T, m: i32 } }
+const wide = [1].length as i64
+// @log true
+print(isLater({ v: () => wide, m: 1 }))
+
+// Where nothing says the type parameter, the numbers are made for the member that can take the record.
+type Part<T> = { v: string }
+  | { v: "a", n: f64, m: i32 }
+  | { v: boolean, n: i32, m: i32, q: T }
+function isPart<T>(u: Part<T>): boolean {
+  return u is { v: "a", n: f64, m: i32 }
+}
+// @log true
+print(isPart({ v: "a", n: 3, m: 3 }))
+
+// A variable of a small integer type in a field keeps that type for this.
+type Small<T> = { k: "a", v: T } | { k: "b", v: string, n: u8 }
+type Short<T> = { k: "a", v: T } | { k: "b", n: u8 }
+function small<T>(u: Small<T>): string { return u.k }
+function short<T>(u: Short<T>): string { return u.k }
+function callBoth(b: u8): string {
+  return small({ k: "b", v: "s", n: b }) + short({ k: "b", n: b })
+}
+// @log bb
+print(callBoth(3))
+function inList<T>(l: Small<T>[]): string { return l[0].k }
+function inside<T>(r: { o: Small<T> }): string { return r.o.k }
+function deeper(b: u8, c: boolean): string {
+  const chosen = small(
+    if c { { k: "b", v: "s", n: b } } else { { k: "b", v: "t", n: b } },
+  )
+  return inList([{ k: "b", v: "s", n: b }])
+    + inside({ o: { k: "b", v: "s", n: b } })
+    + chosen
+}
+// @log bbb
+print(deeper(3, true))
+
+// A whole number that is written out may go to a small type too, beside a variable.
+type Narrow<T> = { v: i32 | null, n: T, m: u8 } | { v: T, n: f64, m: f64 }
+function isNarrow<T>(u: Narrow<T>, _t: T): boolean { return u is { m: u8 } }
+const half = [1].length + 0.5
+// @log true
+print(isNarrow({ v: null, n: half, m: 3 }, half))

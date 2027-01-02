@@ -6,7 +6,7 @@
 import { setTestCompilerTrap } from "../../compiler/trap_site"
 import { getEnv } from "std:env"
 import { extend, findIndex, includes } from "std:array"
-import { i64le } from "std:bytes"
+import { encodeHex, i64le } from "std:bytes"
 import {
   EACCES,
   EEXIST,
@@ -44,6 +44,7 @@ import {
   writeBytes,
   writeLine,
 } from "std:io"
+import { sha256 } from "std:hash"
 import { min } from "std:math"
 import { basename, dirname, joinPath } from "std:path"
 import { EnvOverride, currentDir, exit, runProgram } from "std:process"
@@ -213,11 +214,12 @@ function absolute(path: string): string {
 // ── what the compiler is told, as the compile cache keeps it ─────────────────
 
 // What comes before the path in the name of a fact that is no file's text: the root of a module, the names in a
-// directory, a path with its links followed, and which tool a name stands for.
+// directory, a path with its links followed, which tool a name stands for, and the bytes of a file that may be no text.
 const ROOT_OF = "\0root:"
 const NAMES_IN = "\0dir:"
 const REAL_OF = "\0real:"
 const TOOL = "\0spawn:"
+const BYTES_OF = "\0bytes:"
 
 // The digest of fact `key` as it is now (`compile_cache.vl:lookUp`). What this program carries is no fact: it stands for its build.
 function askAgain(key: string): string {
@@ -234,6 +236,10 @@ function askAgain(key: string): string {
   if key.startsWith(TOOL) {
     return digestOfTool(key.slice(TOOL.length, key.length))
   }
+  if key.startsWith(BYTES_OF) {
+    const file = key.slice(BYTES_OF.length, key.length)
+    return if isPlain(file) { digestOfBytes(readFile(file)) } else { UNSURE }
+  }
   const path = pathOf(key)
   return if isPlain(path) { digestOfText(readFile(path)) } else { UNSURE }
 }
@@ -247,6 +253,11 @@ function digestOfText(bytes: u8[] | IoError): string {
     return if bytes.code == ENOENT { ABSENT } else { UNSURE }
   }
   return if decodeUtf8(bytes) is string { digestOf(bytes) } else { UNSURE }
+}
+
+// As `digestOfText`, for a file whose bytes the compiler is given as they are.
+function digestOfBytes(bytes: u8[] | IoError): string {
+  return if bytes is u8[] { digestOf(bytes) } else { digestOfText(bytes) }
 }
 
 function digestOfPath(path: string | IoError): string {
@@ -677,8 +688,15 @@ function serve(cmd: i32) {
     26 => cliAnswer(true, "", [])
     27 => runModule(ask)
     16 => {
+      const isOnce = isReading() && !isPlain(ask.path)
       const bytes = readFile(ask.path)
-      if bytes is IoError || !isScratch(ask.path) { lose() }
+      if isReading() && !isScratch(ask.path) {
+        noteRead(
+          BYTES_OF + ask.path,
+          if isOnce { UNSURE } else { digestOfBytes(bytes) },
+        )
+      }
+      if bytes is IoError && isScratch(ask.path) { lose() }
       if bytes is IoError {
         cliAnswer(false, "", [])
       } else {
@@ -899,7 +917,7 @@ function lookUpStep(ask: CliAsk) {
   step = null
   const action = actionOf(
     ask.path,
-    [...partsOf([ask.data]), digestOf(ask.bytes)],
+    [...partsOf([ask.data]), ask.bytes.sha256().encodeHex()],
   )
   const found = if action == null { null } else { lookUpKept(action) }
   if found != null && !found.isChecked {

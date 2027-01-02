@@ -29,7 +29,6 @@ import { mimpBegin } from "../../../../compiler/missing_import"
 import { Shape, shapeOf } from "../../../../compiler/native/collect"
 import { SMALL_SIZES } from "../../../../compiler/native/layout"
 import { nativeFile } from "../../../../compiler/native/program"
-import { SIGNALS_AT } from "../../../../compiler/native/thread_start"
 import { SERVED, moduleText } from "../../../../compiler/native/system"
 import { HERE, byArm, ranNative } from "../../support/native_ir"
 
@@ -151,8 +150,8 @@ every(3, (t) => {
 "
 const SLOW: readonly Change[] = [
   {
-    from: "  signals(worksAt, QUIET)\n  const to",
-    to: "  signals(worksAt, QUIET)\n  const end = monotonicNanos() + 20000000\n  while monotonicNanos() < end {}\n  const to",
+    from: "  noEnd(worksAt)\n  const to",
+    to: "  noEnd(worksAt)\n  const end = monotonicNanos() + 20000000\n  while monotonicNanos() < end {}\n  const to",
   },
 ]
 
@@ -260,7 +259,7 @@ const CHANGES: readonly Change[] = [
   {
     from: "function nextPart(to: i32): i32 {\n",
     to: "let seed: i64 = 1\nfunction nextPart(to: i32): i32 {\n"
-      + "  seed = (seed * 1103515245 + 12345 + mine ~/ 64) % 2147483648\n"
+      + "  seed = (seed * 1103515245 + 12345 + monotonicNanos() % 1000003 * 7919) % 2147483648\n"
       + "  const end = monotonicNanos() + seed ~/ 65536 % 3 * 60000\n"
       + "  while monotonicNanos() < end {}\n"
       + "  if seed ~/ 65536 % 300 == 0 { __trap__() }\n",
@@ -274,16 +273,16 @@ const WORKERS: readonly Change[] = [
     to: "most = MOST_HELPERS",
   },
   {
-    from: "function signals(",
+    from: "function serveAlone(",
     to: "let seed: i64 = 1\nfunction rest() {\n"
-      + "  seed = (seed * 1103515245 + 12345 + worksAt ~/ 64 + monotonicNanos() % 1000) % 2147483648\n"
+      + "  seed = (seed * 1103515245 + 12345 + monotonicNanos() % 1000003 * 7919) % 2147483648\n"
       + "  const end = monotonicNanos() + seed ~/ 65536 % 3 * 60000\n"
       + "  while monotonicNanos() < end {}\n"
-      + "  if seed ~/ 65536 % 50 == 0 { __trap__() }\n}\nfunction signals(",
+      + "  if seed ~/ 65536 % 50 == 0 { __trap__() }\n}\nfunction serveAlone(",
   },
   {
-    from: "      __run_job__(entry)\n      signals",
-    to: "      rest()\n      __run_job__(entry)\n      rest()\n      signals",
+    from: "      __run_job__(entry)\n      noEnd",
+    to: "      rest()\n      __run_job__(entry)\n      rest()\n      noEnd",
   },
   {
     from: "function giveAlone(at: i32, size: i32) {\n",
@@ -343,7 +342,7 @@ function fileOf(
   }
 }
 
-// Programs for macOS have one thread.
+// What limits the addresses of a program on Linux does nothing on macOS.
 function itOnLinux(name: string, test: () => void) {
   if !HERE.isMac { it(name, test) }
 }
@@ -356,7 +355,7 @@ function shapes(): Shape[] {
   ]
 }
 
-itOnLinux(
+it(
   "a native program has the same results with helpers that are late or end",
   () => {
     const file = fileOf(PROGRAM)
@@ -365,13 +364,13 @@ itOnLinux(
       expect(decodeUtf8Lossy(r.stdout)).toEqual("wrong: 0\n")
       expect(r.code).toEqual(134)
       const said = decodeUtf8Lossy(r.stderr)
-      expect(said.startsWith("HHH")).toEqual(true)
-      expect(said.includes("stopped at ")).toEqual(true)
+      // What it said tells more than that the words aren't there.
+      if !said.startsWith("HHH") || !said.includes("stopped at ") { fail(said) }
     }
   },
 )
 
-itOnLinux(
+it(
   "jobs in the background have the results of one thread with workers that are late or end",
   () => {
     const file = fileOf(ALONE, WORKERS)
@@ -380,13 +379,13 @@ itOnLinux(
       expect(decodeUtf8Lossy(r.stdout)).toEqual("wrong: 0\n")
       expect(r.code).toEqual(134)
       const said = decodeUtf8Lossy(r.stderr)
-      expect(said.startsWith("HHH")).toEqual(true)
-      expect(said.includes("stopped at ")).toEqual(true)
+      // What it said tells more than that the words aren't there.
+      if !said.startsWith("HHH") || !said.includes("stopped at ") { fail(said) }
     }
   },
 )
 
-itOnLinux(
+it(
   "a job that is cancelled as its worker is done leaves room for others",
   () => {
     const r = ranNative("late", fileOf(LATE, SLOW)(shapeOf(SMALL_SIZES, false)))
@@ -394,15 +393,7 @@ itOnLinux(
   },
 )
 
-it("the signals of a thread stand where its start reads them", () => {
-  expect(
-    read("compiler/native/threads.vl").includes("\nconst LOUD = \{SIGNALS_AT}\n"),
-  ).toEqual(
-    true,
-  )
-})
-
-itOnLinux("where no thread begins, the program runs one job a turn", () => {
+it("where no thread begins, the program runs one job a turn", () => {
   const r = ranNative(
     "here",
     fileOf(ALONE_HERE, NO_THREAD)(shapeOf(SMALL_SIZES, false)),
@@ -432,7 +423,7 @@ itOnLinux("a thread that has no memory for its constants runs no job", () => {
   }
 })
 
-itOnLinux("a loop that goes on for long gets helpers in its first call", () => {
+it("a loop that goes on for long gets helpers in its first call", () => {
   const r = ranNative(
     "once",
     fileOf(ONCE, LETTERS)(shapeOf(SMALL_SIZES, false)),
