@@ -73,8 +73,8 @@ which every way out waits for what its own call gives begins once more, with a v
 **Variables that functions share.** A module's variable that a function holds or an import can name is a **cell**
 (`Answer.cell`): an instance whose body is the value it begins with. Each module is walked until the types of its cells
 stand (`settleModule`), and then they are closed: a later module reads them and cannot change them
-([M7.1](../../spec/modules.md#m7-1)). A function whose types are not all written is walked there with those left out,
-so that what it stores whatever it is called with counts as well. A module of `std` is walked only as far as a program
+([M7.1](../../spec/modules.md#m7-1)). While a `let` has no written type, or nothing has filled a list yet, a function whose types are not all written is walked
+there with those left out, so that what it stores whatever it is called with counts as well. A module of `std` is walked only as far as a program
 uses it, so no other function of it counts, and one that only declares is started where
 code of the program uses its variables: every walk that code comes of, those of `mend` too, ends with `module.vl:settle`,
 which starts such modules and makes the calls of the loop. A top-level variable that no function holds and no import names is a local
@@ -313,6 +313,8 @@ what they do. It also builds one program again and again in processes of their o
   result type settles it.
 - A function in a list or map that holds the result, and that reads that list or map, is refused.
 - A `let` of a module that starts empty and is filled with the function's own results has the type of the first round.
+- A list that a module fills only with a parameter that has no written type, or below a test of it, is refused at that store:
+  `function f(t) { if t is i32 { xs.push([t]) } }`. Write the list's type.
 - A branch that no call reaches, in a function that is called, is not walked at `UNKNOWN`.
 - For a `let` with neither a type nor a value, a module's function above it, and a module's lambda, may store in it
   before the module does; a function declared between it and its first store is refused. An empty list as the first
