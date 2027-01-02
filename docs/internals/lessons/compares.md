@@ -6,7 +6,7 @@ Read before changing `==`, map keys, `has`, or the walk that compares recursive 
 
 - `==` compares two parts at the types that their places say. `overlaps.vl:namesPart` parts a `new` type from its base; `areOfOne` alone says when two parts are compared by content; `overlaps.vl:between` decides for two unions.
 - `==` has to be transitive. A walk of over 20,000 calls joins equal values into classes (`tracks.vl`), and a rule that isn't transitive gives a wrong `true` there without a word. The one exception, empty lists that a place hides (E3.1b), switches the walk to exact pairs (`equals.vl:mayLink`).
-- The answer is the same before and past a test. Each side that is not written out goes back to its type from before the test where names in it differ (`exprs.vl:asNamed`), whatever the other side is.
+- The answer is the same before and past a test. Each side that is not written out goes back to its type from before the test where names in it differ (`equality.vl:asNamed`), whatever the other side is.
 - The function that compares two values is named by the types of their variables, not by `Value.ty`. A side that got another type with no new variable needs a retag (`equals.vl:bothAre`).
 - A part read past a test at its base keeps its `new` type in `Value.named`, as a value of a `new` type over several does, so choices, new lists and deliveries keep it too. Don't add a second holder that only `==` reads: it is lost at the first step in between.
 - A field read past a test may come from several records, one of which has it only in a value of the program (`{ b: i32 }` with an extra `v`). `Value.also.each` has each; a test of the record then says which, and refuses where nothing tells.

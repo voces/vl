@@ -10,7 +10,7 @@ read as: every field of the member is stored, and holds something that the field
 are as one of the members that both may be.
 
 - `compiler/core/unions.vl:someWay`, `isOfWay`: which members a compare takes a stored record as.
-- `compiler/core/exprs.vl:pooled`: which compares call the function.
+- `compiler/core/equality.vl:pooled`: which compares call the function.
 - `compiler/core/overlaps.vl:between`: how two members are compared, in place and in the function.
 - `compiler/core/equals.vl`: the function (`bothAre`), with the other compares of [containers](containers.md).
 
