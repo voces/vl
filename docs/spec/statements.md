@@ -1511,7 +1511,8 @@ print(half(8))
 ```
 
 **In a lambda whose place has a function type**, such as an argument, a plain `return` gives `null` if the result type there
-allows `null` or is a type parameter. Another `return` in the lambda may then have a value:
+allows `null`, or is a type parameter that nothing else makes a type without `null`. Another `return` in the lambda may
+then have a value:
 
 ```vl
 function call(f: () => i32 | null): i32 | null { return f() }
@@ -1526,8 +1527,8 @@ print(halves[1]) // prints null
 If no `return` in it has a value, such a lambda returns nothing where a type parameter stands ([types.md
 §T1.4](types.md#t1-4)).
 
-**`return f()` where `f` returns nothing** is allowed in a function that returns nothing itself, or a `Task<null>`. It is
-refused in any other, also where a plain `return` gives `null`:
+**`return f()` where `f` returns nothing** is allowed in a function that returns nothing itself, or that has an `await`
+and returns a `Task<null>`. It is refused in any other, also where a plain `return` gives `null`:
 
 ```vl
 let count = 0
@@ -1544,7 +1545,7 @@ const t = tick(1) // refused: `tick(…)` returns no value (`void`), so it canno
 function save() { print("saved") }
 function find(n: i32): i32 | null {
   if n > 0 { return n }
-  return save() // refused: `save(…)` returns nothing, and a plain `return` gives `null`: write one after it
+  return save() // refused: `save(…)` returns nothing, and a plain `return` gives `null`: call it on its own line, then write `return`
 }
 ```
 

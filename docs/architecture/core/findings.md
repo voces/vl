@@ -237,7 +237,7 @@ The cases of `tests/cases/` name theirs with `@hint`, `@info` and `@warning`.
 - `unused-field` goes by the name alone: a field `name` that `x.name` or a walk reads in one record is told in none.
 - `b ?? n` for a boolean `b` offers an "or" also for an `n` that is no boolean, since the type of a default that is never
   used is not known. It offers none for `x!`, `(x ?? c)`, an `if` or a cast, which may be booleans too.
-- The note on a missing `return` is also given where the body has a bare `return` elsewhere, which then gives a null that the caller has to look for.
+- The note on a missing `return` is also given where the body has a bare `return` elsewhere, which is then refused and told to give a value too.
   It is not given where a function is wanted at a type that may be null or whose result is a type parameter, for
   `xs[0] += f(1)`, for an operator that a function declares, where an end lies in a `match` arm that never runs, or
   for a call of a variable that is one of two named functions, or that has a written type at another caller of the function.
