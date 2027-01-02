@@ -58,7 +58,7 @@ and the exit code of the x86-64 one, to compare on a Mac; with `--moves` every o
 ## Gaps
 
 - `https:` and `wss:` addresses check certificates against the issuers of `/etc/ssl/cert.pem`, not against what the keychain trusts.
-  LibreSSL also takes certificates with keys of 1,024 bits or signed with SHA-1, which OpenSSL refuses. A server with TLS 1.2 may ask to
+  LibreSSL also takes certificates with keys of 1,024 bits or signed with SHA-1, which newer versions of OpenSSL refuse. A server with TLS 1.2 may ask to
   agree anew in the middle of a connection, which LibreSSL can't refuse: what the program sends before both have ends the connection. macOS 11 has a
   LibreSSL that is too old, and opening an address there fails with an error.
 - Apple promises nothing for its LibreSSL: a later macOS may bring only one with another number, which `tls.vl` then has to name.
