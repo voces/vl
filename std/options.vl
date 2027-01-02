@@ -1,14 +1,13 @@
 // `std:options` — long command-line options read out of a list of arguments.
 //
 //     import { parseOptions, OptionError } from "std:options"
+//     const given = args.parseOptions(flags: ["verbose"], options: ["out"])
 //
-// Pure list work on any host: pass it `std:args`'s `programArgs()`, or any `string[]`. Only
-// `--name` options: no `-x` short forms (a `-x` stays positional), no clustering, no typed
+// Pure list work on any host: `args` is what `programArgs()` of `std:args` gives, once it `is string[]`, or any
+// `string[]`. Only `--name` options: no `-x` short forms (a `-x` stays positional), no clustering, no typed
 // values (parse a value with `std:fmt`), no defaults (`options["n"] ?? "v"`) and no help text.
 
-// The options a program takes, by name without the leading `--`: `flags` take no value,
-// `options` take exactly one. A name in both lists, an empty name or one with `=` traps.
-export type OptionSpec = { flags: string[], options: string[] }
+import { indexOf } from "std:str"
 
 // What `parseOptions` read: each flag given, each option's value, and the other arguments in
 // order.
@@ -27,17 +26,18 @@ export type OptionError = {
   msg: string,
 }
 
-// Reads `--flag`, `--option value` (the next argument, whatever it is) and `--option=value` out
-// of `self`, keeping every other argument positional, in order; after `--` all are positional.
-// An unknown name, an option with no value, a flag given one, or a name given twice is an
-// `OptionError`; a list-valued option is one value the caller splits.
+// Reads `--flag`, `--option value` (the next argument, whatever it is) and `--option=value` out of `self`; the rest stays
+// positional, in order, as does all after `--`. `flags` take no value, `options` exactly one, both named without the `--`.
+// An unknown name, one given twice, an option with no value or a flag given one is an `OptionError`; a list-valued option is
+// one value the caller splits. A name in both lists, an empty one or one with `=` traps.
 export function parseOptions(
   self: string[],
-  spec: OptionSpec,
+  flags: readonly string[] | null = null,
+  options: readonly string[] | null = null,
 ): ParsedOptions | OptionError {
-  const known = optionNames(spec)
-  const flags: Set<string> = Set()
-  const options: Map<string, string> = Map()
+  const known = optionNames(flags ?? [], options ?? [])
+  const on: Set<string> = Set()
+  const values: Map<string, string> = Map()
   const positional: string[] = []
   let i = 0
   let rest = false
@@ -56,7 +56,7 @@ export function parseOptions(
       value = name.slice(eq + 1, name.length)
       name = name.slice(0, eq)
     }
-    if flags.has(name) || options.has(name) {
+    if on.has(name) || values.has(name) {
       return {
         at: at,
         kind: "repeated",
@@ -73,7 +73,7 @@ export function parseOptions(
           msg: "options.parseOptions: --" + name + " takes no value",
         }
       }
-      flags.add(name)
+      on.add(name)
     } else if known.has(name) {
       if value == null {
         if i >= self.length {
@@ -87,7 +87,7 @@ export function parseOptions(
         value = self[i]
         i = i + 1
       }
-      options[name] = value
+      values[name] = value
     } else {
       return {
         at: at,
@@ -97,26 +97,26 @@ export function parseOptions(
       }
     }
   }
-  return { flags: flags, options: options, positional: positional }
+  return { flags: on, options: values, positional }
 }
 
-// Each name `spec` lists and which list holds it. Traps on a spec no argument list could use as
+// Each name in the two lists and which one holds it. Traps on names no argument list could use as
 // written: a name in both lists, or a name that is empty or holds `=`, which no `--name` can match.
-function optionNames(spec: OptionSpec) {
+function optionNames(flags: readonly string[], options: readonly string[]) {
   const known: Map<string, "flag" | "option"> = Map()
-  for n in spec.options { known[n] = "option" }
-  for n in spec.flags {
+  for n in options { known[n] = "option" }
+  for n in flags {
     checkName(n)
     if known[n] == "option" {
       __trap__("options.parseOptions: --" + n + " is both a flag and an option")
     }
     known[n] = "flag"
   }
-  for n in spec.options { checkName(n) }
+  for n in options { checkName(n) }
   return known
 }
 
-// Traps on a spec name no `--name` can match.
+// Traps on a name that no `--name` can match.
 function checkName(n: string) {
   if n.length == 0 || n.indexOf("=") >= 0 {
     __trap__("options.parseOptions: \"" + n + "\" cannot be an option name")

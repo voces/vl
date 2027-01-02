@@ -1524,8 +1524,21 @@ const halves = [8, 3].map((n) => { // an `(i32 | null)[]`
 print(halves[1]) // prints null
 ```
 
-If no `return` in it has a value, such a lambda returns nothing where a type parameter stands ([types.md
-§T1.4](types.md#t1-4)).
+If no `return` in it has a value, such a lambda returns nothing where the result type is a type parameter, alone or
+in a union ([types.md §T1.4](types.md#t1-4)).
+
+In a function with an `await`, a plain `return` is also allowed if every other `return` gives only `null`, as the awaited
+result of a function that returns nothing.
+
+```vl
+import { Task } from "std:task"
+
+function save(t: Task<i32>) { print(await t) }
+function ask(t: Task<i32>, c: boolean) { // gives a `Task<null>`
+  if c { return }
+  return await save(t)
+}
+```
 
 **`return f()` where `f` returns nothing** is allowed in a function that returns nothing itself, or that has an `await`
 and returns a `Task<null>`. It is refused in any other, also where a plain `return` gives `null`:
@@ -1563,6 +1576,10 @@ function f(): i32 {
 }
 print(f()) // prints 1
 ```
+
+> Status: partial: `return f()` of nothing is not refused in a function with an `await` whose result is a
+> `Task<i32 | null>`, if no other `return` gives a value but `null`. A plain `return` beside a value is refused in a lambda
+> that another lambda returns, if the function type of its place has a type parameter.
 
 ### <a id="s8-2"></a>**S8.2** Code that never returns
 

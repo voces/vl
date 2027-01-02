@@ -213,8 +213,8 @@ call(() => print(5)) // prints 5
 ```
 
 - A named function or a lambda that returns nothing can be used where a function type allows `null` as the
-  result. It gives `null` there. A lambda with braces that is written there can't `return` a call that returns nothing
-  ([statements.md §S8.1](statements.md#s8-1)). The same holds for a type parameter
+  result. It gives `null` there, but for a `return f()` in a lambda with braces see
+  [statements.md §S8.1](statements.md#s8-1). The same holds for a type parameter
   if the result of the called function is written as a union with it as a member, such as `T | Undone`, and every
   function that decides `T` returns nothing:
 
@@ -760,6 +760,11 @@ print(sum([1.5, 2.5])) // refused: argument 1: `t`: expected i32, got f64
 
 > Why: If arithmetic could change a variable's type, a calculation on one line could be refused because of
 > another line, such as `b ~/ 3` beside `b * 0.5`.
+
+> Status: partial: a use in a function value that nothing calls does not make the variable larger, and for a
+> module's own variable neither does one in a function that another module passes in, or that the module hands
+> out and only another calls. A variable whose own value also goes to an `i32` in the same function stays one.
+> Arithmetic on it may then wrap.
 
 ### <a id="t2-6"></a>**T2.6** Automatic number conversions
 

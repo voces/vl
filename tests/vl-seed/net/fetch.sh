@@ -42,4 +42,4 @@ echo "what differs under Node:"
 sed -E "/^secure, the first/,\$d; s/: (22|28|29|73) .*/: \1/" "$1/native" | diff - "$1/node"
 [ "$4" != --target=macos-arm64 ] || exit 0
 echo "where the loader only reports:"
-timeout 60 env LD_TRACE_LOADED_OBJECTS=1 "$1/fetch" $one $two $rest | grep "^secure, the first"
+timeout 60 env LD_TRACE_LOADED_OBJECTS=1 "$1/fetch" $one $two $rest | grep "^secure, the first" | sed 's#`[^`]*/ld-linux[^`]*`#the loader#'
