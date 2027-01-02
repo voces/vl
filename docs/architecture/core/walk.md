@@ -22,6 +22,9 @@ storage, on the order of functions (but see Gaps), on their number or on who ask
 3. `compiler/core/exprs.vl` and `compiler/core/stmts.vl` type each expression and write its code in
    the same step, as the IR's own statements ([`ir-unit`](../ir-unit.md)). Where the IR has a rep the
    code holds a core type, and where it has a function's number it holds the instance's key.
+   `walk_state.vl` holds the state of one walk (`Walk`) and what an expression leaves (`Value`), `values.vl` the
+   operands and variables made of those, and `into_places.vl` how a value gets into a place. Of the expressions,
+   `equality.vl` has the operators of two values and `choices.vl` the values that are one of several.
 4. `compiler/core/glance.vl` reads all the code once for what the whole file depends on, such as which types
    are compared. `compiler/core/unit.vl:buildProgram` gives each type its rep and each function its number, and
    hands every function to the IR's passes and lowering, one at a time.
@@ -209,14 +212,14 @@ written type, or a type parameter, then finds what the call's own types bring
 **Refusals.** A fault is a question the program answers badly, at a place
 (`compiler/core/asked.vl:Asked`). Questions with the same facts share a record, and each fact has a
 name: a type, a count, a written name, another node. A step reports one with
-`compiler/core/values.vl:fault`, and `compiler/core/words.vl:words` alone makes the message. A new
+`compiler/core/walk_state.vl:fault`, and `compiler/core/words.vl:words` alone makes the message. A new
 question is a name in its record's `q`, and `words.vl` doesn't compile until it has a sentence for it.
 
 **Two types without values.** `NEVER` is the type of what gives no value, a faulty expression too, and
 nothing after it is reported. `UNKNOWN` is the type of a value that nothing is known of: it fits every
 place, every operation on it gives another, and no fault rests on it. An instance walked with it is
 there for its faults, and no program holds its code. An arm whose value is `NEVER` ends in a stop that nothing reaches
-(`exprs.vl:chosen`), so that the code after the choice knows that it gives no value.
+(`choices.vl:chosen`), so that the code after the choice knows that it gives no value.
 
 **Where a mistake is reported.** Each instance keeps its own faults and calls, and
 `compiler/core/place.vl:placeFaults` places them once every instance is settled:

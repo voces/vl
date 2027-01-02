@@ -17,7 +17,7 @@ walk of the call, gives its types.
   several, and to `stands.vl:callThrough` for one of a written type.
 - `stands.vl:stood`: every function that goes to a written type.
 - `deliver.vl:agreeing` and `ofResult`: which of several function types a function takes, for every caller that asks.
-- `values.vl:isAt` and `values.vl:heldWithWritten`: which places hold a list, map or record that knows its functions by name.
+- `into_places.vl:isAt` and `into_places.vl:heldWithWritten`: which places hold a list, map or record that knows its functions by name.
   `storage.vl:allBroken`: what a write through one reaches, for `writes.vl` and `export_slots.vl:takeWritten`.
 - What a call through a written type may write is "anything" where a module is walked, since one above may put a function
   there: `nulls.vl:bumpCall` ends what tests showed, and `unused.vl:isLoud` keeps the call.
@@ -48,12 +48,12 @@ that calls with these arguments ask for. Its name ends in the arguments and coun
 only where a module makes it.
 A call that writes only the first ones has a signature with those in place of their type parameters (`generics.vl:atGiven`),
 and `boundBy` alone binds the rest, as if none were written (`Holes.told`). The type arguments at a call are those of the
-function that it calls: while `boundBy` asks what a function among the arguments gives, `values.vl:typeArgsAt` has none for it.
+function that it calls: while `boundBy` asks what a function among the arguments gives, `walk_state.vl:typeArgsAt` has none for it.
 
 **One of several functions.** A place with no type written has the set of functions that it may hold for its type, a union of
 known functions ([T9.14](../../spec/functions.md#t9-14)). A write adds to the set (`exprs.vl:store`), and the next round
 walks each call at the whole set, so a call counts the writes after it. The call (`sets.vl:callOneOf`) branches on the number
-and runs each function at the types of its own arguments, and gives each result at its own type (`exprs.vl:choose`). A set at
+and runs each function at the types of its own arguments, and gives each result at its own type (`choices.vl:choose`). A set at
 a written type stands there function by function. A `let` that begins with a generic function which the program names there
 takes only generic ones (`Binding.generic`, [T9.3](../../spec/functions.md#t9-3)).
 
@@ -72,7 +72,7 @@ parts too (`opens.vl:openSets`). Where its uses add a function, the call asks fo
 what another call of the function gives keeps its own set.
 
 **A list, a map or a record at a written type** is the same object, and each function in it stands at the type that the place
-has for it, at any depth (`values.vl:functionsInside`). A container of functions counts as one that varies
+has for it, at any depth (`into_places.vl:functionsInside`). A container of functions counts as one that varies
 (`types.vl:varies`), so the closing check asks every other name of it about a write through the written type (`writes.vl`). A
 test for a union member reads a record's other fields: its layout says nothing of its functions, so the test is refused where
 only their types differ (`looks.vl:functionsSay`).
@@ -194,9 +194,9 @@ to `F | G` is put at the one it fits. Where it fits both, it takes the one with 
 (`deliver.vl:agreeing`, `ofResult`). One with an unwritten parameter goes where what is written allows several only if it
 gives the same at each (`stands.vl:oneResult`, [T8.3](../../spec/functions.md#t8-3)). A lambda in place that could go to
 several is one like any other, and gets no types from them. Function types that meet stay several, so a choice keeps what
-each came as (`joins.vl:meets`), with the function that a `const` is known to hold (`values.vl:oneOf`). At a place of
-several function types each is of the one that it goes to there (`exprs.vl:choiceOfFunctions`). Every call, a method's such
-as `map` too, and a type parameter that its result says go through one type of them (`values.vl:calledAs`): the one that
+each came as (`joins.vl:meets`), with the function that a `const` is known to hold (`into_places.vl:oneOf`). At a place of
+several function types each is of the one that it goes to there (`choices.vl:choiceOfFunctions`). Every call, a method's such
+as `map` too, and a type parameter that its result says go through one type of them (`into_places.vl:calledAs`): the one that
 takes the others, or with the same parameters one that gives any result. Out of a variable of no written type the number
 says which it is (`unions.vl:byFunction`), and one that fits two types there is refused. A test asks whether the member fits
 the tested type, so a function put at `F` is a `G` too where `F` fits `G`. A function that came as a wider type than the
@@ -211,11 +211,11 @@ such a field out of one of several records stored alike tests the record first (
 out of it, or the program is refused. A variable or list that takes functions of the module and a value of type `F` holds the
 set and `F`. All of them are stored as one type (`shapes.vl:tellOne`), so such a list goes to a place of type `F[]` as it is,
 and the place keeps both types. A place whose type is a written function container claims it as the value's own only if the
-value's type names no function (`values.vl:isAt`). Any other value is held there, also where a variable or a new list meets
-one of type `F[]` (`values.vl:heldWithWritten`), so each write through the place is asked of the whole program
+value's type names no function (`into_places.vl:isAt`). Any other value is held there, also where a variable or a new list meets
+one of type `F[]` (`into_places.vl:heldWithWritten`), so each write through the place is asked of the whole program
 ([containers](containers.md)). What such a write reaches takes `F` beside its own functions in the next round
 (`export_slots.vl:takeWritten`), whichever module's function writes, also one that an export hands out and only a module
-above calls (`fillShown`), or the program is refused. Each of its functions then stands at `F` (`values.vl:functionsInside`),
+above calls (`fillShown`), or the program is refused. Each of its functions then stands at `F` (`into_places.vl:functionsInside`),
 and a call compares the number in the object with theirs before it goes to `F`'s dispatcher (`sets.vl:callOneOf`).
 
 **What a module above may put into an export's list.** A list, map or record field that an export hands out, and that can be

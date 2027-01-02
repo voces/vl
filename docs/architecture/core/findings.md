@@ -18,7 +18,7 @@ that may have no end (both below).
 
 A function's body is walked once for each set of types it is called with. A mistake counts when one
 walk makes it; a finding is the other way round, since code that does nothing for one caller may be what
-another needs. So each walk notes a yes or a no at the place (`values.vl:finds`, kept in
+another needs. So each walk notes a yes or a no at the place (`walk_state.vl:finds`, kept in
 `Instance.said`), and `findings.vl:agreed` joins them once the program has settled.
 
 Where a caller chooses a type of the body, by a parameter with no type or a type parameter, the walk with
@@ -51,7 +51,7 @@ A finding about a `??`, a `?.` or a `!` is marked from that operator (`findings.
 which may begin lines above. Of `a ?? b ?? c` where `a` is never null, one finding at the first `??` tells of all
 defaults behind it. A default that is never used is not walked, so the core gives no finding in it; in one that can
 be, as `b ?? c` in `a ?? (b ?? c)` for an `a` that may be null, a chain is told of apart. For a boolean the sentence also
-offers an "or" where a default is written as a test, a call, a name, a field or an element (`exprs.vl:orFor`). Of `a?.b?.c` where `a`
+offers an "or" where a default is written as a test, a call, a name, a field or an element (`choices.vl:orFor`). Of `a?.b?.c` where `a`
 is null, only the first `?.` is told of, and of `a!!` only the first `!` (`findings.vl:firstOfChains`).
 
 `words.vl:ofFinding` makes the sentence. `core_build.vl` adds each to the table of findings that
