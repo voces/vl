@@ -12,12 +12,31 @@ import { builtAt, inOrder, intoSlot, readOf, slotOf } from "./lists"
 import { openAt, rise } from "./opens"
 import { isSmall, shapeOf } from "./shapes"
 import { operation } from "./strings"
-import { BOOL, I32, NEVER, NOTHING, STR, VOID } from "./table"
+import {
+  BOOL,
+  F32,
+  F64,
+  I16,
+  I32,
+  I64,
+  NEVER,
+  NOTHING,
+  STR,
+  U16,
+  U32,
+  U64,
+  VOID,
+} from "./table"
+import { kindOf } from "./fits"
+import { hostCall } from "./hosts"
+import { refuse } from "./kinds"
+import { C_CALL } from "./machine_sigs"
+import { includes, join } from "std:str"
 import { Given, argumentsOf, logged, machineCall, valuesOf } from "./machine"
-import { listOf } from "./types"
+import { heldAt, listOf } from "./types"
 import { Value, Walk, fault, placeName } from "./walk_state"
 import { endsPath, isNum, noValue, plain, raisedTo } from "./values"
-import { deliverTo, noteRises } from "./into_places"
+import { argumentsAt, deliverTo, noteRises } from "./into_places"
 
 // What call `n` of function `name` gives, for a place of type `want` or -1, or null where it is none of these.
 export function floorCall(
@@ -39,8 +58,60 @@ export function floorCall(
     "__str_index_of__" => indexFrom(w, n, node)
     "__trap__" => trap(w, n, node)
     "__log__" => logged(w, n, node)
+    C_CALL => callOfC(w, n, node)
     _ => machineCall(w, name, n, node)
   }
+}
+
+// The letter that tells of an argument for C: that it is a whole number of one, two, four or eight bytes, a float or a list, or "".
+function cKind(w: Walk, t: i32): string {
+  const s = shapeOf(w.ts, t)
+  if s == F32 || s == F64 { return if s == F32 { "s" } else { "d" } }
+  if s == I64 || s == U64 { return "l" }
+  if s == I32 || s == U32 { return "w" }
+  if s == BOOL || isSmall(s) { return if s == I16 || s == U16 { "h" } else { "b" } }
+  return if kindOf(w.ts, t).form == "list" { "p" } else { "" }
+}
+
+// `__c_call__(f, stack, …)`. The name that the code calls has a letter for each argument, which says how C takes it.
+function callOfC(w: Walk, n: Given, node: i32): Value {
+  const own = n.given.map((_g) => -1)
+  own[0] = I64
+  own[1] = I64
+  const a = valuesOf(w, C_CALL, n, n.given, own, node)
+  if a == null { return noValue() }
+  const types = a.vs.map((v) => heldAt(w.ts, v.ty))
+  const kinds = types.slice(2, types.length).map((t) => cKind(w, t))
+  // C may write where it gets an address, and the program would not notice.
+  if types.some((t) => {
+    const k = kindOf(w.ts, t)
+    return k.form == "list" && !k.marks[0]
+  }) {
+    return refuse(
+      w,
+      node,
+      "C may write to what it gets: declare the list as `readonly` if it doesn't, or pass a `Buf` if it does",
+    )
+  }
+  if kinds.includes("") {
+    return refuse(
+      w,
+      node,
+      "a C function takes numbers, booleans, `string`, `Buf`, `Address`, types made from it, lists of numbers that are `readonly`, and each address also as `| null`",
+    )
+  }
+  const wrong = w.faults.length
+  const os = argumentsAt(w, n.given, types, types, a.vs, a.marks)
+  if w.faults.length > wrong { return noValue() }
+  return hostCall(
+    w,
+    C_CALL + join(kinds, ""),
+    false,
+    types,
+    n.sig.result,
+    os,
+    node,
+  )
 }
 
 // `__array_new__(length, fill)`.

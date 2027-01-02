@@ -2,9 +2,10 @@
 import { inObject } from "./layout"
 import { START_AT } from "./collect"
 import { Fn, Gen, Outside, inReg, moveAll, moveOf, refuse } from "./gen"
-import { getPart } from "./objects"
+import { getPart, numbersAddress } from "./objects"
 import { callAt, keptAt, laterAt } from "./chains"
 import { SAVES } from "./homes"
+import { C_CALL } from "../core/machine_sigs"
 import { NONE, Place } from "./machine"
 import { rawAt } from "./memory"
 import {
@@ -16,6 +17,7 @@ import {
   Asm,
   F0,
   F1,
+  HEAP_START,
   Machine,
   S0,
   S1,
@@ -44,7 +46,9 @@ import {
   whenIs,
 } from "./asm"
 import { mapIndexed } from "std:array"
-import { includes, join } from "std:str"
+import { includes, join, startsWith } from "std:str"
+import { max } from "std:math"
+import { Opnd } from "../ir"
 import { i32ToStr } from "../ast"
 import {
   C_MODULE,
@@ -182,6 +186,7 @@ export function systemCall(
       }
     }
     "__byte_at__" => a.m.read(a, "i8", memAt(inReg(g, fn, x[0], T0), 0), 0, T0)
+    "__heap_address__" => mov(a, T0, HEAP_START)
     "__start_address__" => mov(a, T0, memAt(THREAD, START_AT))
     "__signal_address__" => a.m.labelAddress(a, T0, g.runtime.signalled)
     "__way_back__" => movImm(a, T0, WAY_BACK)
@@ -242,11 +247,113 @@ export function systemCall(
       callOf(a, g.runtime.startProgram, 0)
     }
     _ => {
-      return false
+      if !name.startsWith(C_CALL) { return false }
+      callWith(g, fn, name.slice(C_CALL.length, name.length), x)
     }
   }
   if to != null { mov(a, to, T0) }
   return true
+}
+
+const FLOAT_ARGS_OF_C = 8
+
+// Where C takes an argument: in which of the words that `callWith` lays out for it, and how many bits into that.
+type OutPlace = { word: i32, shift: i32 }
+
+// That of each argument of `kinds` (`core/floor.vl:cKind`): first the words for whole registers, then those for float ones,
+// then the stack.
+function outPlaces(m: Machine, kinds: string): OutPlace[] {
+  let wholes = 0
+  let floats = 0
+  let bytes = 0
+  const out: OutPlace[] = []
+  for i in 0 until kinds.length {
+    const k = kinds.slice(i, i + 1)
+    const isFloat = k == "s" || k == "d"
+    if isFloat && floats < FLOAT_ARGS_OF_C {
+      out.push({ word: m.outArgs.length + floats, shift: 0 })
+      floats += 1
+    } else if !isFloat && wholes < m.outArgs.length {
+      out.push({ word: wholes, shift: 0 })
+      wholes += 1
+    } else {
+      const size = if m.isPacked { match k {
+        "b" => 1
+        "h" => 2
+        "w" | "s" => 4
+        _ => 8
+      } } else { 8 }
+      bytes = (bytes + size - 1) & ~(size - 1)
+      const word = m.outArgs.length + FLOAT_ARGS_OF_C + bytes ~/ 8
+      out.push({ word, shift: bytes % 8 * 8 })
+      bytes += size
+    }
+  }
+  return out
+}
+
+// The most words that a call may put on the stack for C.
+const MOST_OUT = 32
+
+// Calls the C function that `x` begins with, on the stack at the next, with the others as arguments of `kinds`. Their words go on
+// the program's own stack, where the code of `Outside.callWith` takes them from, so the address of a list is made after every
+// argument is there, and nothing but C gets it.
+function callWith(g: Gen, fn: Fn, kinds: string, x: Opnd[]) {
+  const a = g.a
+  const o = outsideOf(g)
+  const label = o.callWith ?? newLabel(a)
+  o.callWith = label
+  const at = outPlaces(a.m, kinds)
+  const inRegs = a.m.outArgs.length + FLOAT_ARGS_OF_C
+  let words = inRegs
+  for p in at { words = max(words, p.word + 1) }
+  if words - inRegs > MOST_OUT {
+    return refuse(g, "so many arguments for a C function")
+  }
+  for w in words - 1 to 0 step -1 {
+    const own = at.mapIndexed((_p, i) => i).filter((i) => at[i].word == w)
+    const isShared = own.length > 1 || own.some((i) => at[i].shift > 0)
+    if own.length == 0 || isShared { movImm(a, T0, 0) }
+    for i in own {
+      const k = kinds.slice(i, i + 1)
+      const to = if isShared { T1 } else { T0 }
+      outValue(g, fn, k, x[i + 2], to)
+      if !isShared { continue }
+      // One of fewer bytes than its word leaves nothing in front of it.
+      if k != "l" && k != "d" && k != "p" {
+        a.m.read(
+          a,
+          match k {
+            "b" => "i8"
+            "h" => "i16"
+            _ => "i32"
+          },
+          T1,
+          0,
+          T1,
+        )
+      }
+      if at[i].shift > 0 {
+        changeBy(a, "shl", T1, at[i].shift)
+      }
+      change(a, "or", T0, T1)
+    }
+    a.m.push(a, T0)
+  }
+  moveAll(a, [T0, A3].mapIndexed((p, i) => moveOf(g, fn, p, x[i])))
+  movImm(a, A0, (words - inRegs) as i64)
+  callOf(a, label, 0)
+  changeBy(a, "add", STACK, 8 * words)
+}
+
+// Puts what C gets for argument `o` of kind `kind` into register `to`, for a list the address of its first number, or 0 for null.
+function outValue(g: Gen, fn: Fn, kind: string, o: Opnd, to: i32) {
+  const a = g.a
+  if kind == "s" || kind == "d" {
+    return a.m.move(a, to, inReg(g, fn, o, F1), "f64")
+  }
+  if kind != "p" { return mov(a, to, inReg(g, fn, o, to)) }
+  numbersAddress(g, fn, o, to)
 }
 
 // Puts the address of the first of the bytes that `r` is given in `T0`.
@@ -411,6 +518,7 @@ function outsideOf(g: Gen): Outside {
   if had != null { return had }
   const o: Outside = {
     call: newLabel(g.a),
+    callWith: null,
     start: newLabel(g.a),
     back: newLabel(g.a),
     late: null,
@@ -424,7 +532,57 @@ const KEPT = [...SAVES.saved, ...SAVES.always].filter((r) => r != STACK)
 
 // How far below the beginning of C's stack the way back stands, and behind it what a call gave as an `f64`. `c.vl:load` lays out
 // that stack by it.
-const WAY_BACK = 1179648
+const WAY_BACK = 8519680
+
+function keep(a: Asm) {
+  for r in KEPT {
+    if r >= F0 { a.m.move(a, T1, r, "f64") }
+    a.m.push(a, if r >= F0 { T1 } else { r })
+  }
+}
+
+// The code that C comes back to, with the system's stack pointer `far` bytes above where the program's own stands.
+function comesBack(a: Asm, far: i32) {
+  a.m.comeBack(a, far)
+  for r in KEPT.reversed() {
+    a.m.pop(a, if r >= F0 { T1 } else { r })
+    if r >= F0 { a.m.move(a, r, T1, "f64") }
+  }
+  a.m.giveBack(a)
+}
+
+// Writes the code of `Outside.callWith`, which `callWith` hands its words, `A0` of them for C's stack. `T3` is where they are:
+// in C's stack they stand at the beginning, which is as far from `A3` in every call.
+function writeCallWith(a: Asm, label: i32) {
+  const inRegs = a.m.outArgs.length + FLOAT_ARGS_OF_C
+  const more = newLabel(a)
+  const ready = newLabel(a)
+  enter(a, label, "__c_call__")
+  keep(a)
+  a.m.address(a, T3, memAt(STACK, 8 * KEPT.length + a.m.entry))
+  mov(a, memAt(A3, -WAY_BACK), STACK)
+  changeBy(a, "sub", A3, 8 * MOST_OUT)
+  bind(a, more)
+  a.m.take(a, A0, 1, "lt", ready)
+  mov(a, T1, { base: T3, index: A0, scale: 3, disp: 8 * inRegs })
+  mov(a, { base: A3, index: A0, scale: 3, disp: 0 }, T1)
+  a.m.jump(a, more)
+  bind(a, ready)
+  a.m.toOutStack(a)
+  for i in 0 until FLOAT_ARGS_OF_C {
+    a.m.read(
+      a,
+      "f64",
+      memAt(T3, 8 * (a.m.outArgs.length + i)),
+      0,
+      F0 + i,
+    )
+  }
+  // `T3` may be the last of them.
+  for r, i in a.m.outArgs { mov(a, r, memAt(T3, 8 * i)) }
+  a.m.callOut(a)
+  comesBack(a, WAY_BACK - 8 * MOST_OUT)
+}
 
 // Writes the code of `Gen.outside` if the program uses it. `A3` is a stack for C, which checks no limit, so it isn't the program's. The
 // loader changes every register and knows only its stack, so the way back to the program's stands at a fixed distance from it, past
@@ -444,21 +602,14 @@ export function writeOutside(g: Gen) {
       a.m.labelAddress(a, T1, o.back)
       mov(a, memAt(A0, 0), T1)
     }
-    for r in KEPT {
-      if r >= F0 { a.m.move(a, T1, r, "f64") }
-      a.m.push(a, if r >= F0 { T1 } else { r })
-    }
+    keep(a)
     mov(a, memAt(A3, -WAY_BACK), STACK)
     if isCall { a.m.move(a, F0, T2, "f64") }
     a.m.leaveTo(a, isCall)
   }
   bind(a, o.back)
-  a.m.comeBack(a, WAY_BACK)
-  for r in KEPT.reversed() {
-    a.m.pop(a, if r >= F0 { T1 } else { r })
-    if r >= F0 { a.m.move(a, r, T1, "f64") }
-  }
-  a.m.giveBack(a)
+  comesBack(a, WAY_BACK)
+  if o.callWith != null { writeCallWith(a, o.callWith) }
   if o.late != null {
     enter(a, o.late, "__late_check__", false)
     a.code.push(...a.m.isLate)

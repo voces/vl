@@ -35,6 +35,9 @@ let bumpOff = 0
 // (unshared) or `Buf` (shared); 0 before either.
 let bumpPeak = 0
 
+// Where the last `keptBuffer` ends, or 0 before there is one: no release goes below it.
+let keptEnd = 0
+
 // `n` rounded up to the next multiple of `ALIGN`.
 function alignUp(n: i32): i32 {
   const slack = n & (ALIGN - 1)
@@ -209,6 +212,14 @@ export function Buffer(byteLength: i32): Buf {
   return { base: base, length: byteLength }
 }
 
+// A `Buffer` that stays for as long as the program runs, as for a C library that keeps its address: a `bufferRelease` that would
+// take it back stops the program. Every `Buf` made before it stays too.
+export function keptBuffer(byteLength: i32): Buf {
+  const b = Buffer(byteLength)
+  keptEnd = b.base + alignUp(byteLength)
+  return b
+}
+
 // The current bump pointer, to hand back to `bufferRelease`.
 export function bufferMark(): i32 {
   if __memory_shared__() {
@@ -224,10 +235,13 @@ export function bufferMark(): i32 {
 }
 
 // Reclaim every `Buf` since `mark`; treat each as dangling either way — reads and writes
-// through one go wrong silently. Traps on a misaligned `mark`, one below the first `Buf`, or
+// through one go wrong silently. Traps on a misaligned `mark`, one from before a `keptBuffer` or the first `Buf`, or
 // (unshared) one past the pointer; a stale mark need not trap. Shared, it reclaims nothing
 // unless this instance made every `Buf` from `mark` up, last and back to back; else it leaks.
 export function bufferRelease(mark: i32) {
+  if mark < keptEnd {
+    stop("std:buffer.bufferRelease: a `keptBuffer` was made after this mark, and it stays")
+  }
   const heap = __heap_base__()
   if __memory_shared__() {
     const first = heap + 8

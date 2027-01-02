@@ -1,0 +1,79 @@
+// What a native program does for `std:c`: it opens the C libraries that the program names, as `c.vl` describes, and reads what C
+// keeps. A native build adds this file, as module `std:native/library`, to each program that uses it. The calls of their
+// functions are `__c_call__` in `std/c.vl`.
+
+import {
+  floatGiven,
+  functionOf,
+  functionsOf,
+  libraryOf,
+  stackForC,
+} from "std:native/c"
+import { fs_real, ownFile, textAt } from "std:native/linux"
+import { decodeUtf8Lossy } from "std:utf8"
+
+const opened: i64[] = []
+let fault = ""
+
+// The bytes that the addresses of objects reach over.
+const HEAP_BYTES: i64 = 34359738368
+
+export function library_open(names: readonly u8[]): i32 {
+  const files: string[] = []
+  let from = 0
+  for c, i in names {
+    if c != 0 { continue }
+    files.push(decodeUtf8Lossy(names.slice(from, i)))
+    from = i + 1
+  }
+  const own = decodeUtf8Lossy(fs_real(ownFile()))
+  const folder = own.slice(0, own.lastIndexOf("/"))
+  const said = files.map((f) => "`\{f}`").join(" or ")
+  const l = {
+    user: "this program",
+    name: "library \{said}",
+    files: [...files.map((f) => "\{folder}/\{f}"), ...files],
+    hint: "it looks in the folder of the program and where the system keeps libraries",
+    functions: [],
+  }
+  // It is tried in a copy of the program first.
+  const all = functionsOf(l, (_f) => {})
+  const at = if all is string { all } else { libraryOf(l) }
+  if at is string {
+    fault = at
+    return -1
+  }
+  opened.push(at)
+  return opened.length - 1
+}
+
+export function library_fault(): u8[] { return fault.bytes() }
+
+export function library_function(id: i32, name: readonly u8[]): i64 {
+  return functionOf(opened[id], name)
+}
+
+export function library_stack(): i64 { return stackForC() }
+
+export function library_ready(): i32 {
+  __send_all__()
+  return 0
+}
+
+export function library_float(): i64 { return floatGiven() }
+
+export function library_address(at: i32): i64 { return __memory_address__(at) }
+
+export function library_is_lent(at: i64, from: i32, bytes: i32): i32 {
+  const heap = __heap_address__()
+  const own = __memory_address__(from)
+  return if at >= heap && at - heap < HEAP_BYTES
+    || at >= own && at - own < bytes as i64 { 1 } else { 0 }
+}
+
+export function library_text(at: i64): u8[] { return textAt(at) }
+
+export function library_copy(at: i64, to: i32, bytes: i32): i32 {
+  __copy_at__(__memory_address__(to), at, bytes as i64)
+  return 0
+}

@@ -12,6 +12,7 @@ import {
   ShapeForm,
   TS_APP,
   TS_ARR,
+  TS_FUNC,
   TS_INFER,
   TS_MAP,
   TS_NAME,
@@ -32,7 +33,7 @@ import { UNTOLD, readGlobal, stmt } from "./code"
 import { ANYTHING } from "./through_writes"
 import { isOpen } from "./opens"
 import { hasPart, isNew, membersOf, same, shapeOf } from "./shapes"
-import { BOOL, NEVER, NULL, UNKNOWN, keyedNamed } from "./table"
+import { BOOL, NEVER, NULL, UNKNOWN, VOID, keyedNamed } from "./table"
 import { typeAt } from "./tops"
 import { Value, Walk, bare, fault } from "./walk_state"
 import { endsPath, mayBeNull, noValue, unbuilt } from "./values"
@@ -223,6 +224,8 @@ function fits(w: Walk, t: i32, p: i32, names: Map<string, i32>): boolean {
   if kind == TS_NAME && KINDS.includes(tsTextAt(at)) {
     return isKind(w, t, tsTextAt(at))
   }
+  // Only std asks for it.
+  if kind == TS_NAME && tsTextAt(at) == "void" { return t == VOID }
   if shapeInferRows(p).length > 0 {
     return namesParts(p) && !isNew(w.ts, t) && binds(w, t, p, at, names)
   }
@@ -263,6 +266,16 @@ function binds(
     return true
   }
   const n = kindOf(w.ts, t)
+  if kind == TS_FUNC {
+    // One that a call may leave a parameter out of fits none.
+    if n.form != "func"
+      || n.kids.length != tsKidN(at)
+      || n.marks.some((isOptional) => isOptional) {
+      return false
+    }
+    for k, i in n.kids { names[tsTextAt(unwrapped(tsKidAt(at, i)))] = k }
+    return true
+  }
   const named = if kind == TS_APP { keyedNamed(tsTextAt(at)) } else { null }
   if kind == TS_ARR || kind == TS_APP && named?.form == "set" {
     if n.form != (if kind == TS_ARR { "list" } else { "set" })
@@ -291,7 +304,17 @@ function binds(
 
 // Whether pattern `p`, which has an `infer`, is one of the forms that may (T9.11f).
 export function namesParts(p: i32): boolean {
-  return shapeNullInferPat(p) || takesParts(annTsOf(p))
+  return shapeNullInferPat(p) || takesParts(annTsOf(p)) || isOfFunction(p)
+}
+
+// Whether pattern `p` is of a function, with an `infer` for each parameter and for what it gives. Only std has one.
+export function isOfFunction(p: i32): boolean {
+  const at = unwrapped(annTsOf(p))
+  if at < 0 || tsKindAt(at) != TS_FUNC { return false }
+  for k in 0 until tsKidN(at) {
+    if tsKindAt(unwrapped(tsKidAt(at, k))) != TS_INFER { return false }
+  }
+  return true
 }
 
 // Whether the pattern spelled at `ts` is of one list, map or set, with an `infer` for a whole part alone.
