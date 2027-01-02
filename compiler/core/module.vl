@@ -1270,18 +1270,24 @@ function statementsOf(m: Module): i32[] {
 // Walks the functions of `m` whose parameters' types are all written, and gives them.
 function walkRest(run: Run, m: Module): Instance[] {
   const out: Instance[] = []
-  // A list that nothing has filled yet has its type from them as well.
-  const { opens } = newWalk(run, startOf(m))
-  const isUnfilled = (c: Instance) => isOpen(opens, given(opens, c.result))
-  const loose = m.cells.some(
-    (c) => c.open && (!isFixed(c.decl) || isUnfilled(c)),
-  )
-  eachFunction(run, m, (sig, at, node) => {
+  const open = m.cells.filter((c) => c.open)
+  const loose = open.some((c) => !isFixed(c.decl))
+  eachFunction(run, m, (sig, at, node, _top) => {
     // What a function stores whatever it is called with counts for the variables too.
     const whole = isWhole(sig)
     if !whole && (!loose || hasBound(node)) { return }
     const i = at(NEVER)
     if whole && !m.dep { out.push(i) }
+    walkAsked(run)
+  })
+  const { opens } = newWalk(run, startOf(m))
+  if loose || !open.some((c) => isOpen(opens, given(opens, c.result))) {
+    return out
+  }
+  // A list that is still empty has its type from the exported ones, which nothing in `m` may call.
+  eachFunction(run, m, (sig, at, node, top) => {
+    if isWhole(sig) || hasBound(node) || !declHasExportKw(top) { return }
+    at(NEVER)
     walkAsked(run)
   })
   return out
@@ -1565,11 +1571,11 @@ function noteNamed(
 }
 
 // Calls `visit` with each function that `m` declares: its written types, what asks for it with another
-// type in place of each unwritten one, and its node. At `UNKNOWN` its type parameters stand for themselves.
+// type in place of each unwritten one, its node and its statement. At `UNKNOWN` its type parameters stand for themselves.
 function eachFunction(
   run: Run,
   m: Module,
-  visit: (sig: Signature, at: (g: i32) => Instance, node: i32) => void,
+  visit: (sig: Signature, at: (g: i32) => Instance, node: i32, top: i32) => void,
 ) {
   const w = newWalk(run, startOf(m))
   for s in statementsOf(m) {
@@ -1597,7 +1603,7 @@ function eachFunction(
         false,
       )
     }
-    visit(sig, at, a.node)
+    visit(sig, at, a.node, s)
   }
 }
 
