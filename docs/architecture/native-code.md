@@ -8,8 +8,7 @@
 its processor's `compiler/native/x64.vl` or `arm64.vl` alone makes the instructions, each operand exactly. Whenever a collection of new objects starts, every place in an old object
 or a constant that refers to a new one has its mark, and no frame beyond the watch in the stack has run since the last one. While old objects are marked, no reference in an old object or a constant is overwritten before the object it leads to has its bit or is on the list of those to read. Every address behind a call has the place of the statement that the call was written for, so a pass
 that copies, replaces or drops a statement moves its spans. Every byte of code has one place, and one way back to its caller
-whatever way the code came there. Every timer and socket has one owner, given when it is made. No thread reads or writes another one's stack, block, heap or raw memory: what
-they share is one mapping, whose words are all atomic and whose bytes belong to one of them at a time.
+whatever way the code came there. Every timer and socket has one owner, given when it is made.
 
 ## Prevents by construction
 
@@ -30,8 +29,7 @@ that knows the processor: flags are no part of `Machine`, and only the files of 
 `tests/vl/native/x64.test.vl` checks. A way on behind a construct whose arms
 all end, as only the assembler is asked for one (`asm.vl:isOver`), and an arm written later goes to no label around it
 (`code.vl:branchesOut`). A native test reported as passed while a timer or socket that its body
-made, or that a call of one of those made, is still open. A collection that another thread's objects have a part in, or a module's variable that a job finds changed
-by another thread: both are reached only through a thread's own block.
+made, or that a call of one of those made, is still open.
 
 ## Interface
 
@@ -72,20 +70,8 @@ by another thread: both are reached only through a thread's own block.
   mapping; before that only `Runtime.early` may be called, which writes to a file. It holds the state of the prints, the stack's limit, the
   heap's words, the module's variables, the bytes that wait to be printed and an entry for each of the heap's blocks,
   laid out beside `OUT_LEN` in `compiler/native/gen.vl`. They are reached through a register, and not by their distance
-  from the code, so that each thread can have its own. The word for the heap's start is the source, and `HEAP_START`
+  from the code, so that each thread has its own ([`native-threads`](native-threads.md)). The word for the heap's start is the source, and `HEAP_START`
   a copy that the first code loads.
-- **Threads.** On Linux the jobs of `std:thread` run on threads of their own beside the program's ([`jobs`](core/jobs.md), "Helpers"). All that the code writes hangs on
-  `THREAD` and `HEAP_START`, so a thread is a second program in the same addresses: a stack, a block with its own copy of the module's variables, and a heap with its own raw memory
-  and its own constants. **No thread has a reference into another one's heap**, so each collects its own whenever it must, and no other one waits.
-  `thread_start.vl:writeThreads` writes how one starts, and how it ends: it gives its memory back. Then it is in `threads.vl:thread_serve`, which waits for
-  calls. What the threads share is one mapping of numbers and bytes. `threads.vl` alone knows it, and reaches its words by the atomic operations below.
-  - A thread runs no top level. `Closed.jobs` names what it runs in place of that, the function that it then is in, and the jobs (`core/unit.vl`).
-  - A job that stops comes to `start.vl:writeStopped` like the program, which goes to `Runtime.over` there: the thread ends, its output goes nowhere, and the program goes on.
-  - No signal reaches these threads, so `onStop` and the end of a child program are the program's own. The program's end ends them all.
-  - A thread serves only once all its constants are made (`collect.vl:SERVES_AT`). One that has no memory for them ends.
-  - What a call wrote into the shared bytes, and the heap of each thread, stay until the program ends. So a large call costs its memory once more, and once for each
-    thread that reads its input.
-  - In a program that asks for no jobs there are a few words in the block that stay 0, and a question to one of them before each write of its output.
 - **Input.** `compiler/core/closed.vl:Closed`: the functions after every pass that both backends share, the types of
   their objects, what the module's variables hold first, and the host's functions by name. A build for `-O` makes it,
   and only where `compiler/core_build.vl:keepClosed` was called, which has it leave the wasm file out. `Closed.externs` names
@@ -332,8 +318,7 @@ by another thread: both are reached only through a thread's own block.
   indexes that name another variable. `tests/vl/core/linked/native.vl` runs a fixed set of cases,
   with every operation, on lists, texts, maps and sets also with every kind of element and key, that `tests/cases` reaches without an import, against their own `@log` and `@trap` lines, as
   built, and in the smallest and the largest sizes while objects move; one that is refused fails. `tests/vl/core/linked/native_host.vl` runs one text both natively and on the
-  host of the test, and compares every line on files, links, trees, programs and clocks. `native_threads.vl` beside it has seven threads help that are late at random
-  and stop in the middle of a call. `tests/vl-seed/vl_host_in_vl.test.vl` has the compiler
+  host of the test, and compares every line on files, links, trees, programs and clocks. `tests/vl-seed/vl_host_in_vl.test.vl` has the compiler
   compile itself twice, the second time as the native program, to the same file, and build the wasm compiler with no tool in
   reach. A change to
   `compiler/native/` also runs `vl run scripts/native.vl -- grade` by hand, also with `--moves` and `--sizes`, which
@@ -344,10 +329,10 @@ by another thread: both are reached only through a thread's own block.
 ## Status and gaps
 
 Programs are made for Linux on x86-64 and on 64-bit ARM, and for macOS on 64-bit ARM ([`native-macos`](native-macos.md)). `system.vl:moduleText` gives `linux.vl` the numbers of its
-processor (`Machine.linux`). `vl run --profile` reads x86-64 alone (`tools/vl/profile.vl`), and of a program with several threads only the first.
+processor (`Machine.linux`). `vl run --profile` reads x86-64 alone (`tools/vl/profile.vl`).
 
 It compiles numbers, vectors, booleans, control flow, calls between known functions, module variables, records, boxes, values of
-several types, function values, lists, texts, maps, sets, raw memory, atomic operations, prints, and what std asks of a host. `background` runs its jobs on the program's own thread, as all jobs do on macOS. It
+several types, function values, lists, texts, maps, sets, raw memory, atomic operations, prints, and what std asks of a host. It
 refuses a function with more than six parameters of 16 bytes, a record of more than 128 KiB, one given back of more numbers than there are registers for
 results (`homes.vl:resultHomes`), `std:wasm` and what a program declares
 `extern` itself, but for the clocks and random bytes that std has too and what `given` has. Raw memory ends at 2 GiB, and what it takes is not counted

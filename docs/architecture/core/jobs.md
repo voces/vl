@@ -128,7 +128,7 @@ the size of the memory may differ, which the message of a failed `Buffer` names.
 
 In a page, in Node and in Bun, workers help with a call. `std/thread.vl:sent` and `sentInto` are the caller's side, `serve` is the helper's,
 `std/parcel.vl` writes values as bytes and reads them, and `runtime/loader.js:helpersFor` has the workers and the shared bytes. A native program on Linux has threads in place of
-workers, and `compiler/native/threads.vl` in place of the loader, by the same rules.
+workers ([`native-threads`](../native-threads.md)), and `compiler/native/threads.vl` in place of the loader, by the same rules.
 
 **The caller is the plain loop.** It goes through the parts of the loop from the first to the last, and runs each, unless a
 helper has finished it. Helpers take parts from the end. So:
