@@ -61,6 +61,8 @@ import {
 import { Solve } from "./solve"
 export { Binding, Local } from "./record"
 import {
+  I32,
+  NEAR,
   NEVER,
   Remade,
   Types,
@@ -112,6 +114,7 @@ export function binding(
     starts: null,
     fixed,
     width,
+    keeper: "",
     writes: 0,
     from: -1,
     brought: -1,
@@ -514,6 +517,8 @@ export type Walk = {
   wroteLog: { slot: i32, was: i32 }[],
   // The declarations of records that nothing but their own name reaches (`nulls.vl:notesAlone`).
   alone: Map<i32, boolean>,
+  // The functions that it handed numbers of its own to, by where they keep their needs (`hearsNeeds`).
+  toHear: { name: string, node: i32, around: Binding[] }[],
   // The calls that made what they gave (`Instance.isMaker`), as `Made.at` names them.
   makers: Map<i32, boolean>,
   // The type that each part read at a node has where no test is counted.
@@ -824,6 +829,16 @@ export type Run = {
   opens: Map<i32, OpenType>,
   // By name: what a function gave an open part of the one around it once that had ended, in the module being walked.
   filled: Map<i32, i32>,
+  // The sizes that uses gave numbers of the module being walked, by what keeps them and where they begin, and the functions
+  // being walked that have a number whose size is new. Whether the types that this round found may be of the one before
+  // (`module.vl:settleModule`).
+  sizes: Map<string, Map<i32, i32>>,
+  resizes: Set<string>,
+  resized: boolean,
+  // Each type that a function in this module gave a place or a variable of another one that began without one, and where in
+  // that list each function and shared variable began, which has a -1 there.
+  learned: i32[],
+  begunAt: Map<string, i32>,
   bases: Map<i32, i32>,
   remade: Map<i32, Remade>,
   statement: (w: Walk, node: i32) => void,
@@ -1014,8 +1029,31 @@ export function placeName(w: Walk, node: i32): string {
   return if w.m === w.i.home { own } else { own + "@" + w.m.key }
 }
 
+// What the sizes of the numbers that `i` keeps go by (`Run.sizes`).
+export function sizesOf(i: Instance): string {
+  return if i.near { NEAR + i.key } else { i.key }
+}
+
+// Notes where in `Run.learned` `i` began, if it is new since the module began anew.
+export function noteBegun(run: Run, i: Instance) {
+  const key = sizesOf(i)
+  if run.begunAt.has(key) { return }
+  run.begunAt[key] = run.learned.length
+  run.learned.push(-1)
+}
+
+// Gives the numbers that `i` keeps the sizes that are known of them. One that is an `i32` by a use stays so.
+export function sized(run: Run, i: Instance) {
+  noteBegun(run, i)
+  for node, to in run.sizes[sizesOf(i)] ?? Map<i32, i32>() {
+    if to == I32 { i.narrow[node] = true }
+    else if !i.raised.has(node) { i.raised[node] = to }
+  }
+}
+
 function madeWalk(run: Run, i: Instance): Walk {
   run.walks += 1
+  sized(run, i)
   return {
     turn: run.walks,
     ts: run.ts,
@@ -1103,6 +1141,7 @@ function madeWalk(run: Run, i: Instance): Walk {
     wroteLog: [],
     alone: Map(),
     makers: Map(),
+    toHear: [],
     raw: Map(),
     guards: Map(),
     gotten: Map(),
@@ -1153,6 +1192,7 @@ function madeWalk(run: Run, i: Instance): Walk {
       endless: false,
       others: [],
       filled: run.filled,
+      learned: run.learned,
       bases: run.bases,
       remade: run.remade,
       fed: run.fed,

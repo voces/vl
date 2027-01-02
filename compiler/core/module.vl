@@ -144,8 +144,8 @@ import {
 } from "./annotations"
 import { literalInto, literalOf, narrowedTo, restored } from "./unions"
 import { writtenPast } from "./grants"
-import { Run, askAmong, isForNative, newWalk } from "./walk_state"
-import { funcAt, lambdaAt } from "./values"
+import { Run, askAmong, isForNative, newWalk, sized } from "./walk_state"
+import { funcAt, keepsNeeds, lambdaAt, resizesAll } from "./values"
 import {
   declNameTokOf,
   fnTpBoundOf,
@@ -240,6 +240,11 @@ export function newRun(
     solve: newSolve(ts),
     opens: Map(),
     filled: Map(),
+    sizes: Map(),
+    resizes: Set(),
+    resized: false,
+    learned: [],
+    begunAt: Map(),
     bases: Map(),
     remade: Map(),
     statement,
@@ -644,6 +649,9 @@ function settleModule(
   run.tags = newTags(m.key, run.tags)
   m.begun = false
   run.filled = Map()
+  run.sizes = Map()
+  run.learned = []
+  run.begunAt = Map()
   run.bases = Map()
   m.start = start
   const kept = keptOf(run, m, start, before)
@@ -668,6 +676,7 @@ function settleModule(
   let fills = 0
   let hands = 0
   let wasHanded = false
+  let mostSizes = 0
   const growing: Growing = { types: Map(), names: "", times: 0 }
   const tells: Tells = { refused: 0, guessed: 0, mayTake: true }
   let own: Instance[] = []
@@ -687,6 +696,10 @@ function settleModule(
     walkAsked(run)
     own = if isStd(m) { [] } else { walkRest(run, m) }
     run.begins = false
+    if resizesAll(run, start) {
+      run.resized = true
+      run.stale = true
+    }
     if m.begun && !run.stale {
       dropLeft(run, m, [start].concat(m.cells).concat(own), before)
     }
@@ -735,23 +748,28 @@ function settleModule(
       break
     }
     if run.waited { waits += 1 } else { rounds += 1 }
-    if !isFilled || tellsMore || run.drops || isHanded {
+    if !isFilled || tellsMore || run.drops || isHanded || run.resized {
+      // What a call gives depends on the sizes that are known. Each new one has that asked again once, as a try that
+      // is dropped may have given numbers their sizes, and takes them along.
+      let known = 0
+      for all in run.sizes.values() { known += all.length }
+      const asksAnew = tellsMore || run.resized && known > mostSizes
+      if known > mostSizes { mostSizes = known }
+      if run.drops { run.sizes = Map() }
       // The start and the variables may know functions that filled a list of another type, what a call gave before its
-      // place said more, or new values at a type that the facts handed over rule out.
-      for i in [start]
-        .concat(m.cells)
-        .concat(run.commons.values().slice(commons, run.commons.length)) {
-        i.raised = Map()
-        i.compared = NO_COMPARED
-        i.opens = Map()
-        if tellsMore { i.shorts = Set() }
-      }
-      if tellsMore {
+      // place said more, new values at a type that the facts handed over rule out, or what a number of another size gave.
+      forgetTypes(
+        run,
+        [start]
+          .concat(m.cells)
+          .concat(run.commons.values().slice(commons, run.commons.length)),
+        asksAnew,
+      )
+      if asksAnew {
         run.dropped = Set()
         run.solve.firm = Map()
-      } else if !isFilled {
-        fills += 1
       }
+      if !run.resized && !tellsMore && !isFilled { fills += 1 }
       rounds = 0
     } else if wasHanded {
       // A variable whose type went has it again from this round on. An open part may have taken what it began with.
@@ -813,6 +831,8 @@ function beginRound(run: Run, mayWait: boolean) {
   run.roundKnew = knows
   run.waited = false
   run.drops = false
+  run.resized = false
+  run.resizes = Set()
   run.hands = Map()
   run.stale = false
   run.takes.wanted = false
@@ -823,9 +843,12 @@ function beginRound(run: Run, mayWait: boolean) {
   run.retold = Map()
 }
 
-// Lets the variables of common_vars.vl made until now keep their types.
+// Lets the variables of common_vars.vl made until now keep their types. A module above may be the first to call a function
+// that needs a number as something.
 function closeCommons(run: Run) {
-  for h in run.commons.values() { h.at = SETTLED }
+  for h in run.commons.values() {
+    if !keepsNeeds(h) { h.at = SETTLED }
+  }
 }
 
 // `i`, if there is one.
@@ -886,6 +909,22 @@ function tellsIn(
   return true
 }
 
+// Has the next round find anew the types that `all` keep, from the sizes known by now.
+function forgetTypes(run: Run, all: Instance[], asksAnew: boolean) {
+  for i in all {
+    i.raised = Map()
+    i.compared = NO_COMPARED
+    i.opens = Map()
+    if asksAnew { i.shorts = Set() }
+    sized(run, i)
+  }
+  if run.resized {
+    run.filled = Map()
+    run.learned = []
+    run.begunAt = Map()
+  }
+}
+
 // What `ask` gives, functions of `m` asked for once no module is open: it is run again until the variables of
 // common_vars.vl in them keep their types. `mayTake` is false where the walk may have mistakes that aren't told.
 function askStill(
@@ -908,6 +947,10 @@ function askStill(
     beginRound(run, waits < most())
     const out = ask()
     walkAsked(run)
+    if m.start != null && resizesAll(run, m.start) {
+      run.resized = true
+      run.stale = true
+    }
     const tellsMore = !run.stale
       && tellsIn(
       run,
@@ -926,6 +969,14 @@ function askStill(
       return out
     }
     if run.waited { waits += 1 } else { rounds += 1 }
+    if run.resized {
+      forgetTypes(
+        run,
+        run.commons.values().slice(commons, run.commons.length),
+        false,
+      )
+      rounds = 0
+    }
     letGo(run, before)
   }
 }
