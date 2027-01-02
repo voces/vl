@@ -206,7 +206,8 @@ so it shows a `root:` import from a file with no root as the no-root refusal.
 A release binary has the seed built in, so it has no `build/vl-compiler.wasm` to keep a
 `.cwasm` file beside. It caches the seed's compiled form under `$VL_CACHE_DIR`, else
 `$XDG_CACHE_HOME/vl`, else `$HOME/.cache/vl`, else `%LOCALAPPDATA%\vl`. The first run on a
-machine takes a few seconds to compile the seed; later runs start in milliseconds. The cache is
+machine takes a few seconds to compile the seed; later runs start in milliseconds. The Linux download is machine code already, so
+it keeps only your programs there. The cache is
 keyed by content and repairs itself. A development build, which reads its seed from a file, also
 keeps the last seed's machine code per function (`functions-*.bin`, about 90 MB), so a rebuilt
 compiler recompiles only the functions that changed; `VL_CACHE_TRACE=1` prints how many were
@@ -254,7 +255,7 @@ was built with `vl build --names`. `--profile=perf` writes `/tmp/perf-<pid>.map`
 `jit-<pid>.dump` for `perf record -k mono` and `perf inject --jit`. `--profile` runs on wasmtime
 only, so `--engine=node` and the other JS engines refuse it: use that engine's own profiler.
 
-`--profile=lines` writes no file. It prints one text report by source line, meant to be read as it
+`--profile=lines` writes no file, and on Linux only the download whose name ends in `-rust` has it. It prints one text report by source line, meant to be read as it
 is, by a person or a language model:
 
 ```
