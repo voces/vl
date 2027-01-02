@@ -160,6 +160,7 @@ import { openedType, slotType, unproved } from "./types"
 import { recordNode } from "./records"
 import { findsSeveral } from "./operators"
 import { atBase } from "./newtypes"
+import { Made } from "./made"
 import { compared, isStr } from "./strings"
 import { nodeAt } from "./tree"
 import { armType, isSome, nominalFor, objectIn } from "./choices"
@@ -947,6 +948,21 @@ function isOfTyped(v: Value): boolean {
   return parts.length > 0 && parts.every((p) => p.comes == "fixed")
 }
 
+// The record that choice `v` has in an arm with a field that no record of type `other` has, or null. It is refused alone too.
+function strayArm(w: Walk, v: Value, other: i32): Made | null {
+  const arms = v.arms ?? []
+  if arms.length < 2 { return null }
+  const all = membersOf(w.ts, other)
+    .map((t) => kindOf(w.ts, rootOf(w.ts, knownAs(w.ts, t))))
+    .filter((k) => k.form == "record")
+  return if all.length == 0 { null } else { arms.find((m) => {
+    const own = kindOf(w.ts, m.ty)
+    return m.lists.length == 0
+      && own.form == "record"
+      && own.names.some((name) => !all.some((k) => k.names.includes(name)))
+  }) }
+}
+
 // `l` and `r` with what is written out in one made at the type that the other side has for it (`besideMade`), or null after
 // a fault. Integers are compared `byValue` then, as no part is cut to the width of a small one.
 function besideWritten(
@@ -965,6 +981,20 @@ function besideWritten(
   const isTypedR = !isNewR || isOfTyped(r)
   if isTypedL != isTypedR
     && (if isTypedR { madeWhole(w, l, r.ty) } else { madeWhole(w, r, l.ty) }) {
+    return null
+  }
+  const stray = if isTypedL == isTypedR { null } else { strayArm(w, if isTypedR { l } else { r }, if isTypedR { r.ty } else { l.ty }) }
+  if stray != null {
+    fault(
+      w,
+      node,
+      {
+        q: "disjoint",
+        left: if isTypedR { r.ty } else { l.ty },
+        right: stray.ty,
+        op,
+      },
+    )
     return null
   }
   const right = if isNewR { madeNext(w, r, l, n.binRight) } else { null }

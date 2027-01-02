@@ -30,7 +30,7 @@ import {
 } from "./fits"
 import { commonNumber, fieldOf } from "./joins"
 import { methodsAsked } from "./lent"
-import { haveElsewhere } from "./made"
+import { Made, haveElsewhere } from "./made"
 import { listNode, madeElement, partExact, readOf } from "./lists"
 import { atUnknown, isOpen } from "./opens"
 import { foundIn, onlyOf, publicsOf } from "./overloads"
@@ -164,6 +164,8 @@ export type Met = {
   beside: boolean | null,
   // Whether a function without a written result gives it.
   asked: boolean | null,
+  // Whether it is part of what the call makes, if that is known.
+  fresh: boolean | null,
 }
 
 // An argument of type `from`, or a part of one, whose type parameters the members `at` of a union say. `closest`: another
@@ -221,10 +223,12 @@ function saysSame(a: Met, b: Met): boolean {
 }
 
 // The members `held` of a union that say the type parameters of a value of type `t`, which may pass the test for each at
-// some types. Of those, where a member `free` takes it, the ones whose values may be of that member too, but not the
+// some types. `own` is the type of one that is written out there, with each literal as it is, or -1. Of those, where a member `free` takes it, the ones whose values may be of that member too, but not the
 // reverse.
-function closest(w: Walk, held: i32[], free: i32[], t: i32): Near {
-  const takes = free.filter((x) => deliver(w.ts, t, x, false).how != "refused")
+function closest(w: Walk, held: i32[], free: i32[], t: i32, own: i32): Near {
+  const takes = free.filter(
+    (x) => deliver(w.ts, if own < 0 { t } else { own }, x, own >= 0).how != "refused",
+  )
   // One alone has no other to be told from.
   if takes.length == 0 && held.length == 1 {
     return { from: t, at: held, closest: false, key: 0 }
@@ -399,6 +403,28 @@ function sayings(
   return found.slice(met.length, found.length)
 }
 
+// Whether `m`, or what it is an element of, has a name.
+function isNamed(m: Made): boolean {
+  return if m.lists.length > 0 { m.lists.some((l) => isNamed(l.made)) } else { m.named }
+}
+
+// Those of the members `ms` of a union that a new value of type `t` may be made at: not a record without a field of it,
+// where another has them all (T4.4).
+function declaringAll(ts: Types, ms: i32[], t: i32): i32[] {
+  const has = membersOf(ts, t)
+    .map((x) => kindOf(ts, x))
+    .filter((x) => x.form == "record")
+  if has.length == 0 { return ms }
+  const isWhole = (m: i32, x: TypeNode) => {
+    const k = kindOf(ts, m)
+    return k.form == "record" && x.names.every((name) => k.names.includes(name))
+  }
+  if !has.every((x) => ms.some((m) => isWhole(m, x))) { return ms }
+  return ms.filter(
+    (m) => kindOf(ts, m).form != "record" || has.some((x) => isWhole(m, x)),
+  )
+}
+
 // `addMet` in the walk that has `shared`.
 function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], shared: Shared) {
   const v = declaredList(w, m.v)
@@ -451,7 +477,28 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], shared: Shared) {
   // A second time says no more, and a recursive type meets itself.
   if seen.some((o) => saysSame(o, m)) { return }
   shared.seen[pair] = [...seen, m]
-  const ms = membersOf(w.ts, p)
+  const every_ = membersOf(w.ts, p)
+  const isNew = m.fresh
+    ?? (v.read == null
+    && (v.arms != null || v.made != null && !isNamed(v.made)))
+  const ms = if isNew && every_.length > 1 { declaringAll(w.ts, every_, v.ty) } else { every_ }
+  if ms.length == 1 && every_.length > 1 {
+    // It may be closer than one that would take the value without a field.
+    const near = closest(
+      w,
+      ms.filter((x) => hasParam(w.ts, x)),
+      every_.filter((x) => !ms.includes(x) && !hasParam(w.ts, x)),
+      slotType(w.ts, v.ty),
+      m.exact ?? v.ty,
+    )
+    near.key = pairKey(p, near.from)
+    near.beside = shared.beside
+    if near.closest && near.at.length > 0 { shared.near.push(near) }
+    const found: Met[] = []
+    addIn(w, ms[0], m, hole, found, shared)
+    met.push(...(if near.closest { typesFrom(found, 0) } else { found }))
+    return
+  }
   if ms.length > 1 {
     const free = ms.filter((x) => !hasParam(w.ts, x))
     const held = ms.filter((x) => hasParam(w.ts, x))
@@ -465,7 +512,13 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], shared: Shared) {
     for part in all {
       // What a test showed of the value is not what its place holds.
       const t = slotType(w.ts, part)
-      const near = closest(w, held, free, t)
+      const near = closest(
+        w,
+        held,
+        free,
+        t,
+        if isNew && all.length == 1 { m.exact ?? t } else { -1 },
+      )
       near.key = pairKey(p, t)
       near.beside = shared.beside
       const one = if all.length == 1 { m } else { partOf(m, t) }
@@ -599,6 +652,7 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], shared: Shared) {
         fixed: m.fixed || isSmall(one.ty) || (named || part < 0) && !n.marks[0],
         told: m.told,
         said: m.said,
+        fresh: isNew,
         exact: if exact.form == "list" { exact.kids[0] } else { null },
       },
       hole,
@@ -620,6 +674,7 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], shared: Shared) {
             fixed: m.fixed || (named || part < 0) && !n.marks[i],
             told: m.told,
             said: m.said,
+            fresh: isNew,
             exact: if exact.form == "record" { fieldOf(w.ts, m.exact ?? NEVER, name) } else { null },
           },
           hole,
