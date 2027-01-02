@@ -213,7 +213,7 @@ The compiler in VL parses every command line and owns help, messages, the build 
 
 | part | about | waits for |
 |---|---|---|
-| the engine: configuration, the compiler's own calls, collectors, stacks, fuel, profilers, traps, the instance and value plumbing, `std:wasm`'s guests, the names in a validator's message | 3,300 lines | native code, which has no engine; `std:wasm` and the validator's message need an answer of their own there |
+| the engine: configuration, the compiler's own calls, collectors, stacks, fuel, profilers, traps, the instance and value plumbing, the names in a validator's message | 2,500 lines | native code, which has no engine; the validator's message needs an answer of its own there |
 | the caches of machine code (seed, functions, programs) and finding the seed | 1,550 | native code, which has neither |
 | the floor beneath `std` (`fs`, `args`, `env`, `process`, `io`, clocks) | 1,350 | native code, which makes system calls |
 | the pump: reading, writing and running tools for the compiler | 1,000 | native code; `tools/vl/driver.vl` is its replacement |
@@ -332,7 +332,6 @@ say the same in other words.
 
 | command | lacks |
 |---|---|
-| `vl run`, `vl test` | `std:wasm` |
 | `vl run` | `--profile=perf`, `=jitdump` and `=lines`, and `--profile` of a module |
 | `vl run` | a module with a shared memory, which the JavaScript engines refuse too |
 | `vl run` | a module to plant `$VL_FAULT_INJECT`'s fault in, as the program is machine code |
@@ -362,10 +361,9 @@ that says so. The memory flags decide what the program's raw memory begins with 
 
 **Order.** Each step is a PR of its own. What a command does or prints changes for users only with the owner's yes.
 
-1. What `std:wasm` does natively is the owner's decision.
-2. The rows and files that still need the Rust host: what the driver is to learn, and what tests only that host and leaves
+1. The rows and files that still need the Rust host: what the driver is to learn, and what tests only that host and leaves
    with it.
-3. Which `std` a `vl` beside a checkout reads, the commit that `--version` names (`tools/vl/version.vl`, which a release
+2. Which `std` a `vl` beside a checkout reads, the commit that `--version` names (`tools/vl/version.vl`, which a release
    has to write), and what users download. The owner decides on the last.
    The Rust host leaves with the last target of step 12.
 
@@ -448,7 +446,7 @@ print(a === b)
 - **What may differ** from the wasm target: speed, memory limits, how deep a recursion goes, when a collection
   happens, the bits inside a NaN, and what one target lacks.
 - **Native-only modules** (network, processes): a browser build refuses a program that can reach a call of one
-  ([STD2.7](../spec/std.md#std2-7)). `std:wasm` is refused in native programs, which have no engine.
+  ([STD2.7](../spec/std.md#std2-7)).
 - **Bootstrap.** An earlier `vl` builds the next, for every target from any. The wasm build of the compiler stays a
   second root.
 - **wasmtime** stays in CI, as the second opinion. A WASI build of `vl` is not a target.

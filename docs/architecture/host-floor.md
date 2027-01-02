@@ -5,12 +5,12 @@
 **Status:** partial
 
 **Invariant.** Every host-floor import (the `__fs_*`, `__args_*`, `__env_*`, `__proc_*`, `__io_*`,
-`__wasm_*`, `__net_*`, `__timer_*`, `__thread_*`, `__websocket_*`, `__http_*` and `__tls_*` rows beneath `std:fs`, `std:args`, `std:env`, `std:process`, `std:io`, `std:wasm`, `std:net`, `std:timer`, `std:thread`, `std:websocket` and `std:http`) is one row of `FS_FLOOR` in
+`__net_*`, `__timer_*`, `__thread_*`, `__websocket_*`, `__http_*` and `__tls_*` rows beneath `std:fs`, `std:args`, `std:env`, `std:process`, `std:io`, `std:net`, `std:timer`, `std:thread`, `std:websocket` and `std:http`) is one row of `FS_FLOOR` in
 `compiler/check_intrinsics.vl`: a name and a signature. Each host serves a subset of those names,
 each with its row's signature and nothing else, and refuses at load a module that imports a row it
 does not serve, naming the module the row's prefix names. A row's prefix names its module (`__fs_` is `std:fs`,
-`__args_` `std:args`, `__env_` `std:env`, `__proc_` `std:process`, `__io_` `std:io`, `__wasm_`
-`std:wasm`, `__net_` `std:net`, `__timer_` `std:timer`, `__thread_` `std:thread`, `__websocket_` `std:websocket`, `__http_` and `__tls_` `std:http`), so a host that refuses a row names the module from the row alone.
+`__args_` `std:args`, `__env_` `std:env`, `__proc_` `std:process`, `__io_` `std:io`,
+`__net_` `std:net`, `__timer_` `std:timer`, `__thread_` `std:thread`, `__websocket_` `std:websocket`, `__http_` and `__tls_` `std:http`), so a host that refuses a row names the module from the row alone.
 
 ## How it works
 
@@ -23,15 +23,14 @@ unreached export ([STD2.7](../spec/std.md#std2-7)). `build.rs` reads the same ta
 
 **The readers.** `HOST_FLOOR` in `scripts/vl-host/src/main.rs` (name, handler), the shim's
 `floor` object and `NEEDS` in `scripts/vl-host/src/engine_shim.mjs`, and `deno_permissions` in
-`js_engine.rs` with its copy `denoAllows` in `tools/vl/engine.vl`. The host agreement test and the engine test refuse a name only one side holds; the shim's
-`withheld` set (the `__wasm_*` rows) counts as held, and the shim serves the loader every row but
-those and the ones marked `native` or `loader`, so the loader refuses a `std:wasm` module at load. The plain JS loader (`runtime/loader.js`)
+`js_engine.rs` with its copy `denoAllows` in `tools/vl/engine.vl`. The host agreement test and the engine test refuse a name only one side holds; the shim serves the
+loader every row but the ones marked `native` or `loader`. The plain JS loader (`runtime/loader.js`)
 serves the rows marked `loader` or `everywhere`, to which the engine test holds it: `__timer_next__`, the `__websocket_*` rows and the `__http_*` rows (below), and
 those of `std:io`, `__io_write__` on its line sinks and `__io_read__` from its `stdin`
 option. It refuses a module that imports any other row before it runs, naming the module the row's
 prefix names through `FLOOR_MODULE` ([STD2.7](../spec/std.md#std2-7)), which reads the
 prefix convention; the engine test refuses an `FS_FLOOR` prefix `FLOOR_MODULE` lacks. A native program has no host:
-`compiler/native/linux.vl` exports a function for each row but those of `std:wasm` and those marked `loader`, and `compiler/native/tls.vl` the `__tls_*` rows, which
+`compiler/native/linux.vl` exports a function for each row but those marked `loader`, and `compiler/native/tls.vl` the `__tls_*` rows, which
 `tests/vl/core/linked/native_host.vl` checks, and one at other types than its row's is never called
 ([native-code](native-code.md)).
 
@@ -162,8 +161,7 @@ The rows of one prefix are all marked `native` or none is, since the loader tell
 ## Gaps
 
 - The `vl` binary's wasmtime host serves no row marked `loader`, so it refuses a program with timers, `connect` or `fetch`, and names `--engine=node`
-  and the native build. A loop in the host that calls `__vl_turn__` would close it. Until then no host runs a program with both `std:timer` and `std:wasm`, and each names
-  another one. `vl test` names `--engine=node` too, which it doesn't take.
+  and the native build. A loop in the host that calls `__vl_turn__` would close it. `vl test` names `--engine=node` too, which it doesn't take.
 - The two bodies of `connect` can drift. Only the one over `std:net` sends pings, keeps to `maxMessageBytes`, gives a server 20 seconds to
   agree, and ends a connection whose server takes too little of what waits, or leaves it open behind its own goodbye. Where a server never answers a goodbye, std tells the
   end after 2 to 3 seconds, but Node has no call that cuts the connection, so a Node process stays alive until the server does.
