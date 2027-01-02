@@ -8,8 +8,8 @@
 the type that the place names ([T4.9](../../spec/records.md#t4-9)), and nothing writes it through that place. The record
 itself stays as it is stored.
 
-**Class prevented.** A field read as another type than the record stores, and a record changed through a place that only
-reads it.
+**Class prevented.** A field read as another type than the record stores, a record changed through a place that only
+reads it, and a list that the record's own type only reads written past a test.
 
 ## Interface
 
@@ -22,6 +22,7 @@ reads it.
 | whether code that gets what a field holds may write to a list, a map or a set | `compiler/core/types.vl:mayFill` | `records.vl:readField`, which logs the read by `into_places.vl:lends`, and `into_places.vl:useLent` |
 | whether a use of that read only reads it | `compiler/core/into_places.vl:useLent`, closed by `writesOfWalk` | `into_places.vl:deliveredNow`, `exprs.vl:element`, `partOf`, `binary`, `choices.vl:isNothing`, `matches.vl:isTest`, `stmts.vl:iterated`, `build_lists.vl:partsOf`, `calls.vl:methodOf` |
 | whether the program puts a record there whose own type only reads that | `compiler/core/writes.vl:lentFrom` | `writes.vl:broken` |
+| what a field gives of a record that code knows as another than its own type | `compiler/core/into_places.vl:comesOut` | `storage.vl:closed` |
 | which records the program makes | `compiler/core/records.vl:newRecord`, by `storage.vl:makesOne` | `writes.vl:broken` |
 | as which member a record comes to a place | `compiler/core/storage.vl:pairsFresh`, and `into_places.vl:comesAs` past a test | `writes.vl:readTwice` |
 | the code of such a read | `compiler/core/unit.vl:partOf`, `compiler/core/boxes.vl:crossed` | every read of a field of several layouts |
@@ -60,7 +61,11 @@ reads it.
   method that doesn't write. A use that takes out what is inside tells nothing where that may be written. An assignment whose
   value is used gives back what it stores, so what goes to its place counts as written (`Walk.givesBack`).
   `writes.vl:lentFrom` refuses what is left where the program puts a record in that place whose own type has the list, or one
-  inside it, as `readonly`.
+  inside it, as `readonly`. A function that gets a list, a map or a field at a wider type keeps its own type and knows it as
+  the wider one (`types.vl:seenAs`), and so what it takes out. There `lentFrom` asks the record's own type, if the program
+  makes one of it, and what the program puts in a place of that type. A list or a record in a field of such a record comes
+  out as what the test found, which is a put like any other (`into_places.vl:comesOut`), unless the code only reads a number,
+  a text or a list straight out of it, as in `u.p.n` (`readOut`).
 - **Unions.** Where a field is read as numbers of two types, the read first tests which member the value is
   (`records.vl:memberAsked`), so a field that tells the members apart, such as a literal tag, is needed. A record that
   fits both members has no answer. So the walk logs the read (`into_places.vl:readsBy`), and `writes.vl:readTwice` refuses
@@ -122,6 +127,10 @@ reads it.
   without a type or with a parameter of type `T` (`self: T`), or a record for a generic one (`put({ v: u.l })` for
   `{ v: readonly T[] }`), that gets `u.l`; `match u.l`; `(u.l ?? []).length`, `u?.l ?? []`, and the same with an `if`; `z = u.l` as a value;
   and a loop, an index or a method that takes lists out of a list of lists. The list as `readonly` in the tested type works.
+- Refused, though the list is one to write: a write past a test to one that came by way of a place of type
+  `{ readonly l: readonly i32[] }`, if the program makes a record of that type.
+- Refused: a write to a field of an inner record (`{ n: i32 }`), or past a test to a list in it, where other code finds by a test
+  one whose own type has that as `readonly`, and keeps, loops over or hands on the record (`const q = u.p`).
 - `match` on a `readonly` field read as a union, of a record that stores one member, says that it is no union; `is` works.
 - A getter meets a bound's `readonly` field, but a test for a record with that field doesn't take the getter as one.
 

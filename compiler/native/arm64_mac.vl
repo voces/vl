@@ -57,7 +57,7 @@ import {
   three,
   withImm,
 } from "./arm64"
-import { X, goOnly, labelTo, own, put, toLabel } from "./arm64_steps"
+import { X, goOnly, isLateBy, labelTo, own, put, toLabel } from "./arm64_steps"
 import { MAC_CODE, MAC_PAGE, machoFile } from "./macho"
 
 // What is special about a function of the library: it gives a number of 32 bits, with anything above them; its third argument
@@ -301,6 +301,16 @@ function finish(a: Asm) {
   a.m.giveBack(a)
 }
 
+// `CLOCK_UPTIME_RAW`, which only counts on.
+const STEADY = 8
+
+// In a function of C: calls the library's `name`, whose arguments are in their registers.
+function callC(a: Asm, name: string) {
+  labelTo(a, X, label(a, ADDRESSES))
+  put(a, atDisp(LOAD_64, X, X, 8 * (number(name) & 255)))
+  put(a, byReg(CALL_AT, X))
+}
+
 // The library calls this as a function of C for a signal that the program hears, with both held back meanwhile, and puts back every
 // register that C may change. It does what `system.vl:writeSignalled` does on Linux: it waits a moment, drops a repeat, and has
 // the system do the usual for both from then on. Which one came is kept by `mac.vl:heard`'s queue.
@@ -317,21 +327,16 @@ function onSignal(a: Asm) {
       put(a, atDisp(STORE_64, own(T0), SP, 8 * i))
     }
   }
-  const callC = (name: string) => {
-    labelTo(a, X, label(a, ADDRESSES))
-    put(a, atDisp(LOAD_64, X, X, 8 * (number(name) & 255)))
-    put(a, byReg(CALL_AT, X))
-  }
   // Does with the signal in x0 what the two words say (`struct sigaction`).
   const act = () => {
     put(a, withImm(ADD, true, 1, SP, 0))
     put(a, three(SUB, true, 2, ZR, ZR))
-    callC("sigaction")
+    callC(a, "sigaction")
   }
   two(0, SAME_SIGNAL)
   put(a, withImm(ADD, true, 0, SP, 0))
   put(a, three(SUB, true, 1, ZR, ZR))
-  callC("nanosleep")
+  callC(a, "nanosleep")
   two(1, 0)
   put(a, withImm(ADD, true, 0, signal, 0))
   act()
@@ -446,7 +451,7 @@ export const ARM64_MAC = armUnder(
       { name: "SIGCONT", value: 19 },
       { name: "F_DUPFD_CLOEXEC", value: 67 },
       { name: "ASKS_TERMINAL", value: 1078490131 },
-      { name: "STEADY", value: 8 },
+      { name: "STEADY", value: STEADY },
       { name: "AT_MODE", value: 4 },
       { name: "AT_OWNER", value: 16 },
       { name: "AT_SIZE", value: 96 },
@@ -475,8 +480,12 @@ export const ARM64_MAC = armUnder(
       signal: number("semaphore_signal"),
     },
     checkProcessor,
-    // `sqlite.vl` alone has C call it.
-    isLate: [],
+    isLate: (a) => {
+      isLateBy(a, () => {
+        movImm(a, A0, STEADY)
+        callC(a, "clock_gettime")
+      })
+    },
     finish,
     close,
     file: (code, start, _tools) => machoFile(code, start, FUNCTIONS.map((f) => f.name)),
