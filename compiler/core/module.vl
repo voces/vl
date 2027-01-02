@@ -141,6 +141,8 @@ import {
   keepsNeeds,
   lambdaAt,
   newWalk,
+  resizesAll,
+  sized,
 } from "./values"
 import {
   declNameTokOf,
@@ -234,7 +236,11 @@ export function newRun(
     solve: newSolve(ts),
     opens: Map(),
     filled: Map(),
-    fillers: Map(),
+    sizes: Map(),
+    resizes: Set(),
+    resized: false,
+    learned: [],
+    begunAt: Map(),
     bases: Map(),
     remade: Map(),
     statement,
@@ -622,7 +628,9 @@ function settleModule(
   run.tags = newTags(m.key, run.tags)
   m.begun = false
   run.filled = Map()
-  run.fillers = Map()
+  run.sizes = Map()
+  run.learned = []
+  run.begunAt = Map()
   run.bases = Map()
   m.start = start
   const kept = keptOf(run, m, start, before)
@@ -666,6 +674,10 @@ function settleModule(
     walkAsked(run)
     own = if isStd(m) { [] } else { walkRest(run, m) }
     run.begins = false
+    if resizesAll(run, start) {
+      run.resized = true
+      run.stale = true
+    }
     if m.begun && !run.stale {
       dropLeft(run, m, [start].concat(m.cells).concat(own), before)
     }
@@ -712,9 +724,9 @@ function settleModule(
       break
     }
     if run.waited { waits += 1 } else { rounds += 1 }
-    if !isFilled || tellsMore || run.drops || isHanded {
+    if !isFilled || tellsMore || run.drops || isHanded || run.resized {
       // The start and the variables may know functions that filled a list of another type, what a call gave before its
-      // place said more, or new values at a type that the facts handed over rule out.
+      // place said more, new values at a type that the facts handed over rule out, or what a number of another size gave.
       for i in [start]
         .concat(m.cells)
         .concat(run.commons.values().slice(commons, run.commons.length)) {
@@ -722,10 +734,15 @@ function settleModule(
         i.compared = NO_COMPARED
         i.opens = Map()
         if tellsMore { i.shorts = Set() }
+        sized(run, i)
       }
       if tellsMore {
         run.dropped = Set()
         run.solve.firm = Map()
+      } else if run.resized {
+        run.filled = Map()
+        run.learned = []
+        run.begunAt = Map()
       } else if !isFilled {
         fills += 1
       }
@@ -790,6 +807,8 @@ function beginRound(run: Run, mayWait: boolean) {
   run.roundKnew = knows
   run.waited = false
   run.drops = false
+  run.resized = false
+  run.resizes = Set()
   run.hands = Map()
   run.stale = false
   run.takes.wanted = false
