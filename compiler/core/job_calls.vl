@@ -4,7 +4,13 @@
 // way for a copy that is never made.
 
 import { Call, FuncDecl, Ident } from "../ast"
-import { JOB, JOB_ENTRY, JOB_KEEPS, JOB_SENT } from "../check_intrinsics"
+import {
+  JOB,
+  JOB_ENTRY,
+  JOB_KEEPS,
+  JOB_LINKED,
+  JOB_SENT,
+} from "../check_intrinsics"
 import {
   OVar,
   RCall,
@@ -22,7 +28,14 @@ import { Fault, faultAt } from "./asked"
 import { Callee, Code, Global, JOB_FACT, UNTOLD, imm } from "./code"
 import { Effects, newEffects } from "./effects"
 import { holdsFunc, ownOf } from "./fits"
-import { Made, canBeSent, givesNew, madeBy, readsAlike } from "./job_copies"
+import {
+  Made,
+  asksWhichAreOne,
+  canBeSent,
+  givesNew,
+  madeBy,
+  readsAlike,
+} from "./job_copies"
 import { Makings, isThere, makersOf, newMakings } from "./job_makes"
 import { reachedBy } from "./job_reach"
 import { Finding, Jobs, findingsOf, jobWords, newJobs } from "./jobs"
@@ -159,6 +172,18 @@ function settle(a: Asked, by: Instance) {
   const sender = if asks == JOB_SENT { calledBy(run, by).find((i) => i.name.startsWith("sent")) } else { null }
   // Who may send the job gives the number.
   if asks == JOB_ENTRY { return }
+  if asks == JOB_LINKED {
+    // Who asks doesn't call the job, but the one that sends it does. A job without a name isn't sent.
+    const from = a.seen.find((i) => i.code.calls.some((c) => c.key == by.key))
+    const job = if from == null { null } else { namedBy(run, from, g) }
+    const to = elementOf(run.ts, by.params[by.params.length - 1])
+    answer(
+      run.ts,
+      by.code,
+      job == null || asksWhichAreOne(run, a.fx, by.params[1], to, job),
+    )
+    return
+  }
   let isSame = true
   for c in askedAt(a.seen, by) {
     const job = named ?? handedAt(run, c)
@@ -177,7 +202,7 @@ function settle(a: Asked, by: Instance) {
     // Who asks takes the input before the job, and the list of the results behind it.
     const last = by.params.length - 1
     const alike = match asks {
-      JOB => readsAlike(run, by.params[1], job, a.made)
+      JOB => readsAlike(run, a.fx, by.params[1], job, a.made)
       JOB_KEEPS => givesNew(run, a.fx, elementOf(run.ts, by.params[last]), job)
       _ => named == null
         || !canBeSent(
@@ -185,8 +210,6 @@ function settle(a: Asked, by: Instance) {
         by.params[1],
         elementOf(run.ts, by.params[last]),
         job,
-        a.made,
-        sender?.name == "sentAlone",
         (g) => isThere(a.makings, g),
       )
     }
