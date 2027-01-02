@@ -1,0 +1,781 @@
+// `std:sqlite` — databases in a file, by the system's SQLite. Only for native programs: `vl build --target=linux-x64`.
+//
+//     import { DatabaseSync, all, openDatabaseSync, run } from "std:sqlite"
+//     type Score = { player: string, points: i64 }
+//     const db = openDatabaseSync("game.db") as! DatabaseSync // an error ends the program here
+//     const e = db.run("insert into score values (?, ?)", ["Ada", 120]) // the number of rows, or an `SqlError` to look at
+//     const best = db.all<Score>("select * from score order by points desc limit 10") // a `Score[] | SqlError`
+//
+// As `Sync` says, a call returns when SQLite is done, and the program does nothing else until then (see `limit` below).
+// NOT here: calls that run beside the program, rows one by one, and SQLite's functions for backups (see "files" below).
+
+import { Utf8Error, decodeUtf8 } from "std:utf8"
+import { lastIndexOf } from "std:array"
+import { startsWith } from "std:str"
+import {
+  __f64bits__ as f64bits,
+  __f64fromBits__ as f64fromBits,
+} from "vl:intrinsics"
+
+// ── errors ─────────────────────────────────────────────────────────────────
+//
+// Each call gives its error as a value. **Outside a transaction, a bare `db.run(...)` loses its error**: nothing else tells of it, so
+// look at each result there. In a transaction the first error undoes everything, looked at or not. The kinds are:
+// - `busy`: another program holds a lock on the file, for longer than `lockWait` or than what is left of `limit`. The
+//   same call may work later.
+// - `timeout`: the call took longer than `limit`.
+// - `unique`, `constraint`: a row would break a `unique` or `primary key`, or another rule of its table.
+// - `undone`: the program undid its transaction itself, with `rollback`.
+// - `file`: the file is missing, damaged, no database, newer than `migrate` knows or not for writing, or the disk is full.
+// - `statement`: the SQL is wrong. `values`: the values don't fit the statement. `row`: a row doesn't fit the type.
+// - `library`: there is no SQLite, or not one that can be used. `other`: anything else, which `msg` says.
+
+// What kind of error it is, as listed above.
+export type SqlErrorKind = "busy"
+  | "timeout"
+  | "unique"
+  | "constraint"
+  | "undone"
+  | "file"
+  | "statement"
+  | "values"
+  | "row"
+  | "library"
+  | "other"
+
+// `code` is SQLite's own extended number for the error, or 0 for one that is not from SQLite.
+// A type of its own, so that no row of a database is taken for an error.
+export type SqlError = new { kind: SqlErrorKind, code: i32, msg: string }
+
+function wrong(kind: SqlErrorKind, msg: string): SqlError {
+  return { kind, code: 0, msg } as SqlError
+}
+
+// The last error of the library.
+function told(): SqlError {
+  const code = __sqlite_code__()
+  const kind: SqlErrorKind = match code & 255 {
+    0 => "library"
+    1 => "statement"
+    5 | 6 => "busy"
+    9 => "timeout"
+    8 | 10 | 11 | 13 | 14 | 26 => "file"
+    19 => if [1555, 2067, 2579].includes(code) { "unique" } else { "constraint" }
+    _ => "other"
+  }
+  const msg = if kind == "timeout" { "the call took longer than its limit" } else { textOf(__sqlite_fault__()) ?? "" }
+  return { kind, code, msg } as SqlError
+}
+
+function textOf(b: u8[]): string | null {
+  const t = decodeUtf8(b)
+  return if t is Utf8Error { null } else { t }
+}
+
+// ── opening and closing ────────────────────────────────────────────────────
+//
+// - **The file** is made if it isn't there. `":memory:"` is a database of its own in memory.
+// - **`readOnly`** opens a file that has to be there, and every write is an error.
+// - **`wal`** has writes go to a second file first, `game.db-wal`, so that other programs can read while one writes. That file
+//   and `game.db-shm` belong to the database while it is open. On a network drive, pass `wal: false`, which also ends it for a
+//   file that has it, and is `busy` while another program has that file open.
+// - **`lockWait`** is how many milliseconds a call waits for another program's lock. Set it here, as a `limit` overrides what
+//   `pragma busy_timeout` says.
+// - **`limit`** is how many milliseconds a call may take, with the wait for a lock, or `null` for any. What a call that is
+//   stopped has written is undone. SQLite looks at the clock between its steps, and a script between its statements. So a call can
+//   take longer, and then still succeed: one step may be to write or to make a large value, to count a large table, or to
+//   wait for a slow disk. Each call in a transaction has the whole time anew, and so has the commit.
+// - **`library`** is the file of SQLite, of version 3.20 or later, which the system looks for as for any program. A program
+//   uses one for as long as it runs. `returning` needs 3.35.
+//
+// Foreign keys are checked, which SQLite leaves out unless asked, and a commit waits until the disk has it.
+//
+// **Files.** While a database is open, don't open its file with `std:fs`, not even to read: the system then drops SQLite's locks, and
+// another program can destroy the database. To copy it, run `vacuum into 'copy.db'`.
+
+// A statement that is kept: its number, when it was last used, the names of its places and, as of `made`, of its columns.
+type Statement = {
+  id: i32,
+  sql: string,
+  used: i64,
+  isReading: boolean,
+  isPragma: boolean,
+  places: string[],
+  columns: string[],
+  made: i32,
+}
+
+// An open database. Use it by the functions below.
+export type DatabaseSync = new {
+  id: i32,
+  kept: Map<string, Statement>,
+  uses: i64,
+  // Whether a transaction runs, and the error that will undo it.
+  isInside: boolean,
+  failed: SqlError | null,
+  // Whether what runs now is a part of one call, whose time goes on.
+  isPart: boolean,
+}
+
+// Opens the database in the file at `path`, as described above.
+export function openDatabaseSync(
+  path: string,
+  readOnly: boolean = false,
+  wal: boolean = true,
+  lockWait: i32 = 1000,
+  limit: i32 | null = null,
+  library: string = "libsqlite3.so.0",
+): DatabaseSync | SqlError {
+  if path == "" { return wrong("file", "this path is empty") }
+  if hasZero(path) { return wrong("file", "this path has a 0 in it") }
+  if hasZero(library) {
+    return wrong("library", "this library's name has a 0 in it")
+  }
+  if limit != null && limit <= 0 {
+    return wrong("other", "a limit of \{limit} ms leaves no time")
+  }
+  const id = __sqlite_open__(
+    library.bytes(),
+    path.bytes(),
+    if readOnly { 1 } else { 0 },
+  )
+  if id < 0 { return told().at(path) }
+  const kept: Map<string, Statement> = Map()
+  const failed: SqlError | null = null
+  const db = {
+    id,
+    kept,
+    uses: 0 as i64,
+    isInside: false,
+    failed,
+    isPart: false,
+  } as DatabaseSync
+  const wait = if limit != null && limit < lockWait { limit } else { lockWait }
+  __sqlite_limits__(id, wait, limit ?? 0)
+  const e = db.script(
+    "pragma foreign_keys = on; pragma trusted_schema = off; pragma synchronous = full",
+  )
+    ?? db.checksKeys()
+    ?? if readOnly { null } else { db.writesBy(if wal { "wal" } else { "delete" }, path) }
+  if e == null { return db }
+  db.close()
+  return e.at(path)
+}
+
+// SQLite ignores a pragma that it was built without.
+function checksKeys(self: DatabaseSync): SqlError | null {
+  const r = self.first<boolean>("pragma foreign_keys")
+  if r is SqlError { return r }
+  return if r ?? false { null } else { wrong("library", "this SQLite can't check foreign keys") }
+}
+
+// Has the file written by `mode`. SQLite keeps another one where it can't.
+function writesBy(
+  self: DatabaseSync,
+  mode: string,
+  path: string,
+): SqlError | null {
+  const r = self.first<string>("pragma journal_mode = \{mode}" as Sql)
+  if r is SqlError { return r }
+  if r == mode || path == ":memory:" { return null }
+  return wrong(
+    "file",
+    "SQLite can't use the mode `\{mode}` for this file: pass `wal: \{mode != "wal"}`",
+  )
+}
+
+// Closes the database. Any later call gives an error, and closing it again does nothing.
+export function close(self: DatabaseSync) {
+  if self.id < 0 { return }
+  __sqlite_close__(self.id)
+  self.id = -1
+  self.kept.clear()
+}
+
+// The error with the file that it is about.
+function at(self: SqlError, path: string): SqlError {
+  const { kind, code } = self
+  const msg = if kind == "library" { self.msg } else { "\{path}: \{self.msg}" }
+  return { kind, code, msg } as SqlError
+}
+
+// ── statements and their values ────────────────────────────────────────────
+//
+// **SQL is text in quotes.** An `Sql` takes a text that is written there, which may go over several lines, but not one that the
+// program puts together: `"... where name = '\{name}'"` is refused, as a name with a `'` in it would change the
+// statement. Values stand apart:
+//
+// ```vl
+// import { DatabaseSync, SqlError, all, run } from "std:sqlite"
+//
+// type Score = { player: string, level: i32, points: i64 }
+//
+// function save(db: DatabaseSync, s: Score): Score[] | SqlError {
+//   const e = db.run("insert into score values (:player, :level, :points)", s) // a record for `:name`
+//   if e is SqlError { return e }
+//   return db.all<Score>(
+//     "select * from score where level = ? and points > ?",
+//     [s.level, 10],
+//   ) // a list for `?`
+// }
+// ```
+//
+// - **A list** has a value for each `?`. Lists of several types work, as `["Ada", 3]`, but `[3, 0.5]` is a list of `f64`: a record
+//   keeps the 3 whole.
+// - **A record** has a field for each `:name`, and may have more, of the types below.
+// - **Values** are strings, whole numbers, `f64`, booleans (stored as 0 and 1), `u8[]` and `null`. NaN is an error, since SQLite would
+//   store `null`. One of a `new` type needs a cast to the type that it is made of. For `in (...)` with a list, pass it as JSON: `in (select value from json_each(?))` with `[toJson(ids)]`.
+// - **SQL from elsewhere**, such as a name of a column that the program picks, needs a cast, `text as Sql`. Never do that
+//   with what a user typed.
+// - **A `pragma`** may change its setting as soon as SQLite reads it, also where the call then gives an error or only
+//   explains it.
+//
+// **Rows** are read as the type that is asked for, a record or a single value:
+// - Each field takes the column of its name, in any order. Other columns are ignored. A field without a column, or with two, is an error.
+// - A field of type `T | null` takes `null`, and any other doesn't. An `i32` takes only what fits, and an `f64` takes a whole
+//   number if it is exact. Text has to be UTF-8, and a type such as `"on" | "off"` takes only these.
+// - A single value, as in `first<i64>("select count(*) from score")`, takes a statement with one column.
+//
+// The last 100 statements are kept ready, so the same text with other values is fast.
+
+// The text of a statement: one that is written there, or `text as Sql`.
+export type Sql = new string
+
+// All rows that `sql` gives. A statement that writes and gives rows, with `returning`, is undone if a row doesn't fit `T`.
+export function all<T, P>(
+  self: DatabaseSync,
+  sql: Sql,
+  values: P = null,
+): T[] | SqlError {
+  return self.rows<T, P>(sql as string, values, 2147483647)
+}
+
+// The first row that `sql` gives, or `null` if there is none. A `null` in the row itself looks the same for a single value.
+export function first<T, P>(
+  self: DatabaseSync,
+  sql: Sql,
+  values: P = null,
+): T | null | SqlError {
+  const r = self.rows<T, P>(sql as string, values, 1)
+  return if r is SqlError { r } else if r.length == 0 { null } else { r[0] }
+}
+
+// Runs `sql`, and gives how many rows it inserted, updated or deleted. Any rows that it gives are left out.
+export function run<P>(
+  self: DatabaseSync,
+  sql: Sql,
+  values: P = null,
+): i32 | SqlError {
+  if self.failed != null { return self.failed }
+  const s = self.prepared(sql as string)
+  if s is SqlError { return self.fail(s) }
+  const before = __sqlite_count__(self.id, ALL_CHANGES)
+  let e = bind<P>(s, values)
+  let more = if e == null { 1 } else { 0 }
+  while more == 1 { more = __sqlite_step__(s.id) }
+  if more < 0 { e = told() }
+  __sqlite_rest__(s.id)
+  if e != null { return self.fail(e) }
+  // SQLite keeps the number of an earlier statement where this one changes none.
+  return if __sqlite_count__(self.id, ALL_CHANGES) == before { 0 } else { __sqlite_count__(self.id, CHANGES) }
+}
+
+// Runs all statements of `sql`, or none of them if one fails. What a `pragma` set stays set.
+export function runScript(self: DatabaseSync, sql: Sql): SqlError | null {
+  return self.asOne<SqlError | null>(
+    () => self.transaction<SqlError | null>(() => self.script(sql as string, false)),
+  )
+}
+
+// ── transactions ───────────────────────────────────────────────────────────
+//
+// ```vl
+// import {
+//   DatabaseSync,
+//   SqlError,
+//   first,
+//   rollback,
+//   run,
+//   transaction,
+// } from "std:sqlite"
+//
+// // Gives the coins that are left.
+// function buy(db: DatabaseSync, player: string, price: i64): i64 | SqlError {
+//   return db.transaction(() => {
+//     const had = db.first<i64>(
+//       "select coins from wallet where player = ?",
+//       [player],
+//     )
+//     if had is SqlError { return had }
+//     const left = (had ?? 0) - price
+//     if left < 0 { return db.rollback("not enough coins") }
+//     db.run(
+//       "update wallet set coins = :left where player = :player",
+//       { left, player },
+//     )
+//     return left
+//   })
+// }
+// ```
+//
+// - **The first error undoes everything**, whether the function looks at it or not: no later statement runs, and
+//   `transaction` gives that error.
+// - **What is undone is only the database.** Variables that the function wrote keep their values, and so do settings that a
+//   `pragma` changed for the open database.
+// - **A transaction inside another** is a part of it, so an error in it undoes both, and what it wrote stays only if the
+//   outer one succeeds.
+// - The function can't wait for a `Task`, as the file is locked while it runs. SQL that says `begin` or `commit` is an error
+//   anywhere, and SQLite ignores `pragma foreign_keys` in a transaction.
+
+// Runs `f`, and keeps all that it did to the database, or nothing. Gives what `f` gave, or why all is undone: the first
+// error, or the `SqlError` that `f` gave. Any other result of `f` keeps what it did.
+export function transaction<R>(self: DatabaseSync, f: () => R): R | SqlError {
+  noTask(f)
+  if self.failed != null { return self.failed }
+  if self.isInside {
+    const r = f()
+    if r is SqlError { self.fail(r) }
+    return self.failed ?? r
+  }
+  const e = self.script("begin immediate")
+  if e != null { return e }
+  self.isInside = true
+  const r = f()
+  if r is SqlError { self.fail(r) }
+  self.isInside = false
+  let why = self.failed
+  self.failed = null
+  if self.id < 0 { return why ?? closed() }
+  if why == null && self.isOutside() {
+    why = wrong("statement", "the SQL ended the transaction itself")
+  }
+  why = why ?? self.script("commit")
+  if why == null { return r }
+  // SQLite undoes all by itself after some errors. Where it can't, closing the file does.
+  self.isPart = false
+  if !self.isOutside() { self.script("rollback") }
+  if !self.isOutside() { self.close() }
+  return why
+}
+
+// Undoes the transaction that runs, which then gives this error: of kind `undone`, with `why`.
+export function rollback(self: DatabaseSync, why: string): SqlError {
+  if !self.isInside { return wrong("other", "no transaction to undo: \{why}") }
+  return self.failed ?? self.fail(wrong("undone", why))
+}
+
+// Runs those of `steps` that this file hasn't had yet, in order, all or none. So a program brings each older file up to date when it
+// opens it: new steps go to the end, and one that has been released never changes. The file counts them in `pragma user_version`.
+// Foreign keys are only checked after the last step, and `on delete` does nothing, so a step can replace a table.
+export function migrate(
+  self: DatabaseSync,
+  steps: readonly Sql[],
+): SqlError | null {
+  if self.isInside {
+    return self.failed
+      ?? self.fail(wrong("other", "`migrate` can't run in a transaction"))
+  }
+  // Most often there is nothing to do, which takes no lock for writing.
+  const had = self.stepsHad(steps.length)
+  if had is SqlError { return had }
+  if had == steps.length { return null }
+  const isChecked = self.first<boolean>("pragma foreign_keys")
+  if isChecked is SqlError { return isChecked }
+  const off = self.script("pragma foreign_keys = off")
+  if off != null { return off }
+  const e = self.asOne<SqlError | null>(
+    () => self.transaction<SqlError | null>(
+      () => self.runSteps(steps, isChecked ?? false),
+    ),
+  )
+  const on = if isChecked ?? false { self.script("pragma foreign_keys = on") ?? self.checksKeys() } else { null }
+  // Nothing may be written without them.
+  if on != null { self.close() }
+  return e ?? on
+}
+
+// How many steps the file has had, which are no more than `most`.
+function stepsHad(self: DatabaseSync, most: i32): i32 | SqlError {
+  const had = self.first<i32>("pragma user_version")
+  if had is SqlError { return had }
+  const n = had ?? 0
+  if n >= 0 && n <= most { return n }
+  return wrong(
+    "file",
+    "the file has had \{n} steps, and this program knows only \{most}",
+  )
+}
+
+function runSteps(
+  self: DatabaseSync,
+  steps: readonly Sql[],
+  isChecked: boolean,
+): SqlError | null {
+  // Another program may have run them meanwhile.
+  const n = self.stepsHad(steps.length)
+  if n is SqlError { return n }
+  if n == steps.length { return null }
+  for i in n until steps.length {
+    const e = self.script(steps[i] as string, false)
+    if e != null { return e.at("step \{i + 1}") }
+  }
+  if isChecked {
+    const lost = self.first<{ table: string, parent: string }>(
+      "pragma foreign_key_check",
+    )
+    if lost is SqlError { return lost }
+    if lost != null {
+      return wrong(
+        "constraint",
+        "a row of `\{lost.table}` has no row in `\{lost.parent}`",
+      )
+    }
+  }
+  const e = self.run("pragma user_version = \{steps.length}" as Sql)
+  return if e is SqlError { e } else { null }
+}
+
+// Runs `f`, whose calls take their time out of that of one, which has begun already unless it `isNew`.
+function asOne<R>(
+  self: DatabaseSync,
+  f: () => R,
+  isNew: boolean = true,
+): R | SqlError {
+  if self.id < 0 { return closed() }
+  if isNew { __sqlite_begin__(self.id, 1) }
+  self.isPart = true
+  const r = f()
+  self.isPart = false
+  return r
+}
+
+// Begins the time of a call, or goes on with it in a part of one.
+function begins(self: DatabaseSync): SqlError | null {
+  const isNew = if self.isPart { 0 } else { 1 }
+  return if __sqlite_begin__(self.id, isNew) < 0 { told() } else { null }
+}
+
+// A function that gives a task is refused here, as nobody would wait for it.
+function noTask(_f: () => void) {}
+
+// In a transaction the first error is kept.
+function fail(self: DatabaseSync, e: SqlError): SqlError {
+  if self.isInside && self.failed == null { self.failed = e }
+  return e
+}
+
+function isOutside(self: DatabaseSync): boolean {
+  return __sqlite_count__(self.id, IS_OUTSIDE) != 0
+}
+
+// ── inside ─────────────────────────────────────────────────────────────────
+
+// What `__sqlite_count__` counts, and `__sqlite_about__`.
+const CHANGES = 0
+const ALL_CHANGES = 1
+const IS_OUTSIDE = 2
+const PLACES = 0
+const COLUMNS = 1
+const IS_READING = 2
+const TIMES_MADE = 3
+const IS_PRAGMA = 4
+
+const KEPT = 100
+const KINDS = ["", "a whole number", "a number", "text", "bytes", "null"]
+
+function closed(): SqlError { return wrong("other", "the database is closed") }
+function hasZero(text: string): boolean { return text.bytes().includes(0) }
+
+// Runs the statements of `sql`. Only where it `isOurs` may it begin or end a transaction.
+function script(
+  self: DatabaseSync,
+  sql: string,
+  isOurs: boolean = true,
+): SqlError | null {
+  if self.id < 0 { return closed() }
+  if hasZero(sql) { return wrong("statement", "this SQL has a 0 in it") }
+  return self.begins()
+    ?? unmade(
+    __sqlite_script__(self.id, sql.bytes(), if isOurs { 1 } else { 0 }),
+  )
+}
+
+// Why `__sqlite_prepare__` or `__sqlite_script__` gave `r`, if that is below 0.
+function unmade(r: i32): SqlError | null {
+  return match r {
+    -1 => told()
+    -2 => wrong("statement", "there is no statement in this SQL")
+    -3 => wrong("statement", "this is more than one statement: use `runScript`")
+    -5 => wrong("values", "a script takes no values: use `run`")
+    -4 => wrong("statement", "only `transaction` begins and ends a transaction")
+    _ => null
+  }
+}
+
+// The statement `sql`, made once and kept.
+function prepared(self: DatabaseSync, sql: string): Statement | SqlError {
+  if self.id < 0 { return closed() }
+  const late = self.begins()
+  if late != null { return late }
+  self.uses += 1
+  const had = self.kept[sql]
+  if had != null {
+    had.used = self.uses
+    return had
+  }
+  if hasZero(sql) { return wrong("statement", "this SQL has a 0 in it") }
+  const id = __sqlite_prepare__(self.id, sql.bytes())
+  const e = unmade(id)
+  if e != null { return e }
+  const s: Statement = {
+    id,
+    sql,
+    used: self.uses,
+    isReading: __sqlite_about__(id, IS_READING) != 0,
+    isPragma: __sqlite_about__(id, IS_PRAGMA) != 0,
+    places: [],
+    columns: [],
+    made: -1,
+  }
+  for i in 1 to __sqlite_about__(id, PLACES) {
+    s.places.push(textOf(__sqlite_name__(id, i, 0)) ?? "")
+  }
+  if self.kept.length >= KEPT {
+    let old = s
+    for _, x in self.kept {
+      if x.used < old.used { old = x }
+    }
+    __sqlite_drop__(old.id)
+    self.kept.delete(old.sql)
+  }
+  self.kept[sql] = s
+  return s
+}
+
+// Puts `v` at place `i`, and gives what is wrong with it, or null.
+function put<V>(s: i32, i: i32, v: V, name: string): SqlError | null {
+  const r = match V {
+    null => __sqlite_put_null__(s, i)
+    boolean => __sqlite_put_whole__(s, i, if v { 1 } else { 0 })
+    i32 | i64 => __sqlite_put_whole__(s, i, v)
+    f64 => {
+      if v != v {
+        return wrong("values", "\{name} is NaN, which SQLite can't store")
+      }
+      return if __sqlite_put_float__(s, i, f64bits(v)) == 0 { null } else { told() }
+    }
+    string => __sqlite_put_text__(s, i, v.bytes())
+    readonly u8[] => __sqlite_put_bytes__(s, i, v)
+    union => {
+      for member M in V {
+        if v is M { return put<M>(s, i, v, name) }
+      }
+      return null
+    }
+    _ => refuse "a value for SQLite is a string, an `i32`, `i64` or `f64`, a boolean, `u8[]` or `null`"
+  }
+  return if r == 0 { null } else { told() }
+}
+
+function bind<P>(s: Statement, values: P): SqlError | null {
+  const n = s.places.length
+  match P {
+    null => {
+      if n > 0 {
+        return wrong("values", "the statement takes \{n} values and got none")
+      }
+    }
+    (infer E)[] => {
+      if values.length != n {
+        return wrong(
+          "values",
+          "the statement takes \{n} values and got \{values.length}",
+        )
+      }
+      for v, i in values {
+        const name = s.places[i]
+        if name.startsWith(":") {
+          return wrong(
+            "values",
+            "`\{name}` takes a field of a record, not a value of a list",
+          )
+        }
+        const e = put<E>(s.id, i + 1, v, "value \{i + 1}")
+        if e != null { return e }
+      }
+    }
+    record => {
+      const isGiven = s.places.map((_) => false)
+      for field g: G in P {
+        const i = s.places.indexOf(":" + g.name)
+        if i >= 0 {
+          const e = put<G>(s.id, i + 1, values.[g], "`\{g.name}`")
+          if e != null { return e }
+          isGiven[i] = true
+        }
+      }
+      const i = isGiven.indexOf(false)
+      if i >= 0 {
+        const name = s.places[i]
+        return wrong(
+          "values",
+          if name == "" { "a `?` takes a value of a list, not a field of a record" } else { "the record has no field for `\{name}`" },
+        )
+      }
+    }
+    _ => refuse "values are a list for `?` or a record for `:name`"
+  }
+  return null
+}
+
+// What is wrong with the row that is being read.
+type Bad = { msg: string | null }
+
+function misfit(bad: Bad, want: string, kind: i32): null {
+  bad.msg = "expected \{want}, found \{KINDS[kind]}"
+  return null
+}
+
+// Column `i` as an `F`, or null where it doesn't fit, which `bad` says.
+function column<F>(s: i32, i: i32, bad: Bad): F | null {
+  const kind = __sqlite_kind__(s, i)
+  return match F {
+    (infer U) | null => if kind == 5 { null } else { column<U>(s, i, bad) }
+    boolean => {
+      const v = if kind == 1 { __sqlite_whole__(s, i) } else { 2 }
+      if v == 0 || v == 1 { return v == 1 }
+      return misfit(bad, "a boolean, 0 or 1", kind)
+    }
+    i64 => if kind == 1 { __sqlite_whole__(s, i) } else { misfit(bad, "a whole number", kind) }
+    i32 => {
+      if kind != 1 { return misfit(bad, "a whole number", kind) }
+      const v = __sqlite_whole__(s, i)
+      const n = v as? i32
+      if n is F { return n }
+      bad.msg = if n == null { "\{v} doesn't fit an `i32`" } else { "\{v} is none of the field's values" }
+      return null
+    }
+    f64 => {
+      if kind != 1 && kind != 2 { return misfit(bad, "a number", kind) }
+      const d = f64fromBits(__sqlite_float__(s, i))
+      if kind == 2 { return d }
+      const v = __sqlite_whole__(s, i)
+      if (d as? i64) == v { return d }
+      bad.msg = "\{v} isn't exact as an `f64`: read it as an `i64`"
+      return null
+    }
+    string => {
+      if kind != 3 { return misfit(bad, "text", kind) }
+      const t = textOf(__sqlite_bytes__(s, i))
+      if t is F { return t }
+      bad.msg = if t == null { "this text isn't UTF-8" } else { "\"\{t}\" is none of the field's values" }
+      return null
+    }
+    u8[] => if kind == 4 { __sqlite_bytes__(s, i) } else { misfit(bad, "bytes", kind) }
+    _ => refuse "a column is read as a string, an `i32`, `i64` or `f64`, a boolean, `u8[]`, or one of these or `null`"
+  }
+}
+
+// The row at which `s` stands, whose column for each field is in `from`.
+function rowOf<T>(s: i32, from: i32[], bad: Bad): T | null {
+  return match T {
+    record => {
+      let r: T
+      for field g: F in T {
+        if bad.msg == null {
+          const v = column<F>(s, from[g.index], bad)
+          if bad.msg != null { bad.msg = "column `\{g.name}`: \{bad.msg}" }
+          if v is F { r.[g] = v }
+        }
+      }
+      return finish r
+    }
+    _ => column<T>(s, 0, bad)
+  }
+}
+
+// The column of each field of `T`. SQLite makes a statement anew where a table has changed, and the columns may be others then.
+function columnsFor<T>(s: Statement): i32[] | SqlError {
+  const made = __sqlite_about__(s.id, TIMES_MADE)
+  if made != s.made {
+    s.made = made
+    s.columns = []
+    for i in 0 until __sqlite_about__(s.id, COLUMNS) {
+      s.columns.push(textOf(__sqlite_name__(s.id, i, 1)) ?? "")
+    }
+  }
+  const from: i32[] = []
+  match T {
+    record => {
+      for field g: F in T {
+        const i = s.columns.indexOf(g.name)
+        if i < 0 {
+          return wrong("row", "the statement gives no column `\{g.name}`")
+        }
+        if s.columns.lastIndexOf(g.name) != i {
+          return wrong(
+            "row",
+            "the statement gives two columns `\{g.name}`: name one of them with `as`",
+          )
+        }
+        from.push(i)
+      }
+    }
+    _ => {
+      if s.columns.length != 1 {
+        return wrong(
+          "row",
+          "a single value takes a statement with one column, and this one has \{s.columns.length}",
+        )
+      }
+    }
+  }
+  return from
+}
+
+// Reads at most `most` rows.
+function rows<T, P>(
+  self: DatabaseSync,
+  sql: string,
+  values: P,
+  most: i32,
+): T[] | SqlError {
+  if self.failed != null { return self.failed }
+  const s = self.prepared(sql)
+  if s is SqlError { return self.fail(s) }
+  // So a row that doesn't fit undoes what was written.
+  if !s.isReading && !s.isPragma && !self.isInside {
+    return self.asOne<T[] | SqlError>(
+      () => self.transaction<T[] | SqlError>(() => self.rows<T, P>(sql, values, most)),
+      isNew: false,
+    )
+  }
+  const r = read<T, P>(s, values, most)
+  __sqlite_rest__(s.id)
+  return if r is SqlError { self.fail(r) } else { r }
+}
+
+function read<T, P>(s: Statement, values: P, most: i32): T[] | SqlError {
+  const e = bind<P>(s, values)
+  if e != null { return e }
+  const all: T[] = []
+  const bad: Bad = { msg: null }
+  let from: i32[] = []
+  let isFirst = true
+  while all.length < most {
+    const more = __sqlite_step__(s.id)
+    if more < 0 { return told() }
+    // Only now it's sure which columns there are.
+    if isFirst {
+      const c = columnsFor<T>(s)
+      if c is SqlError { return c }
+      from = c
+      isFirst = false
+    }
+    if more == 0 { break }
+    const r = rowOf<T>(s.id, from, bad)
+    if bad.msg != null { return wrong("row", bad.msg) }
+    if r is T { all.push(r) }
+  }
+  return all
+}

@@ -53,12 +53,12 @@ field, a flat-row column); anything else is a method.**
 **std code calls an intrinsic only inside the export that formalizes it.** A floor module
 (`args`, `atomic`, `buffer`, `bytes`, `copy`, `env`, `fmt`, `fs`, `io`, `loop`, `net`, `process`, `random`, `simd`,
 `stats`, `time`, `utf8`), or a single floor function in a library module (`array:filled`, `json:toJson` (it gives
-its own buffer to the text; an export for that would be unsafe), `str:indexOf`, `work:begin`, `connect` of `websocket` with its `openByHost` and `takeEvents` (only it has a host's sockets), `askAny` of `http` with `askHost`, `takeAnswers` and `answerOf` (only it has a host's requests), `secure` (only it has TLS), and `putMember`, `putRecord` and `putValue`
+its own buffer to the text; an export for that would be unsafe), `str:indexOf`, `work:begin`, `connect` of `websocket` with its `openByHost` and `takeEvents` (only it has a host's sockets), `askAny` of `http` with `askHost`, `takeAnswers` and `answerOf` (only it has a host's requests), `secure` (only it has TLS), `sqlite` (only it has a database), and `putMember`, `putRecord` and `putValue`
 of `debug`, which ask for a type's own `toString`),
 wraps an intrinsic in an export that adds a contract; every other std module is library code,
 written in plain VL, reaching an intrinsic only through those exports (`filled`, `indexOf`, `zeroBytes`,
 `decodeUtf8Unchecked`); a block copy is a plain loop the compiler lowers. `__trap__` is exempt
-so precondition traps report the caller's line. `buffer`, `compress`, `fmt` and `stats` reach numeric
+so precondition traps report the caller's line. `buffer`, `compress`, `fmt`, `sqlite` and `stats` reach numeric
 intrinsics from `vl:intrinsics` directly. `std-intrinsic-wrapper` (`compiler/lint.vl`) enforces this with no
 baseline.
 

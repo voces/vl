@@ -387,7 +387,7 @@ background((q: string) => "\\{NAMES[q] ?? 0}" + WORDS[1], "a").onDone((r) => { p
 
 test("std:thread: which jobs in the background may go to a helper", { skip: SKIP }, async () => {
   const P = "type P = { x: f64 }\nconst p: P = { x: 1.0 }";
-  const WRITTEN = `type Seen = { readonly tags: readonly string[], readonly id: i32 }
+  const SHOWN = `type Seen = { readonly tags: readonly string[], readonly id: i32 }
 type Own = { readonly tags: string[], readonly id: i32 }
 type Item = { readonly id: i32 }
 function load(): readonly Item[] {
@@ -395,9 +395,10 @@ function load(): readonly Item[] {
   return [a]
 }
 const ITEMS = load()
-function tag(x: Item | Own) { if x is Own { x.tags.push("b") } }
 function tags(x: Item | Seen): i32 { return if x is Seen { x.tags.length } else { -1 } }
 `;
+  // What writes a constant list that a test finds is an error (T6.2), so no job has to wait for it.
+  const WRITTEN = `${SHOWN}function tag(x: Item | Own) { if x is Own { x.tags.push("b") } }\n`;
   // Its type holds itself.
   const MENU = `type Menu = { readonly title: string, readonly keys: readonly string[], readonly items: readonly Menu[] }
 type Draft = { readonly title: string, readonly keys: string[] }
@@ -406,15 +407,16 @@ const MENU: Menu = { title: "file", keys: ["f"], items: [{ title: "open", keys: 
 function add(x: Head | Draft) { if x is Draft { x.keys.push("alt") } }
 `;
   const UNITS = "type Unit = { readonly cost: readonly i32[] }\n";
-  // A constant list that other code puts into a record, where the test lets `tag` write it.
-  const HANDED = `${WRITTEN}const TAGS: readonly string[] = ["a"].map((x) => x + "!")
+  // A constant list that other code puts into a record.
+  const LISTS = `const TAGS: readonly string[] = ["a"].map((x) => x + "!")
 const BY: readonly Map<string, i32> = Map<string, i32>()
 type Held = { readonly m: readonly Map<string, i32>, readonly id: i32 }
-function wrap(t: readonly string[]) {
+function size(t: readonly string[]): i32 { return t.length }
+`;
+  const HANDED = `${WRITTEN}${LISTS}function wrap(t: readonly string[]) {
   const w: Seen = { tags: t, id: 1 }
   tag(w)
 }
-function size(t: readonly string[]): i32 { return t.length }
 `;
   for (const [isSent, top, input, body] of [
     [true, P, "p", "({ a: { x: q.x }, b: [q, q] })"],
@@ -427,22 +429,24 @@ function size(t: readonly string[]): i32 { return t.length }
     [true, P, "[p, p]", "q[0]"],
     [true, "const T: readonly i32[] = [1, 2]", "1", "T[q]"],
     [false, "let n = 1\nconst T: readonly i32[] = [n]\nn = 2", "0", "T[q]"],
-    // A test at the type `Own` lets `tag` write into the constant.
-    [false, WRITTEN + "tag(ITEMS[0])", "0", "tags(ITEMS[q])"],
-    [false, WRITTEN + "const held: (Item | Own)[] = [ITEMS[0]]\nfor e in held { if e is Own { e.tags.push(\"b\") } }", "0", "tags(ITEMS[q])"],
-    [false, MENU + "add(MENU)", "0", "MENU.keys.length + q"],
-    // So it does in a function with no types.
-    [false, WRITTEN + "function any(x) { if x is Own { x.tags.push(\"b\") } }\nany(ITEMS[0])", "0", "tags(ITEMS[q])"],
-    [false, HANDED + "const w: Seen = { tags: TAGS, id: 1 }\ntag(w)", "0", "TAGS.length + q"],
-    [false, HANDED + "wrap(TAGS)", "0", "TAGS.length + q"],
-    [false, HANDED + "const SEEN: readonly Seen[] = [{ tags: [\"a\"], id: 1 }]\nwrap(SEEN[0].tags)", "0", "SEEN[q].tags.length"],
-    [false, HANDED + "const h: Held = { m: BY, id: 1 }\nprint(\"\\{h.id}\")", "0", "BY.length + q"],
-    [true, HANDED + "print(\"\\{size(TAGS)}\")", "0", "TAGS.length + q"],
+    ["refused", WRITTEN + "tag(ITEMS[0])", "0", "tags(ITEMS[q])"],
+    ["refused", WRITTEN + "const held: (Item | Own)[] = [ITEMS[0]]\nfor e in held { if e is Own { e.tags.push(\"b\") } }", "0", "tags(ITEMS[q])"],
+    ["refused", MENU + "add(MENU)", "0", "MENU.keys.length + q"],
+    ["refused", WRITTEN + "function any(x) { if x is Own { x.tags.push(\"b\") } }\nany(ITEMS[0])", "0", "tags(ITEMS[q])"],
+    ["refused", HANDED + "const w: Seen = { tags: TAGS, id: 1 }\ntag(w)", "0", "TAGS.length + q"],
+    ["refused", HANDED + "wrap(TAGS)", "0", "TAGS.length + q"],
+    ["refused", HANDED + "const SEEN: readonly Seen[] = [{ tags: [\"a\"], id: 1 }]\nwrap(SEEN[0].tags)", "0", "SEEN[q].tags.length"],
+    [false, SHOWN + LISTS + "const h: Held = { m: BY, id: 1 }\nprint(\"\\{h.id}\")", "0", "BY.length + q"],
+    [true, SHOWN + LISTS + "print(\"\\{size(TAGS)}\")", "0", "TAGS.length + q"],
     [true, "export const TABLE: readonly i32[] = [1, 2].map((x) => x + 1)", "0", "TABLE[q]"],
     [true, `${UNITS}const COSTS: readonly Unit[] = [{ cost: [1, 2] }]`, "0", "COSTS[q].cost[1]"],
     [false, `${UNITS}export const COSTS: readonly Unit[] = [{ cost: [1, 2] }]`, "0", "COSTS[q].cost[1]"],
-  ] as [boolean, string, string, string][]) {
+  ] as [boolean | "refused", string, string, string][]) {
     const text = `import { background } from "std:thread"\n${top}\nexport function run() { background((q) => ${body}, ${input}).detach() }\n`;
+    if (isSent === "refused") {
+      assert.throws(() => build(text), /is only read, and this may write to it/, body);
+      continue;
+    }
     const module = new WebAssembly.Module(await build(text) as BufferSource);
     assertEq(WebAssembly.Module.exports(module).some((e) => e.name === "__vl_job0__"), isSent, `${input}: ${body}`);
   }

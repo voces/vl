@@ -275,10 +275,10 @@ Some std modules need something from the host, such as files.
 
 | host | provides |
 | --- | --- |
-| `vl run`, `vl test` | every std module but `std:net`, `std:timer`, `startProgram` and `onStop` of `std:process`, `await`, `onDone`, `serve` and `fetch` of `std:http`, `connect` of `std:websocket` and `background` of `std:thread` |
+| `vl run`, `vl test` | every std module but `std:net`, `std:sqlite`, `std:timer`, `startProgram` and `onStop` of `std:process`, `await`, `onDone`, `serve` and `fetch` of `std:http`, `connect` of `std:websocket` and `background` of `std:thread` |
 | `vl run --engine=node`, `bun`, `deno` or `js` | those of `vl run`, `std:timer`, `startProgram` and `onStop` of `std:process`, `await`, `onDone`, `fetch` of `std:http`, `connect` of `std:websocket` and `background` of `std:thread` |
-| the JavaScript loader | `std:io`, `std:time`, `std:random`, `std:timer`, `std:task`, `fetch` of `std:http`, `connect` of `std:websocket` and `background` of `std:thread`, but not `std:fs`, `std:process`, `std:env`, `std:args`, `std:net` or `serve` of `std:http` |
-| a program from `vl build --target=linux-x64` | every one; `fetch` of `std:http` needs the system's OpenSSL for `https:`, and `connect` of `std:websocket` for `wss:` |
+| the JavaScript loader | `std:io`, `std:time`, `std:random`, `std:timer`, `std:task`, `fetch` of `std:http`, `connect` of `std:websocket` and `background` of `std:thread`, but not `std:fs`, `std:process`, `std:env`, `std:args`, `std:net`, `std:sqlite` or `serve` of `std:http` |
+| a program from `vl build --target=linux-x64` | every one; `fetch` of `std:http` needs the system's OpenSSL for `https:`, and so does `connect` of `std:websocket` for `wss:`; `std:sqlite` needs its SQLite |
 
 Every other std module works on any host.
 
@@ -352,6 +352,7 @@ std calls once the top-level code has ended, one call at a time.
 | `std:process` | running other programs: wait for one, run it beside this one, or let it outlive this one; signals to a process; this program's id, directory and exit |
 | `std:random` | a SplitMix64 generator that you can seed, and random bytes from the system |
 | `std:simd` | vectors of 128 bits: four f32, or 16 u8, 8 u16, 8 i16 or 4 i32; its methods depend on the fields of the value |
+| `std:sqlite` | databases in a file or in memory, by the system's SQLite |
 | `std:stats` | median, percentiles and the like for a list of `f64` |
 | `std:str` | string operations that are not built in |
 | `std:task` | `Task`, work that runs already and gives its answer later; you import it only to write the type ([statements.md §S1.2a](statements.md#s1-2a)) |

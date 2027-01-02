@@ -47,12 +47,12 @@ import { mapIndexed } from "std:array"
 import { includes, join } from "std:str"
 import { i32ToStr } from "../ast"
 import {
+  C_MODULE,
+  LIBRARY_MODULES,
   SYSTEM_FILE,
   SYSTEM_MODULE,
   THREADS_MODULE,
   THREAD_JOBS,
-  TLS_MODULE,
-  TLS_PREFIX,
   nameIsFsIntrinsic,
 } from "../check_intrinsics"
 import { FLOATS_MODULE } from "../core/served"
@@ -65,9 +65,12 @@ export const SERVED: readonly { key: string, serves: (name: string) => boolean }
     serves: (name) => name == "extern" || nameIsFsIntrinsic(name) && name != THREAD_JOBS,
   },
   {
-    key: TLS_MODULE,
-    serves: (name) => name.startsWith(TLS_PREFIX),
+    key: C_MODULE,
+    serves: (_) => false,
   },
+  ...LIBRARY_MODULES.map(
+    (l) => ({ key: l.key, serves: (name: string) => name.startsWith(l.prefix) }),
+  ),
   {
     key: THREADS_MODULE,
     serves: (name) => name == THREAD_JOBS,
@@ -92,10 +95,13 @@ export function moduleText(
   key: string,
   read: (name: string) => string,
 ): string {
-  if key == TLS_MODULE && m.isMac { return read("mac_tls") }
+  const name = key.slice("std:native/".length, key.length)
+  if m.isMac && LIBRARY_MODULES.some((l) => l.key == key) {
+    return read("mac_" + name)
+  }
   // Nothing starts a thread there.
   if key == THREADS_MODULE && m.isMac { return NO_THREADS }
-  const text = read(key.slice("std:native/".length, key.length))
+  const text = read(name)
   if key != SYSTEM_MODULE { return text }
   let lines = text.split("\n")
   if m.isMac {
@@ -180,6 +186,12 @@ export function systemCall(
     "__end_address__" => a.m.labelAddress(a, T0, g.runtime.ended)
     "__signal_address__" => a.m.labelAddress(a, T0, g.runtime.signalled)
     "__way_back__" => movImm(a, T0, WAY_BACK)
+    "__late_check__" => {
+      const o = outsideOf(g)
+      const at = o.late ?? newLabel(a)
+      o.late = at
+      a.m.labelAddress(a, T0, at)
+    }
     "__send_prints__" => callOf(a, g.runtime.flush, 0)
     "__send_all__" => callOf(a, g.runtime.sendAll, 0)
     "__is_tool__" => g.isTool = true
@@ -398,7 +410,12 @@ export function writeSignalled(g: Gen) {
 function outsideOf(g: Gen): Outside {
   const had = g.outside
   if had != null { return had }
-  const o = { call: newLabel(g.a), start: newLabel(g.a), back: newLabel(g.a) }
+  const o: Outside = {
+    call: newLabel(g.a),
+    start: newLabel(g.a),
+    back: newLabel(g.a),
+    late: null,
+  }
   g.outside = o
   return o
 }
@@ -406,12 +423,14 @@ function outsideOf(g: Gen): Outside {
 // What the program counts on behind a call, and C or the loader may change. The stack's own register goes by itself.
 const KEPT = [...SAVES.saved, ...SAVES.always].filter((r) => r != STACK)
 
-// How far below the beginning of C's stack the way back stands. `tls.vl:load` lays out that stack by it.
+// How far below the beginning of C's stack the way back stands, and behind it what a call gave as an `f64`. `c.vl:load` lays out
+// that stack by it.
 const WAY_BACK = 1179648
 
 // Writes the code of `Gen.outside` if the program uses it. `A3` is a stack for C, which checks no limit, so it isn't the program's. The
 // loader changes every register and knows only its stack, so the way back to the program's stands at a fixed distance from it, past
-// the guard that C runs into: what runs on that stack neither sees nor reaches it.
+// the guard that C runs into: what runs on that stack neither sees nor reaches it. C looks for an `f64` in a register of its own,
+// so the third argument goes there too.
 export function writeOutside(g: Gen) {
   const o = g.outside
   if o == null { return }
@@ -431,6 +450,7 @@ export function writeOutside(g: Gen) {
       a.m.push(a, if r >= F0 { T1 } else { r })
     }
     mov(a, memAt(A3, -WAY_BACK), STACK)
+    if isCall { a.m.move(a, F0, T2, "f64") }
     a.m.leaveTo(a, isCall)
   }
   bind(a, o.back)
@@ -440,4 +460,9 @@ export function writeOutside(g: Gen) {
     if r >= F0 { a.m.move(a, r, T1, "f64") }
   }
   a.m.giveBack(a)
+  if o.late != null {
+    enter(a, o.late, "__late_check__", false)
+    a.code.push(...a.m.isLate)
+    does(a, "stop", NONE, NONE, 0)
+  }
 }

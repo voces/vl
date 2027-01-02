@@ -55,6 +55,7 @@ and the exit code of the x86-64 one, to compare on a Mac; with `--moves` every o
 ## Gaps
 
 - `https:` and `wss:` addresses fail with an error that says so (`compiler/native/mac_tls.vl`).
+- `openDatabaseSync` of `std:sqlite` fails with an error that says so (`compiler/native/mac_sqlite.vl`).
 - `vl run --profile` is refused on macOS: it needs the registers and the memory of another program.
 - A "tied" program lives on if the shell that waits for the end is ended first, or this program in the moment before the shell starts. In
   the moment between the program's end and that of its shell, the shell could end another one with the same number.

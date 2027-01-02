@@ -2473,6 +2473,8 @@ export class Interp {
   // A delivery: convert per T2.6 (in place for a fresh container), then check the value fits.
   deliver(v: Val, t: Ty | null, env: Env, what: string): Val {
     if (!t) return v instanceof Lit ? litDefault(v) : v;
+    // T1.4: a function that returns nothing gives `null` where the result may be that.
+    if (v === VOID && ["union", "null"].includes(this.resolve(t, env).k)) v = null;
     v = this.convert(v, t, env);
     if (!this.fits(v, t, env)) throw new TypeFault(`${what}: ${show(v)} does not fit ${showTy(t)}`);
     if (v instanceof Rec && !mentionsParam(t, env) && this.resolve(t, env).k === "rec") {
@@ -3326,16 +3328,13 @@ export class Interp {
           r = this.eval(d.body, env, d.ret);
         }
         if (d.ret && d.ret.k === "name" && d.ret.name === "void") r = VOID;
-        // spec gap (owner question): S8.1 says every path returns; the compiler lets a body whose
-        // return type admits null fall off its end, and the result is null.
-        else if (r === VOID && d.ret && this.fits(null, d.ret, env)) r = null;
-        // An un-annotated body with a value `return` that falls off its end returns `null`.
-        else if (r === VOID && !d.ret && Array.isArray(d.body) && returnsValue(d.body)) r = null;
       } catch (x) {
         if (x instanceof Ret) r = x.v;
         else if (x instanceof NullOut) r = x.v;
         else throw x;
       }
+      // Nothing is null where the written result admits it, and, with none written, where another `return` has a value (S8.1).
+      if (r === VOID && (d.ret ? !(d.ret.k === "name" && d.ret.name === "void") && this.fits(null, d.ret, env) : Array.isArray(d.body) && returnsValue(d.body))) r = null;
       if (d.ret) {
         if (d.ret.k === "name" && d.ret.name === "void") return VOID;
         if (d.ret.k === "name" && d.ret.name === "never") throw new TypeFault(`never-returning ${d.name} returned`);

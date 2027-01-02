@@ -72,7 +72,7 @@ import {
   testOf,
 } from "./numbers"
 import { FULL } from "./collect"
-import { isRare, makes, readsOf, rhsOf } from "./frames"
+import { isMaking, isRare, readsOf, rhsOf } from "./frames"
 import { effArray, rawArray } from "./arrays"
 import { systemCall } from "./system"
 import { atomic, getMemory, memoryBulk, memorySize, setMemory } from "./memory"
@@ -89,7 +89,7 @@ import {
   setPart,
   writeSlow,
 } from "./objects"
-import { find, includes, mapIndexed, some } from "std:array"
+import { find, includes, mapIndexed } from "std:array"
 import {
   IrFn,
   IrNode,
@@ -199,8 +199,10 @@ function call(
     (h): Place => if h >= 0 { h } else if tail { placeAt(fn, h) } else { memAt(STACK, 8 * (-1 - h)) },
   )
   moveAll(a, at.mapIndexed((to_, i) => moveOf(g, fn, to_, r.caArgs[i])))
-  if tail { return jumpTo(g, fn, r, homes) }
-  for p, i in at { handsOver(g, p, r.caArgs[i]) }
+  const makes = g.chains[r.caCallee]?.makes ?? true
+  const lasts = kinds.map((k) => makes && k != "ref")
+  if tail { return jumpTo(g, fn, r, homes, lasts) }
+  for p, i in at { handsOver(g, p, r.caArgs[i], lasts[i]) }
   callFn(g, fn, r.caCallee)
   if r.caNever { return a.m.never(a) }
   if r.caWb.length > 0 { return takeResults(g, fn, r.caWb) }
@@ -241,19 +243,26 @@ function leave(g: Gen, fn: Fn) {
     moveAll(g.a, to.mapIndexed((r, i) => moveOf(g, fn, r, ovOf(own[i]))))
   }
   closeFrame(g, fn)
-  for r, i in to ?? [] { handsOver(g, r, ovOf(own[i])) }
+  for r, i in to ?? [] {
+    handsOver(g, r, ovOf(own[i]), fn.varKinds[own[i]] != "ref")
+  }
   g.a.m.giveBack(g.a)
 }
 
 // Leaves this function for the one that `r` calls, whose arguments are where it wants them.
-function jumpTo(g: Gen, fn: Fn, r: RCall, homes: i32[]) {
+function jumpTo(g: Gen, fn: Fn, r: RCall, homes: i32[], lasts: boolean[]) {
   if r.caCallee == fn.at {
-    for h, i in homes { handsOver(g, placeAt(fn, h), r.caArgs[i]) }
+    for h, i in homes { handsOver(g, placeAt(fn, h), r.caArgs[i], lasts[i]) }
     return g.a.m.jump(g.a, fn.again)
   }
   closeFrame(g, fn)
   for h, i in homes {
-    handsOver(g, if h >= 0 { h } else { stackArg(-1 - h) }, r.caArgs[i])
+    handsOver(
+      g,
+      if h >= 0 { h } else { stackArg(-1 - h) },
+      r.caArgs[i],
+      lasts[i],
+    )
   }
   goOnIn(g, fn, r.caCallee)
 }
@@ -654,7 +663,7 @@ function statement(g: Gen, fn: Fn, n: IrNode) {
         const at = if inSse(kind) { F0 } else { T0 }
         load(g, fn, at, n.rtV)
         closeFrame(g, fn)
-        handsOver(g, at, n.rtV)
+        handsOver(g, at, n.rtV, kind != "ref")
         a.m.giveBack(a)
       } else {
         leave(g, fn)
@@ -718,7 +727,7 @@ export function writeFn(g: Gen, at: i32, f: IrFn) {
   }
   a.steps = []
   giveHomes(fn, reads.unset)
-  const isMaker = f.irNodes.some((n) => makes(rhsOf(n)) || isRare(n))
+  const isMaker = isMaking(f)
   if isMaker { makeSpill(fn) }
   fn.frame = 8 * (fn.slots + fn.saved.length) + fn.room
   fn.hasFrame = fn.calls || isMaker || fn.frame > 0 || chain.room > 0

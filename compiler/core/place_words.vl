@@ -214,7 +214,23 @@ export function sentence(ts: Types, f: Fault, a: Around): string {
     && waitsAt(f.at.node, a) {
     return "this function has an `await`, so it gives its answer later, and its caller needs it at once: wait before, and use the answers here"
   }
+  if leavesOut(ts, f.asked) {
+    return text
+      + " — it may give something: call it in a lambda, as in `() => f()`"
+  }
   return if forgetsWait(ts, f.asked) && !text.includes("await") { text + " — write `await` before it for its answer" } else { text }
+}
+
+// Whether a function of which only a type without a result is known goes where null is a result (T1.4).
+function leavesOut(ts: Types, a: Asked): boolean {
+  if !(a is AskedFit) || a.from < 0 || a.to < 0 { return false }
+  const from = funcAt(ts, a.from)
+  const to = funcAt(ts, a.to)
+  return from != null
+    && to != null
+    && from.kids.length == to.kids.length
+    && from.kids[from.kids.length - 1] == VOID
+    && membersOf(ts, shapeOf(ts, to.kids[to.kids.length - 1])).includes(NULL)
 }
 
 // Whether function type `to` gives something, and no task.
@@ -268,7 +284,8 @@ function wantsValue(ts: Types, asked: Asked): boolean {
     || asked is AskedType && asked.on == VOID
     || asked is AskedPart && asked.on == VOID
     || asked is AskedPair && (asked.left == VOID || asked.right == VOID)
-    || asked is AskedPlace && asked.q == "novalue"
+    || asked is AskedPlace
+    && ["novalue", "empty return", "empty beside"].includes(asked.q)
     || asked is AskedPart && asked.q == "void tail"
 }
 
@@ -293,7 +310,9 @@ function placedWords(ts: Types, asked: Asked, ix: i32, a: Around): string {
     AskedEarly => plain + laterNote(asked, ix, a)
     AskedRange => neverRuns(asked, ix)
     AskedCount => plain + countNote(asked, ix)
-    AskedPlace => if asked.q == "novalue" { noValueWords(ix, a) } else if asked.q == "default value" { plain + defaultNote(ix, a) } else { plain }
+    AskedPlace => if asked.q == "novalue" { noValueWords(ix, a) } else if asked.q == "empty return" { returning(ix)
+      + " nothing, and a plain `return` gives `null`: call it on its own line, then write `return`" } else if asked.q == "empty beside" { returning(ix)
+      + " nothing, so this `return` has no value: call it on its own line, then write `return null`" } else if asked.q == "default value" { plain + defaultNote(ix, a) } else { plain }
     AskedPart => partWords(ts, asked, plain, ix, a)
     AskedTakers => plain
       + (if asked.q == "no method" { methodNote(ts, asked.on, asked.name, ix, a) } else { "" })
@@ -715,12 +734,9 @@ function maybeNote(ts: Types, f: AskedFit, ix: i32, a: Around): string {
 function noValueWords(ix: i32, a: Around): string {
   const d = nodeAt(ix)
   if d is LetDecl {
-    const n = nodeOr(d.letInit)
     const branch = branchWords(d.letInit, d.letName)
     if branch != "" { return branch }
-    const f = if n is Call { nodeOr(n.callFn) } else { null }
-    const name = if f is Member { "." + f.memProp } else if n is Call { written(n.callFn) } else { "" }
-    return (if name == "" { givingNothing(d.letInit) + " returns" } else { "`" + name + "(…)` returns" })
+    return returning(d.letInit)
       + " no value (`void`), so it cannot initialize `"
       + d.letName
       + "`"
@@ -736,6 +752,15 @@ function noValueWords(ix: i32, a: Around): string {
   return place
     + (if place == "print" { " expects a value, got void" } else { ": expected a value, got void" })
     + note
+}
+
+// "`f(…)` returns" for a call at `ix`.
+function returning(ix: i32): string {
+  const n = nodeOr(ix)
+  const f = if n is Call { nodeOr(n.callFn) } else { null }
+  const name = if f is Member { "." + f.memProp } else if n is Call { written(n.callFn) } else { "" }
+  return (if name == "" { givingNothing(ix) } else { "`" + name + "(…)`" })
+    + " returns"
 }
 
 function isLoop(ix: i32): boolean {
