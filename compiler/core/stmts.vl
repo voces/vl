@@ -1414,19 +1414,28 @@ function comesBack(w: Walk, arg: i32, node: i32) {
   endsPath(w)
 }
 
-// What the function at hand gives for `v`: null for nothing where it gives a value elsewhere, as the last round found
-// (`givesNulls`), or where it waits, since a task has a value.
+// What the function at hand gives for `v`: null for nothing, unless the last round found that it gives nothing at all
+// (`givesNulls`). One that waits always gives null, since a task has a value.
 function asGiven(w: Walk, v: Value): Value {
-  const known = w.i.result
-  const isNull = isWaiting(w.i.decl)
-    || w.i.bound < 0 && known >= 0 && takesNull(w, known)
+  const isNull = isWaiting(w.i.decl) || w.i.bound < 0 && w.i.result != VOID
   return if v.ty == VOID && isNull { nullValue() } else { v }
 }
 
-// A `return` of nothing beside one of a value gives null, and nothing where all are so (S8.1). Each round says it anew.
-function givesNulls(w: Walk) {
-  if isWaiting(w.i.decl) { return }
-  const to = if w.given.some((g) => !g.empty) { nullValue() } else { plain(VOID, ovOf(-1)) }
+// Whether a `return` in `ix`, a part of the function at hand, names a value that isn't nothing. So does one whose value no
+// one knows yet, and one in an arm that the types of this call rule out. A call of a function of which no value is known, as
+// of the one at hand, names none: what it gives is what the others give.
+function namesValue(w: Walk, ix: i32): boolean {
+  if ix < 0 { return false }
+  const n = nodeAt(ix)
+  if n is RetStmt { return n.retArg >= 0 && !(w.hollow[ix] ?? false) }
+  return !(n is FuncDecl) && nodeChildren(ix).some((k) => namesValue(w, k))
+}
+
+// Says once for the function at hand, whose body is `body`, at the end of each round, what its returns of nothing give:
+// null beside one that names a value, and else nothing (S8.1). The result of the function tells the next round.
+function givesNulls(w: Walk, body: i32) {
+  if isWaiting(w.i.decl) || !w.given.some((g) => g.empty) { return }
+  const to = if namesValue(w, body) { nullValue() } else { plain(VOID, ovOf(-1)) }
   for g in w.given {
     if g.empty { g.value = to }
   }
@@ -1437,6 +1446,9 @@ function givesNulls(w: Walk) {
 function giveOpen(w: Walk, arg: i32, node: i32) {
   const live = w.live
   const said = if arg < 0 { plain(VOID, ovOf(-1)) } else { expr(w, arg, -1) }
+  const isNone = said.ty == VOID
+    || said.ty == NEVER && arg >= 0 && w.silent.has(bare(arg))
+  w.hollow[node] = isNone && (w.hollow[node] ?? true)
   const v = asGiven(w, said)
   asTyped(w, v, node)
   asOwn(w, v, arg)
@@ -2755,8 +2767,8 @@ function functionBody(w: Walk, i: Instance) {
     } else if some_ != null && testsOnly(w, last) {
       // Its author took the chain for whole (N3.4).
       fault(w, d.fnBody, fallsOff(w, d))
-    } else if w.given.length == 0 || some_ != null || waits {
-      giveNow(w, nullValue(), d.fnBody, d.fnBody, some_ != null)
+    } else if w.given.length == 0 || waits || namesValue(w, d.fnBody) {
+      giveNow(w, nullValue(), d.fnBody, d.fnBody, w.given.length > 0)
       w.live = false
     }
   } else if w.live && result != VOID && result != NEVER {
@@ -2793,7 +2805,7 @@ function functionBody(w: Walk, i: Instance) {
   } else if w.live && result == VOID && given < 0 {
     findsTail(w, d.fnBody)
   }
-  if w.i.open && w.i.bound < 0 { givesNulls(w) }
+  if w.i.open && w.i.bound < 0 { givesNulls(w, d.fnBody) }
   w.i.owes = if w.i.open || result == VOID { owedBy(w, d) } else { null }
   // Every path has returned, which the code's own validation cannot see through a branch.
   const at = w.b.at

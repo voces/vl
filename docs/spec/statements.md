@@ -1482,7 +1482,8 @@ it, and you would not hear that an arm is missing.
 
 ### <a id="s8-1"></a>**S8.1** `return`
 
-`return e` leaves the function with the value `e`. A plain `return` leaves it without one.
+`return e` leaves the function with the value `e`. A plain `return` names no value: it gives nothing, or
+`null` as below.
 
 **If the function has a return type**, other than `void`, it must return a value on every path:
 
@@ -1505,8 +1506,9 @@ function call(f: () => i32 | null): i32 | null { return f() }
 print(call(() => { return }) == null) // prints true
 ```
 
-**If the function has no return type**, a plain `return` also gives `null` if another path returns a value, and so
-does `return f()` if `f` returns nothing. If no path returns a value, the function returns nothing:
+**If the function has no return type**, a plain `return` also gives `null` if another `return` in the function has a
+value, and so does `return f()` if `f` returns nothing. If no `return` has a value, the function returns nothing, or a
+`Task<null>` if it has an `await`:
 
 ```vl
 function half(n: i32) { // gives an `i32 | null`
@@ -1515,6 +1517,17 @@ function half(n: i32) { // gives an `i32 | null`
 }
 print(half(8)) // prints 4
 print(half(3)) // prints null
+```
+
+```vl
+let count = 0
+function bump() { count += 1 }
+function tick(n: i32) {
+  if n == 0 { return }
+  return bump()
+}
+tick(1)
+const t = tick(1) // refused: `tick(…)` returns no value (`void`), so it cannot initialize `t`
 ```
 
 In a body with braces, only `return` gives a value ([expressions.md §E13.1](expressions.md#e13-1)).

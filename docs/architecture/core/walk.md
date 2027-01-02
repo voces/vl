@@ -53,6 +53,11 @@ walk notes each call it made of a function that still waits (`Instance.leans`), 
 it asked after (`Instance.relied`). Where writes alone grew in a round, `spread` hands them along those calls, and the
 ring is walked again only if a walk had relied on a name that a call turns out to write.
 
+**Returns of nothing.** What a `return` without a value gives in a function with no written result is one fact of the
+instance: null if another `return` names a value, and else nothing. `stmts.vl:givesNulls` decides it once at the end of each
+round. A value that no one knows yet counts, and so does one that the types of the call rule out, but not `return f(n)` where
+`f` has given no value so far. So neither the order of a ring nor a type argument changes it. The result of the round tells the next one.
+
 **Results that hold themselves.** The result type of a function is the same whichever function of its ring is asked
 first, and a type that closes over its own records is told by its shape. In `function chain(n) { … return { n, next:
 chain(n - 1) } }` each round would wrap the result of the one before. Where a record of a round's result holds one of
