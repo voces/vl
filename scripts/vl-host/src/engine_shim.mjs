@@ -330,6 +330,29 @@ function sendTo(pid, signal) {
     // It has ended, or isn't this user's.
   }
 }
+// The signals that the program hears once it has asked. Node calls for one between two other calls only. `vl` counts those that
+// it gets, and ends this process at a second one. What goes to a whole group of programs comes here too, and once more
+// from `vl`, however late, which leaves the file `passed` first. So that one is dropped, and any other ends the program.
+let hears = false;
+let came = 0;
+let first = "";
+let copies = 0;
+let until = 0;
+function onStop(name) {
+  if (first !== "") {
+    if (name === first && performance.now() < until) return;
+    copies += 1;
+    const isCopy = name === first && copies === 1 && fs.existsSync(path.join(dir, "passed"));
+    // Deno lets a program signal itself only if it may run others, so this is the code that a shell gives for the signal.
+    if (!isCopy) process.exit(name === "SIGINT" ? 130 : 143);
+    return;
+  }
+  first = name;
+  until = performance.now() + 50;
+  came = name === "SIGINT" ? 2 : 15;
+  // Has the program called, which goes on only if something else keeps it.
+  vlh.waitFor(() => {})();
+}
 // Whether the system still keeps the process id of `p`, a program of `beside`, for it. Once the engine has asked for its end, another
 // process can have that id, while something else may still hold the program's output.
 const isOurs = (p) => p.child.exitCode === null && p.child.signalCode === null;
@@ -351,7 +374,13 @@ function tie(p) {
   guard.stdin?.unref?.();
   p.on("exit", () => guard.kill("SIGKILL"));
 }
-process.on("exit", () => {
+process.on("exit", (code) => {
+  // The copy can still come, and end the process in place of this.
+  try {
+    if (first !== "") fs.writeFileSync(path.join(dir, "ended"), String(code));
+  } catch {
+    // Then that changes the exit code, and nothing else.
+  }
   for (const p of beside.values()) if (isOurs(p)) sendTo(p.child.pid, 9);
 });
 
@@ -668,6 +697,16 @@ const floor = {
     }
     return -errno;
   },
+  __proc_heard__: () => {
+    // In a batch nothing passes one on.
+    if (!hears && cfg.hears) {
+      hears = true;
+      for (const n of [2, 15]) process.on(SIGNALS[n], onStop);
+    }
+    const n = came;
+    came = 0;
+    return n;
+  },
   __proc_cpu__: () => -1n,
   __fs_mkdirs__: (p) => {
     let dir;
@@ -894,6 +933,12 @@ try {
     },
   });
   await vl.ended;
+  // A signal that came during the last call is told of only now.
+  for (let had = first; hears; had = first) {
+    await new Promise((f) => setImmediate(() => setImmediate(f)));
+    if (had === first) break;
+    await vl.ended;
+  }
 } catch (e) {
   if (e instanceof WebAssembly.RuntimeError || e instanceof RangeError) reportTrap(e);
   flushOut();

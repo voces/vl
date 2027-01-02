@@ -194,16 +194,8 @@ import {
   usesTyped,
   writtenHere,
 } from "./functions"
-import {
-  beginLeft,
-  beginSays,
-  everySays,
-  handsBack,
-  notePlaced,
-  turnLeft,
-  turnSays,
-  wideSaid,
-} from "./says"
+import { beginSays, everySays, notePlaced, turnSays, wideSaid } from "./says"
+import { handsBack } from "./readings"
 import { walkAlone } from "./uncalled"
 import {
   bindTypes,
@@ -222,6 +214,7 @@ import {
   beforeAll,
   beginsAs,
   beginsWith,
+  bumpCall,
   cameKnown,
   declares,
   endsOf,
@@ -245,7 +238,7 @@ import {
 } from "./nulls"
 import {
   backAt,
-  falling,
+  fallsOut,
   forked,
   knowBeside,
   knowBoth,
@@ -268,7 +261,7 @@ import {
 import { isMaps, keyAt, valueAt, walkedIn } from "./maps"
 import { WALK_COUNT, WALK_LIVE, WALK_MARK, WALK_MOVED, WALK_ON } from "./code"
 import { asTaken, eachWay, literalOf } from "./unions"
-import { heldAt, slotType } from "./types"
+import { heldAt, isInText, markOf, slotType } from "./types"
 import { mayBuild } from "./build_records"
 import { turnsDone } from "./building"
 import { beginAgain, isResultRead, nameOf, others, unsettled } from "./solve"
@@ -291,7 +284,7 @@ import {
   typeAt,
 } from "./tops"
 import { asOwn, asTyped } from "./unions"
-import { AS_WRITTEN, Fact } from "./known"
+import { Fact } from "./known"
 import {
   Binding,
   Given,
@@ -635,7 +628,7 @@ export function statement(w: Walk, node: i32) {
     }
     MatchExpr => {
       matchStatement(w, n, node, (w, c, yes, no, then, other, falls) => {
-        statementArms(w, c, yes, no, then, other, () => [], falls)
+        statementArms(w, c, yes, no, then, other, () => false, falls)
       })
     }
     WhileStmt => {
@@ -942,10 +935,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
   b.written = written >= 0
   b.ours = fixed && v.ours
   if fixed { b.starts = v.tree ?? v.read?.starts }
-  if written < 0 {
-    b.declared = beginSays(w, node, n.letName, n.letInit, ty)
-    b.left = beginLeft(w, n.letName, n.letInit)
-  }
+  if written < 0 { b.declared = beginSays(w, node, n.letName, n.letInit, ty) }
   if written < 0 {
     gotAlone(w, node, v, ty)
     begins(w, b, v, n.letInit)
@@ -1215,7 +1205,7 @@ function asStatement(w: Walk, node: i32, walk: () => Value): Value {
 
 // `n` where nothing says the type that it tests (T9.11g).
 function eitherBranch(w: Walk, n: IfStmt) {
-  eachArm(w, testArms(n), (b) => { scoped(w, () => { inBlock(w, b) }) })
+  eachArm(w, testArms(w, n), (b) => { scoped(w, () => { inBlock(w, b) }) })
 }
 
 function ifStatement(w: Walk, n: IfStmt, node: i32) {
@@ -1249,14 +1239,14 @@ function ifStatement(w: Walk, n: IfStmt, node: i32) {
     () => {
       if n.ifElse >= 0 { scoped(w, () => { inBlock(w, n.ifElse) }) }
     },
-    () => falling(n.ifThen),
-    () => falling(n.ifElse),
+    () => fallsOut(n.ifThen),
+    () => fallsOut(n.ifElse),
   )
 }
 
 // Runs `then` where `c` is true, which shows `yes`, and `other` where it is false, which shows `no`. An arm
 // that the types rule out is not walked. `thenFalls` and
-// `otherFalls` give the arms of the text there that may come to their end (`paths.vl:falling`).
+// `otherFalls` say that the arm may come to its end (`paths.vl:fallsOut`).
 function statementArms(
   w: Walk,
   c: Opnd,
@@ -1264,8 +1254,8 @@ function statementArms(
   no: Fact[],
   then: () => void,
   other: () => void,
-  thenFalls: () => i32[],
-  otherFalls: () => i32[],
+  thenFalls: () => boolean,
+  otherFalls: () => boolean,
 ) {
   const live = w.live
   const unset = w.unset
@@ -1306,7 +1296,7 @@ function statementArms(
       fork,
       elseKnown,
       thenKnown,
-      () => if rulesOut(yes) { thenFalls() } else { [] },
+      () => rulesOut(yes) && thenFalls(),
     )
   } else if !w.live {
     knowBeside(
@@ -1314,7 +1304,7 @@ function statementArms(
       fork,
       thenKnown,
       elseKnown,
-      () => if rulesOut(no) { otherFalls() } else { [] },
+      () => rulesOut(no) && otherFalls(),
     )
   } else {
     knowBoth(w, fork, thenKnown, elseKnown)
@@ -2051,7 +2041,6 @@ function turnVar(
   body: i32,
   e: Value,
   said: i32,
-  left: i32,
   made: Made | null,
 ) {
   const ty = if isAssigned(w, body, name) { wideSaid(w, e.ty, said) } else { e.ty }
@@ -2062,7 +2051,6 @@ function turnVar(
   const b = binding(name, node, ty, x, false, -1)
   b.made = made
   b.declared = said
-  b.left = left
   b.open = e.open
   bindTurn(w, b, body)
 }
@@ -2097,8 +2085,8 @@ function iterated(w: Walk, n: ForIn, node: i32): Value {
 // can change it. The test comes first and the step last, as in a range's loop.
 function listLoop(w: Walk, n: ForIn, v: Value, node: i32) {
   if v.ty == NEVER { return }
-  if v.ty == UNKNOWN {
-    unknownLoop(w, n, node)
+  if v.ty == UNKNOWN || isInText(w.ts, v.ty) && !isListy(w, v.ty) {
+    unknownLoop(w, n, node, v.ty != UNKNOWN)
     return
   }
   if isKeyed(w, v.ty) || isMaps(w, v.ty) {
@@ -2142,16 +2130,7 @@ function listLoop(w: Walk, n: ForIn, v: Value, node: i32) {
   const enter = () => {
     const e = if text { eitherAt(w, v.ty, list, k, after) } else { checkedAt(w, v.ty, list, ovOf(k)) }
     const said = turnSays(w, node, n.fiVar, n.fiIter, e.ty, false)
-    turnVar(
-      w,
-      n.fiVar,
-      node,
-      n.fiBody,
-      e,
-      said,
-      turnLeft(w, n.fiVar, n.fiIter, false),
-      madeElement(w, v, e),
-    )
+    turnVar(w, n.fiVar, node, n.fiBody, e, said, madeElement(w, v, e))
     indexVar(w, n, node, if text { count } else { k }, text)
   }
   let moves = false
@@ -2195,8 +2174,8 @@ function eitherAt(w: Walk, ty: i32, list: Opnd, k: i32, after: i32): Value {
   )
 }
 
-// A loop over something unknown: what is wrong in its body whatever each turn has.
-function unknownLoop(w: Walk, n: ForIn, node: i32) {
+// A loop over something unknown, or over a mark if `isText`: what is wrong in its body whatever each turn has.
+function unknownLoop(w: Walk, n: ForIn, node: i32, isText: boolean) {
   const l = loopOf(w, node, n.fiLabel, newLabel(w.b))
   const was = w.live
   const unset = w.unset
@@ -2204,10 +2183,17 @@ function unknownLoop(w: Walk, n: ForIn, node: i32) {
   scoped(w, () => {
     for name in [n.fiVar, n.fiVar2] {
       if name != "" {
-        bind(w, binding(name, node, UNKNOWN, local(w.b, UNKNOWN), false, -1))
+        const ty = if isText { markOf(w.ts, "turn " + name + " " + intText(node)) } else { UNKNOWN }
+        bind(w, binding(name, node, ty, local(w.b, ty), false, -1))
       }
     }
-    eachTurn(w, () => scoped(w, () => { inBlock(w, n.fiBody) }))
+    eachTurn(
+      w,
+      () => scoped(w, () => {
+        if isText { bumpCall(w, null, "") }
+        inBlock(w, n.fiBody)
+      }),
+    )
   })
   w.loops.pop()
   afterLoop(w, l, was, true, unset)
@@ -2263,16 +2249,7 @@ function mapLoop(w: Walk, n: ForIn, v: Value, node: i32) {
     const bound = (name: string, e: Value, isKey: boolean) => {
       twinsMeet(w, e.ty, node)
       const said = turnSays(w, node, name, n.fiIter, e.ty, isKey)
-      turnVar(
-        w,
-        name,
-        node,
-        n.fiBody,
-        e,
-        said,
-        turnLeft(w, name, n.fiIter, isKey),
-        null,
-      )
+      turnVar(w, name, node, n.fiBody, e, said, null)
     }
     bound(n.fiVar, keyAt(w, v.ty, m, ovOf(at)), true)
     if turns >= 0 {
@@ -2370,8 +2347,10 @@ export function walkInstance(run: Run, i: Instance) {
   const around = run.now
   workAt(i.decl)
   const leaned = run.ts.leaned
-  // What it calls is `near` where it is.
+  // What it calls is `near` where it is, and `aside`.
   const near = askAmong(run, i.near)
+  const aside = run.all.aside
+  run.all.aside = i.aside
   dropAnswers(run.ts)
   readFrom(bodiesOf(i.home))
   const worded = run.ts.wordedAt
@@ -2388,6 +2367,7 @@ export function walkInstance(run: Run, i: Instance) {
   dropAnswers(run.ts)
   workAt(if around == null { -1 } else { around.i.decl })
   run.ts.leaned = leaned
+  run.all.aside = aside
   askAmong(run, near)
   run.now = around
 }
@@ -2757,7 +2737,7 @@ function functionBody(w: Walk, i: Instance) {
     }
     bind(w, b)
     if to != null { nowHolds(w, b, given_[k]) }
-    else if b.ty != given_[k] { cameKnown(w, b, given_[k], AS_WRITTEN) }
+    else if b.ty != given_[k] { cameKnown(w, b, given_[k]) }
   }
   const given = exprBodyOf(i.decl)
   if given >= 0 { giveBack(w, given, given) } else { inBlock(w, d.fnBody) }
