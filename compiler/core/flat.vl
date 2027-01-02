@@ -2,6 +2,7 @@
 // `T.f`, the size and a field's place, are constants (`docs/spec/types.md`).
 
 import { FuncDecl, Ident, Member } from "../ast"
+import { max } from "std:math"
 import { typeNotValueText } from "../refusal_text"
 import { literalTree } from "./consts"
 import { rootOf, showType, structure } from "./shapes"
@@ -136,4 +137,55 @@ function isOwnParameter(w: Walk, t: i32): boolean {
   const s = answerOf(w, w.i.home, d.fnName).sig
   const h = if s == null { null } else { s.holes }
   return h != null && h.types.includes(t)
+}
+
+// Why C lays out a value of type `t` in another way than `T.size` and `T.f` say, or "". C puts a number at a multiple of
+// its bytes.
+export function unlikeC(ts: Types, t: i32): string {
+  const s = structure(ts, rootOf(ts, t))
+  const n = typeAt(ts, s)
+  if n.form != "record" {
+    return if widthOf(ts, t, []) >= 0 { "" } else { "C has nothing like `"
+      + showType(ts, t)
+      + "`: use numbers, booleans, text, a `Buf`, a `CAddress`, a `readonly` list of numbers, or at an address a `flat type` of numbers" }
+  }
+  for f, i in n.names {
+    const inner = unlikeC(ts, n.kids[i])
+    if inner != "" { return inner }
+    const at = placeIn(ts, n, f, [n.name])
+    const by = strideOf(ts, n.kids[i])
+    const over = at % by
+    if over != 0 {
+      return "`"
+        + showType(ts, t)
+        + "."
+        + f
+        + "` begins at byte "
+        + intText(at)
+        + ", and C puts it at byte "
+        + intText(at + by - over)
+        + ": fill the gap of "
+        + intText(by - over)
+        + " bytes with fields"
+    }
+  }
+  const size = placeIn(ts, n, "", [n.name])
+  const over = size % strideOf(ts, t)
+  if over == 0 { return "" }
+  return "`"
+    + showType(ts, t)
+    + "` has "
+    + intText(size)
+    + " bytes, and C gives it "
+    + intText(size + strideOf(ts, t) - over)
+    + ": fill the rest at its end with fields"
+}
+
+// Of what number of bytes C puts a value of type `t` at a multiple.
+function strideOf(ts: Types, t: i32): i32 {
+  const n = typeAt(ts, structure(ts, rootOf(ts, t)))
+  if n.form != "record" { return widthOf(ts, t, []) }
+  let most = 1
+  for k in n.kids { most = max(most, strideOf(ts, k)) }
+  return most
 }

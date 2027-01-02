@@ -1,5 +1,5 @@
-// The compile cache of the native `vl`, by the rules of the Rust host's (scripts/vl-host/src/compile_cache.rs) and in the
-// same folder: what a compile gave is kept by all that it was told. An `Action` is one compile, named by what is known
+// The compile cache of the native `vl`, by the rules of the Rust host's (scripts/vl-host/src/compile_cache.rs), in the same
+// folder but with files of its own form: what a compile gave is kept by all that it was told. An `Action` is one compile, named by what is known
 // before it starts. Its manifest (`.m`) lists what earlier compiles of that name read, and a lookup asks for each of
 // those facts again: where all answer as before, the result (`.r`) is what the compile would give.
 //
@@ -20,7 +20,7 @@ import {
   rename,
   writeFile,
 } from "std:fs"
-import { sha256 } from "std:hash"
+import { sha256, xxh64 } from "std:hash"
 import { stderr, writeLine } from "std:io"
 import { max, min } from "std:math"
 import { endsWith, join, lastIndexOf, split, startsWith, trim } from "std:str"
@@ -56,7 +56,7 @@ export const EXIT_CACHE_MISMATCH = 71
 
 const MANIFEST_KEEP = 4
 const MANIFEST_MAGIC = "VLCM1"
-const RESULT_MAGIC = "VLCR0001"
+const RESULT_MAGIC = "VLCR0002"
 const SECOND: i64 = 1000000000
 
 // Variables that change no result: the cache's own, and how many programs run at once (but see `isKeyed`).
@@ -204,8 +204,11 @@ export function noteRead(key: string, digest: string) {
   }
 }
 
+// The digest of `bytes`: their number and a fast hash. It tells an edit of a file from no edit, but not two files made to have
+// the same one, so a name that must tell all modules apart has sha256. A command that finds nothing changed spends most of
+// its time here.
 export function digestOf(bytes: u8[]): string {
-  return bytes.sha256().encodeHex()
+  return "\{bytes.length}:\{bytes.xxh64()}"
 }
 
 // `r` as a manifest has it: a line for each fact, in one order whoever read first.
@@ -337,7 +340,7 @@ function resultOf(a: Action, key: string): string {
   return "\{a.folder}/\{key}.r"
 }
 function resultKey(a: Action, reads: string): string {
-  return digestOf([...a.key, ...reads.bytes()])
+  return [...a.key, ...reads.bytes()].sha256().encodeHex()
 }
 
 function manifest(a: Action): Reads[] {
@@ -375,10 +378,10 @@ function kept(a: Action, ask: (key: string) => string): Found | null {
     const key = resultKey(a, textOf(linesOf(r)))
     const file = readFile(resultOf(a, key))
     if file is IoError { return null }
-    const bytes = if file.length < 40 { [] } else { file.slice(40, file.length) }
-    if file.length < 40
+    const bytes = if file.length < 16 { [] } else { file.slice(16, file.length) }
+    if file.length < 16
       || file.slice(0, 8) != RESULT_MAGIC.bytes()
-      || file.slice(8, 40) != bytes.sha256() {
+      || file.i64le(8) != bytes.xxh64() {
       trace(a.tag + "rejected (corrupt result)")
       return null
     }
@@ -444,7 +447,11 @@ export function settle(
 function keep(a: Action, reads: Reads, bytes: u8[]) {
   const text = readsText(reads)
   const path = resultOf(a, resultKey(a, text))
-  replaceFile(path, [...RESULT_MAGIC.bytes(), ...bytes.sha256(), ...bytes])
+  const file = RESULT_MAGIC.bytes()
+  const hash = bytes.xxh64()
+  for k in 0 until 8 { file.push((hash >> (8 * k)) as% u8) }
+  file.extend(bytes)
+  replaceFile(path, file)
   const others = manifest(a)
     .map((r) => textOf(linesOf(r)))
     .filter((t) => t != text)
