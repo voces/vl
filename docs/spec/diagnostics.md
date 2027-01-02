@@ -762,7 +762,7 @@ use what it exports.
 | command | 0 | 1 | 2 | other |
 | --- | --- | --- | --- | --- |
 | `vl check` | nothing it fails for ([D4.1](#d4-1)) | something it fails for | wrong use of the command, or a file it cannot read | |
-| `vl run` | the program ran to its end | a compile error, a program that stopped on an error, a file it cannot read, output it cannot write ([std.md §STD3.6b](std.md#std3-6b)) or input it cannot read ([std.md §STD3.6b](std.md#std3-6b)) | wrong use of the command | the code that the program gave to `exit`; 141 if whatever reads its output has gone ([std.md §STD3.6b](std.md#std3-6b)), which a program can also give to `exit` |
+| `vl run` | the program ran to its end | a compile error, a program that needs something the host does not provide ([std.md §STD2.7](std.md#std2-7)), a file it cannot read, output it cannot write ([std.md §STD3.6b](std.md#std3-6b)) or input it cannot read ([std.md §STD3.6b](std.md#std3-6b)) | wrong use of the command | the code that the program gave to `exit`; 134 if it trapped ([D6.1](#d6-1)); 141 if whatever reads its output has gone ([std.md §STD3.6b](std.md#std3-6b)). A program can also give 134 or 141 to `exit` |
 | `vl build` | wrote a valid module | it failed to compile or optimise, or could not read a file | wrong use of the command | |
 | `vl test` | every selected test passed | a test failed | wrong use of the command | |
 | `vl fmt` | the file is formatted, or already was | `--check` found a file to format | a syntax error other than a missing `;` between statements ([lexical.md §L4.1](lexical.md#l4-1)), input it cannot read, or wrong use of the command | 3: what the formatter wrote could not be parsed |
@@ -807,7 +807,7 @@ print(1) // prints 1
 print(x as! i32) // traps: as! i32 at main.vl:3:13: 5000000000 is out of range
 ```
 
-**What you see.** `vl run` exits with 1. To standard error it writes the engine's reason, the places
+**What you see.** `vl run` exits with 134, as a native program does. To standard error it writes the engine's reason, the places
 in your source from the inside out, and a note in words. Output from before the trap is sent first.
 If that fails, this report stays the same ([std.md §STD3.6b](std.md#std3-6b)).
 
@@ -822,8 +822,8 @@ provides imports itself must then provide it.
 **A trap is for a bug.** If something can be missing in a correct program, the result is `T | null`.
 If it can fail for a reason, the result is a union with an error.
 
-> Why: The reason is about the failure and is not the program's output, so it must not end up in a pipe or in
-> what a test captures. Dividing by zero is a bug. A division that gives `null` would make every caller test
+> Why: A trap is a bug, so it has an exit code of its own, the one that a shell shows after `abort`, and a script can tell it
+> from a compile error. Its reason is not the program's output, so it must not end up in a pipe. A division that gives `null` would make every caller test
 > for something that a correct program never has.
 
 > Status: partial: the range checks of `std:buffer`'s views and two of `std:test`'s stop with no reason.

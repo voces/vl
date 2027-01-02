@@ -63,6 +63,7 @@ export class VlLoadError extends Error {
  *   u8In(bytes: Uint8Array): unknown,
  *   u8Out(list: unknown): Uint8Array,
  *   readonly quiet: boolean,
+ *   waitFor(end: () => void): () => void,
  * }} Handle
  *   What an extern or a host import reaches the module through; it is live from instantiation,
  *   before the program body runs. `u8In` builds a `u8[]` through the module's own helpers and
@@ -1883,8 +1884,18 @@ export async function load(source, options = {}) {
   };
   const sockets = hostSockets(toProgram);
   const requests = hostRequests(toProgram);
-  /** @type {{ open: Map<number, unknown>, begin: () => void, drop: () => void }[]} */
-  const things = [sockets, requests];
+  // What the host's own rows have open: for each, what ends it.
+  /** @type {Map<object, () => void>} */
+  const waited = new Map();
+  /** @type {{ open: Map<any, unknown>, begin: () => void, drop: () => void }[]} */
+  const things = [sockets, requests, {
+    open: waited,
+    begin() {},
+    drop() {
+      for (const end of waited.values()) end();
+      waited.clear();
+    },
+  }];
   /** @type {Record<string, Function>} */
   const thingRows = { ...sockets.rows, ...requests.rows };
   const prints = printImports(sink, trapWith, write);
@@ -2011,6 +2022,14 @@ export async function load(source, options = {}) {
     u8Out: (l) => cx.fromU8(l),
     get quiet() {
       return quietSend;
+    },
+    waitFor: (end) => {
+      const key = {};
+      waited.set(key, end);
+      toProgram.opened();
+      return () => {
+        if (waited.delete(key)) toProgram.arrived();
+      };
     },
   };
   const supplied = typeof options.externs === "function" ? options.externs(handle) : options.externs;

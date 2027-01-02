@@ -36,6 +36,8 @@ Also one type for a place whose functions have none of their own, at any depth.
   function whose text alone asks for the type of a variable doesn't take the variable.
 - One of a module: the type of its cell. A type declared as one `typeof` is read anew at each name of it
   (`annotations.vl:typeofIn`), since only a walk types values.
+- A variable that only the top level reads has no cell, unless a type rests on it: the written type of one that has a cell, or a
+  type declared as one `typeof` (`module.vl:holdValues`).
 - The types that a declaration of a module is written with are read once for all who name it (`tops.vl:answerOf`), but
   the variable they name may get another type while the module's walk goes in rounds. So each round begins without the
   answers that rest on a variable of the module or on what a function of it gives (`tops.vl:forgetTyped`), and they are
@@ -70,6 +72,9 @@ A variable or a field that holds a generic function has no one type, also with t
   parameter with no written type in the same signature. A ring of a function inside another is one of these.
 - A ring is accepted where it goes through a function that nothing calls, and where a function gives only a part of what
   the `typeof` types, as `let a = () => { let z: typeof b = b` / `return z.l }` with `let b = { l: [a] }`.
+- A ring through null is refused as a value that doesn't fit: `let head = null` with
+  `function push(x: typeof head) { head = { next: x } }` and `push(null)` says `field next: expected null`, where T11.4 names the
+  `typeof`. The place has the type null, and no round makes that grow.
 - `names.vl:written` and `redundant.vl` find the operands in an annotation by themselves (`ast.vl:tsTypeofOps`).
 
 ## How it is checked
