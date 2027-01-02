@@ -49,7 +49,7 @@ Assert values with `print(x)` (`@run` tests must assert `@log` or `@trap`).
 - **Health caps**: `vl run scripts/check-health-caps.vl` enforces downward-only ceilings in `scripts/health-caps.json`.
 - **Architecture ratchets**: `vl run scripts/arch-ratchets-check.vl` compares `scripts/arch-ratchets.vl` and `scripts/phase-state-census.vl` against the merge-base (`scripts/ci-merge-base.sh`).
 - **Self-compile fuel**: `scripts/self-compile-time.sh` gates L2 fuel at `+1%` over base master's L2 (`scripts/self-compile-baseline.json`, `scripts/self-compile-ledger.txt`). `scripts/fuel-series.sh` lists what master's commits recorded.
-- **Generated-code cost**: `vl run scripts/plumb-shape-cost.vl -- --check` gates guest fuel (`+5%`) and live memory at compile end (`+5%`).
+- **Generated-code cost**: `vl run scripts/plumb-shape-cost.vl -- --check` gates the instructions (`+5%`) and allocated bytes (`+5%`), counted on Node.
 - **Wall-time vs fuel**: fuel is the deterministic tripwire; wall-time decisions use `scripts/perf/wall-ab.vl` (interleaved rounds, 95% CI below zero) or `scripts/perf/cache-reading.vl`.
 - **Seed size** (reported, not gated): `vl run scripts/seed-size.vl --compiler build/vl-compiler.wasm` against `scripts/seed-size-baseline.json`.
 - **Other ways to build**: `vl run scripts/other-builds.vl` builds the cases that run, the benchmarks and std's test files again, with `-O` and from the cache folder, and fails where one does something else. It also fails where the compiler works something out more often than `scripts/build-repeats.txt` allows. `--only P` takes the programs whose path starts with `P`.

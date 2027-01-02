@@ -315,8 +315,11 @@ median of 3 to 9 runs on 4 cores:
 **The gate on the driver.** `scripts/native-vl.sh` is the driver for a command line that names this tree's seed with
 `--compiler`, so `VL=$PWD/scripts/native-vl.sh scripts/gate.sh` runs the rows with no Rust host. The cost rows count
 instructions and allocations on Node (`scripts/lib/counted.vl`), and the corpus oracle runs its programs as machine code.
-What still needs the Rust host: `self-compile pair`, `plumb-shape cost`, the saved records in `other builds`, and the files
-of `scripts/rust-host-files.txt`, which the script leaves out.
+`self-compile pair` is there one counted build of the compiler, which proves the fixpoint and gives the cost. Left out are
+the files of `scripts/rust-host-files.txt` and, in `other builds`, the saved records of modules.
+
+**No saved records.** The driver walks every module in each command. After an edit in one of 60 modules, 45,000 lines
+together, `vl check` takes 0.65 s there, and 0.48 s under the Rust host, which walks that module alone.
 
 **Tests.** `scripts/vl-test.sh` runs the test files with the driver, and has them start it as `vl`, where `$VL_NATIVE` names
 one (`scripts/build-native.vl` builds it). A test of the Rust host itself, its seed, its engine or its caches, is
