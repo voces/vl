@@ -293,10 +293,10 @@ made, or that a call of one of those made, is still open.
   function that it can declare.
 - **What `vl` itself does.** The last functions of `linux.vl` start a program in place of this one or beside it. They
   serve `tools/vl/native.vl`, which makes code for its own processor (`native.vl:machine`), and no name of `std`.
-- **System calls.** `linux.vl` is written on the few functions of `machine_sigs.vl:SYSTEM_CALLS`, which no other module
-  has and `compiler/native/system.vl` writes. The address of an object's bytes is good until the next new object, so it
+- **System calls.** `linux.vl` is written on the few functions of `machine_sigs.vl:SYSTEM_CALLS`, which only it and `c.vl`, `tls.vl` and `sqlite.vl`
+  have and `compiler/native/system.vl` writes. The address of an object's bytes is good until the next new object, so it
   is asked for in the call that uses it. A program is started by code of its own, since the child runs on this
-  program's memory until then: it makes no object, and leaves the reason of a failure in the block it was given. How it calls OpenSSL has [a page of its own](native-c.md).
+  program's memory until then: it makes no object, and leaves the reason of a failure in the block it was given. How it calls C libraries has [a page of its own](native-c.md).
 - **Order of output.** Prints wait in one buffer, and what `std:io` holds back in raw memory. Each empties the other
   before it adds to its own, and `servedHere` sends both before every other call of the host but a print of a float,
   which waits as a text (`start.vl:writeSendAll`). Output that can't be written ends the program with 141 or 1, but not
@@ -335,7 +335,7 @@ processor (`Machine.constants`).
 It compiles numbers, vectors, booleans, control flow, calls between known functions, module variables, records, boxes, values of
 several types, function values, lists, texts, maps, sets, raw memory, atomic operations, prints, and what std asks of a host. It
 refuses a function with more than six parameters of 16 bytes, a record of more than 128 KiB, one given back of more numbers than there are registers for
-results (`homes.vl:resultHomes`), `std:wasm` and what a program declares
+results (`homes.vl:resultHomes`) and what a program declares
 `extern` itself, but for the clocks and random bytes that std has too and what `given` has. Raw memory ends at 2 GiB, and what it takes is not counted
 into the heap's limit. Prints wait for the end or for 64 KiB on a terminal too, and the
 reason of output that can't be written is the system's number. A trap's report comes also where stdout is full. A frame's line and column are those of the call, where wasm's are those of the statement

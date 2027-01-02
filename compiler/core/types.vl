@@ -10,7 +10,9 @@ import {
   U8,
   intText,
   isContainer,
+  isOneForm,
   node,
+  pairKey,
   setBody,
   typeAt,
 } from "./table"
@@ -59,6 +61,46 @@ export function keptInText(ts: Types, t: i32): i32 {
 export function isView(ts: Types, t: i32): boolean {
   const sort = ts.nodes[t].form
   return sort == "seen" || sort == "proved" || sort == "held"
+}
+
+// Whether code that gets a value of type `t` may write to a list, a map or a set: to that, or to one inside it. `isPart`:
+// it gets only what is inside. What a record holds is asked where that is read.
+export function mayFill(
+  ts: Types,
+  t: i32,
+  isPart: boolean,
+  met: i32[],
+): boolean {
+  const form = ts.nodes[t].form
+  if form == "prim" || form == "record" || form == "strLit" { return false }
+  return shapeMembers(ts, slotType(ts, t)).some((m) => {
+    if met.includes(m) { return false }
+    met.push(m)
+    const n = typeAt(ts, structure(ts, m))
+    if isContainer(n) && !n.marks[0] && !isPart { return true }
+    return isContainer(n) && n.kids.some((k) => mayFill(ts, k, false, met))
+  })
+}
+
+// Whether a value stored as an `own` has a list, a map or a set that is only read where a `to` may write to one.
+export function isOnlyRead(ts: Types, own: i32, to: i32, met: i64[]): boolean {
+  const ys = shapeMembers(ts, slotType(ts, to))
+  return shapeMembers(ts, slotType(ts, own)).some((a) => {
+    const n = typeAt(ts, structure(ts, a))
+    if n.form != "record" && !isContainer(n) { return false }
+    return ys.some((b) => {
+      const y = typeAt(ts, structure(ts, b))
+      const pair = pairKey(a, b)
+      if !isOneForm(n, y) || met.includes(pair) { return false }
+      met.push(pair)
+      if isContainer(n) && n.marks[0] && !y.marks[0] { return true }
+      for kid, i in y.kids {
+        const at = if n.form == "record" { n.names.indexOf(y.names[i]) } else { i }
+        if at >= 0 && isOnlyRead(ts, n.kids[at], kid, met) { return true }
+      }
+      return false
+    })
+  })
 }
 
 export function listOf(ts: Types, elem: i32, readonly_: boolean): i32 {

@@ -275,10 +275,10 @@ Some std modules need something from the host, such as files.
 
 | host | provides |
 | --- | --- |
-| `vl run`, `vl test` | every std module but `std:net`, `std:timer`, `startProgram` and `onStop` of `std:process`, `await`, `onDone`, `serve` and `fetch` of `std:http`, `connect` of `std:websocket` and `background` of `std:thread` |
-| `vl run --engine=node`, `bun`, `deno` or `js` | those of `vl run`, `std:timer`, `startProgram` and `onStop` of `std:process`, `await`, `onDone`, `fetch` of `std:http`, `connect` of `std:websocket` and `background` of `std:thread`, but not `std:wasm` |
-| the JavaScript loader | `std:io`, `std:time`, `std:random`, `std:timer`, `std:task`, `fetch` of `std:http`, `connect` of `std:websocket` and `background` of `std:thread`, but not `std:fs`, `std:process`, `std:env`, `std:args`, `std:wasm`, `std:net` or `serve` of `std:http` |
-| a program from `vl build --target=linux-x64` | every one but `std:wasm`; `fetch` of `std:http` needs the system's OpenSSL for `https:`, and `connect` of `std:websocket` for `wss:` |
+| `vl run`, `vl test` | every std module but `std:net`, `std:sqlite`, `std:timer`, `startProgram` and `onStop` of `std:process`, `await`, `onDone`, `serve` and `fetch` of `std:http`, `connect` of `std:websocket` and `background` of `std:thread` |
+| `vl run --engine=node`, `bun`, `deno` or `js` | those of `vl run`, `std:timer`, `startProgram` and `onStop` of `std:process`, `await`, `onDone`, `fetch` of `std:http`, `connect` of `std:websocket` and `background` of `std:thread` |
+| the JavaScript loader | `std:io`, `std:time`, `std:random`, `std:timer`, `std:task`, `fetch` of `std:http`, `connect` of `std:websocket` and `background` of `std:thread`, but not `std:fs`, `std:process`, `std:env`, `std:args`, `std:net`, `std:sqlite` or `serve` of `std:http` |
+| a program from `vl build --target=linux-x64` | every one; `fetch` of `std:http` needs the system's OpenSSL for `https:`, and so does `connect` of `std:websocket` for `wss:`; `std:sqlite` needs its SQLite |
 
 Every other std module works on any host.
 
@@ -352,6 +352,7 @@ std calls once the top-level code has ended, one call at a time.
 | `std:process` | running other programs: wait for one, run it beside this one, or let it outlive this one; signals to a process; this program's id, directory and exit |
 | `std:random` | a SplitMix64 generator that you can seed, and random bytes from the system |
 | `std:simd` | vectors of 128 bits: four f32, or 16 u8, 8 u16, 8 i16 or 4 i32; its methods depend on the fields of the value |
+| `std:sqlite` | databases in a file or in memory, by the system's SQLite |
 | `std:stats` | median, percentiles and the like for a list of `f64` |
 | `std:str` | string operations that are not built in |
 | `std:task` | `Task`, work that runs already and gives its answer later; you import it only to write the type ([statements.md §S1.2a](statements.md#s1-2a)) |
@@ -361,7 +362,6 @@ std calls once the top-level code has ended, one call at a time.
 | `std:timer` | functions that are called later |
 | `std:utf16` | strings as UTF-16 code units, and back |
 | `std:utf8` | UTF-8 bytes to strings, checked or repaired |
-| `std:wasm` | loading a WebAssembly module into this program |
 | `std:websocket` | WebSockets, for an HTTP server and for a program that connects to one |
 
 ### <a id="std3-1"></a>**STD3.1** The same name in two modules
@@ -439,14 +439,13 @@ For a string, a number or a `boolean`, `stdout.writeLine(v)` writes the same as 
 stays as the short form until step 2 of the io plan removes it. **[planned]** After that, writing to
 `stdout` is the only way, and what the rules here say about `print` goes for `stdout`.
 
-**[planned]** Only `std:io` can make a `Stream`, and only `std:wasm` a `WasmModule` or a `WasmInstance`.
+**[planned]** Only `std:io` can make a `Stream`.
 `7 as Stream` elsewhere is refused.
 
 > Why: A script whose output is read by another program needs a second stream for its messages. As a stream is
 > a value, a function can take the place to write to.
 
-> Status: partial: a `Stream`, `WasmModule` or `WasmInstance` made elsewhere is accepted, and what is written to such a
-> `Stream` is dropped.
+> Status: partial: a `Stream` made elsewhere is accepted, and what is written to it is dropped.
 
 ### <a id="std3-6a"></a>**STD3.6a** When output is sent
 
