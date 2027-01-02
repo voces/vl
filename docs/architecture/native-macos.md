@@ -68,6 +68,8 @@ and the exit code of the x86-64 one, to compare on a Mac; with `--moves` every o
 - `vl` starts its copies from the file at its own path. Where that is another `vl` by then, as after a build in the middle of `vl test`,
   the copies are that one.
 - A library that crashes ends the program, where on Linux a copy of the program tries it first (`mac_c.vl:functionsOf`).
+- Reading a key by `std:signature` fails with an error that says so (`compiler/native/mac_signature.vl`). LibreSSL has the functions, but
+  nobody has tried what bad signatures it takes.
 - A program's own file at the path `compiler/native/linux.vl` may make system calls (`check_intrinsics.vl:isSystemModule`), and one that
   declares `PROCESSOR` is taken for ours (`system.vl:textFor`).
 - A server drops a client that reads too slowly later than on Linux, since macOS goes on taking bytes for it.

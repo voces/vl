@@ -275,10 +275,10 @@ Some std modules need something from the host, such as files.
 
 | host | provides |
 | --- | --- |
-| `vl run`, `vl test` | every std module but `std:c`, `std:net`, `std:sqlite`, `std:timer`, `startProgram` and `onStop` of `std:process`, `await`, `onDone`, `serve` and `fetch` of `std:http`, `connect` of `std:websocket` and `background` of `std:thread` |
+| `vl run`, `vl test` | every std module but `std:c`, `std:net`, `std:signature`, `std:sqlite`, `std:timer`, `startProgram` and `onStop` of `std:process`, `await`, `onDone`, `serve` and `fetch` of `std:http`, `connect` of `std:websocket` and `background` of `std:thread` |
 | `vl run --engine=node`, `bun`, `deno` or `js` | those of `vl run`, `std:timer`, `startProgram` and `onStop` of `std:process`, `await`, `onDone`, `fetch` of `std:http`, `connect` of `std:websocket` and `background` of `std:thread` |
-| the JavaScript loader | `std:io`, `std:time`, `std:random`, `std:timer`, `std:task`, `fetch` of `std:http`, `connect` of `std:websocket` and `background` of `std:thread`, but not `std:c`, `std:fs`, `std:process`, `std:env`, `std:args`, `std:net`, `std:sqlite` or `serve` of `std:http` |
-| a program from `vl build --target=linux-x64` | every one; `fetch` of `std:http` needs the system's OpenSSL for `https:`, and so does `connect` of `std:websocket` for `wss:`; `std:sqlite` needs its SQLite |
+| the JavaScript loader | `std:io`, `std:time`, `std:random`, `std:timer`, `std:task`, `fetch` of `std:http`, `connect` of `std:websocket` and `background` of `std:thread`, but not `std:c`, `std:fs`, `std:process`, `std:env`, `std:args`, `std:net`, `std:signature`, `std:sqlite` or `serve` of `std:http` |
+| a program from `vl build --target=linux-x64` | every one; `fetch` of `std:http` needs the system's OpenSSL for `https:`, and so does `connect` of `std:websocket` for `wss:`, and `std:signature`; `std:sqlite` needs its SQLite |
 
 Every other std module works on any host.
 
@@ -328,7 +328,7 @@ std calls once the top-level code has ended, one call at a time.
 | `std:args` | the program's command-line arguments |
 | `std:array` | list helpers, for any element type |
 | `std:atomic` | reads and writes of an `i32` in a `Buf` that nothing can interrupt, and waits on one, for instances that share one memory |
-| `std:base64` | base64 as in RFC 4648, with the standard alphabet and padding |
+| `std:base64` | base64 as in RFC 4648, with the standard alphabet and padding, and decoding of the alphabet for URLs |
 | `std:buffer` | byte buffers, and records as rows of bytes in one |
 | `std:bytes` | a `u8[]` of zeros, reading integers from one, hex text, and bytes as text |
 | `std:c` | calling C libraries, whose functions and types the program declares. What C does is outside this spec: a wrong declaration may end the program or change any of its memory |
@@ -353,6 +353,7 @@ std calls once the top-level code has ended, one call at a time.
 | `std:process` | running other programs: wait for one, run it beside this one, or let it outlive this one; signals to a process; this program's id, directory and exit |
 | `std:random` | a SplitMix64 generator that you can seed, and random bytes from the system |
 | `std:simd` | vectors of 128 bits: four f32, or 16 u8, 8 u16, 8 i16 or 4 i32; its methods depend on the fields of the value |
+| `std:signature` | checks of ECDSA P-256 and RSA signatures, by the system's OpenSSL |
 | `std:sqlite` | databases in a file or in memory, by the system's SQLite |
 | `std:stats` | median, percentiles and the like for a list of `f64` |
 | `std:str` | string operations that are not built in |

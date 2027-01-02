@@ -295,7 +295,7 @@ made, or that a call of one of those made, is still open.
   function that it can declare.
 - **What `vl` itself does.** The last functions of `linux.vl` start a program in place of this one or beside it. They
   serve `tools/vl/native.vl`, which makes code for its own processor (`native.vl:machine`), and no name of `std`.
-- **System calls.** `linux.vl` is written on the few functions of `machine_sigs.vl:SYSTEM_CALLS`, which only it and `c.vl`, `tls.vl` and `sqlite.vl`
+- **System calls.** `linux.vl` is written on the few functions of `machine_sigs.vl:SYSTEM_CALLS`, which only it and `c.vl`, `tls.vl`, `sqlite.vl`, `signature.vl` and `library.vl`
   have and `compiler/native/system.vl` writes. The address of an object's bytes is good until the next new object, so it
   is asked for in the call that uses it. A program is started by code of its own, since the child runs on this
   program's memory until then: it makes no object, and leaves the reason of a failure in the block it was given. How it calls C libraries has [a page of its own](native-c.md).

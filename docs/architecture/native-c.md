@@ -2,10 +2,10 @@
 
 [Architecture](README.md) › `native-c`
 
-**Status:** partial. Built in `compiler/native/c.vl`, `mac_c.vl`, `tls.vl`, `sqlite.vl`, `library.vl` and `system.vl:writeOutside`, and in `std/secure.vl`,
-`std/client.vl`, `std/sqlite.vl` and `std/c.vl`; the gaps are below.
+**Status:** partial. Built in `compiler/native/c.vl`, `mac_c.vl`, `tls.vl`, `sqlite.vl`, `signature.vl`, `library.vl` and `system.vl:writeOutside`, and in `std/secure.vl`,
+`std/client.vl`, `std/sqlite.vl`, `std/signature.vl` and `std/c.vl`; the gaps are below.
 
-**Spec:** `docs/spec/std.md`, for `fetch` of `std:http`, for `std:sqlite` and for `std:c`.
+**Spec:** `docs/spec/std.md`, for `fetch` of `std:http`, for `std:sqlite`, for `std:signature` and for `std:c`.
 
 **Invariant.** No C code that the program calls runs on the program's stack or holds the address of an object after its call,
 and every register that the program counts on is as it was when C comes back.
@@ -15,14 +15,14 @@ and every register that the program counts on is as it was when C comes back.
 An object that moves while C reads it, and a program's stack that C overruns: only `system.vl:writeOutside` and, for the calls of `std:c`, `writeCallWith` leave for C, on a
 stack of its own and with the same way back, and no object is made before it comes back. `machine.vl:mistakeIn` refuses a function that makes one between
 `__bytes_address__` and the call, one that stores the address, and one that returns it, alone or in a record, or hands it to a function that makes an
-object itself or by one that it calls (`Chain.makes`), but see Gaps. A register that is kept in every function and lost in C: both follow the
+object itself or by one that it calls (`Chain.makes`), but see Gaps. One public key checked as another: no number stands for a key, and no list that may change. A register that is kept in every function and lost in C: both follow the
 one list `homes.vl:SAVES`.
 
 ## Interface
 
 - **Libraries.** `compiler/native/c.vl`, or `mac_c.vl` on macOS ([`native-macos`](native-macos.md)), is the module `std:native/c`, which alone loads C, and calls it for all but `std:c`. Each module of
   `check_intrinsics.vl:LIBRARY_MODULES` serves the rows of one prefix of the [host floor](host-floor.md) with one library: `tls.vl`
-  the `__tls_*` rows with OpenSSL, or LibreSSL on macOS, and `sqlite.vl` the `__sqlite_*` rows with SQLite. Above the rows there are numbers and bytes, never
+  the `__tls_*` rows with OpenSSL, or LibreSSL on macOS, `sqlite.vl` the `__sqlite_*` rows with SQLite, and `signature.vl` the `__signature_*` rows with OpenSSL. Above the rows there are numbers and bytes, never
   an address, so what a program passes to a row can't reach memory that isn't the library's. `std:c` is the exception (below). The file stays static and starts
   without a C library, and a program that never uses one needs none.
 - **The system's loader,** on Linux. The first use maps it into the program and has it load a program of 1 KiB from
@@ -62,6 +62,13 @@ one list `homes.vl:SAVES`.
   `explain`, may have done its work all the same.
 - **Versions.** SQLite swaps nothing in silence from version 3.20 on, where it tells that it has made a statement anew, and
   `sqlite.vl:load` refuses an older one.
+- **Signatures.** `signature.vl` holds at most 100 keys of OpenSSL's, and frees the one that was used longest ago. Each is found by the
+  bytes that it was read from, of which the map has its own copy. `std/signature.vl` gives
+  it a key only from the two numbers, which `derPublicKey` takes out of the bytes: it refuses weak ones and writes the bytes anew, so
+  OpenSSL reads none that a program passes. A key that isn't held, as it was
+  used too long ago or made by hand, goes that way too when it's used. Before the first key, the program checks a known signature of each
+  kind, and so does the copy where there is one. A library that takes a wrong one isn't used. What is wrong with a signature is forgotten after each
+  check, as `tls.vl` reads the same list of errors.
 - **Waiting.** SQLite waits for its files, and the program with it. OpenSSL reads and writes only in memory (`BIO_s_mem`), and `std/secure.vl` moves those bytes over
   `std:net`, so many connections go at once. `connect` of `std:websocket` is over it too.
 - **Requests.** `std/client.vl` is HTTP/1.1 over `std/secure.vl`, and shares what it reads with `serve` through
@@ -75,6 +82,9 @@ foreign and for another name, answers that break the rules, limits and cancellin
 there. Its first `https:` request holds numbers in the kept float registers. The program runs in a system without a loader as well, in
 one where the loader has no C library, and where the loader is asked only to report. The same file runs `tests/vl-seed/sqlite/sqlite.vl`:
 values of each kind there and back, floats kept in registers over calls, every kind of error, transactions, locks and time limits. `tests/vl-seed/net/wss.vl` opens WebSockets through the first server, natively alone.
+`tests/vl-seed/signature/signature.vl` checks keys and signatures of Node's, good and changed, more keys than are held, and some of Project
+Wycheproof's. It makes a key by hand and changes its bytes afterwards. Stand-ins for OpenSSL that take any signature, or any of RSA, or crash give errors, and one program
+has `https:` between two checks.
 `tests/vl-seed/c/calls.vl` calls a library of its own, `calls.c`, with each kind of argument and result, sixteen of mixed sizes at once, and the mistakes
 that only a call shows; `tests/cases/std/c-refused.vl` has those that the compiler refuses.
 Two stand-ins for SQLite, an older one and, on Linux, one that crashes, give errors. `tests/vl/native/machine.test.vl` has the check on addresses.
@@ -92,7 +102,9 @@ Two stand-ins for SQLite, an older one and, on Linux, one that crashes, give err
   system module keeps what such a call gives.
 - Where the system lets the program make no copy of itself, as with a limit on processes, no library can be used. Where it has no
   `pidfd_open`, as before Linux 5.3, the copy has no limit of time. What goes well in the copy and wrong afterwards isn't
-  caught, nor is a library that crashes as it opens while the program has other threads. A library of `LD_PRELOAD` starts in the copy too, so twice.
+  caught, nor is a library that crashes as it opens or is first tried while the program has other threads. A library of `LD_PRELOAD` starts in the copy too, so twice.
+- A library of `std:c` that is opened first and brings its own `libcrypto.so.3`, or the like for `libssl` and SQLite, leaves that one for
+  `std:signature`, `https:` and `std:sqlite` too, as the system's loader has one library of a name.
 - One step of SQLite's can take longer than a limit of time, which then is only missed.
 - An OpenSSL built for a C library other than that of the system's shell isn't found.
 - While OpenSSL runs, a debugger and a profile see its functions without names and no callers, and an error in its code

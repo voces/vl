@@ -1,0 +1,135 @@
+// Checks the keys and signatures in the files that it's given, where each line says what it is, and prints what differs and how
+// many lines there are of a kind. `made.mjs` writes one of them.
+
+import { programArgs } from "std:args"
+import { decodeBase64Url } from "std:base64"
+import { decodeHex } from "std:bytes"
+import { readTextFile } from "std:fs"
+import {
+  PublicKey,
+  PublicKeyError,
+  derPublicKey,
+  p256PublicKey,
+  rsaPublicKey,
+  verifySync,
+} from "std:signature"
+
+function bytesOf(hex: string): u8[] {
+  return if hex == "-" { [] } else { decodeHex(hex) as! u8[] }
+}
+function urlBytes(text: string): u8[] {
+  return if text == "-" { [] } else { decodeBase64Url(text) as! u8[] }
+}
+
+const counts: Map<string, i32> = Map()
+const many: { key: PublicKey, signature: u8[] }[] = []
+let key: PublicKey | null = null
+
+// A published key, from its numbers.
+function published(w: string[]): PublicKey | PublicKeyError {
+  const a = urlBytes(w[2])
+  const b = urlBytes(w[3])
+  return if w[1] == "EC" { p256PublicKey(x: a, y: b) } else { rsaPublicKey(n: a, e: b) }
+}
+
+// Whether a line holds.
+function holds(w: string[]): boolean {
+  const k = key
+  match w[0] {
+    "key" => {
+      const next = derPublicKey(bytesOf(w[1]))
+      if next is PublicKey { key = next }
+      return next is PublicKey
+    }
+    "same" => {
+      return k != null && published(w) == k
+    }
+    "wrong" => {
+      const no = published(w)
+      return no is PublicKeyError && no.kind == "key"
+    }
+    "bad" => {
+      const no = derPublicKey(bytesOf(w[1]))
+      return no is PublicKeyError && no.kind == "key"
+    }
+    "valid" | "invalid" | "acceptable" => {
+      const isTheirs = k != null
+        && k.verifySync(bytesOf(w[1]), signature: bytesOf(w[2]))
+      return isTheirs == (w[0] == "valid")
+    }
+    "many" => {
+      const next = derPublicKey(bytesOf(w[1]))
+      if next is PublicKey {
+        many.push({ key: next, signature: bytesOf(w[2]) })
+      }
+      return next is PublicKey
+    }
+    "text" => {
+      return urlBytes(w[1]) == bytesOf(w[2])
+    }
+    "token" => {
+      const next = derPublicKey(bytesOf(w[1]))
+      const parts = w[2].split(".")
+      const signed = "\{parts[0]}.\{parts[1]}".bytes()
+      return next is PublicKey
+        && next.verifySync(signed, signature: urlBytes(parts[2]))
+        && !next.verifySync(signed, signature: [])
+    }
+    _ => {
+      return false
+    }
+  }
+}
+
+for path in programArgs() as! string[] {
+  for line in (readTextFile(path) as! string).split("\n") {
+    if line == "" || line[0] == '#' { continue }
+    const w = line.split(" ")
+    counts[w[0]] = (counts[w[0]] ?? 0) + 1
+    if !holds(w) { print("differs: \{line.slice(0, 200)}") }
+  }
+}
+for kind, n in counts { print("\{kind}: \{n}") }
+
+// Of these keys, more than are kept: each has its own signature, twice in order and then from the last to the first.
+const message = "many".bytes()
+for round in 0 until 3 {
+  for i in 0 until many.length {
+    const at = if round < 2 { i } else { many.length - 1 - i }
+    const next = many[(at + 1) % many.length]
+    const { key, signature } = many[at]
+    if !key.verifySync(message, signature: signature) {
+      print("lost key \{at}")
+    }
+    if key.verifySync(message, signature: next.signature) {
+      print("mixed up key \{at}")
+    }
+  }
+}
+
+// A list may change after a key was made of it, also where a program makes the key by hand: the key is then another one.
+if many.length > 1 {
+  const first = many[0]
+  const second = many[1]
+  const list = [...first.key.der]
+  const key = derPublicKey(list) as! PublicKey
+  const byHand: PublicKey = { der: list }
+  print(byHand.verifySync(message, signature: first.signature))
+  for i in 0 until list.length { list[i] = second.key.der[i] }
+  print(key.verifySync(message, signature: first.signature))
+  for k in [byHand, derPublicKey(list) as! PublicKey] {
+    print(
+      "\{k.verifySync(message, signature: first.signature)} \{k.verifySync(message, signature: second.signature)}",
+    )
+  }
+}
+
+for s in [
+  "", "A", "AA", "AAA", "AAAA", "AAAAA", "AB", "AAB", "AA==", "A+AA", "A/AA",
+  "-_-_", "A A", "é",
+] {
+  const b = decodeBase64Url(s)
+  print(
+    "\{s}: \{if b is u8[] { "\{b.length} bytes" } else { "\{b.kind} at \{b.at}" }}",
+  )
+}

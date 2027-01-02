@@ -1,0 +1,199 @@
+// What a native program does for the `__signature_…__` functions of a host: it calls the system's OpenSSL, as `c.vl` describes. A native
+// build adds this file, as module `std:native/signature`, to each program that names one of them.
+//
+// A key goes by its bytes each time, and not by a number, which could come to mean another key. OpenSSL's own copy of it stays for
+// the next check, and for the last `MOST_KEYS` alone. `std:signature` says which bytes are a key.
+
+import { decodeBase64 } from "std:base64"
+import { decodeUtf8Lossy } from "std:utf8"
+import { Library, call as at, functionsOf } from "std:native/c"
+import { textAt } from "std:native/linux"
+
+// Its functions that are called here, in every version from 1.1.1 on, and the index of each in `found`.
+const names = [
+  "BIO_s_mem",
+  "BIO_new",
+  "BIO_write",
+  "BIO_free",
+  "d2i_PUBKEY_bio",
+  "EVP_PKEY_free",
+  "EVP_MD_CTX_new",
+  "EVP_MD_CTX_free",
+  "EVP_sha256",
+  "EVP_DigestVerifyInit",
+  "EVP_DigestVerify",
+  "ERR_clear_error",
+  "ERR_get_error",
+  "ERR_reason_error_string",
+]
+const MEMORY = 0
+const NEW_MEMORY = 1
+const TO_MEMORY = 2
+const FREE_MEMORY = 3
+const READ_KEY = 4
+const FREE_KEY = 5
+const NEW_CHECK = 6
+const FREE_CHECK = 7
+const SHA256 = 8
+const BEGIN_CHECK = 9
+const CHECK = 10
+const FORGET_ERRORS = 11
+const NEXT_ERROR = 12
+const ERROR_TEXT = 13
+
+const CRYPTO: Library = {
+  user: "`std:signature`",
+  name: "OpenSSL",
+  files: ["libcrypto.so.3", "libcrypto.so.4", "libcrypto.so.1.1"],
+  hint: "install it, for example with `apt-get install libssl3` or `apk add libcrypto3`",
+  functions: names,
+}
+
+// Two keys of ours, P-256 and RSA, each with its signature of `known`.
+const KNOWN = [
+  {
+    key: "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEGadf+Dwu2pmzSLedc7+B74YwLXsMyUJni1IGoZrTXr0ZKuqOgXFeUspsiPWNrakI6nySkKRYvWHurOjyrdleJw==",
+    signature: "MEQCIC/vIcQaZOnjxpG819GUcXdYb0bqND5BUuWCW+X+f+dHAiAqrj479NjuysWMdBYVQG+8aw8rJWmFmMWs6LrnddPS2g==",
+  },
+  {
+    key: "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAvZh9wrcd1F9fqwe4x37YyZQZsc2kPJuDN3XkB6Q+w6rXz/+QLh95vBjsZqB+ts+3teogkgd7j4RxdaBc3b7hnGNqremWS4ssZjOai6J4BvMdGt5AcrnRkMhtwZwAqpRyMZMGh5B7RDwLaAqHu18+X14cNDAdzuiih55lDWiL5OuuKVvRhyynYBpA9jF3p4k9pxY/+0ZW5Y0Rr7Ld/N0NQ2eYvV+OFRmtoKxZqIbu2WG8KElhcnffBqAANtoeIpCvlK19lpjiKPVxBCicRN80ETYtckoBY7GQGwxxCHrRP47KlcDFa+rCGFHd0vt8wyigA/LSWTGaBA6BJ3qHkpFAJwIDAQAB",
+    signature: "aq9LcLIqWLHSOoefdvEQx2JYtmaiq028eLbSZp4Ju3fFJCijELV5SKFX2H58wBYyCPoZN2XLJ6y45+ngztx5b8paE4SDWEZnw/Ae5ywF7kJs6Jrwf4FupqJtMoow9ZXfgAIWLnkDjlG4qkMF641ZkDcGRUwiFmJzIpJ+w2v1MUqPw3odjpdrF27BUcX745ydK/7udbg0ApAA2aalKaZkK6s8CRzw64yO6u2JQhlKmM1uv2AGqDdQPIYRHGx5X6JDRXyFKC1V81j9zjG+dbZEMbN22DReRvnoBdjVHUUYf2a8+R6zB/INPCVP1HU531g85FQLI0r3BsTNkaQXdA0Klw==",
+  },
+]
+
+const MOST_KEYS = 100
+
+// Where those functions are, once the library works; the keys that OpenSSL holds, each with the turn in which it was last used; and
+// what went wrong last. The map has its own copy of the bytes, as a list that changes later would lead to the wrong key.
+type Held = { key: i64, used: i64 }
+let found: i64[] = []
+const keys: Map<readonly u8[], Held> = Map()
+let turn: i64 = 0
+let fault = ""
+
+// Opens the library. Null, or why that can't be.
+function open(): string | null {
+  const all = functionsOf(CRYPTO, (f) => {
+    found = f
+    isSound()
+  })
+  if all is string { return all }
+  found = all
+  if isSound() { return null }
+  found = []
+  return "the system's OpenSSL checks a known signature wrongly"
+}
+
+// Whether the library tells good signatures from bad ones.
+function isSound(): boolean {
+  return KNOWN.every((k) => {
+    const der = decodeBase64(k.key)
+    const signature = decodeBase64(k.signature)
+    if !(der is u8[]) || !(signature is u8[]) { return false }
+    const key = read(der)
+    if key == 0 { return false }
+    const isRight = check(key, "known".bytes(), signature) == 1
+      && check(key, "other".bytes(), signature) == 0
+    at(found[FREE_KEY], key)
+    return isRight
+  })
+}
+
+// What OpenSSL says of its last error.
+function errorText(): string {
+  const text = at(found[ERROR_TEXT], at(found[NEXT_ERROR]))
+  at(found[FORGET_ERRORS])
+  return if text == 0 { "no reason given" } else { decodeUtf8Lossy(textAt(text)) }
+}
+
+// OpenSSL's copy of the key with these bytes, or 0 if they are none.
+function read(der: readonly u8[]): i64 {
+  const b = at(found[NEW_MEMORY], at(found[MEMORY]))
+  if b == 0 { return 0 }
+  at(found[TO_MEMORY], b, __bytes_address__(der), der.length as i64)
+  const key = at(found[READ_KEY], b)
+  at(found[FREE_MEMORY], b)
+  return key
+}
+
+// Makes room for one more key: the one that was used longest ago goes.
+function makeRoom() {
+  if keys.length < MOST_KEYS { return }
+  let oldest: readonly u8[] = []
+  let used = turn + 1
+  for der, h in keys {
+    if h.used < used {
+      oldest = der
+      used = h.used
+    }
+  }
+  const h = keys[oldest]
+  if h == null { return }
+  keys.delete(oldest)
+  at(found[FREE_KEY], h.key)
+}
+
+// 1 if `signature` is the key's for `message`, 0 if not, or -1 with a fault if it can't be checked.
+function check(
+  key: i64,
+  message: readonly u8[],
+  signature: readonly u8[],
+): i32 {
+  const c = at(found[NEW_CHECK])
+  const isReady = c != 0
+    && at(found[BEGIN_CHECK], c, 0, at(found[SHA256]), 0, key) as% i32
+    == 1
+  if !isReady {
+    fault = errorText()
+    at(found[FREE_CHECK], c)
+    return -1
+  }
+  const said = at(
+    found[CHECK],
+    c,
+    __bytes_address__(signature),
+    signature.length as i64,
+    __bytes_address__(message),
+    message.length as i64,
+  ) as% i32
+  at(found[FREE_CHECK], c)
+  // What is wrong with the signature isn't the next call's, nor a connection's of `tls.vl`.
+  at(found[FORGET_ERRORS])
+  return if said == 1 { 1 } else { 0 }
+}
+
+export function signature_key(der: readonly u8[]): i32 {
+  if found.length == 0 {
+    fault = open() ?? ""
+    if fault != "" { return -1 }
+  }
+  const h = keys[der]
+  if h != null {
+    turn += 1
+    h.used = turn
+    return 1
+  }
+  const key = read(der)
+  if key == 0 {
+    at(found[FORGET_ERRORS])
+    return 0
+  }
+  makeRoom()
+  turn += 1
+  keys[[...der]] = { key, used: turn }
+  return 1
+}
+
+export function signature_check(
+  der: readonly u8[],
+  message: readonly u8[],
+  signature: readonly u8[],
+): i32 {
+  const h = keys[der]
+  if h == null { return -2 }
+  turn += 1
+  h.used = turn
+  return check(h.key, message, signature)
+}
+
+export function signature_fault(): u8[] { return fault.bytes() }

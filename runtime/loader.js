@@ -1739,9 +1739,9 @@ function hostJobs(to, module, memory, options) {
 
 // A host-floor row's prefix and the std module it belongs to (host-floor's prefix convention), so a
 // refusal names the module the program imported, not a row it never wrote (STD2.7).
-const FLOOR_MODULE = { fs: "std:fs", args: "std:args", env: "std:env", proc: "std:process", io: "std:io", net: "std:net", timer: "std:timer", thread: "std:thread", websocket: "std:websocket", http: "std:http", tls: "std:http", sqlite: "std:sqlite", library: "std:c" };
+const FLOOR_MODULE = { fs: "std:fs", args: "std:args", env: "std:env", proc: "std:process", io: "std:io", net: "std:net", timer: "std:timer", thread: "std:thread", websocket: "std:websocket", http: "std:http", tls: "std:http", sqlite: "std:sqlite", signature: "std:signature", library: "std:c" };
 // Those that only a native program has.
-const FLOOR_NATIVE = ["net", "tls", "sqlite", "library"];
+const FLOOR_NATIVE = ["net", "tls", "sqlite", "signature", "library"];
 const FLOOR = new RegExp(`^__(${Object.keys(FLOOR_MODULE).join("|")})_`);
 
 /**

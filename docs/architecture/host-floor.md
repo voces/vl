@@ -5,12 +5,12 @@
 **Status:** partial
 
 **Invariant.** Every host-floor import (the `__fs_*`, `__args_*`, `__env_*`, `__proc_*`, `__io_*`,
-`__net_*`, `__timer_*`, `__thread_*`, `__websocket_*`, `__http_*`, `__tls_*`, `__sqlite_*` and `__library_*` rows beneath `std:fs`, `std:args`, `std:env`, `std:process`, `std:io`, `std:net`, `std:timer`, `std:thread`, `std:websocket`, `std:http`, `std:sqlite` and `std:c`) is one row of `FS_FLOOR` in
+`__net_*`, `__timer_*`, `__thread_*`, `__websocket_*`, `__http_*`, `__tls_*`, `__sqlite_*`, `__signature_*` and `__library_*` rows beneath `std:fs`, `std:args`, `std:env`, `std:process`, `std:io`, `std:net`, `std:timer`, `std:thread`, `std:websocket`, `std:http`, `std:sqlite`, `std:signature` and `std:c`) is one row of `FS_FLOOR` in
 `compiler/check_intrinsics.vl`: a name and a signature. Each host serves a subset of those names,
 each with its row's signature and nothing else, and refuses at load a module that imports a row it
 does not serve, naming the module the row's prefix names. A row's prefix names its module (`__fs_` is `std:fs`,
 `__args_` `std:args`, `__env_` `std:env`, `__proc_` `std:process`, `__io_` `std:io`,
-`__net_` `std:net`, `__timer_` `std:timer`, `__thread_` `std:thread`, `__websocket_` `std:websocket`, `__http_` and `__tls_` `std:http`, `__sqlite_` `std:sqlite`, `__library_` `std:c`), so a host that refuses a row names the module from the row alone.
+`__net_` `std:net`, `__timer_` `std:timer`, `__thread_` `std:thread`, `__websocket_` `std:websocket`, `__http_` and `__tls_` `std:http`, `__sqlite_` `std:sqlite`, `__signature_` `std:signature`, `__library_` `std:c`), so a host that refuses a row names the module from the row alone.
 
 ## How it works
 
@@ -30,11 +30,11 @@ those of `std:io`, `__io_write__` on its line sinks and `__io_read__` from its `
 option. It refuses a module that imports any other row before it runs, naming the module the row's
 prefix names through `FLOOR_MODULE` ([STD2.7](../spec/std.md#std2-7)), which reads the
 prefix convention; the engine test refuses an `FS_FLOOR` prefix `FLOOR_MODULE` lacks. A native program has no host:
-`compiler/native/linux.vl` exports a function for each row but those marked `loader`, and the modules of `check_intrinsics.vl:LIBRARY_MODULES` the `__tls_*`, `__sqlite_*` and `__library_*` rows, which
+`compiler/native/linux.vl` exports a function for each row but those marked `loader`, and the modules of `check_intrinsics.vl:LIBRARY_MODULES` the `__tls_*`, `__sqlite_*`, `__signature_*` and `__library_*` rows, which
 `tests/vl/core/linked/native_host.vl` checks, and one at other types than its row's is never called
 ([native-code](native-code.md)).
 
-**Rows of native programs.** A row marked `native` is served by `compiler/native/linux.vl`, `tls.vl`, `sqlite.vl` or `library.vl` alone. The `vl`
+**Rows of native programs.** A row marked `native` is served by `compiler/native/linux.vl`, `tls.vl`, `sqlite.vl`, `signature.vl` or `library.vl` alone. The `vl`
 binary refuses a program that imports one and names `vl build --target=linux-x64`, with the module's name cut
 from the row's (`main.rs:register_fs_imports`); the loader, and so the shim, does too, by `FLOOR_NATIVE`, which
 the engine test holds to the mark. The checks of the other hosts' tables leave these rows out by that mark. `std/loop.vl` is the
