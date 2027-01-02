@@ -37,6 +37,9 @@ listed as the same on both.
 - **`vl` itself** is the same program as on Linux (`tools/vl/native.vl`), which asks the system module's `IS_MAC` what it makes. A
   program of `vl run` takes its place by `posix_spawn` with `POSIX_SPAWN_SETEXEC`, which keeps the process. macOS starts nothing from memory,
   so the program is a file in the temporary folder for a moment, and a shell removes it as soon as the program stands in the place of `vl` (`mac.vl:become`).
+- **Other libraries** ([`native-c`](native-c.md)): `compiler/native/mac_c.vl` stands in for `c.vl`. Every program has `dlopen` there, which
+  says what is wrong with a library in place of ending the program, so none is tried in a copy first. C runs on a stack of 1 MiB with a guard,
+  as on Linux. `tls.vl` is the same file for both, and calls `/usr/lib/libssl.48.dylib` or its successor.
 - **The library's stack** is the one that the system gave, by the processor's own stack pointer, which vl code
   never uses. The first code leaves itself 1 KB there, until the program has made its own (`checkProcessor`). x18, which belongs to
   macOS, is never used.
@@ -54,7 +57,10 @@ and the exit code of the x86-64 one, to compare on a Mac; with `--moves` every o
 
 ## Gaps
 
-- `https:` and `wss:` addresses fail with an error that says so (`compiler/native/mac_tls.vl`).
+- `https:` and `wss:` addresses check certificates against the issuers of `/etc/ssl/cert.pem`, not against what the keychain trusts.
+  A server with TLS 1.2 may agree anew in the middle of a connection, which LibreSSL can't refuse. macOS 11 has one that is too old, and
+  opening an address there fails with an error.
+- Apple promises nothing for its LibreSSL: a later macOS may bring only one with another number, which `tls.vl` then has to name.
 - `vl run --profile` is refused on macOS: it needs the registers and the memory of another program.
 - A "tied" program lives on if the shell that waits for the end is ended first, or this program in the moment before the shell starts. In
   the moment between the program's end and that of its shell, the shell could end another one with the same number.
