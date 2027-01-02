@@ -207,8 +207,8 @@ questions about the job. **A task ends with the same value, with the same object
 `std/thread.vl:given` is the program's side, `serveAlone` the helper's, and `runtime/loader.js:hostJobs` has
 the workers, which are others than those of the loops. In a native program they are threads ([`native-threads`](../native-threads.md)).
 
-- **Nothing is shared.** The input and the result go as messages. So a page needs no headers for it, and a job that is
-  cancelled ends with its worker. The next one in line gets a new worker.
+- **No object is shared.** The input and the result go as bytes: in messages from the loader, so a page needs no headers for
+  it, and in mappings in a native program. A job that is cancelled ends with its worker. The next one in line gets a new worker.
 - **One job each.** The loader keeps the other jobs in line, so a job behind one that is cancelled still runs.
 - **The program runs what no helper brings back:** a job that stopped, one whose worker is gone, and a result that has no bytes. The loader
   keeps the input for that. So a job that stops the program does so on the program's own thread, with its reason.
