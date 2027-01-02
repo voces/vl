@@ -2,7 +2,7 @@
 # Runs the native `vl`'s tests on a GitHub machine for which the Nightly's `seed` job built one: Linux on 64-bit ARM, or a Mac
 # with Apple silicon. `side.tar.zst` of that job is in this folder.
 # Kind: ci
-# Siblings: scripts/vl-test.sh runs the tests, here as anywhere; this gives a fresh machine the tools that they call.
+# Siblings: scripts/unpack-side.sh puts that toolchain in its place; this gives the machine its other tools, and runs the tests.
 set -eu
 run() { bash scripts/vl-test.sh "$PWD/scripts/native-vl.sh" build/vl-compiler.wasm "$@" < /dev/null; }
 
