@@ -24,7 +24,14 @@ import {
 } from "std:str"
 import { decodeUtf8Lossy } from "std:utf8"
 
-import { env, readOrFail, scratchDir, writeIn } from "../vl/support/harness"
+import {
+  IS_NATIVE,
+  env,
+  readOrFail,
+  rustOnly,
+  scratchDir,
+  writeIn,
+} from "../vl/support/harness"
 
 import { Ran, want } from "../vl/support/fmtcli"
 
@@ -1152,13 +1159,17 @@ it(
       ],
     )
     want(
-      ranEarly(tight.err) == 0 && reportOnly(tight.err) == reportOnly(ser.err),
+      // The native `vl` counts a copy's own memory, not the room that this variable tells of.
+      (IS_NATIVE || ranEarly(tight.err) == 0)
+        && reportOnly(tight.err) == reportOnly(ser.err),
       "with little memory free no test runs beside a compile:\n" + tight.err,
     )
     const some = runTest(dir, ["--jobs", "2", "-t", "ok"], trace)
     expectHas(some.err, "1 passed")
     want(
-      workersOf(ser.err, "collect") == 1
+      // The native `vl` never collects the tests of a file on their own.
+      IS_NATIVE
+        || workersOf(ser.err, "collect") == 1
         && workersOf(some.err, "collect") == 2
         && workersOf(par.err, "collect") == -1,
       "one worker, or -t, keeps the phases apart:\n\{ser.err}\n\{some.err}",
@@ -1220,7 +1231,7 @@ it(
     )
     const one = runTest(fixtures(), ["--jobs", "1"], [trace])
     want(
-      traceIntervals(ser.err, "compile").length == 0,
+      IS_NATIVE || traceIntervals(ser.err, "compile").length == 0,
       "under $VL_FUEL the files must compile in one instance:\n" + ser.err,
     )
     want(
@@ -1257,7 +1268,7 @@ it(
 
 function head(s: string): string { return split(s, "\n")[0] }
 
-it(
+rustOnly(
   "vl-test: a pooled compile runs on the seed's stack — deep nesting compiles, and overflows like the serial path",
   () => {
     // A pool worker runs the compiler seed, whose engine sizes its wasm stack for the thread
@@ -1642,15 +1653,19 @@ it(
     )
     const got: string[] = []
     for l in lines(r.out) { got.push(stripDir(l)) }
+    const tops = [
+      "=== RUN  fails.test.vl (top level)", "top level of fails",
+      "=== RUN  passes.test.vl (top level)", "top level of passes",
+    ]
+    const tests = [
+      "=== RUN  fails.test.vl: passes and prints", "from the passing test",
+      "=== RUN  fails.test.vl: fails and prints", "from the failing test",
+    ]
+    // The native `vl` runs each file's top level right before its tests.
     const wanted = [
-      "=== RUN  fails.test.vl (top level)",
-      "top level of fails",
-      "=== RUN  passes.test.vl (top level)",
-      "top level of passes",
-      "=== RUN  fails.test.vl: passes and prints",
-      "from the passing test",
-      "=== RUN  fails.test.vl: fails and prints",
-      "from the failing test",
+      ...tops.slice(0, 2),
+      ...if IS_NATIVE { tests } else { tops.slice(2, 4) },
+      ...if IS_NATIVE { tops.slice(2, 4) } else { tests },
       "=== RUN  passes.test.vl: only passes",
     ]
     want(

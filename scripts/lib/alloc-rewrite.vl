@@ -4,7 +4,7 @@
 // `__ac_b_<kind>`). `byFn` counts each defined function's list headers and backings apart
 // (`__ac_fh_<f>`, `__ac_fk_<f>`). `sites` counts list backings per allocating function
 // (`__ac_sc_`/`__ac_sb_<f>`, count and bytes) and those under 8 elements (`__ac_ss_`/`__ac_st_`),
-// a grow helper's first backing; `callsTo` counts each function's calls to those functions as
+// a grow helper's first backing; `work` counts the instructions that run (`__ac_work`); `callsTo` counts each function's calls to those functions as
 // `__ac_cc_<f>`. `<f>` is the input's function index: the rewrite adds no function. A kind is read
 // off the allocated type's shape, the layouts the emitter writes.
 // Kind: lib
@@ -43,6 +43,9 @@ const SITE_KIND = 5
 const LIST = 4
 const LIST_BACKING = 5
 let byFn = false
+let countsWork = false
+// The global that counts instructions, or -1.
+let workAt = -1
 // A site's globals: count, bytes, and the count and bytes of allocations under `SMALL` elements.
 const SITE_GLOBALS = 4
 const SMALL = 8
@@ -211,6 +214,38 @@ function addSmall(o: u8[], g: i32, l: i32, e: i64) {
   return 0
 }
 
+// What `op` adds to the count of instructions, as wasmtime's fuel has it: what only orders the code is free.
+function workOf(op: i32): i32 {
+  const isFree = op <= 0x03
+    || op == 0x05
+    || op == 0x0b
+    || op == 0x0f
+    || op == 0x1a
+  return if isFree { 0 } else { 1 }
+}
+
+// Whether `op` does work by the length on top of its stack: it counts one more for each element, byte or page.
+function takesLength(op: i32): boolean {
+  const sub = op & 0xffff
+  if op >> 16 == 0xfb {
+    return sub == 6
+      || sub == 7
+      || sub == 9
+      || sub == 10
+      || (sub >= 16 && sub <= 19)
+  }
+  return op == 0x40 || op == 0xfc0008 || op == 0xfc000a || op == 0xfc000b
+}
+
+// Whether the instructions after `op` can run another number of times than it does: a jump, or a place to jump to.
+function endsStretch(op: i32): boolean {
+  if op == 0x03 || op == 0x04 || op == 0x05 || op == 0x0b || op == 0x1f {
+    return true
+  }
+  if (op >= 0x0c && op <= 0x0f) || op == 0x00 { return true }
+  return op == 0xd5 || op == 0xd6 || op == 0xfb0018 || op == 0xfb0019
+}
+
 // One function body, rewritten: the census local appended, each allocation counted.
 function rewriteBody(
   b: u8[],
@@ -222,7 +257,8 @@ function rewriteBody(
   cg: i32,
   fslot: i32,
 ): u8[] {
-  const o: u8[] = []
+  const done: u8[] = []
+  let o = done
   const c = wcNew(b, start, end)
   const ng = wcU32(c)
   let nl = params
@@ -247,18 +283,25 @@ function rewriteBody(
   o.push(1 as% u8)
   o.push(0x7f as% u8)
   const scratch = nl
+  // A stretch of instructions that run together is counted before its first. The call itself counts one.
+  let stretch: u8[] = []
+  let work = 1
+  if workAt >= 0 { o = stretch }
   while c.pos < end && !c.failed {
     const at = c.pos
     const op = wcOp(c)
+    if workAt >= 0 { work = work + workOf(op) }
     const gc = op >> 16 == 0xfb
     const sub = op & 0xffff
     const arr = gc && (sub == 6 || sub == 7 || sub == 9 || sub == 10)
-    if arr { o.push(0x22 as% u8); putU32(o, scratch) }
+    const isSized = workAt >= 0 && takesLength(op)
+    if arr || isSized { o.push(0x22 as% u8); putU32(o, scratch) }
     let k = at
     while k < c.pos {
       o.push(b[k])
       k = k + 1
     }
+    if isSized { addScaled(o, workAt, scratch, 1) }
     if cg >= 0 && op == 0x10 {
       const ci: i32[] = []
       u32At(b, at + 1, ci)
@@ -298,8 +341,15 @@ function rewriteBody(
         }
       }
     }
+    if workAt >= 0 && (endsStretch(op) || c.pos >= end) {
+      if work > 0 { addConst(done, workAt, work as i64) }
+      for x in stretch { done.push(x) }
+      stretch = []
+      o = stretch
+      work = 0
+    }
   }
-  return o
+  return done
 }
 
 function putName(o: u8[], s: string) {
@@ -483,6 +533,8 @@ function rewrite(b: u8[]): u8[] {
     + nFn * 2
     + siteFns.length * SITE_GLOBALS
     + callerFns.length
+    + (if countsWork { 1 } else { 0 })
+  workAt = if countsWork { gCalls + callerFns.length } else { -1 }
   const o: u8[] = [
     0x00 as% u8,
     0x61 as% u8,
@@ -543,6 +595,11 @@ function rewrite(b: u8[]): u8[] {
     putU32(newExports, gCalls + k)
     k = k + 1
   }
+  if countsWork {
+    putName(newExports, "__ac_work")
+    newExports.push(3 as% u8)
+    putU32(newExports, workAt)
+  }
   let doneG = false
   let doneE = false
   i = 0
@@ -557,13 +614,7 @@ function rewrite(b: u8[]): u8[] {
     }
     if !doneE && id != 0 && rank(id) > rank(7) {
       const body: u8[] = []
-      putU32(
-        body,
-        KINDS.length * 2
-          + nFn * 2
-          + siteFns.length * SITE_GLOBALS
-          + callerFns.length,
-      )
+      putU32(body, nNew)
       for x in newExports { body.push(x) }
       section(o, 7, body)
       doneE = true
@@ -601,7 +652,7 @@ function rewrite(b: u8[]): u8[] {
       while f < n {
         const sz = wcU32(s)
         const ft = if f < funcTypes.length { funcTypes[f] } else { -1 }
-        const params = if ft >= 0 && ft < types.length { ftParams(b, ft) } else { 0 }
+        const params = if ft >= 0 && ft < types.length { ftParams(ft) } else { 0 }
         const si = if f < siteOf.length { siteOf[f] } else { -1 }
         const sg = if si >= 0 { gSites + si * SITE_GLOBALS } else { -1 }
         const ri = if f < callers.length { callers[f] } else { -1 }
@@ -670,7 +721,7 @@ let funcParamCounts: i32[] = []
 let funcFirstAbs: i32[] = []
 // The types a lambda body casts its `structref` environment parameter to.
 let envTypes: Map<i32, boolean> = Map()
-function ftParams(b: u8[], t: i32): i32 {
+function ftParams(t: i32): i32 {
   return if t < funcParamCounts.length { funcParamCounts[t] } else { 0 }
 }
 
@@ -745,13 +796,19 @@ function readParamSub(c: WasmCursor) {
 }
 
 // What `instrument` counts beyond the kinds.
-export type RewriteOpts = { sites: boolean, callsTo: i32[], byFn: boolean }
+export type RewriteOpts = {
+  sites: boolean,
+  callsTo: i32[],
+  byFn: boolean,
+  work: boolean,
+}
 
 // `inp` instrumented as the header says; the input is not changed. Each call starts afresh.
 export function instrument(inp: u8[], opts: RewriteOpts): u8[] {
   types = []
   byFn = opts.byFn
   sitesOn = opts.sites
+  countsWork = opts.work
   callTargets = Map()
   callsOn = opts.callsTo.length > 0
   for t in opts.callsTo { callTargets[t] = true }
