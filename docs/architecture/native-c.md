@@ -92,7 +92,7 @@ Two stand-ins for SQLite, an older one and, on Linux, one that crashes, give err
   system module keeps what such a call gives.
 - Where the system lets the program make no copy of itself, as with a limit on processes, no library can be used. Where it has no
   `pidfd_open`, as before Linux 5.3, the copy has no limit of time. What goes well in the copy and wrong afterwards isn't
-  caught, nor is a library that crashes as it opens while the program has other threads, even if they are only idle ones of `std:thread`. A library of `LD_PRELOAD` starts in the copy too, so twice.
+  caught, nor, once C runs, is a library that crashes as it opens while the program has other threads, even if they are only idle ones of `std:thread`. A library of `LD_PRELOAD` starts in the copy too, so twice.
 - One step of SQLite's can take longer than a limit of time, which then is only missed.
 - An OpenSSL built for a C library other than that of the system's shell isn't found.
 - While OpenSSL runs, a debugger and a profile see its functions without names and no callers, and an error in its code
