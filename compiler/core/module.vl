@@ -138,9 +138,9 @@ import {
   askAmong,
   funcAt,
   isForNative,
+  keepsNeeds,
   lambdaAt,
   newWalk,
-  outerName,
 } from "./values"
 import {
   declNameTokOf,
@@ -234,6 +234,7 @@ export function newRun(
     solve: newSolve(ts),
     opens: Map(),
     filled: Map(),
+    fillers: Map(),
     bases: Map(),
     remade: Map(),
     statement,
@@ -293,9 +294,6 @@ export function newRun(
     mayWait: false,
     dropped: Set(),
     drops: false,
-    heard: false,
-    deaf: null,
-    doubted: Set(),
     hands: Map(),
     waited: false,
     takes: { on: false, wanted: false },
@@ -609,43 +607,6 @@ function filledText(run: Run): string {
   return s
 }
 
-// Whether the module has to be walked again as functions inside others had a say on the numbers of these, and something is
-// wrong in `top`, in `own` or in what they call, or keeps a number of a call an `i32`. They have none then in the functions
-// that run this or that these run, and where something is still wrong in none. So a program is only refused, and a number
-// only an `i32`, where it is so without them too.
-function hearsLess(run: Run, top: Instance[], own: Instance[]): boolean {
-  if !run.heard || run.deaf != null && run.deaf.length == 0 { return false }
-  const all = reachedFrom(run, top.concat(own))
-  const wrong = all.filter((i) => i.faults.length > 0)
-  const isFirst = run.deaf == null
-  const from = if isFirst { wrong.concat(all.filter((i) => run.doubted.has(outerName(i)))) } else { wrong }
-  if from.length == 0 { return false }
-  const deaf: Set<string> = Set()
-  if isFirst && !top.some((i) => i.faults.length > 0) {
-    // Those that run one of `from`, and then what all of these run.
-    const callers: Map<string, Instance[]> = Map()
-    for i in all {
-      for c in i.calls {
-        const by = callers[c.key] ?? []
-        by.push(i)
-        callers[c.key] = by
-      }
-    }
-    const bad: Set<string> = Set()
-    for i in top.concat(from) { bad.add(i.key) }
-    for i in from {
-      for by in callers[i.key] ?? [] {
-        if bad.has(by.key) { continue }
-        bad.add(by.key)
-        from.push(by)
-      }
-    }
-    for i in reachedFrom(run, from) { deaf.add(outerName(i)) }
-  }
-  run.deaf = deaf
-  return true
-}
-
 // Walks `start`, the top level of `m`, and what `m` calls, again until its variables keep their types.
 // Gives the functions of `m` that are walked though nothing calls them. `before` counts the
 // instances made until now.
@@ -661,11 +622,9 @@ function settleModule(
   run.tags = newTags(m.key, run.tags)
   m.begun = false
   run.filled = Map()
+  run.fillers = Map()
   run.bases = Map()
   m.start = start
-  run.heard = false
-  run.deaf = null
-  run.doubted = Set()
   const kept = keptOf(run, m, start, before)
   if kept != null {
     closeCommons(run)
@@ -683,40 +642,6 @@ function settleModule(
   const lent = run.lent.length
   run.walked[m.key] = true
   const commons = run.commons.length
-  let own = settleWalks(run, m, start, before, commons)
-  while hearsLess(run, [start].concat(m.cells), own) {
-    for i in [start]
-      .concat(m.cells)
-      .concat(run.commons.values().slice(commons, run.commons.length)) {
-      i.raised = Map()
-      i.narrow = Map()
-      i.shorts = Set()
-      i.compared = NO_COMPARED
-      i.opens = Map()
-    }
-    run.dropped = Set()
-    run.solve.firm = Map()
-    run.filled = Map()
-    run.bases = Map()
-    keepAsks(run, m, start, before)
-    letGo(run, before)
-    forgetTyped(run, m)
-    own = settleWalks(run, m, start, before, commons)
-  }
-  run.mayWait = false
-  closeCommons(run)
-  lentBy(run, start, run.lent.slice(lent, run.lent.length))
-  return own
-}
-
-// Does so until nothing changes. The module has the variables that functions share after the first `commons`.
-function settleWalks(
-  run: Run,
-  m: Module,
-  start: Instance,
-  before: i32,
-  commons: i32,
-): Instance[] {
   let rounds = 0
   let waits = 0
   let fills = 0
@@ -820,6 +745,9 @@ function settleWalks(
     letGo(run, before)
     forgetTyped(run, m)
   }
+  run.mayWait = false
+  closeCommons(run)
+  lentBy(run, start, run.lent.slice(lent, run.lent.length))
   return own
 }
 
@@ -872,9 +800,12 @@ function beginRound(run: Run, mayWait: boolean) {
   run.retold = Map()
 }
 
-// Lets the variables of common_vars.vl made until now keep their types.
+// Lets the variables of common_vars.vl made until now keep their types. A module above may be the first to call a function
+// that needs a number as something.
 function closeCommons(run: Run) {
-  for h in run.commons.values() { h.at = SETTLED }
+  for h in run.commons.values() {
+    if !keepsNeeds(h) { h.at = SETTLED }
+  }
 }
 
 // `i`, if there is one.

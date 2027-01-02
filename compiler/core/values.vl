@@ -187,6 +187,7 @@ import {
   Opens,
   fill,
   fillNext,
+  filledName,
   given,
   hasRest,
   isNullSoFar,
@@ -647,10 +648,8 @@ export type Walk = {
   // dropped, or -1 (cuts.vl).
   cut: Cut | null,
   dropped: i32,
-  // Whether a number of the function changed its size, so that what its open lists took is of the one before.
-  reopens: boolean,
-  // Whether a function inside has something from this one.
-  isLent: boolean,
+  // The numbers of the function that changed their size, by where they begin: what its open lists took is of the one before.
+  grown: i32[],
   // The expression that is a statement, whose value nothing reads, or -1.
   unread: i32,
   // The literals inside one that takes its type from its uses: a variable's record may have more fields
@@ -701,7 +700,7 @@ export type Walk = {
   // The declarations of records that nothing but their own name reaches (`nulls.vl:notesAlone`).
   alone: Map<i32, boolean>,
   // The functions that it handed numbers of its own to, by where they keep their needs (`hearsNeeds`).
-  lends: { name: string, around: Binding[] }[],
+  lends: { name: string, node: i32, around: Binding[] }[],
   // The calls that made what they gave (`Instance.isMaker`), as `Made.at` names them.
   makers: Map<i32, boolean>,
   // The type that each part read at a node has where no test is counted.
@@ -942,6 +941,8 @@ export type Run = {
   opens: Map<i32, OpenType>,
   // By name: what a function gave an open part of the one around it once that had ended, in the module being walked.
   filled: Map<i32, i32>,
+  // By the same names, the functions that gave a part its type.
+  fillers: Map<i32, Instance[]>,
   bases: Map<i32, i32>,
   remade: Map<i32, Remade>,
   statement: (w: Walk, node: i32) => void,
@@ -1058,12 +1059,6 @@ export type Run = {
   // the try gave the variables that functions share goes then (`module.vl:settleModule`).
   dropped: Set<string>,
   drops: boolean,
-  // Whether a function inside had a number to say its needs of in this module, and the functions in which these have no say
-  // (`hears`): none as null, and all as an empty set.
-  heard: boolean,
-  deaf: Set<string> | null,
-  // The functions for which a call left a number an `i32`, since something in them refuses the `i64`.
-  doubted: Set<string>,
   // What the start finds of the variables that functions share and that their own walks didn't have, by the variable's key
   // (`handed_facts.vl:handToCell`).
   hands: Map<string, { cell: Instance, shown: Shown[] }>,
@@ -1197,8 +1192,7 @@ function madeWalk(run: Run, i: Instance): Walk {
     asks: -1,
     cut: null,
     dropped: -1,
-    reopens: false,
-    isLent: false,
+    grown: [],
     unread: -1,
     loose: [],
     sits: Map(),
@@ -2089,21 +2083,6 @@ export function needsName(
     + all.join(";")
 }
 
-// Whether what functions inside need has a say on the numbers of the function being walked (`module.vl:hearsLess`).
-export function hears(w: Walk): boolean {
-  const { deaf } = w.run
-  return deaf == null || deaf.length > 0 && !deaf.has(outerName(w.i))
-}
-
-// The function of the program that `i` is, or that it is in.
-export function outerName(i: Instance): string {
-  let to = 0
-  while to < i.name.length && !"/(;! ".includes(i.name.slice(to, to + 1)) {
-    to += 1
-  }
-  return i.home.key + "#" + i.name.slice(0, to)
-}
-
 // Notes that function `a` is handed the variables `around` at the types `types`: what it needs of their numbers
 // (`hearsNeeds`) is a need of this function.
 export function handsNumbers(
@@ -2112,12 +2091,12 @@ export function handsNumbers(
   around: Binding[],
   types: i32[],
 ) {
-  if around.length > 0 { w.isLent = true }
-  if !hears(w) || !around.some((b) => isHeard(w, b)) { return }
-  w.run.heard = true
+  if !around.some((b) => isHeard(w, b)) { return }
   const name = needsName(w, a.home, a.name, types.concat(a.within?.args ?? []))
   if w.lends.some((h) => h.name == name) { return }
-  w.lends.push({ name, around: around.filter((b) => isHeard(w, b)) })
+  w.lends.push(
+    { name, node: a.node, around: around.filter((b) => isHeard(w, b)) },
+  )
 }
 
 // Whether the uses of `b` in functions inside say what its number is: a literal began it, or it is a parameter.
@@ -2241,10 +2220,7 @@ function isClosed(w: Walk, t: i32): boolean {
 export function narrowed(w: Walk, v: Value): boolean {
   if v.wide < 0 { return false }
   // A place that a use gives a type in this very round has none to ask for yet: the next round says what it takes.
-  if hears(w) && (w.again || w.run.stale) {
-    w.run.heard = true
-    return true
-  }
+  if w.again || w.run.stale { return true }
   const h = holderOf(w, v.wide)
   if h.narrow.has(v.wide) || !canChange(w, h) { return false }
   if !mayTell(w, h) { return true }
@@ -2368,14 +2344,19 @@ export function mayTell(w: Walk, h: Instance): boolean {
   return h === w.i || !w.i.near || h.near
 }
 
+// Whether `h` keeps what a function needs the numbers as that it has from around it, and no variable.
+export function keepsNeeds(h: Instance): boolean {
+  return startsWith(h.key, COMMON + NUMBER)
+    || startsWith(h.key, COMMON + NEAR + NUMBER)
+}
+
 // Has what read `h` walked again: this walk, those of `Run.readers` where none is over, or else the whole module.
 function changed(w: Walk, h: Instance) {
   if h === w.i {
     w.again = true
     return
   }
-  const isNeeds = startsWith(h.key, COMMON + NUMBER)
-    || startsWith(h.key, COMMON + NEAR + NUMBER)
+  const isNeeds = keepsNeeds(h)
   // What handed the numbers over reads the needs as its walk ends.
   if isNeeds && (w.run.readers[h.key] ?? []).every((i) => i.at >= 0) { return }
   const m = w.run.modules[w.run.open]
@@ -2449,6 +2430,7 @@ export function raise(w: Walk, h: Instance, node: i32, to: i32) {
     }
   }
   h.raised[at] = to
+  if h !== w.i { h.raisers.push(w.i) }
   changed(w, h)
 }
 
@@ -2743,6 +2725,8 @@ export function noteRises(w: Walk) {
     const maker = w.run.all.list.find((i) => ownerOf(i) == o.owner)
     // Its captured list or map has the type from the next round of the module on.
     const isNews = fill(w.opens, o.name, o.ty, maker)
+    const at = filledName(w.opens, o.name)
+    w.run.fillers[at] = (w.run.fillers[at] ?? []).concat([w.i])
     // Another round finds nothing else where this one began with it, or where the type is a part that has none.
     if maker == null || maker.at == SETTLED {
       if isNews { w.run.stale = true }
@@ -4062,7 +4046,7 @@ export function raiseNumber(w: Walk, h: Instance, node: i32, to: i32) {
   const now = h.raised[node]
   const isNullable = now != null && now != to && mayBeNull(w.ts, now)
   raise(w, h, node, if isNullable { unionOf(w.ts, [to, NULL]) } else { to })
-  if h === w.i && now != h.raised[node] { w.reopens = true }
+  if h === w.i && now != h.raised[node] { w.grown.push(node) }
 }
 
 // Tells each variable whose number `v` may be that it goes to a place of type `at`.
