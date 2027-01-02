@@ -25,7 +25,7 @@ import { isOutdated, isPast } from "./known_funcs"
 import { bodyIn } from "./bodies"
 import { testOf } from "./tests"
 import { endsTrial, keepsTags, newTags } from "./tags"
-import { reservedSpellingRefusal } from "../check_intrinsics"
+import { THREADS_MODULE, reservedSpellingRefusal } from "../check_intrinsics"
 import { agreed } from "./findings"
 import { fieldsWalked } from "./walks"
 import { noteHeld } from "./texts"
@@ -167,6 +167,8 @@ export type Walked = {
   exports: Export[],
   // What the host calls when a timer is due, or null in a program without one.
   turn: Instance | null,
+  // What a helper of `std:thread` runs in a native program that may have some (`native/threads.vl:thread_serve`).
+  serve: Instance | null,
   hosts: Host[],
   // Those that the program has no function of its own for.
   unserved: Host[],
@@ -449,10 +451,10 @@ export function walkProgram(
   }
   // What makes the calls of a program that reaches the loop: `run` once its top-level code has ended, or under a host that
   // waits by itself, `turn`, which `begin` has the host call.
-  const ofLoop = (name: string): Instance | null => {
+  const ofStd = (key: string, name: string): Instance | null => {
     const i = stdFunction(
       newWalk(run, startOf(modules[modules.length - 1])),
-      LOOP_MODULE,
+      key,
       name,
       -1,
     )
@@ -465,12 +467,16 @@ export function walkProgram(
   const isHosted = !isForNative(run)
   let loop: Instance | null = null
   let turn: Instance | null = null
+  let serve: Instance | null = null
   const settle = () => {
     walkAsked(run)
     startUsed()
+    if serve == null && !isHosted && run.modules.has(THREADS_MODULE) {
+      serve = ofStd(THREADS_MODULE, "thread_serve")
+    }
     if loop != null || !starts.has(LOOP_MODULE) { return }
-    loop = ofLoop(if isHosted { "begin" } else { "run" })
-    if isHosted { turn = ofLoop("turn") }
+    loop = ofStd(LOOP_MODULE, if isHosted { "begin" } else { "run" })
+    if isHosted { turn = ofStd(LOOP_MODULE, "turn") }
     // The calls may be the first to use the variables of another.
     startUsed()
   }
@@ -569,6 +575,7 @@ export function walkProgram(
     fields: fieldsWalked(reachedFrom(run, from)),
     exports,
     turn,
+    serve,
     hosts: run.hosts.values(),
     unserved: if run.hosts.length == 0 || inOrder.length == 0 { [] } else { unserved(newWalk(run, inOrder[inOrder.length - 1]), run.hosts.values()) },
     helpers: [],

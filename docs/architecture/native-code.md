@@ -68,10 +68,10 @@ made, or that a call of one of those made, is still open.
   to; one part keeps every distance known here.
 - **macOS.** [`native-macos`](native-macos.md): its file, and its library in place of system calls.
 - **The thread's block.** `THREAD` points to it from the moment the first code has made it, right above the stack in one
-  mapping; before that only `Runtime.send` may be called. It holds the state of the prints, the stack's limit, the
+  mapping; before that only `Runtime.early` may be called, which writes to a file. It holds the state of the prints, the stack's limit, the
   heap's words, the module's variables, the bytes that wait to be printed and an entry for each of the heap's blocks,
   laid out beside `OUT_LEN` in `compiler/native/gen.vl`. They are reached through a register, and not by their distance
-  from the code, so that each thread can have its own. The word for the heap's start is the source, and `HEAP_START`
+  from the code, so that each thread has its own ([`native-threads`](native-threads.md)). The word for the heap's start is the source, and `HEAP_START`
   a copy that the first code loads.
 - **Input.** `compiler/core/closed.vl:Closed`: the functions after every pass that both backends share, the types of
   their objects, what the module's variables hold first, and the host's functions by name. A build for `-O` makes it,
@@ -149,7 +149,7 @@ made, or that a call of one of those made, is still open.
   an array. Nothing is aligned to 16, so only moves that allow this touch memory. Registers that calls keep are saved by
   8 bytes alone, so a vector that lives over a call has slots. The sign and the other bits of a NaN are the processor's.
 - **Atomic operations.** `compiler/native/memory.vl:atomic` asks for the alignment first and then for the end, as wasm's
-  engines do. A program has one thread, so a notify wakes nobody, and a wait is a trap, but in shared memory where the value
+  engines do. No other thread reaches a program's raw memory, so a notify wakes nobody, and a wait is a trap, but in shared memory where the value
   is not the awaited one. Wasm asks for one order
   of all atomic operations that every thread sees. What gives it, in `x64_atomics.vl` and `arm64_atomics.vl`:
 
@@ -333,7 +333,7 @@ Programs are made for Linux on x86-64 and on 64-bit ARM, and for macOS on 64-bit
 processor (`Machine.constants`).
 
 It compiles numbers, vectors, booleans, control flow, calls between known functions, module variables, records, boxes, values of
-several types, function values, lists, texts, maps, sets, raw memory, atomic operations, prints, and what std asks of a host. A program has one thread. It
+several types, function values, lists, texts, maps, sets, raw memory, atomic operations, prints, and what std asks of a host. It
 refuses a function with more than six parameters of 16 bytes, a record of more than 128 KiB, one given back of more numbers than there are registers for
 results (`homes.vl:resultHomes`), `std:wasm` and what a program declares
 `extern` itself, but for the clocks and random bytes that std has too and what `given` has. Raw memory ends at 2 GiB, and what it takes is not counted

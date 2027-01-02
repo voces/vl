@@ -1,0 +1,136 @@
+// The threads that run the jobs of `std:thread` (docs/architecture/native-threads.md): how one starts, what it runs and how
+// it ends. Each has a stack, a block, a heap and raw memory of its own, so nothing that it runs reaches what another one writes.
+import { Gen, STACK_LIMIT, blockBytes, fnLabel, globalAt } from "./gen"
+import { STACK_BYTES, STACK_SPARE, makeHeap, mapMemory } from "./start"
+import { HELPER_AT, MAPPED_AT, SERVES_AT } from "./collect"
+import { mostRoom } from "./chains"
+import { NONE } from "./machine"
+import {
+  A0,
+  A1,
+  A2,
+  A4,
+  FRAME,
+  S0,
+  S1,
+  STACK,
+  T0,
+  T1,
+  T2,
+  THREAD,
+  bind,
+  callOf,
+  changeBy,
+  does,
+  enter,
+  memAt,
+  mov,
+  movBits,
+  movImm,
+  newLabel,
+  stand,
+  system,
+  whenIs,
+} from "./asm"
+import { JOB_ENTRIES } from "../check_intrinsics"
+
+// `CLONE_VM`, `_FS`, `_FILES`, `_SIGHAND`, `_THREAD`, `_SYSVSEM`, `_PARENT_SETTID` and `_CHILD_CLEARTID`: the system writes the thread's
+// number at an address, and a 0 once it is gone.
+const AS_THREAD = 0x350f00
+
+// Writes the code of `Runtime.startThread`, `runJob` and `over`. `first` is the label of what the variables begin with.
+export function writeThreads(g: Gen, first: i32) {
+  const { jobs } = g.p
+  if jobs == null { return }
+  const a = g.a
+  stand(a, 1)
+  const room = mostRoom(g, [...jobs.ready, jobs.serve])
+  const child = newLabel(a)
+  const back = newLabel(a)
+  const gone = newLabel(a)
+  const left = newLabel(a)
+  const serve = newLabel(a)
+  enter(a, g.runtime.startThread, "__start_thread__")
+  for r in [S0, S1] { a.m.push(a, r) }
+  mov(a, S0, A0)
+  const size = STACK_BYTES as i64 + blockBytes(g)
+  movImm(a, A1, size)
+  mapMemory(a)
+  a.m.goIf(a, { isBelow0: T0 }, true, back)
+  a.m.address(a, S1, memAt(T0, STACK_BYTES))
+  movImm(a, A0, AS_THREAD)
+  mov(a, A1, S1)
+  // Which of the last ones has the address for the end depends on the processor.
+  mov(a, T2, S0)
+  mov(a, A4, S0)
+  mov(a, A2, S0)
+  system(a, a.m.calls.clone)
+  whenIs(a, T0, "eq", 0, child)
+  a.m.goIf(a, { isBelow0: T0 }, false, back)
+  // There is no thread, so nobody has the stack.
+  a.m.push(a, T0)
+  unmap(g, () => { a.m.address(a, A0, memAt(S1, -STACK_BYTES)) }, size)
+  a.m.pop(a, T0)
+  bind(a, back)
+  for r in [S1, S0] { a.m.pop(a, r) }
+  a.m.giveBack(a)
+  bind(a, child)
+  enter(a, newLabel(a), "__thread__", false)
+  mov(a, THREAD, S1)
+  mov(a, STACK, THREAD)
+  a.m.address(a, T1, memAt(THREAD, STACK_SPARE - STACK_BYTES))
+  mov(a, STACK_LIMIT, T1)
+  mov(a, memAt(THREAD, HELPER_AT), S0)
+  a.m.labelAddress(a, A1, first)
+  a.m.address(a, A0, globalAt(0))
+  movImm(a, T1, 8 * g.p.globals.length as i64)
+  a.m.copyBytes(a)
+  makeHeap(g, () => { a.m.jump(a, gone) })
+  movImm(a, FRAME, 0)
+  if room > 0 { changeBy(a, "sub", STACK, room) }
+  for s in jobs.ready { callOf(a, fnLabel(g, s), room) }
+  movBits(a, memAt(THREAD, SERVES_AT), "i64", 1)
+  a.m.jump(a, serve)
+  // A job stopped. What it left on the stack is over, and `serve` makes no object from here on. Where the code that makes the constants
+  // stopped, nothing may be served.
+  bind(a, g.runtime.over)
+  a.m.address(a, STACK, memAt(THREAD, -room))
+  movImm(a, FRAME, 0)
+  whenIs(a, memAt(THREAD, SERVES_AT), "eq", 0, left)
+  bind(a, serve)
+  mov(a, A0, memAt(THREAD, HELPER_AT))
+  callOf(a, fnLabel(g, jobs.serve), room)
+  bind(a, left)
+  unmap(g, () => { mov(a, A0, memAt(THREAD, MAPPED_AT)) }, null)
+  bind(a, gone)
+  // Without a stack from here on.
+  unmap(g, () => { a.m.address(a, A0, memAt(THREAD, -STACK_BYTES)) }, size)
+  movImm(a, A0, 0)
+  system(a, a.m.calls.endThread)
+  does(a, "stop", NONE, NONE, 0)
+  enter(a, g.runtime.runJob, "__run_job__")
+  for e in jobs.entries {
+    const other = newLabel(a)
+    // The name ends in the number and two underscores.
+    let n = 0
+    for k in JOB_ENTRIES.length until e.name.length - 2 {
+      n = n * 10 + (e.name[k] - '0')
+    }
+    whenIs(a, A0, "ne", n as i64, other)
+    a.m.goOn(a, fnLabel(g, e.at))
+    bind(a, other)
+  }
+  a.m.giveBack(a)
+}
+
+// Gives the system back the mapping at the address that `at` puts in `A0`, of `size` bytes, or as many as the block says.
+function unmap(g: Gen, at: () => void, size: i64 | null) {
+  const a = g.a
+  at()
+  if size == null {
+    mov(a, A1, memAt(THREAD, MAPPED_AT + 8))
+  } else {
+    movImm(a, A1, size)
+  }
+  system(a, a.m.calls.munmap)
+}
