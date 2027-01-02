@@ -215,25 +215,28 @@ function fetch(p: i32, to: i32) {
 // ── whether it pays ──────────────────────────────────────────────────────────
 
 // How long the last calls of an entry took, without helpers and with them, for about `n` items. `way` is the better one, 1 for
-// helpers, and -1 before that is known, and `took` what it took then. `rest`: how many calls go by untimed.
+// helpers, and -1 before that is known, and `took` what it took then. `isLong`: helpers are timed first, as after a plain loop that went on for so long
+// that they got its rest.
+// `rest`: how many calls go by untimed.
 type Row = {
   n: i32,
   alone: i64[],
   helped: i64[],
   way: i32,
   took: i64,
+  isLong: boolean,
   rest: i32,
 }
 const rows: Map<i32, Row> = Map()
 let row: Row = newRow(0)
 let began: i64 = 0
 let how = 0
-// How many items the plain loop did before helpers got the rest, and what all of them would have taken without helpers.
+// How many items the plain loop did before helpers got the rest, 0 where they didn't, and how long that took.
 let from = 0
-let guess: i64 = 0
+let plain: i64 = 0
 
 function newRow(n: i32): Row {
-  return { n, alone: [], helped: [], way: -1, took: 0, rest: 0 }
+  return { n, alone: [], helped: [], way: -1, took: 0, isLong: false, rest: 0 }
 }
 
 // Work of less time stays on the caller's thread, and work of much less isn't even timed each time.
@@ -267,28 +270,39 @@ function choose(entry: i32, n: i32): i32 {
   }
   how = 3
   from = 0
-  if row.alone.length >= 3 && (row.way == 1 || middle(row.alone) >= WORTH) {
+  const isWorth = row.isLong
+    || row.alone.length >= 3 && middle(row.alone) >= WORTH
+  if row.way == 1 || row.way < 0 && row.helped.length < 8 && isWorth {
     if shared == 0 { start() }
-    how = if row.helped.length < 8 || row.way == 1 { 1 } else { 3 }
+    how = 1
   }
   began = monotonicNanos()
   return how
 }
 
-// Whether helpers are to do the rest of a plain loop that has done `done` items. Once both ways are timed it stays as it was chosen.
+// Whether helpers are to do the rest of a plain loop that has done `done` items: once it has gone on for longer than a call with helpers
+// takes, or than three times what it took when it was found faster.
 function late(done: i32): i32 {
-  const took = monotonicNanos() - began
-  if took < LONG || row.way >= 0 { return 0 }
+  plain = monotonicNanos() - began
+  const isNext = row.way < 0 && row.helped.length == 8
+  const most = if isNext { middle(row.helped.slice(-5)) } else if row.way == 0 { if row.took * 3 > LONG { row.took * 3 } else { LONG } } else { LONG }
+  if plain < most { return 0 }
   if shared == 0 { start() }
   if count == 0 { return 0 }
   from = done
-  guess = took ~/ done as i64 * row.n as i64
   return 1
 }
 
 function finish() {
   close()
-  const took = if from > 0 { guess } else { monotonicNanos() - began }
+  if from > 0 && (row.way == 0 || row.helped.length < 8) {
+    // How long the plain loop takes isn't known, so the way with helpers is timed first.
+    again()
+    row.isLong = true
+    return
+  }
+  // A plain loop that helpers ended would have taken longer than that, and that is longer than with helpers.
+  const took = if from > 0 { plain } else { monotonicNanos() - began }
   const times = if how == 1 { row.helped } else { row.alone }
   if times.length == 8 {
     for i in 1 until 8 { times[i - 1] = times[i] }
@@ -307,12 +321,18 @@ function finish() {
     row.way = if helped < alone { 1 } else { 0 }
     row.took = if helped < alone { helped } else { alone }
   } else if now * 2 > row.took * 3 || now * 3 < row.took * 2 {
-    // The work has changed, so both are timed again.
-    const again = newRow(row.n)
-    row.alone = again.alone
-    row.helped = again.helped
-    row.way = -1
+    // The work has changed, so both are timed again, the better one first.
+    const isLong = row.way == 1
+    again()
+    row.isLong = isLong
   }
+}
+
+function again() {
+  row.alone = []
+  row.helped = []
+  row.way = -1
+  row.isLong = false
 }
 
 // ── a helper's side ──────────────────────────────────────────────────────────

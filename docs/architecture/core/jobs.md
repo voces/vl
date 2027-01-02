@@ -192,7 +192,10 @@ A native program differs in two places. Its shared bytes have room for the large
 each helper writes down which call it is at, in place of a count in the slot, so one that ends, where a job stopped, takes its mark along and keeps no slot.
 
 **Whether it pays** is timed: each entry runs without helpers first, and from 0.3 ms on with them, and the faster way stays
-until its time or the number of items has changed much. Native helpers begin sooner, so there it is 0.1 ms, and a loop under 0.02 ms is timed only now and then. Without the two headers of a page there are no shared bytes, and no helpers.
+until its time or the number of items has changed much. Native helpers begin sooner, so there it is 0.1 ms, and a loop under 0.02 ms is timed only now and then.
+A native loop may also get helpers on the way: after 1 item, 3, 7 and so on, and after each 32nd part of them at least, it asks whether they shall have the rest (`threads.vl:late`). They do once it has
+gone on for 2 ms, or for longer than calls with helpers take, if those are timed. Where it was found faster, they do once it takes three times as long as then. How long such a loop takes alone
+isn't known then, and only what is measured counts: the calls with helpers are timed first, and then the plain loop, which may go on for as long as those took. Without the two headers of a page there are no shared bytes, and no helpers.
 
 **Results that go into items** wait as bytes (`sentInto`), also when the loader has the call run without helpers, so that
 they leave no objects for the collector. Where the other side has no room for the bytes, it says so, and the caller keeps its objects. A native program runs such a call as the plain loop, which is faster there.
