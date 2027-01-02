@@ -35,6 +35,9 @@ let bumpOff = 0
 // (unshared) or `Buf` (shared); 0 before either.
 let bumpPeak = 0
 
+// Where the last `keptBuffer` ends, or 0 before there is one: no release goes below it.
+let keptEnd = 0
+
 // `n` rounded up to the next multiple of `ALIGN`.
 function alignUp(n: i32): i32 {
   const slack = n & (ALIGN - 1)
@@ -209,6 +212,14 @@ export function Buffer(byteLength: i32): Buf {
   return { base: base, length: byteLength }
 }
 
+// A `Buffer` that stays for as long as the program runs, as for a C library that keeps its address: a `bufferRelease` that would
+// take it back stops the program. Every `Buf` made before it stays too.
+export function keptBuffer(byteLength: i32): Buf {
+  const b = Buffer(byteLength)
+  keptEnd = b.base + alignUp(byteLength)
+  return b
+}
+
 // The current bump pointer, to hand back to `bufferRelease`.
 export function bufferMark(): i32 {
   if __memory_shared__() {
@@ -224,10 +235,15 @@ export function bufferMark(): i32 {
 }
 
 // Reclaim every `Buf` since `mark`; treat each as dangling either way — reads and writes
-// through one go wrong silently. Traps on a misaligned `mark`, one below the first `Buf`, or
+// through one go wrong silently. Traps on a misaligned `mark`, one from before a `keptBuffer` or the first `Buf`, or
 // (unshared) one past the pointer; a stale mark need not trap. Shared, it reclaims nothing
 // unless this instance made every `Buf` from `mark` up, last and back to back; else it leaks.
 export function bufferRelease(mark: i32) {
+  if mark < keptEnd {
+    stop(
+      "std:buffer.bufferRelease: a `keptBuffer` was made after this mark, and it stays",
+    )
+  }
   const heap = __heap_base__()
   if __memory_shared__() {
     const first = heap + 8
@@ -452,9 +468,9 @@ export function window(self: Buf, off: i32, len: i32): Buf {
 // - The fields follow each other in the byte order of their names, `hp`, `x`, `y` above, or as declared for a `flat type`,
 //   whose `T.size` is the size of a row and `T.f` where field `f` starts. Nothing stands between two fields or two rows, so a
 //   field can start at a position that is not a multiple of its size. A host's typed array needs one that is.
-// - A field is a number, or a record of such fields, which is laid out in place. `T` can also be a number type, as in
+// - A field is a number, a `new` type over one, or a record of such fields, which is laid out in place. `T` can also be a number type, as in
 //   `storeRows<u16>`. The list has to hold that type: an `i32[]` goes into `f64` rows as `xs.map((x): f64 => x)`.
-// - Not yet: a field or a `T` of a `new` type over a number, loading a record that has no fields or holds such a record, and
+// - Not yet: loading a record that has no fields or holds such a record, and
 //   a list written in the call of `storeRows` in which an `f32` field has both `1.5` and `2`. Write `2.0` there.
 //
 // ```vl
@@ -494,6 +510,7 @@ export function rowSize<T>(): i32 {
       for field _f: F in T { n += rowSize<F>() }
       n
     }
+    Named<infer U> => rowSize<U>()
     _ => refuse "a row holds numbers, and records of numbers"
   }
 }
@@ -577,6 +594,7 @@ function putRow<T>(b: Buf, at: i32, x: T) {
         p += rowSize<F>()
       }
     }
+    Named<infer U> => putRow<U>(b, at, x as U)
     _ => refuse "a row holds numbers, and records of numbers"
   }
 }
@@ -603,6 +621,7 @@ function takeRow<T>(b: Buf, at: i32): T {
         }
       } }
     }
+    Named<infer U> => takeRow<U>(b, at) as T
     _ => refuse "a row holds numbers, and records of numbers"
   }
 }
