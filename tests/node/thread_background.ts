@@ -264,6 +264,85 @@ test("std:thread: a result has the same objects in two places with and without h
   }
 });
 
+// Trees, rings, chains and identity: a helper has what `clone` gives.
+const LINKED = `
+import { background, parallel } from "std:thread"
+import { clone } from "std:copy"
+type Tree = { v: i32, kids: Tree[] }
+type Link = { v: i32, next: Link | null }
+type Seen = { all: readonly Seen[] }
+type Ring = { v: i32, by: Side }
+type Side = { of: Ring }
+type Own = { units: Unit[], byUnit: IdentityMap<Unit, i32> }
+type Unit = { id: i32, target: Unit | null }
+const leaf: Tree = { v: 1, kids: [] }
+const tree: Tree = { v: 2, kids: [leaf, { v: 3, kids: [leaf] }] }
+const ring: Link = { v: 1, next: { v: 2, next: null } }
+if ring.next != null { ring.next.next = ring }
+let chain: Link | null = null
+for v in 0 until 2000 { chain = { v, next: chain } }
+const a: Unit = { id: 1, target: null }
+const b: Unit = { id: 2, target: a }
+a.target = b
+const own: Own = { units: [a, b, a], byUnit: IdentityMap() }
+own.byUnit.set(b, 7)
+function sum(t: Tree): i32 { return t.kids.reduce((n, k) => n + sum(k), t.v) }
+function spin(n: i32): i32 {
+  let h = n
+  for k in 0 until 20000 { h = (h * 31 + k) ^ (h >>> 7) }
+  return h & 1
+}
+function place(x: readonly Seen[], l: (readonly Seen[])[]): i32 { return l.findIndex((y) => y === x) }
+export function run() {
+  background((t: Tree) => ({ n: sum(t), t }), tree).onDone((r) => { print("tree \\{r.n} \\{r.t.kids[0] === r.t.kids[1].kids[0]} \\{r.t === tree}") })
+  background((l: Link) => l, ring).onDone((l) => { print("ring \\{l.next?.next === l} \\{l === ring}") })
+  background((l: Link | null) => {
+    let n = 0
+    let at = l
+    while at != null {
+      n += 1
+      at = at.next
+    }
+    return { n, l }
+  }, chain).onDone((r) => { print("chain \\{r.n} \\{r.l?.next?.v ?? 0}") })
+  background((o: Own) => ({ same: o.units[0] === o.units[2], by: o.byUnit.get(o.units[1]) ?? 0, o }), own).onDone((r) => {
+    print("own \\{r.same} \\{r.by} \\{r.o.units[0].target === r.o.units[1]} \\{r.o.byUnit.get(r.o.units[1]) ?? 0} \\{r.o.byUnit.get(b) ?? 0}")
+  })
+  background((l: Link) => {
+    const c = l.clone()
+    c.v = 9
+    return [l, c]
+  }, ring).onDone((r) => { print("clone \\{r[0].v} \\{r[1].v} \\{r[1].next?.next === r[1]}") })
+  const loop = parallel(12, own, (o, i) => ({ n: spin(i) * 0, u: o.units[i % 3], v: o.units[(i + 2) % 3], c: o.units.clone()[0] }))
+  print("loop \\{loop.map((r) => if r.u === r.v { "1" } else { "0" }).join("")} \\{loop.every((r) => r.c.target?.target === r.c)} \\{loop[0].u === loop[3].u}")
+  print("place \\{parallel(4, [{ all: [] }], (q: Seen[], i) => place(q, [[], q]) + i).map((n) => "\\{n}").join(" ")}")
+}
+`;
+
+test("std:thread: trees, rings and identity with and without helpers", { skip: SKIP }, async () => {
+  const module = await build(LINKED);
+  for (const helpers of [0, 2]) {
+    const out: string[] = [];
+    let brought = 0;
+    const makeWorker = () => {
+      const w = new Worker(`import(${JSON.stringify(new URL("../../runtime/loader.js", import.meta.url).href)}).then((m) => m.runThreadHelper())`, { eval: true });
+      w.on("message", (d: unknown) => {
+        if (d && d !== "ready") brought++;
+      });
+      return w;
+    };
+    const vl = await load(module, { helpers: helpers && { count: helpers, always: true }, makeWorker, print: (l: string) => out.push(l) });
+    vl.exports.run();
+    await vl.ended;
+    assertEq(
+      out.sort().join("; "),
+      "chain 2000 1998; clone 1 9 true; loop 100100100100 true false; own true 7 true 7 0; place 1 2 3 4; ring true false; tree 7 true false",
+      `${helpers} helpers`,
+    );
+    assert(brought >= (helpers ? 5 : 0), `${brought} jobs of helpers`);
+  }
+});
+
 // A helper makes the constants for itself, in the order of the program and of its modules.
 test("std:thread: jobs in the background that read constants", { skip: SKIP }, async () => {
   const text = `import { background } from "std:thread"
@@ -342,8 +421,8 @@ function size(t: readonly string[]): i32 { return t.length }
     [true, P, "[p, p]", "q.map((r) => ({ at: r, by: 1 }))"],
     [true, `${P}\ntype Id = new i32`, "{ id: 1 as Id, ps: [p] }", "({ id: q.id, n: q.ps.length })"],
     [true, P, "[p, p]", "q.slice(0)"],
-    [false, P, "[p, p]", "q[0] === q[1]"],
-    [false, "type N = { next: N | null, v: i32 }\nconst n: N = { next: null, v: 1 }", "n", "q.v"],
+    [true, P, "[p, p]", "q[0] === q[1]"],
+    [true, "type N = { next: N | null, v: i32 }\nconst n: N = { next: null, v: 1 }", "n", "q.v"],
     [true, P, "p", "q"],
     [true, P, "[p, p]", "q[0]"],
     [true, "const T: readonly i32[] = [1, 2]", "1", "T[q]"],
