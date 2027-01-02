@@ -335,7 +335,7 @@ processor (`Machine.constants`).
 It compiles numbers, vectors, booleans, control flow, calls between known functions, module variables, records, boxes, values of
 several types, function values, lists, texts, maps, sets, raw memory, atomic operations, prints, and what std asks of a host. A program has one thread. It
 refuses a function with more than six parameters of 16 bytes, a record of more than 128 KiB, one given back of more numbers than there are registers for
-results (`homes.vl:resultHomes`), `std:wasm` and what a program declares
+results (`homes.vl:resultHomes`) and what a program declares
 `extern` itself, but for the clocks and random bytes that std has too and what `given` has. Raw memory ends at 2 GiB, and what it takes is not counted
 into the heap's limit. Prints wait for the end or for 64 KiB on a terminal too, and the
 reason of output that can't be written is the system's number. A trap's report comes also where stdout is full. A frame's line and column are those of the call, where wasm's are those of the statement
