@@ -1847,7 +1847,23 @@ export function become(file: u8[], argv: u8[][]): i64 {
   place(block)
   const args = long(block, 16)
   const env = long(block, 24)
-  return __system__(EXECVEAT, fd, __bytes_address__(none), args, env, 0x1000, 0)
+  let bad: i64 = 0
+  // Nothing here makes an object, so the block stays where it is.
+  for _ in 0 until 2 {
+    bad = __system__(
+      EXECVEAT,
+      fd,
+      __bytes_address__(none),
+      args,
+      env,
+      0x1000,
+      0,
+    )
+    if bad != -L_ENOENT { return bad }
+    // An emulator that the system starts for it opens the file by its number, so that has to stay open.
+    sys(FCNTL, fd, 2, 0)
+  }
+  return bad
 }
 
 // Waits up to `millis`, or not where that is below 0, for the end of `process`, which `nextEnded` still tells of: above 0 where it has ended, 0 where it
@@ -1972,10 +1988,14 @@ export function trace(
   return sys(PTRACE, request as i64, process, at, data)
 }
 
-// The registers of a stopped `process`, in the system's order, or none.
-export function registersOf(process: i64): i64[] {
-  const b = zeros(27 * 8)
-  if sys(PTRACE, 12, process, 0, __bytes_address__(b)) < 0 { return [] }
+// The `count` registers of a stopped `process`, in the system's order, or none.
+export function registersOf(process: i64, count: i32): i64[] {
+  const b = zeros(8 * count)
+  const to = zeros(16)
+  putLong(to, 8, b.length as i64)
+  putLong(to, 0, __bytes_address__(b))
+  // The set of the whole ones.
+  if sys(PTRACE, 0x4204, process, 1, __bytes_address__(to)) < 0 { return [] }
   const out: i64[] = []
   for at in 0 until b.length step 8 { out.push(long(b, at)) }
   return out

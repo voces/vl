@@ -54,7 +54,8 @@ and the exit code of the x86-64 one, to compare on a Mac; with `--moves` every o
 - `openDatabaseSync` of `std:sqlite` fails with an error that says so (`compiler/native/mac_sqlite.vl`).
 - What `vl` itself needs of the system, to run tests and programs in its place, is for Linux alone.
 - A "tied" program lives on if the shell that waits for the end is ended first or can't be started.
-- A program's own file at the path `compiler/native/linux.vl` counts as ours (`check_intrinsics.vl:isSystemModule`) and keeps Linux's numbers.
+- A program's own file at the path `compiler/native/linux.vl` may make system calls (`check_intrinsics.vl:isSystemModule`), and one that
+  declares `PROCESSOR` is taken for ours (`system.vl:textFor`).
 - macOS lets 128 connections wait at a listener, and refuses more at a Unix socket, where Linux has them wait.
 - Names of hosts are looked up as on Linux, by `/etc/hosts` and `/etc/resolv.conf`, so a name that macOS finds by other ways
   (`.local`, some VPNs) is not found.

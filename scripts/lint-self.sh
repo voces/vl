@@ -154,6 +154,9 @@ fi
     > "$WORK/scripts.json" 2> "$WORK/scripts.err" || rc=$?
   [ "$rc" -le 1 ] || { cat "$WORK/scripts.err" "$WORK/scripts.json"; exit "$rc"; } ) &
 SCRIPTS_PID=$!
+# The native `vl`, which no other row builds: only its errors count.
+"$VL" check tools/vl/native.vl --severity error > "$WORK/tools.log" 2>&1 &
+TOOLS_PID=$!
 
 # fmt gate: the source tree must be `vl fmt`-clean. `--check` exits non-zero on
 # any drift, naming the offending file on stderr; xargs propagates any failure
@@ -243,6 +246,7 @@ fi
 SCRIPTS_RC=0
 wait "$SCRIPTS_PID" || SCRIPTS_RC=$?
 [ "$SCRIPTS_RC" = 0 ] || exit "$SCRIPTS_RC"
+wait "$TOOLS_PID" || { cat "$WORK/tools.log"; exit 1; }
 # The ratchets count the findings these runs already produced, joined into one report. Each
 # baseline counts its own codes under its `targets`, and a position two runs share counts once.
 # The literal-byte, arena-write and walk-limit baselines target `compiler/entry_tooling.vl`, whose
