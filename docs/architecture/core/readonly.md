@@ -65,7 +65,10 @@ reads it, and a list that the record's own type only reads written past a test.
   the wider one (`types.vl:seenAs`), and so what it takes out. There `lentFrom` asks the record's own type, if the program
   makes one of it, and what the program puts in a place of that type. A list or a record in a field of such a record comes
   out as what the test found, which is a put like any other (`into_places.vl:comesOut`), unless the code only reads a number,
-  a text or a list straight out of it, as in `u.p.n` (`readOut`).
+  a text or a list straight out of it, as in `u.p.n` (`readOut`). An element of such a list may be written in turn, and so
+  may one of a list that is handed on, so the list counts as only read where code takes no element, or only plain values
+  of one (`Lent.parts`). What is read is known as what the test found and keeps the layout that it is stored in
+  (`unions.vl:asSeen`).
 - **Unions.** Where a field is read as numbers of two types, the read first tests which member the value is
   (`records.vl:memberAsked`), so a field that tells the members apart, such as a literal tag, is needed. A record that
   fits both members has no answer. So the walk logs the read (`into_places.vl:readsBy`), and `writes.vl:readTwice` refuses
@@ -130,7 +133,13 @@ reads it, and a list that the record's own type only reads written past a test.
 - Refused, though the list is one to write: a write past a test to one that came by way of a place of type
   `{ readonly l: readonly i32[] }`, if the program makes a record of that type.
 - Refused: a write to a field of an inner record (`{ n: i32 }`), or past a test to a list in it, where other code finds by a test
-  one whose own type has that as `readonly`, and keeps, loops over or hands on the record (`const q = u.p`).
+  one whose own type has that as `readonly`, and keeps, loops over or hands on the record (`const q = u.p`), or does so with a
+  list or a map of such records.
+  A number, a text or a truth read straight out of an element of a list (`u.p.ls[0].n`) is no such use, nor is `has`; an
+  element of a map, and one that is compared, is.
+- Not built: a read past a test of a list or a map of numbers as one of another number type beside `null` or another type
+  (`u.p[0]` of an `i32[]` in `{ readonly p: readonly (f64 | null)[] }`), or of a map by keys of another number type. Such a
+  read stops the build or the program; `length` works.
 - `match` on a `readonly` field read as a union, of a record that stores one member, says that it is no union; `is` works.
 - A getter meets a bound's `readonly` field, but a test for a record with that field doesn't take the getter as one.
 

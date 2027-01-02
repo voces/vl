@@ -1812,20 +1812,30 @@ function takenFrom(node: i32): i32 {
   return if n is Index { takenFrom(n.idxArr) } else { bare(node) }
 }
 
-// Read `node` of a field gives a `value` of what `comesOut` noted for the record it is read from.
-export function readOut(w: Walk, node: i32, value: i32) {
-  if w.outAt.length == 0 || node < 0 { return }
-  const n = nodeAt(bare(node))
-  if !(n is Member) { return }
-  const o = w.outAt[takenFrom(n.memObj)]
-  if o == null { return }
-  o.isRead = shapeMembers(w.ts, value).every((m) => {
-    const { form } = typeAt(w.ts, structure(w.ts, m))
+// Whether a `t` is a number, a text, a truth or `null`, so that code has nothing to write in it.
+function isPlainValue(ts: Types, t: i32): boolean {
+  return shapeMembers(ts, t).every((m) => {
+    const { form } = typeAt(ts, structure(ts, m))
     return form == "prim"
       || form == "strLit"
       || form == "intLit"
       || form == "boolLit"
   })
+}
+
+// Read `node` of a field gives a `value` of what `comesOut` noted for the record it is read from.
+export function readOut(w: Walk, node: i32, value: i32) {
+  if w.outAt.length == 0 || node < 0 { return }
+  const n = nodeAt(bare(node))
+  if !(n is Member) { return }
+  const isPlain = isPlainValue(w.ts, value)
+  const from = takenFrom(n.memObj)
+  const l = w.lentAt[from]
+  // All that code does with an element is to read this of it.
+  if isPlain && l != null { l.parts = false }
+  const o = w.outAt[from]
+  if o == null { return }
+  o.isRead = isPlain
   o.by = w.lentAt[bare(node)]
 }
 
@@ -1841,7 +1851,7 @@ export function lends(w: Walk, t: i32, name: string, value: i32, node: i32) {
     asks.push({ to, name, value: given(w.opens, value), node, kind: "lent" })
   }
   if asks.length == 0 { return }
-  const l: Lent = { asks, reads: false, writes: false }
+  const l: Lent = { asks, reads: false, writes: false, parts: false }
   w.lentReads.push(l)
   w.lentAt[bare(node)] = l
 }
@@ -1852,7 +1862,7 @@ export function lendsOnce(w: Walk, node: i32, had: i32) {
   const all = w.lentReads.slice(had, w.lentReads.length)
   const asks: Write[] = []
   for l in all { asks.push(...l.asks) }
-  const one: Lent = { asks, reads: false, writes: false }
+  const one: Lent = { asks, reads: false, writes: false, parts: false }
   w.lentReads = w.lentReads.slice(0, had)
   w.lentReads.push(one)
   w.lentAt[bare(node)] = one
@@ -1874,6 +1884,15 @@ export function useLent(w: Walk, node: i32, to: i32, isPart: boolean) {
     l.writes = true
     return
   }
+  if (isPart || to >= 0)
+    && l.asks.some(
+      (x) => shapeMembers(w.ts, slotType(w.ts, x.value)).some((m) => {
+        const n = typeAt(w.ts, structure(w.ts, m))
+        return isContainer(n) && n.kids.some((k) => !isPlainValue(w.ts, k))
+      }),
+    ) {
+    l.parts = true
+  }
   // What may be written in turn, the use of the part tells.
   if !isPart || !l.asks.some((x) => mayFill(w.ts, x.value, true, [])) {
     l.reads = true
@@ -1884,7 +1903,8 @@ export function useLent(w: Walk, node: i32, to: i32, isPart: boolean) {
 // the walk does more with than read it.
 export function writesOfWalk(w: Walk): Write[] {
   for o in w.outs {
-    const isRead = o.isRead || o.by != null && o.by.reads && !o.by.writes
+    const isRead = o.isRead
+      || o.by != null && o.by.reads && !o.by.writes && !o.by.parts
     if isRead { continue }
     for own in o.owns {
       const ms = membersOf(w.ts, own)
