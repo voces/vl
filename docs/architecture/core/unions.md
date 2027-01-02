@@ -241,6 +241,7 @@ arm may give a number, a text or a `boolean` of no `new` type, all of the choice
   ([E3.1a](../../spec/expressions.md#e3-1a), [N2.2](../../spec/narrowing.md#n2-2)). `==` then keeps the
   names, since they tell which of two number types a constant takes, and compares without them (`exprs.vl:bareSide`) where
   only they keep a constant in an arm, or two members of one side, apart.
+  A part that nothing gave a type yet is no reason to refuse: `equalSides` gives it the other side's type.
   The types alone answer a test of a value of one type, as a generic function asks it (`overlaps.vl:isSaidByType`).
 - A test that takes a value for one of another nominal type: `fits.vl:namesTest` says where a look can't tell.
 - A variable for each link of a chain of numbers: one has the way taken, and `values.vl:pickOperand` alone reads it.
@@ -311,8 +312,8 @@ Comparisons that are refused are in [union-compares.md](union-compares.md#compar
   test is refused. As a part it passes as each type that it has the fields of.
 - A `new` type over one type counts only where all else in two members is the same: `(M | string)[] | i32[]` is accepted,
   and a value whose parts are all `M` passes the test for each (`alike.vl:isSeveral`). So with records and maps.
-- What a method gives of a tested `N[]` with `type N = new (i32 | string)`, as `.slice` or the parameter of a `.filter`, is an `i32`
-  and no `N`.
+- What a method gives of a tested `N[]` with `type N = new (i32 | string)`, as `.slice` or the parameter of a `.filter`, and a
+  new list with its elements, `[...xs]`, is of `i32` and not of `N`.
 - A whole number written out beside a nominal `i32` and an `f64` is the `f64`, in an `==` as in a place.
 - Past `o is { a: "d" | null }`, `o is R` doesn't make `o` an `R` where `R` has an `a: K | null` for `K` a `new string` and another
   member of `o` has one too. Nor is a link `o.next`, past two tests, of its own type where another member may hide it.
