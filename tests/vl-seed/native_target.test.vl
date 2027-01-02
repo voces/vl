@@ -393,6 +393,76 @@ notOnMac(
   },
 )
 
+it("a program keeps data in SQLite, and hears what goes wrong", () => {
+  const build = ran(
+    [
+      "build",
+      root + "/tests/vl-seed/sqlite/sqlite.vl",
+      TARGET,
+      "-o",
+      "sqlite",
+    ],
+  )
+  expect(text(build).slice(0, 2)).toEqual("0 ")
+  const want = readTextFile("\{root}/tests/vl-seed/sqlite/sqlite.out")
+  if want is IoError { fail(want.msg) }
+  expect(text(runIn(dir, ["timeout", "60", "./sqlite", "data.db"]))).toEqual(
+    "0 " + want,
+  )
+  // Two libraries that stand before the system's: an older one, and one that crashes once it is used.
+  writeIn(
+    dir,
+    "libs.sh",
+    "echo 'int sqlite3_libversion_number(void) { return 3019003; }' > old.c\n"
+      + "echo 'int sqlite3_exec(void) { __builtin_trap(); }' > crash.c\n"
+      + "for l in old crash; do cc -w -shared -fPIC -Wl,--no-as-needed -o $l.so $l.c -l:libsqlite3.so.0 || exit 1; done\n",
+  )
+  expect(text(runIn(dir, ["sh", "libs.sh"]))).toEqual("0 ")
+  writeIn(
+    dir,
+    "libs.vl",
+    "import { SqlError, openDatabaseSync } from \"std:sqlite\"\n"
+      + "for l in [\"./old.so\", \"./crash.so\", \"libsqlite3.so.0\"] {\n"
+      + "  const db = openDatabaseSync(\":memory:\", library: l)\n"
+      + "  print(if db is SqlError { db.msg } else { \"opened\" })\n}\n",
+  )
+  expect(text(ran(["build", "libs.vl", TARGET, "-o", "libs"])).slice(0, 2)).toEqual(
+    "0 ",
+  )
+  const libs = text(runIn(dir, ["timeout", "60", "./libs"])).split("\n")
+  expect(libs[0]).toEqual(
+    "0 `std:sqlite` needs SQLite 3.20 or later, and `./old.so` is 3.19",
+  )
+  expect(libs[1].endsWith("can't load: it crashes")).toEqual(true)
+  expect(libs[2]).toEqual("opened")
+  // Nobody can wait for a task while the file is locked.
+  writeIn(
+    dir,
+    "waits.vl",
+    "import { DatabaseSync, openDatabaseSync, transaction } from \"std:sqlite\"\nimport { Task } from \"std:task\"\n"
+      + "export function f(db: DatabaseSync, t: Task<i32>) { db.transaction(() => await t) }\n",
+  )
+  const r = ran(["build", "waits.vl", TARGET])
+  expect(r.code).toEqual(1)
+  expect(text(r).includes("expected () => void, got () => Task<i32>")).toEqual(
+    true,
+  )
+  writeIn(
+    dir,
+    "elsewhere.vl",
+    "import { DatabaseSync, openDatabaseSync } from \"std:sqlite\"\nconst db = openDatabaseSync(\"x.db\") as! DatabaseSync\n",
+  )
+  // A native `vl` runs it as the native program that it needs to be.
+  if IS_NATIVE { return }
+  expect(
+    text(ran(["run", "elsewhere.vl"])).includes(
+      "the program uses `std:sqlite`, which only a native program has: build it with `vl build --target=linux-x64`",
+    ),
+  ).toEqual(
+    true,
+  )
+})
+
 it("a program opens WebSockets, and says why one failed", () => {
   const want = readTextFile("\{root}/tests/vl-seed/net/dial.out")
   if want is IoError { fail(want.msg) }
