@@ -34,6 +34,9 @@ read -r one two rest < ports
 # As from a program that ignores the end of others, of which the system keeps no exit codes then.
 SSL_CERT_FILE=ca.pem timeout 60 bash -c 'trap "" CHLD; exec ./fetch "$@"' - $one $two $rest | tee native
 cd "$here"
+echo "WebSockets with TLS:"
+"$2" build tests/vl-seed/net/wss.vl --target=linux-x64 -o "$1/wss" --compiler "$3" > "$1/log2" 2>&1
+(cd "$1" && SSL_CERT_FILE=ca.pem timeout 60 ./wss $one $two $rest)
 "$2" run --engine=node tests/vl-seed/net/fetch.vl --compiler "$3" -- $one $two > "$1/node" 2>&1
 echo "what differs under Node:"
 sed -E "/^secure, the first/,\$d; s/: (22|28|29|73) .*/: \1/" "$1/native" | diff - "$1/node"

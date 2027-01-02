@@ -2,8 +2,9 @@
 //
 // A copy (std/copy.vl:copy) is as the original but for four things: its objects are others, a record in it has only the fields
 // that its type names, a list read at another type of number is stored at that type, and an object that stands at two types
-// is one copy for each. The first tells a job nothing, since none may compare its input with what it has from elsewhere
-// (`effects.vl:meetOf`). Where the types don't rule out the others, each operation of the job is asked, and one without a rule
+// is one copy for each. By `===` the first tells a job nothing (`effects.vl:meetOf`).
+// By a clone, an identity map or its result it can, beside a constant that has the same object (`sharesWithConstant`).
+// Where the types don't rule out the others, each operation of the job is asked, and one without a rule
 // here tells the two apart.
 
 import {
@@ -48,10 +49,10 @@ import {
   SLet,
   irRhsOf,
 } from "../ir"
-import { Code, Global } from "./code"
+import { ALIKE, Code, Global } from "./code"
 import { Effects, ensure, givesOwn } from "./effects"
 import { knownAs, objectsIn } from "./fits"
-import { isPlain } from "./job_constants"
+import { isPlain, isSilent } from "./job_constants"
 import { reachedBy } from "./job_reach"
 import { mayBeOne } from "./overlaps"
 import { Instance } from "./record"
@@ -74,6 +75,7 @@ import {
   isByIdentity,
   typeAt,
 } from "./table"
+import { slotType } from "./types"
 import { Run } from "./values"
 
 const NUMBERS = [I32, I64, U32, U64, F32, F64, U8, I8, U16, I16]
@@ -101,31 +103,27 @@ export function madeBy(ts: Types, by: Instance[]): Made {
 // Whether `job` gives the same with an input of type `input` in place as with a copy of it. `made` is what the program makes.
 export function readsAlike(
   run: Run,
+  fx: Effects,
   input: i32,
   job: Instance,
   made: Made,
 ): boolean {
   const ts = run.ts
+  if sharesWithConstant(run, input, job)
+    && (!givesNoPart(run, fx, job.result, job) || clonesObjects(run, job)) {
+    return false
+  }
   const isCut = canBeOther(ts, input, made)
   const isParted = hasTwoTypes(ts, input, made)
   if !isCut && !isParted { return true }
-  return reachedBy(run, job, []).order.every((k) => {
-    const code = run.all.list[k].code
-    const said = open(ts, code)
-    const shows = code.vars.some((v) => isKeyedByObject(ts, v.ty))
-      || code.stmts.some((n) => {
-      const h = irRhsOf(n)
-      if h == null { return false }
-      const a = askedBy(run, code, h)
-      return a.what == "any"
-        || a.what == "identity" && isParted
-        || a.what == "fields"
-        && a.of.some(
-        (o) => o is OVar && canBeOther(ts, code.vars[o.ov].ty, made),
-      )
-    })
-    close(ts, code, said)
-    return !shows
+  return !findsObjects(run, job)
+    && !doesAny(run, job, (code, _h, a) => {
+    return a.what == "any"
+      || a.what == "identity" && isParted
+      || a.what == "fields"
+      && a.of.some(
+      (o) => o is OVar && o.ov >= 0 && canBeOther(ts, code.vars[o.ov].ty, made),
+    )
   })
 }
 
@@ -149,60 +147,138 @@ export function givesNew(
 }
 
 // Whether a helper gives the same for `job` as its caller does, when it gets the bytes of an input of type `input` and sends
-// back those of a `to` (`std/parcel.vl`). They say nothing of one object that stands in two places, and a helper has no variable
-// of the program but those that `isThere` names. One that `isWary` looks whether its result has such an object, and then sends none.
+// back those of a `to` (`std/parcel.vl`), and has no variable of the program but those that `isThere` names. Those bytes say what `clone`
+// keeps, and the caller's own thread runs a job that could tell its input from a copy on a copy.
 export function canBeSent(
   run: Run,
   input: i32,
   to: i32,
   job: Instance,
-  made: Made,
-  isWary: boolean,
   isThere: (g: Global) => boolean,
 ): boolean {
   const ts = run.ts
-  // What a result holds in two places is one thing for the caller, so here only the result itself is an object.
-  const isFlat = isWary
-    || objectsIn(ts, to).every((o) => {
-    return typeAt(ts, structure(ts, o)).kids.every((k) => isPlain(ts, k))
-  })
-  if !isFlat || !hasBytes(ts, input, []) || !hasBytes(ts, to, []) {
+  if !hasBytes(ts, input, [], true) || !hasBytes(ts, to, [], true) {
     return false
   }
-  if !readsAlike(run, input, job, made) { return false }
   const r = reachedBy(run, job, [])
   for key, ty in r.globals {
     if !isThere({ key, ty }) { return false }
   }
-  return r.order.every((k) => {
-    const code = run.all.list[k].code
-    const said = open(ts, code)
-    const shows = code.vars.some((v) => isKeyedByObject(ts, v.ty))
-      || code.stmts.some((n) => {
+  return !doesAny(run, job, (_code, _h, a) => a.what == "any")
+}
+
+// Whether the bytes of an input of type `input` have to say which objects are one: `job` may ask, its result, a `to`, may have
+// parts of the input in it, or the type of the input holds itself. Without that they take less time.
+export function asksWhichAreOne(
+  run: Run,
+  fx: Effects,
+  input: i32,
+  to: i32,
+  job: Instance,
+): boolean {
+  const ts = run.ts
+  if !hasBytes(ts, input, [], false) { return true }
+  if tellsWhichAreOne(run, job) { return true }
+  return !givesNoPart(run, fx, to, job)
+}
+
+// Whether what `job` gives for a place of type `to` has no object of its input or of a constant in it.
+function givesNoPart(run: Run, fx: Effects, to: i32, job: Instance): boolean {
+  if isPlain(run.ts, to) { return true }
+  ensure(fx, [job.key])
+  return givesOwn(fx, job.key)
+}
+
+// Whether `job` reads a constant that may have an object in common with its input, of type `input`. In a copy of the input it is
+// another one, and a clone of a value with both, or who gets one as the result, can tell.
+function sharesWithConstant(run: Run, input: i32, job: Instance): boolean {
+  const ts = run.ts
+  const own = objectsIn(ts, input)
+  for key, ty in reachedBy(run, job, []).globals {
+    // A note of how a type is stored holds nothing.
+    if isSilent(key) || key.startsWith(ALIKE) { continue }
+    for o in objectsIn(ts, slotType(ts, ty)) {
+      if own.some((i) => mayBeOne(ts, i, o, Map())) { return true }
+    }
+  }
+  return false
+}
+
+// Whether `job` may ask which objects are one.
+function tellsWhichAreOne(run: Run, job: Instance): boolean {
+  return clonesObjects(run, job)
+    || doesAny(run, job, (_code, _h, a) => a.what == "identity")
+}
+
+// Whether `job` has a map or set that finds objects, or marks lists. `clone` does one or the other where a value may have an
+// object in two places, and so carries over which ones are one. By a `===` alone no job tells an object of its input from that of
+// a constant (`effects.vl:meetOf`).
+function clonesObjects(run: Run, job: Instance): boolean {
+  return findsObjects(run, job)
+    || doesAny(run, job, (_code, h, _a) => h is RHidden)
+}
+
+// Whether `job`, or what it runs, has a map or set that finds objects.
+function findsObjects(run: Run, job: Instance): boolean {
+  return anyCode(
+    run,
+    job,
+    (code) => code.vars.some((v) => isKeyedByObject(run.ts, v.ty)),
+  )
+}
+
+// Whether an operation of `job`, or of what it runs, is one that `isOne`.
+function doesAny(
+  run: Run,
+  job: Instance,
+  isOne: (code: Code, h: Rhs, a: Ask) => boolean,
+): boolean {
+  return anyCode(
+    run,
+    job,
+    (code) => code.stmts.some((n) => {
       const h = irRhsOf(n)
-      if h == null { return false }
-      const a = askedBy(run, code, h)
-      // A mark finds what stands in two places, as `clone` does with lists.
-      return h is RHidden || a.what == "any" || a.what == "identity"
-    })
-    close(ts, code, said)
-    return !shows
+      return h != null && isOne(code, h, askedBy(run, code, h))
+    }),
+  )
+}
+
+// Whether the code of `job`, or of a function that it runs, is one that `isOne`, which may ask about the types in it.
+function anyCode(
+  run: Run,
+  job: Instance,
+  isOne: (code: Code) => boolean,
+): boolean {
+  return reachedBy(run, job, []).order.some((k) => {
+    const code = run.all.list[k].code
+    const said = open(run.ts, code)
+    const does = isOne(code)
+    close(run.ts, code, said)
+    return does
   })
 }
 
-// Whether `std/parcel.vl` can write and read a value of type `t`. `around` has the types that it is a part of: none may be
-// a part of itself.
-function hasBytes(ts: Types, t: i32, around: i32[]): boolean {
+// Whether `std/parcel.vl` can write and read a value of type `t`. `around` has the types that it is a part of: where the
+// bytes don't say which objects are one (`isLinked`), none may be a part of itself.
+function hasBytes(
+  ts: Types,
+  t: i32,
+  around: i32[],
+  isLinked: boolean,
+): boolean {
   if t < 0 { return false }
   return shapeMembers(ts, shapeOf(ts, knownAs(ts, t))).every((m) => {
     const own = rootOf(ts, m)
     if isPlain(ts, own) { return true }
-    if around.includes(own) { return false }
+    if around.includes(own) { return isLinked }
     const n = typeAt(ts, structure(ts, own))
     const isPart = ["list", "map", "set", "record"].includes(n.form)
+    const isMap = n.form == "map" || n.form == "set"
+    // A key that is found by what it holds has to be whole before it goes into its map.
+    const isKept = if isByIdentity(n) { isLinked } else { !isMap || isPlain(ts, n.kids[0]) }
     return isPart
-      && !isByIdentity(n)
-      && n.kids.every((k) => hasBytes(ts, k, around.concat([own])))
+      && isKept
+      && n.kids.every((k) => hasBytes(ts, k, around.concat([own]), isLinked))
   })
 }
 
@@ -231,8 +307,8 @@ function askedBy(run: Run, code: Code, h: Rhs): Ask {
         { what: "fields", of: h.caArgs }
       }
     }
-    RRecMember | RRel | RMemAccess | RMemOp | RAtomic => ANY
-    RCopy | RDeliver | RGetField | RGlobalGet | RHidden | RListCopy | RListCut | RListElem | RListGet | RListJoin | RListLen | RListNew | RListPush | RListPushMany | RListSlice | RMakeList | RMakeRec | RMapEntryRead | RMapHelperOp | RMapNew | RMapOp | RMapSet | RNumIntr | RPrimOp | RPrint | RSimd | RStrOp => NONE
+    RRecMember | RMemAccess | RMemOp | RAtomic => ANY
+    RCopy | RDeliver | RGetField | RGlobalGet | RHidden | RListCopy | RListCut | RListElem | RListGet | RListJoin | RListLen | RListNew | RListPush | RListPushMany | RListSlice | RMakeList | RMakeRec | RMapEntryRead | RMapHelperOp | RMapNew | RMapOp | RMapSet | RNumIntr | RPrimOp | RPrint | RRel | RSimd | RStrOp => NONE
   }
 }
 

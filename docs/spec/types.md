@@ -213,8 +213,9 @@ call(() => print(5)) // prints 5
 ```
 
 - A named function or a lambda that returns nothing can be used where a function type allows `null` as the
-  result. It gives `null` there. So it does where the result of the called function is written as a union with a type
-  parameter in it, such as `T | Undone`, and every function that decides `T` returns nothing:
+  result. It gives `null` there ([statements.md §S8.1](statements.md#s8-1)). The same holds for a type parameter
+  if the result of the called function is written as a union with it as a member, such as `T | Undone`, and every
+  function that decides `T` returns nothing:
 
 ```vl
 type Undone = new { why: string }

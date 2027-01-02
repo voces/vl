@@ -36,7 +36,8 @@ mark, set at the first place where other code may get it, and the end reads the 
 3. **`compiler/core/owned.vl:keepTasks`** marks each task that others may have (`shares`), and notes each that the function got from a
    call and keeps (`owns`). It reads the code, where a field, a list, a capture and an argument are each a statement or an operand.
 4. **`compiler/core/stale.vl:noteStale`** finds what was read before an `await` and is used behind it in the same statement.
-   `refuseStale` asks at the end of the module who may write it, once every function is walked.
+   `refuseStale` asks at the end of the module who may write it, once every function is walked. It refuses on the module, not on the
+   function, whose record the next build may take and ask again.
 5. **`compiler/core/pieces.vl:cut`** cuts the code. It stays one function. Called with no frame it begins. At an `await` it puts the live
    variables in a new record, hands that to `leaves`, and returns null. Called again it takes the record from `resumes`, and each block,
    branch and loop on the way to the `await` is entered by a test of its number. At the end it gives its value in a record.

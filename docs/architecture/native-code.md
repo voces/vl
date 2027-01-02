@@ -240,7 +240,7 @@ made, or that a call of one of those made, is still open.
   limit before it makes its frame, and counts the frame in where that is over 16 KiB; the 64 KiB below the limit are for
   the others.
 - **Prints and traps.** `compiler/native/start.vl` has the first code, the prints, which wait in a buffer of 64 KiB, and
-  the traps, which send what waits, give wasm's reason on stderr and exit with 1. A build for coloured output
+  the traps, which send what waits, give wasm's reason on stderr and exit with 134. A build for coloured output
   (`nativeFile`'s `colors`) has the colours of numbers and booleans in its code, and takes `floats_colored.vl` for
   `floats.vl`.
 - **Places.** A trap names the source line of each frame on the way to it, up to 20, and those of the functions that were
@@ -273,8 +273,8 @@ made, or that a call of one of those made, is still open.
   std: files, programs, arguments, environment, streams, clocks, random bytes, sockets and the wait for them and for
   timers, with WASI's numbers for errors. `driver.vl:setHostModules` adds it to each program that names one of these. `core/served.vl:servedHere` alone turns a
   call of the host's function into one of this module's function of that name and those types, where a part that is only
-  read takes any value that may be read as one, before the passes, so both are checked and inlined like any other. A function that the module lacks, or has at other types, stays the
-  host's, and the file is refused.
+  read takes any value that may be read as one, before the passes, so both are checked and inlined like any other,
+  and a mistake in one that runs stops the build at its line. A function that the module lacks, or has at other types, stays the host's, and the file is refused.
 - **Floats.** `compiler/native/floats.vl` is the module `std:native/floats`, which prints an `f64` or `f32` as the text
   that `std:fmt` gives it, so what is printed has one writer. Types are not known when `driver.vl:setHostModules` adds
   modules, so each module that says `print`, which has no other name, gets it, and `servedHere` calls it where a print

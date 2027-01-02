@@ -44,7 +44,7 @@ one list `homes.vl:SAVES`.
 - **Time limits.** SQLite asks a function between its steps whether to stop. That is `asm.vl:Machine.isLate`, a few instructions that
   read the clock and are no code of the program's, so the line above holds.
 - **Waiting.** SQLite waits for its files, and the program with it. OpenSSL reads and writes only in memory (`BIO_s_mem`), and `std/secure.vl` moves those bytes over
-  `std:net`, so many connections go at once.
+  `std:net`, so many connections go at once. `connect` of `std:websocket` is over it too.
 - **Requests.** `std/client.vl` is HTTP/1.1 over `std/secure.vl`, and shares what it reads with `serve` through
   `std/message.vl`, so both refuse a body that could be read in two ways.
 - A program that doesn't use this has none of its code.
@@ -55,7 +55,7 @@ one list `homes.vl:SAVES`.
 foreign and for another name, answers that break the rules, limits and cancelling; the cases that Node can do too must give the same
 there. Its first `https:` request holds numbers in the kept float registers. The program runs in a system without a loader as well, in
 one where the loader has no C library, and where the loader is asked only to report. The same file runs `tests/vl-seed/sqlite/sqlite.vl`:
-values of each kind there and back, floats kept in registers over calls, every kind of error, transactions, locks and time limits.
+values of each kind there and back, floats kept in registers over calls, every kind of error, transactions, locks and time limits. `tests/vl-seed/net/wss.vl` opens WebSockets through the first server, natively alone.
 `tests/vl/native/machine.test.vl` has the check on addresses.
 
 ## Gaps

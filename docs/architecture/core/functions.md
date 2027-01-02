@@ -153,7 +153,7 @@ what it gives at the types bound so far. Of several functions the results are jo
 parameter by itself, as in `T | (() => T)`, a function binds the same types with and without a written result:
 `bind.vl:addWritten` asks what it gives where none is written, and what the other arguments say comes first (`Met.asked`).
 While no walk knows that yet, the parameter by itself says nothing either, and waits for a later round (`Shared.waits`). One
-that gives nothing binds a type parameter to `void` where every function met there gives nothing (`bind.vl:typeOf`), and to `null` in `T | E` (`generics.vl:asHeld`). A call of it gives null exactly where the type of its place has null: `stands.vl:callThrough` for a function known by its name, and `stmts.vl:isNullable` for a `return` inside one. One that
+that gives nothing binds a type parameter to `void` where every function met there gives nothing (`bind.vl:typeOf`), and to `null` in `T | E` (`generics.vl:asHeld`). A call of it gives null exactly where the type of its place has null: `stands.vl:callThrough` for a function known by its name, and `stmts.vl:isNullable` for a `return` inside one. So a forgotten `return` is an error wherever the place has no null, and no type without a result stands for a function that gives null. One that
 several functions meet at stands for each of them, unless one of them has a written type (`: F`, or a parameter `(f: F)` that
 gives it back), alike but for its functions, and all the others go there: it stands for the first such type
 (`bind.vl:atWrittenType`). A bound on any type parameter of the called function switches that off. A variable typed by one

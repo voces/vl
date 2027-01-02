@@ -13,11 +13,13 @@ import { bufferPeak } from "std:buffer"
 import { clone } from "std:copy"
 import { min } from "std:math"
 import {
+  getLinked,
   getParcel,
   getParcelAt,
-  isInTwo,
+  isParcelStuck,
   openParcel,
   parcelEnd,
+  putLinked,
   putParcel,
 } from "std:parcel"
 import { Task, finish, newTask } from "std:work"
@@ -83,8 +85,7 @@ export function parallel<I, R>(
 // A function of its own, so that a program where nothing needs a copy isn't compiled for one.
 function onCopy<I, R>(n: i32, input: I, job: (input: I, i: i32) => R): R[] {
   const out: R[] = []
-  each(0, n, input.clone(), job, out)
-  return out
+  return inPlace(n, input.clone(), job, out)
 }
 
 function inPlace<I, R>(
@@ -183,11 +184,28 @@ function hasMore(at: i32, most: i32 = MOST): boolean {
   return true
 }
 
+// Whether the bytes of the input have to say which of its objects are one.
+function asksLinks<J, I, R>(job: J, _input: I, _out: R[]): boolean {
+  if __job_linked__(job) { return true }
+  return false
+}
+
+// Writes `x`, and before it whether the bytes say which objects are one.
+function putEither<T>(x: T, isLinked: boolean) {
+  putParcel<boolean>(isLinked)
+  if isLinked { putLinked<T>(x) } else { putParcel<T>(x) }
+}
+
+function getEither<T>(): T {
+  return if getParcel<boolean>() { getLinked<T>() } else { getParcel<T>() }
+}
+
 // Tells the host of the call, and gives the number of its parts.
-function begin<I>(entry: i32, n: i32, input: I): i32 {
+function begin<I>(entry: i32, n: i32, input: I, isLinked: boolean): i32 {
   return asBytes(
     input,
     MOST,
+    (x) => putEither<I>(x, isLinked),
     (at, size) => __thread_jobs__(BEGIN, entry, at, size, n),
   )
 }
@@ -201,7 +219,7 @@ function sent<I, R>(
 ): R[] {
   const entry = __job_entry__(job)
   const how = if n < 2 { 0 } else { __thread_jobs__(ASK, entry, n, 0, 0) }
-  const parts = if how == 1 { begin(entry, n, input) } else { 0 }
+  const parts = if how == 1 { begin(entry, n, input, asksLinks(job, input, out)) } else { 0 }
   for p in 0 until parts {
     const size = __thread_jobs__(DONE, p, 0, 0, 0) - 1
     const at = if size < 0 { -1 } else { scratch(size) }
@@ -211,7 +229,7 @@ function sent<I, R>(
       __thread_jobs__(FETCH, p, at, 0, 0)
       openParcel(at, at + size)
       for _ in startOf(p, parts, n) until startOf(p + 1, parts, n) {
-        out.push(getParcel<R>())
+        out.push(getLinked<R>())
       }
       wipe(at, size)
     }
@@ -240,7 +258,7 @@ function sentInto<T, I, R>(
     storeAll(self, out)
     return
   }
-  const shared = if how == 1 { begin(entry, n, input) } else { 0 }
+  const shared = if how == 1 { begin(entry, n, input, asksLinks(job, input, out)) } else { 0 }
   const parts = if shared > 0 { shared } else { min(n, PARTS) }
   for p in 0 until parts {
     const size = if shared > 0 { __thread_jobs__(DONE, p, 0, 0, 0) - 1 } else { -1 }
@@ -278,12 +296,16 @@ function keep<R>(p: i32, all: R[]): boolean {
     const at = scratch(room)
     if at < 0 { break }
     openParcel(at, at + room)
-    for r in all { putParcel<R>(r) }
+    for r in all { putLinked<R>(r) }
     const size = parcelEnd() - at
     if size >= 0 {
       __thread_jobs__(KEEP, p, at, size, 0)
       wipe(at, size)
       return true
+    }
+    if isParcelStuck() {
+      wipe(at, room)
+      break
     }
     if !hasMore(at) { break }
   }
@@ -303,17 +325,17 @@ function serve<I, R>(job: (input: I, i: i32) => R) {
   if at < 0 { return }
   __thread_jobs__(INPUT, at, 0, 0, 0)
   openParcel(at, at + size)
-  const input = getParcel<I>()
+  const input = getEither<I>()
   at = scratch(room)
   while at >= 0 && __thread_jobs__(NEXT, at, 0, 0, 0) >= 0 {
     const first = __load_i32__(at)
     const last = __load_i32__(at + 4)
     openParcel(at, at + room)
-    for i in first until last { putParcel<R>(job(input, i)) }
+    for i in first until last { putLinked<R>(job(input, i)) }
     const end = parcelEnd()
     if end >= 0 {
       __thread_jobs__(GIVE, 0, at, end - at, 0)
-    } else if room < MOST {
+    } else if !isParcelStuck() && room < MOST {
       // The caller runs this part. The next ones get more room.
       room *= 2
       at = scratch(room)
@@ -444,19 +466,18 @@ function store<T, R>(self: T[], i: i32, r: R) {
 // - Jobs begin in the order of their calls. Their results come in any order.
 // - If a job stops the program, the program stops when its result would have come, with the same message.
 // - Each call copies all of its input, on the thread that calls. Leave out what the job doesn't need.
+// - A chain of many thousand records, each in the one before, may stop the program where no helper runs the job, as in `clone`.
 //
 // Where no helper can run the job, it runs on the program's own thread once other code has ended, one job a turn. The result
 // is the same, but a web page stands still meanwhile. That is so natively and in `vl run --engine=node`, and everywhere for:
 //
-// - a job that compares objects with `===` or by an identity map or set, or clones a value with a list, map or set of
-//   objects in it: compare an id, build such a list with `map`, and clone only what holds none;
 // - a job that reads a constant whose making does more than calculate from other constants: one made from a `let`, a clock, a
 //   file or an `Rng` of the top level, or by `parallel`. Or one with a list, map or set that is exported or handed on, if
 //   the program makes records with a `readonly` field of such a type. Pass it in the input;
 // - a job named in the call whose types each call chooses: write a lambda that calls it;
-// - an input or result whose type holds itself, like a tree: keep the records in a list, and have them name each other by index;
-// - an input of more than 64 MiB, or one with an object in two places if the result has parts of the input in it;
-// - a result with one object in two places, or of more than 64 MiB: then the job runs a second time.
+// - an input or result with a map or set whose keys are records or lists, or a `new` type made from a union of records;
+// - an input of more than 64 MiB, or with records that hold each other in a ring, or more than 400 deep, by fields that can't
+//   be `null`. For such a result the job runs a second time.
 //
 // Not yet: a job that gives no value, or a `new` type made from `u8`, `i8`, `u16` or `i16` in an input or result, is refused with
 // an error that points into `std`.
@@ -518,14 +539,7 @@ function sentAlone<I, R>(job: (input: I) => R, input: I, out: R[]): Task<R> {
   const entry = __job_entry__(job)
   // No call comes here: it has the compiler keep what the entry calls.
   if entry < 0 { serveAlone<I, R>(job) }
-  if mayShow(job, input, out) { return here(job, input.clone(), out) }
-  return given(job, input, out, entry)
-}
-
-// Whether the result may show that one object stands in two places of `input`. The bytes don't say it, so no helper knows.
-function mayShow<I, R>(job: (input: I) => R, input: I, _out: R[]): boolean {
-  if __job_keeps__(job) { return isInTwo(input) }
-  return false
+  return given(job, input, out, entry, asksLinks(job, input, out))
 }
 
 // Gives the job to a helper. Where the host has none, and where the helper doesn't bring a result, this thread runs it: then
@@ -535,10 +549,12 @@ function given<I, R>(
   input: I,
   out: R[],
   entry: i32,
+  isLinked: boolean,
 ): Task<R> {
   const id = asBytes(
     input,
     MOST_ALONE,
+    (x) => putEither<I>(x, isLinked),
     (at, size) => __thread_jobs__(START, entry, at, size, 0),
   )
     - 1
@@ -580,32 +596,45 @@ function brought<T>(size: i32): T {
   if at < 0 { panic("std:thread has no memory for what a job brought") }
   __thread_jobs__(INPUT, at, 0, 0, 0)
   openParcel(at, at + size)
-  const x = getParcel<T>()
+  const x = getEither<T>()
   wipe(at, size)
   return x
 }
 
-// What `use` gives for the bytes of `x`, which it gets by address and size, or 0 where there is no room for them.
-function asBytes<T>(x: T, most: i32, use: (i32, i32) => i32): i32 {
+// What `use` gives for the bytes of `x`, which it gets by address and size, or 0 where there is no room for them or none can say
+// it. `put` writes `x`.
+function asBytes<T>(
+  x: T,
+  most: i32,
+  put: (T) => void,
+  use: (i32, i32) => i32,
+): i32 {
   while true {
     const at = scratch(room)
     if at < 0 { return 0 }
     openParcel(at, at + room)
-    putParcel<T>(x)
+    put(x)
     const size = parcelEnd() - at
     if size >= 0 {
       const r = use(at, size)
       wipe(at, size)
       return r
     }
+    if isParcelStuck() {
+      wipe(at, room)
+      return 0
+    }
     if !hasMore(at, most) { return 0 }
   }
 }
 
-// What a helper does for one job.
+// What a helper does for one job. The caller runs one whose result it doesn't give.
 function serveAlone<I, R>(job: (input: I) => R) {
   const r = job(brought<I>(__thread_jobs__(SIZE, 0, 0, 0, 0)))
-  if !isInTwo(r) {
-    asBytes(r, MOST_ALONE, (at, size) => __thread_jobs__(GIVE, 0, at, size, 0))
-  }
+  asBytes(
+    r,
+    MOST_ALONE,
+    (x) => putEither<R>(x, true),
+    (at, size) => __thread_jobs__(GIVE, 0, at, size, 0),
+  )
 }

@@ -56,7 +56,7 @@ call it again. This keeps out a call into the program while its code runs, and a
 since `std/loop.vl` alone orders what is due.
 
 **Sockets of the host's.** A page has no TCP connections, only whole WebSockets, so `connect` of `std:websocket` has two bodies:
-one over `std:net`, and one over the `__websocket_*` rows, marked `loader`. `__is_native__()`, a boolean that is known at compile time and that only std may ask,
+one over `std:secure`, and one over the `__websocket_*` rows, marked `loader`. `__is_native__()`, a boolean that is known at compile time and that only std may ask,
 picks one, and `compiler/core/stmts.vl:armWhere` leaves the other out of the program, with the rows that it needs. The loader
 (`runtime/loader.js:hostThings`) keeps what happens to its sockets in a queue and calls `turn`, which has std take the events
 one by one (`std/loop.vl:eachTurn`). A turn takes those that were there when it began. So no event of a socket calls into the program by itself, and none comes inside a call. An open
@@ -67,6 +67,22 @@ at once, and the whole answer, or why there is none, comes back as one event, by
 loader counts the body while it comes and ends a request that passes the limit; std has the time limit, as a timer of `std:loop`. `__http_abort__` ends a request
 by its `AbortController`. Headers cross as their bytes, which a host's own text has one to a character, and a line feed separates
 them: `std/http.vl:headOf` refuses a control character in any part.
+
+**Programs beside this one.** `startProgram` of `std:process` is over the rows marked `later`, which a native program and the shim have. `__proc_begin__`
+gives a program a number, and `__proc_step__` moves its input and output and says whether it has ended. In a native program the number is a
+file that a poll can read when there is something to do (an epoll file over its pipes and its process), so `std/loop.vl:hold`
+waits for it as for a connection, and `__proc_spawn__` is the same steps with a wait of its own (`compiler/native/linux.vl:begin`, `step`). The shim has Node's events for
+that: it keeps what came, and when a program ends it calls `turn`, by the loader's `waitFor`, and std asks for each that it waits for (`std/process.vl:whenOver`).
+A native program has the system end its child with it (`PR_SET_PDEATHSIG`); the shim starts a shell for each that waits on a pipe from the engine and ends the child when that closes, so it works however
+the engine ends and while the program is busy (`engine_shim.mjs:tie`). To cancel, both find what the
+child started by the parents in `/proc`, or in the shim by `ps` under Deno, which withholds that, and outside Linux, and not by a process group, since a group of its own would take it out of the
+reach of Ctrl-C.
+
+A host signals the process of such a program only until it has asked the system for that process's end, since the id can be another's
+after that. What the program started may hold its output open longer, so the end of the process and the end of its output are two facts in each host.
+
+**How a program ends.** A trap and a full memory give 134 (`compiler/native/start.vl:TRAP_CODE`, `main.rs:EXIT_TRAPPED`, `engine_shim.mjs:reportTrap`, and `tools/vl/native.vl:runModule` for an engine that it
+starts); output that can't be written gives 1 on each.
 
 **A build for a host.** `vl build --target=browser` and `--target=node` refuse a program that needs a row which
 `runtime/loader.js` lacks: one marked neither `loader` nor `everywhere` (`compiler/core/host_calls.vl:lackingCalls`). The build
@@ -101,6 +117,8 @@ The rows of one prefix are all marked `native` or none is, since the loader tell
 - **A host function that only some hosts know of**, or know at another signature: each reads the one table.
 - **A program that fails in the middle of its work for want of a host function:** it is refused at load, by the module's name.
 - **A build for a host that passes a program which the host refuses at load:** both go by the rows that the running code calls.
+- **A signal from `cancel()`, or at this program's end, to a process that got the id of a child that has ended:** each host keeps
+  the id by not asking for the end, or tests that it hasn't. Only the shell that ends a program after its engine can't test it, so the id is unprotected for the moment between the two ends.
 - **A call into the program while its code runs, and an order of timers that differs by host:** the host only calls
   `turn`, and `std/loop.vl` alone orders what is due.
 
@@ -108,7 +126,8 @@ The rows of one prefix are all marked `native` or none is, since the loader tell
 
 - **Producers:** `compiler/check_intrinsics.vl:FS_FLOOR`, the rows with their marks; `compiler/core/module.vl:walkProgram`,
   the call behind the top-level code and `Walked.turn`; `std/loop.vl:tellHost`, when the host is to call next;
-  `std/websocket.vl:takeEvents` and `std/http.vl:takeAnswers`, the calls for a host's sockets and requests;
+  `std/websocket.vl:takeEvents`, `std/http.vl:takeAnswers` and `std/process.vl:whenOver`, the calls for a host's sockets, requests and programs;
+  `runtime/loader.js:waitFor`, by which a host's own rows keep the program open and have `turn` called;
   `compiler/core/values.vl:isForNative`, whether a program is a native one, for `__is_native__` and the choice between `run` and `begin`.
 - **Readers:** the checker and the emitter through `fsIntrinsic*`; `scripts/vl-host/build.rs` and
   `main.rs:register_fs_imports`; `runtime/loader.js`; `engine_shim.mjs`; `compiler/core/program.vl`, which writes the export;
@@ -120,7 +139,7 @@ The rows of one prefix are all marked `native` or none is, since the loader tell
 - `tests/vl/build_target.test.vl` builds programs for a page and for Node.
 - `tests/vl/core/linked/native_host.vl` holds `compiler/native/linux.vl` to it.
 - `tests/node/loader.ts` and `tests/vl/engine.test.vl` run timers, WebSockets and requests under JavaScript, `tests/vl-seed/native_target.test.vl`
-  in native programs.
+  in native programs; `tests/vl/support/processes.vl` has the programs that start others, for all hosts.
 
 ## Gaps
 
@@ -137,6 +156,15 @@ The rows of one prefix are all marked `native` or none is, since the loader tell
 - The host agreement test checks names only; a row's permission entry in `NEEDS`, `deno_permissions` and `denoAllows` is
   hand-listed, so a new row can miss one. A host test that runs every row's std export on each
   engine would close it.
+- What a program of `startProgram` started survives a crash of the starter. So does a program that takes another user's rights, such as `sudo`: the system
+  then forgets that it was to end with a native starter. On Windows the program itself survives an engine that ends without calling its `exit` handlers.
+- A system older than Linux 5.3 has no file for the end of a process (`pidfd_open`). A native program there waits for a child's end once its output is closed, and does nothing else meanwhile.
+- Where the loop has no room to watch one more file, a native program ends the child it has just started and tells the error, but keeps its files until it ends itself.
+- Node, Bun and Deno don't say at once why a program didn't start, so the shim starts it again for the reason, and ends it after a millisecond if it does start then.
+- A cancel ends by force only the program itself and what is below it then: something that ignores the first signal and has lost its starter stays. On Windows it reaches only
+  the program itself, and `isRunning` and `sendSignal` stop the program with an error under `vl run`.
+- Where the shim needs `ps` and finds none that it can use, a cancel reaches only the program itself, and a program that has ended counts as running until its starter has waited for it.
+- `vl run` has no `startProgram`, for the reason that it has no timers.
 - Child CPU time is unmeasured on the JS engines (`__proc_cpu__` answers -1, std's `null`).
 - On Node and Bun a child inherits a variable that is not UTF-8 with U+FFFD in its place, and one
   ended by a signal the engine does not name (a real-time one) answers 128. Node and Deno run an

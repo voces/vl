@@ -1,0 +1,71 @@
+// The programs of `processes/`, each run as a host runs it.
+
+import { expect, fail } from "std:test"
+import { ProcessOutput, isRunning, runProgram } from "std:process"
+import { parseI32 } from "std:fmt"
+import { decodeUtf8Lossy } from "std:utf8"
+import { readOrFail, scratchDir } from "./harness"
+
+// Runs the program `name`, which may have arguments, in `dir`.
+export type Run = (
+  name: string,
+  args: readonly string[],
+  dir: string,
+) => ProcessOutput
+
+function text(r: ProcessOutput): string {
+  return "\{r.stdout.decodeUtf8Lossy()}\{r.stderr.decodeUtf8Lossy()}\{r.code}\n"
+}
+
+function wanted(file: string): string {
+  return readOrFail("tests/vl/support/processes/\{file}.out")
+}
+
+// `startDetached`, `isRunning` and `sendSignal`.
+export function checkDetached(host: string, run: Run) {
+  const dir = scratchDir("processes-detached-\{host}")
+  const first = text(run("detached", [], dir))
+  const second = text(run("detached", ["again"], dir))
+  expect("\{host}\n\{first}\{second}").toEqual("\{host}\n" + wanted("detached"))
+}
+
+// `startProgram`, and that what it starts ends with the program.
+export function checkBeside(host: string, run: Run) {
+  const dir = scratchDir("processes-beside-\{host}")
+  expect("\{host}\n\{text(run("beside", [], dir))}").toEqual(
+    "\{host}\n" + wanted("beside"),
+  )
+  for how in ["", "exit", "TERM", "KILL"] {
+    const tied = scratchDir("processes-tied-\{host}")
+    const r = run("tied", if how == "" { [] } else { [how] }, tied)
+    const code = match how {
+      "exit" => 5
+      "TERM" => 143
+      "KILL" => 137
+      _ => 134
+    }
+    expect("\{host} \{how} \{r.code}").toEqual("\{host} \{how} \{code}")
+    const id = readOrFail(tied + "/id").trim().parseI32()
+    if id == null { fail("no id") }
+    // The system ends it a moment after the program.
+    for _ in 0 until 500 {
+      if isRunning(id) { runProgram("sleep", ["0.01"]) }
+    }
+    if isRunning(id) { fail("\{host}: it still runs") }
+  }
+}
+
+// That a cancel ends a program by force. It takes 5 seconds.
+export function checkStubborn(host: string, run: Run) {
+  expect(text(run("stubborn", [], scratchDir("processes-stubborn-\{host}")))).toEqual(
+    "cancelled\n0\n",
+  )
+}
+
+// That waiting is no work.
+export function checkNative(run: Run) {
+  const r = run("held", [], scratchDir("processes-held"))
+  expect(text(r)).toEqual("0 3\n0 3\n0\n")
+  const used = r.cpuMicros
+  if used == null || used > 500000 { fail("it took \{used ?? -1} us") }
+}

@@ -75,7 +75,8 @@ function textOf(b: u8[]): string | null {
 // - **The file** is made if it isn't there. `":memory:"` is a database of its own in memory.
 // - **`readOnly`** opens a file that has to be there, and every write is an error.
 // - **`wal`** has writes go to a second file first, `game.db-wal`, so that other programs can read while one writes. That file
-//   and `game.db-shm` belong to the database while it is open. On a network drive, pass `wal: false`, which also ends it for a file that has it.
+//   and `game.db-shm` belong to the database while it is open. On a network drive, pass `wal: false`, which also ends it for a
+//   file that has it, and is `busy` while another program has that file open.
 // - **`lockWait`** is how many milliseconds a call waits for another program's lock.
 // - **`limit`** is how many milliseconds a call may take, with the wait for a lock, or `null` for any. What the call has
 //   written is undone. It is looked at between SQLite's steps, so a slow disk can make a call take longer. Each call in a
@@ -120,7 +121,7 @@ export function openDatabase(
   library: string = "libsqlite3.so.0",
 ): Database | SqlError {
   if path == "" { return wrong("file", "this path is empty") }
-  if hasZero(path) { return wrong("other", "this path has a 0 in it") }
+  if hasZero(path) { return wrong("file", "this path has a 0 in it") }
   if hasZero(library) {
     return wrong("library", "this library's name has a 0 in it")
   }
@@ -306,20 +307,22 @@ export function rollback(self: Database, why: string): SqlError {
 
 // Runs those of `steps` that this file hasn't had yet, in order, all or none. So a program brings each older file up to date when it
 // opens it: new steps go to the end, and one that has been released never changes. The file counts them in `pragma user_version`.
-// Foreign keys are only checked after the last step, so a step may put a new table in the place of an old one.
+// Foreign keys are only checked after the last step, and `on delete` does nothing, so a step can replace a table.
 export function migrate(
   self: Database,
   steps: readonly Sql[],
 ): SqlError | null {
   if self.isInside {
-    return self.fail(wrong("other", "`migrate` can't run in a transaction"))
+    return self.failed
+      ?? self.fail(wrong("other", "`migrate` can't run in a transaction"))
   }
   const isChecked = self.first<boolean>("pragma foreign_keys")
   if isChecked is SqlError { return isChecked }
   const off = self.script("pragma foreign_keys = off")
   if off != null { return off }
   const e = self.transaction(() => self.runSteps(steps, isChecked ?? false))
-  return if isChecked ?? false { e ?? self.script("pragma foreign_keys = on") } else { e }
+  const on = if isChecked ?? false { self.script("pragma foreign_keys = on") } else { null }
+  return e ?? on
 }
 
 function runSteps(
@@ -349,7 +352,7 @@ function runSteps(
     if lost != null {
       return wrong(
         "constraint",
-        "the steps leave a row of `\{lost.table}` without its row in `\{lost.parent}`",
+        "a row of `\{lost.table}` has no row in `\{lost.parent}`",
       )
     }
   }
@@ -408,6 +411,7 @@ function unmade(r: i32): SqlError | null {
     -1 => told()
     -2 => wrong("statement", "there is no statement in this SQL")
     -3 => wrong("statement", "this is more than one statement: use `runScript`")
+    -5 => wrong("values", "a script takes no values: use `run`")
     -4 => wrong("statement", "only `transaction` begins and ends a transaction")
     _ => null
   }

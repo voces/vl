@@ -1498,8 +1498,8 @@ function f(): i32 { return } // refused: this function gives i32, so `return` ne
 ```
 
 The exception is a return type that allows `null`, or, for a function with an `await`, a `Task` of one
-([expressions.md §E18.2](expressions.md#e18-2)). Reaching the end then returns `null`, and so does a plain
-`return`, or one of a call that returns nothing. The place where a lambda stands can give it such a return type:
+([expressions.md §E18.2](expressions.md#e18-2)). Reaching the end then returns `null`. So does a plain
+`return`, and so does `return f()` if `f` returns nothing. The place where a lambda stands can give it such a return type:
 
 ```vl
 function call(f: () => i32 | null): i32 | null { return f() }
