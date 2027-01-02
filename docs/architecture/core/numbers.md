@@ -113,10 +113,10 @@ begins. At the end of a walk `values.vl:resizes` says what that is:
 
 A walk that `isAside` leaves nothing in what others read, so it starts over alone, with the shared variables that it made.
 
-A number takes each size once in a module, and goes back to an `i32` for good, so this ends. Numbers that grow one because of the other, each through
-a list, begin the module anew once for each. Until the walk anew, no use
-takes an `i64` back (`values.vl:narrowed`), and no try of a call at an `i64` is dropped, since what they met may be of the
-old size.
+A number takes each size once in a module, and goes back to an `i32` for good, so this ends. Numbers that grow one
+because of the other, each through a list, begin the module anew once for each. Until the walk anew, no use takes an
+`i64` back (`values.vl:narrowed`), and no try of a call at an `i64` is dropped, since what they met may be of the old
+size.
 
 **Two sizes.** A `let` that one use puts in an `i64` is one in every use. Where a function inside, or a list that it went
 into, needs an `i32`, that is refused, as it is beside `let n: i64`. Where the value itself goes to an `i32`, as in
