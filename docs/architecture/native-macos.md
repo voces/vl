@@ -29,6 +29,7 @@ listed as the same on both.
   `system.vl:moduleText` puts the one in place of the other, and the machine's `constants` in place of Linux's numbers.
 - **Waiting** is by `kqueue`, which tells of reading and writing apart; `waitIn` makes one piece of news of both, in the form that
   `epoll` has. The end of a program is a queue of its own, which stays ready.
+  A queue that is watched by another one seems ready until it is asked again, so `linux.vl:step` asks it after each read.
 - **Other programs** start by `posix_spawn`. macOS can't end a program together with the one that started it, so for a "tied" one a
   shell waits at a pipe that closes with this program, and then ends the other.
 - **Signals that the program hears** ([`host-floor`](host-floor.md)) come to a function of C, `arm64_mac.vl:onSignal`, which has the next one end the program.
