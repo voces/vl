@@ -4070,12 +4070,12 @@ function keepsSize(w: Walk, h: Instance, node: i32, to: i32) {
 // The function being walked that has the variable of `h` or has called what has it, or null for one of the
 // module, or where that isn't known.
 function declarerOf(run: Run, h: Instance): Instance | null {
-  const since = run.begunAt[h.key] ?? -1
+  const since = run.begunAt[sizesOf(h)] ?? -1
   let by: Instance | null = null
   for i in run.all.list {
     const isAround = h.decl < 0
       && i.at >= 0
-      && (run.begunAt[i.key] ?? since) < since
+      && (run.begunAt[sizesOf(i)] ?? since) < since
     if isAround && (by == null || i.at > by.at) { by = i }
   }
   return by
@@ -4089,8 +4089,18 @@ function sizesOf(i: Instance): string {
 // be of the one before. Where only places of its own may have it, that is the function, and else the module.
 export function resizes(run: Run, i: Instance): "none" | "function" | "module" {
   if !run.resizes.delete(sizesOf(i)) { return "none" }
-  if !i.near && isShortSince(run, run.begunAt[i.key] ?? 0) { return "module" }
-  const isOwn = i.opens.values().some((o) => isShort(run, o.ty))
+  const since = run.begunAt[sizesOf(i)] ?? 0
+  if !i.near && isShortSince(run, since) { return "module" }
+  // A near walk reaches no other's places, but the variables that it shares with the functions inside.
+  let isOwn = false
+  for h in if i.near { run.commons.values() } else { [] } {
+    if !h.near || (run.begunAt[sizesOf(h)] ?? 0) < since { continue }
+    isOwn = isOwn || h.raised.values().some((t) => isShort(run, t))
+    h.raised = Map()
+    sized(run, h)
+  }
+  isOwn = isOwn
+    || i.opens.values().some((o) => isShort(run, o.ty))
     || i.raised.values().some((t) => isShort(run, t))
   return if isOwn { "function" } else { "none" }
 }
@@ -4113,11 +4123,12 @@ function isShortSince(run: Run, since: i32): boolean {
 
 // Gives the numbers that `i` keeps the sizes that are known of them. One that is an `i32` by a use stays so.
 export function sized(run: Run, i: Instance) {
-  if !run.begunAt.has(i.key) {
-    run.begunAt[i.key] = run.learned.length
+  const key = sizesOf(i)
+  if !run.begunAt.has(key) {
+    run.begunAt[key] = run.learned.length
     run.learned.push(-1)
   }
-  for node, to in run.sizes[sizesOf(i)] ?? Map<i32, i32>() {
+  for node, to in run.sizes[key] ?? Map<i32, i32>() {
     if to == I32 { i.narrow[node] = true }
     else if !i.raised.has(node) { i.raised[node] = to }
   }
