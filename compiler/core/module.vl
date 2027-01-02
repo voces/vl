@@ -432,21 +432,22 @@ export function walkProgram(
     for i in own { asked.push(i) }
   }
   for i in given { asked.push(i) }
-  // One of std's that only declares starts where something uses its variables.
-  for k in modules.length - 1 to 0 step -1 {
-    const m = modules[k]
-    if starts.has(m.key) || m.cells.length == 0 { continue }
-    const start = startOf(m)
-    m.start = start
-    run.walk(start)
-    start.at = SETTLED
-    walkAsked(run)
-    starts[m.key] = start
+  // One of std's that only declares starts where something uses its variables. `settle` ends each walk that code comes of.
+  const startUsed = () => {
+    for k in modules.length - 1 to 0 step -1 {
+      const m = modules[k]
+      if starts.has(m.key) || m.cells.length == 0 { continue }
+      const start = startOf(m)
+      m.start = start
+      run.walk(start)
+      start.at = SETTLED
+      walkAsked(run)
+      starts[m.key] = start
+    }
   }
   // What makes the calls of a program that reaches the loop: `run` once its top-level code has ended, or under a host that
   // waits by itself, `turn`, which `begin` has the host call.
   const ofLoop = (name: string): Instance | null => {
-    if !starts.has(LOOP_MODULE) { return null }
     const i = stdFunction(
       newWalk(run, startOf(modules[modules.length - 1])),
       LOOP_MODULE,
@@ -460,14 +461,24 @@ export function walkProgram(
     return i
   }
   const isHosted = !isForNative(run)
-  const loop = ofLoop(if isHosted { "begin" } else { "run" })
-  let turn = if isHosted { ofLoop("turn") } else { null }
+  let loop: Instance | null = null
+  let turn: Instance | null = null
+  const settle = () => {
+    walkAsked(run)
+    startUsed()
+    if loop != null || !starts.has(LOOP_MODULE) { return }
+    loop = ofLoop(if isHosted { "begin" } else { "run" })
+    if isHosted { turn = ofLoop("turn") }
+    // The calls may be the first to use the variables of another.
+    startUsed()
+  }
+  settle()
   let kept: Map<string, u8[]> | null = null
   const marks = modules.map((m) => m.faults.length)
   const alone = mend(
     run,
-    starts.values().concat(asked),
     {
+      from: () => starts.values().concat(asked),
       first: () => {
         if !keep || kept != null { return }
         // The next build begins as this one did.
@@ -475,7 +486,7 @@ export function walkProgram(
         kept = savedWalks(run)
         run.over = false
       },
-      rest: () => { walkAsked(run) },
+      rest: settle,
       alone: () => {
         const out: Instance[] = []
         for m, k in modules {

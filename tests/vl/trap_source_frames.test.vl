@@ -17,7 +17,14 @@ import { Json, parseJson } from "std:json"
 import { IoError, ProcessOutput, runProgram } from "std:process"
 import { split, startsWith, trim } from "std:str"
 import { decodeUtf8Lossy } from "std:utf8"
-import { env, scratchDir, vl, writeIn } from "./support/harness"
+import {
+  IS_NATIVE,
+  env,
+  rustOnly,
+  scratchDir,
+  vl,
+  writeIn,
+} from "./support/harness"
 
 type Src = { name: string, text: string }
 
@@ -125,16 +132,29 @@ function ids(frames: string[]): string[] {
   })
 }
 
+// The frames as both hosts give them. Machine code has the column of a call, where a module has that of its statement, so
+// behind the first frame only the line counts there.
+function placed(frames: string[]): string[] {
+  if !IS_NATIVE { return frames }
+  const out: string[] = []
+  for f, i in frames {
+    const at = f.indexOf("  in ")
+    out.push(
+      if i == 0 || at < 0 { f } else { f.slice(0, f.slice(0, at).lastIndexOf(":")) + f.slice(at, f.length) },
+    )
+  }
+  return out
+}
 // Grade both hosts against one expected block.
 function bothHosts(dir: string, files: Src[], entry: string, want: string[]) {
   const d = materialise(dir, files)
-  const native = nativeFrames(d, entry)
-  const js = jsFrames(d, entry)
+  const native = placed(nativeFrames(d, entry))
+  const js = placed(jsFrames(d, entry))
   if lines(native) != lines(js) {
     fail("the hosts disagree\n  native \{lines(native)}  js     \{lines(js)}")
   }
-  expect(lines(ids(native))).toEqual(lines(want))
-  expect(lines(ids(js))).toEqual(lines(want))
+  expect(lines(ids(native))).toEqual(lines(placed(want)))
+  expect(lines(ids(js))).toEqual(lines(placed(want)))
 }
 
 function nested(i: i32): string {
@@ -251,7 +271,7 @@ it(
 // The native host reads the rows through the seed; one that does not load stops `vl run`
 // with the remedy before any trap, and the frames need it.
 describe("native", () => {
-  it(
+  rustOnly(
     "a seed that does not load stops `vl run` with the remedy, before any trap",
     () => {
       const d = materialise(
