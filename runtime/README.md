@@ -137,6 +137,9 @@ vl.exports.start();
 vl.ended.catch(showError);
 ```
 
+An export can be called once the program's top level has ended, or from an extern that the top level calls. Earlier, and after a
+top level that failed, the call throws a `VlLoadError`.
+
 An error in an export that you call goes to you, and the timers go on. Text that the program writes without a line end
 waits for the end of its line, or until no timer is left.
 
