@@ -432,6 +432,120 @@ it("a program asks servers as Node does, and checks their certificates", () => {
   )
 })
 
+it("a program calls a C library of its own", () => {
+  const build = ran(
+    [
+      "build",
+      root + "/tests/vl-seed/c/calls.vl",
+      TARGET,
+      "-o",
+      "calls",
+    ],
+  )
+  expect(text(build).slice(0, 2)).toEqual("0 ")
+  const source = "\{root}/tests/vl-seed/c/calls.c"
+  const made = runIn(
+    dir,
+    [
+      "cc",
+      "-w",
+      "-O2",
+      "-shared",
+      "-fPIC",
+      "-o",
+      "libcalls.so",
+      source,
+    ],
+  )
+  expect(text(made)).toEqual("0 ")
+  const want = readTextFile("\{root}/tests/vl-seed/c/calls.out")
+  if want is IoError { fail(want.msg) }
+  expect(text(runIn(dir, ["timeout", "60", "./calls"]))).toEqual("0 " + want)
+  // Mistakes that only the call shows stop the program.
+  const stops = [
+    [
+      "lent",
+      "`same` gave an address in a text or a list that C had for one call: pass a `Buf` for what C keeps",
+    ],
+    [
+      "kept",
+      "`heldNow` gave an address in a text or a list that C had for one call",
+    ],
+    ["nothing", "std:c.textAt: this address is null"],
+    ["null", "`none` gave null: declare its result with `| null`"],
+    [
+      "zero", "a text for C has a 0 in it at byte 1, where it would end",
+    ],
+    ["past", "byte 6 isn't in a `Buf` of 5 bytes"],
+    ["buffer", "this `Buf` isn't inside the program's raw memory"],
+  ]
+  for s in stops {
+    const r = runIn(dir, ["timeout", "60", "./calls", s[0]])
+    expect(r.code != 0).toEqual(true)
+    expect(text(r).includes(s[1])).toEqual(true)
+  }
+  // One that crashes as it opens is tried in a copy of the program first, which macOS doesn't do.
+  if IS_MAC { return }
+  writeIn(
+    dir,
+    "falls.c",
+    "__attribute__((constructor)) static void f(void) { __builtin_trap(); }\nint one(void) { return 1; }\n",
+  )
+  writeIn(
+    dir,
+    "falls.vl",
+    "import { CError, openLibrary } from \"std:c\"\n"
+      + "const lib = openLibrary<{ one: () => i32 }>([\"libfalls.so\"])\n"
+      + "print(if lib is CError { lib.msg } else { \"opened\" })\n",
+  )
+  const falls = runIn(
+    dir,
+    ["cc", "-shared", "-fPIC", "-o", "libfalls.so", "falls.c"],
+  )
+  expect(text(falls)).toEqual("0 ")
+  expect(text(ran(["build", "falls.vl", TARGET, "-o", "falls"])).slice(0, 2)).toEqual(
+    "0 ",
+  )
+  expect(
+    text(runIn(dir, ["timeout", "60", "./falls"])).includes(
+      "can't load: it crashes",
+    ),
+  ).toEqual(
+    true,
+  )
+  // A copy of a program would wait for ever for a lock that another thread holds.
+  writeIn(
+    dir,
+    "holds.c",
+    "#include <dlfcn.h>\n#include <pthread.h>\n"
+      + "static void *run(void *x) { for (;;) { void *h = dlopen(\"./libcalls.so\", 2); if (h) dlclose(h); } }\n"
+      + "int start(void) { pthread_t t; return pthread_create(&t, 0, run, 0); }\n",
+  )
+  writeIn(
+    dir,
+    "holds.vl",
+    "import { CError, openLibrary } from \"std:c\"\n"
+      + "const a = openLibrary<{ start: () => i32 }>([\"libholds.so\"])\n"
+      + "if a is CError { print(a.msg) } else { print(a.start()) }\n"
+      + "const b = openLibrary<{ count: () => i32 }>([\"libcalls.so\"])\n"
+      + "print(if b is CError { b.msg } else { \"opened\" })\n",
+  )
+  const holds = runIn(
+    dir,
+    [
+      "cc", "-w", "-shared", "-fPIC", "-o", "libholds.so", "holds.c",
+      "-lpthread", "-ldl",
+    ],
+  )
+  expect(text(holds)).toEqual("0 ")
+  expect(text(ran(["build", "holds.vl", TARGET, "-o", "holds"])).slice(0, 2)).toEqual(
+    "0 ",
+  )
+  expect(text(runIn(dir, ["timeout", "60", "./holds"]))).toEqual(
+    "0 0\nopened\n",
+  )
+})
+
 it("a program keeps data in SQLite, and hears what goes wrong", () => {
   const build = ran(
     [
@@ -472,14 +586,19 @@ it("a program keeps data in SQLite, and hears what goes wrong", () => {
   expect(text(ran(["build", "libs.vl", TARGET, "-o", "libs"])).slice(0, 2)).toEqual(
     "0 ",
   )
-  const libs = text(runIn(dir, ["timeout", "60", "./libs"])).split("\n")
+  // The system saves no memory of the copy that crashes, which would take long.
+  const saves = "ulimit -c unlimited; timeout 60 ./libs; ls | grep -c ^core"
+  const libs = text(runIn(dir, ["bash", "-c", saves])).split("\n")
   expect(libs[0]).toEqual(
-    "0 `std:sqlite` needs SQLite 3.20 or later, and `./old.so` is 3.19",
+    "1 `std:sqlite` needs SQLite 3.20 or later, and `./old.so` is 3.19",
   )
   if !IS_MAC {
-    expect(libs[1].endsWith("can't load: it crashes")).toEqual(true)
+    expect(libs[1].slice(libs[1].indexOf("can't load"), libs[1].length)).toEqual(
+      "can't load: it crashes",
+    )
   }
-  expect(libs[if IS_MAC { 1 } else { 2 }]).toEqual("opened")
+  const opened = if IS_MAC { 1 } else { 2 }
+  expect(libs.slice(opened, opened + 2)).toEqual(["opened", "0"])
   // Nobody can wait for a task while the file is locked.
   writeIn(
     dir,
