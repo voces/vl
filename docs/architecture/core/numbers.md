@@ -205,7 +205,8 @@ inside, `tests/cases/inference/place-that-a-function-inside-fills-follows-a-numb
   also where the program writes it, and a parameter's number that goes that way stays an `i32`. Letting each such place
   begin empty again in every round of its module makes the compiler's own build four times as long.
 - A number of a module's own variable stays an `i32` where only a function that another module passes in needs it as an
-  `i64`: that module is done by then.
+  `i64`, or one that the module hands out and only another calls (`function saver() { return (): i64 => total }`): the
+  module is done by then.
 - What a function value that nothing calls does with a number says nothing of it: `{ add, save: () => to64(total) }`
   where only `add` is called.
 - A `let` that goes back to an `i32` for one use wraps in arithmetic without a message: `to64(n)`, `to32(n)`, `n + 1`.
