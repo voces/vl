@@ -24,7 +24,7 @@ computes it (`computedTree`), or it is refused where the place may not hold it: 
 
 **A branch that leaves.** A branch that every path leaves gives no number and has no say. Where the other one of the two is
 a constant, the choice is that constant, marked as `Tree.chosen`. Every choice that is made when the program runs asks
-this first (`exprs.vl:byNumbers`); where the types decide the test, the one arm is the value. A calculation takes it as
+this first (`choices.vl:byNumbers`); where the types decide the test, the one arm is the value. A calculation takes it as
 the constant alone, so its place decides the type, and a division by one that is 0 is refused. What holds it, casts it
 with `as?` or shifts a typed value by it takes it as a choice (`consts.vl:isFixed`), so a `const` of it has a type of its
 own. `constOperand` hands it over in a variable, so the end of a range reads no written number either.
@@ -64,7 +64,7 @@ the sign of zero and an integer has none, and what reads the bits or the sign of
 **Small integers.** A `u8`, `i8`, `u16` or `i16` ([T1.3](../../spec/types.md#t1-3)) is a type of its own that has the
 room of an `i32` everywhere but in a list. `shapes.vl:smallRange` says what each holds, and `wideOf` gives a type with an
 `i32` for each. Since only a number that is shown to fit becomes one (`shapes.vl:isWithin`, and
-`values.vl:asSmall` by the bits that `joints.vl:roomOf` counts), no store cuts anything. `values.vl:asWide` makes an `i32`
+`into_places.vl:asSmall` by the bits that `joints.vl:roomOf` counts), no store cuts anything. `into_places.vl:asWide` makes an `i32`
 of one for an operator. `says.vl:wideAt` answers what a place without a written type that may be written later takes: an
 `i32`, but for a value that the program's text says is of a type parameter, or may be of one ([lent](lent.md)).
 `unions.vl:asTaken` gives a value that type for a `let` or a part of a new container, `lists.vl:intoSlot` for a write to
@@ -101,7 +101,7 @@ too (`uncalled.vl:walkAlone`). So needs go outwards one function at a time. Wher
 **What came of the old size.** A place that began empty, as `[]`, `Map()` or `null`, has its type from what goes into it
 first, and a value made from a number has the type that the number had. Both may be of a number that has another size
 later. So no place is mended by itself: once a use gives a number another size, what may hold the old one is walked anew
-with the new one known from the start. `Run.sizes` keeps the sizes, and `values.vl:sized` gives them to each walk as it
+with the new one known from the start. `Run.sizes` keeps the sizes, and `walk_state.vl:sized` gives them to each walk as it
 begins. At the end of a walk `values.vl:resizes` says what that is:
 
 - the function that declares the number, if nothing outside it was given a type of the old size since it began: an
@@ -130,10 +130,10 @@ number, and only `values.vl:convert` makes 64 bits of them. Only what the sign c
 `binPrimOp` for `<`, `~/`, `%` and `>>`, a conversion (`values.vl:convert`, whose source kind 2 is a `u32`), a cast
 (`casts.vl`), the readings `AT_U32` and `AT_U64` of a constant, and the text of a number (`strings.vl:numberText`). In a
 box the type is told by the type key, as any two types are, so `u32 | i32` needs nothing. `fits.vl:widens` says what
-converts by itself. `values.vl:holdsRoom` says which value of the other sign fits a place without a cast, by the bits
+converts by itself. `into_places.vl:holdsRoom` says which value of the other sign fits a place without a cast, by the bits
 that `joints.vl:roomOf` counts. An operator never asks it what to compute, only which side to name in the message of a
-refusal (`values.vl:fittingSide`): the type of a result follows from the types of the operands (`values.vl:meeting`). A
-`u8` or a `u16` is made a `u32` beside an unsigned operand (`values.vl:besideUnsigned`) and an `i32` elsewhere, also for
+refusal (`into_places.vl:fittingSide`): the type of a result follows from the types of the operands (`values.vl:meeting`). A
+`u8` or a `u16` is made a `u32` beside an unsigned operand (`into_places.vl:besideUnsigned`) and an `i32` elsewhere, also for
 `==`, which takes one number type only. Two new lists or records are made at one type to be compared.
 `overlaps.vl:apartAt` walks the two and that type together and refuses what `overlap` says can't be equal, but where
 that type has one number type for both. Which type a parameter takes from its uses is under [Literals that are handed
