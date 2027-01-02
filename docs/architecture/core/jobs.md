@@ -276,7 +276,7 @@ jobs and plants one act at a random place in what they run; the check has to fin
 - Nothing checks that the modules of `HELPS` start without other modules' variables. One that read such a list or record would
   find it empty, and not stop.
 - A helper reads the whole input, also the fields that the job doesn't look at.
-- `vl run` and native programs for macOS have no helpers.
+- `vl run` has no helpers.
 - A call through a wrapper whose parameter has no type is told at the call in the wrapper, and doesn't say which use of the
   wrapper is at fault.
 - A job that compares objects, where an object of the input could stand at two types, gets a copy of all of its input.
