@@ -27,7 +27,8 @@ On Linux the jobs of `parallel` and `parallelInto` run on threads beside the pro
   One that stops while it makes its constants never serves (`collect.vl:SERVES_AT`).
 - **The system.** No signal reaches these threads, so `onStop` and the end of a child program are the program's own. Waiting threads sleep in the system and cost no time. The
   program's end ends them all. Where the system gives no thread or no memory, there are fewer.
-- **How many:** one less than the processors that the program may use, and at most 7, from the first call on that takes long enough.
+- **How many:** one less than the processors that the program may use, and at most 7, from the first call on that takes long enough:
+  the fourth of a loop that takes 0.1 ms, or any that has gone on for 2 ms. Such a call gives its rest to helpers (`threads.vl:late`), so a program that calls `parallel` once has them too.
 
 In a program that asks for no jobs there are a few words in the block that stay 0, and a question to one of them before each write of its output.
 

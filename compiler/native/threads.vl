@@ -33,7 +33,7 @@ const LINES = 192
 const LINE_BYTES = 64
 const READS = 8
 const WHICH = 16
-// The head of a slot: the call that it is for, 0 for none; the entry, the parts, the items and the bytes of the input; the next part from the
+// The head of a slot: the call that it is for, 0 for none; the entry, the parts, the items and the bytes of the input; the number of the first item; the next part from the
 // end and 1; the part that the caller is at; and for each part the bytes of its results and 1, once they are there, and their address.
 const SLOTS = 4
 const HEADS = 1024
@@ -43,6 +43,7 @@ const ENTRY = 8
 const PARTS = 16
 const ITEMS = 24
 const SIZE = 32
+const FROM = 40
 const NEXT = 64
 const FRONT = 128
 const DONE = 192
@@ -131,7 +132,7 @@ function isRead(k: i64): boolean {
 // Gives the helpers a call of `entry` for `n` items, whose input is `size` bytes at `at`: how many parts it has, or 0 for no help.
 function begin(entry: i32, at: i32, size: i32, n: i32): i32 {
   if shared == 0
-    || __shared_get__(shared + READY as i64) == 0
+    || from == 0 && __shared_get__(shared + READY as i64) == 0
     || size as i64 > INPUT_BYTES {
     return 0
   }
@@ -145,6 +146,7 @@ function begin(entry: i32, at: i32, size: i32, n: i32): i32 {
   __shared_set__(head + PARTS as i64, parts as i64)
   __shared_set__(head + ITEMS as i64, n as i64)
   __shared_set__(head + SIZE as i64, size as i64)
+  __shared_set__(head + FROM as i64, from as i64)
   __shared_set__(head + NEXT as i64, parts as i64)
   __shared_set__(head + FRONT as i64, -1)
   __shared_set__(head, call)
@@ -226,6 +228,9 @@ const rows: Map<i32, Row> = Map()
 let row: Row = newRow(0)
 let began: i64 = 0
 let how = 0
+// How many items the plain loop did before helpers got the rest, and what all of them would have taken without helpers.
+let from = 0
+let guess: i64 = 0
 
 function newRow(n: i32): Row {
   return { n, alone: [], helped: [], way: -1, took: 0, rest: 0 }
@@ -234,6 +239,8 @@ function newRow(n: i32): Row {
 // Work of less time stays on the caller's thread, and work of much less isn't even timed each time.
 const WORTH: i64 = 100000
 const LIGHT: i64 = 20000
+// A call that has gone on for so long gets helpers for its rest.
+const LONG: i64 = 2000000
 
 function middle(all: i64[]): i64 {
   const xs = all.slice(0, all.length)
@@ -259,6 +266,7 @@ function choose(entry: i32, n: i32): i32 {
     return 0
   }
   how = 3
+  from = 0
   if row.alone.length >= 3 && (row.way == 1 || middle(row.alone) >= WORTH) {
     if shared == 0 { start() }
     how = if row.helped.length < 8 || row.way == 1 { 1 } else { 3 }
@@ -267,9 +275,20 @@ function choose(entry: i32, n: i32): i32 {
   return how
 }
 
+// Whether helpers are to do the rest of a plain loop that has done `done` items. Once both ways are timed it stays as it was chosen.
+function late(done: i32): i32 {
+  const took = monotonicNanos() - began
+  if took < LONG || row.way >= 0 { return 0 }
+  if shared == 0 { start() }
+  if count == 0 { return 0 }
+  from = done
+  guess = took ~/ done as i64 * row.n as i64
+  return 1
+}
+
 function finish() {
   close()
-  const took = monotonicNanos() - began
+  const took = if from > 0 { guess } else { monotonicNanos() - began }
   const times = if how == 1 { row.helped } else { row.alone }
   if times.length == 8 {
     for i in 1 until 8 { times[i - 1] = times[i] }
@@ -353,8 +372,9 @@ function nextPart(to: i32): i32 {
   }
   const n = __shared_get__(open + ITEMS as i64)
   const parts = __shared_get__(open + PARTS as i64)
-  __store_i32__(to, (part * n ~/ parts) as% i32)
-  __store_i32__(to + 4, ((part + 1) * n ~/ parts) as% i32)
+  const from = __shared_get__(open + FROM as i64)
+  __store_i32__(to, (from + part * n ~/ parts) as% i32)
+  __store_i32__(to + 4, (from + (part + 1) * n ~/ parts) as% i32)
   return part as% i32
 }
 
@@ -400,6 +420,9 @@ export function thread_jobs(what: i32, a: i32, b: i32, c: i32, d: i32): i32 {
     }
     10 => {
       return held(a)
+    }
+    15 => {
+      return late(a)
     }
     _ => {}
   }
