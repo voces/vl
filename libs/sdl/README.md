@@ -1,7 +1,7 @@
 # A window for games, on SDL3
 
-`window.vl` opens a window, draws in it, and hears the keyboard and the mouse, for native programs on Linux and macOS. Copy the folder
-beside your game, or import it from here by a relative path. The head of `window.vl` shows a whole game, and `example/steps.vl` is a small one.
+`window.vl` opens a window, draws in it, and hears the keyboard and the mouse, for native programs on Linux and macOS. It is made
+to be copied beside a game, and the repository's tests cover it (`tests/vl-seed/sdl/`, over a stand-in for SDL3). The head of `window.vl` shows a whole game, and `example/steps.vl` is a small one.
 
 | File | What it has |
 | --- | --- |
