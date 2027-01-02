@@ -36,7 +36,7 @@ cp $W/c.test.vl $W/d.test.vl
 t 60 $V test $W/c.test.vl; t 60 $V test $W
 s check-many; time t 120 $V check $R/std 2>&1 | tail -3
 s self; time t 300 $V check $R/compiler/cli.vl 2>&1 | tail -2
-s interrupt; (perl -e 'alarm 20; exec @ARGV' $V run -e 'import { every } from "std:timer"
+s interrupt; (perl -e '$SIG{INT}="DEFAULT"; alarm 20; exec @ARGV' $V run -e 'import { every } from "std:timer"
 print("up")
 every(1000, (t) => { print("tick") })' & p=$!; sleep 2; kill -INT $p; wait $p; echo "code $?")
 s left; sleep 1; ps ax | grep -v grep | grep 'vl-mac\|read x\|/program'; ls $TMPDIR | grep '^vl'
