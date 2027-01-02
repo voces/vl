@@ -298,8 +298,8 @@ directly. Random values of one type are compared, and used as keys, where the an
   made at one of the types and refused.
 - `has`, `add` and `delete` on one of several sets of records are refused as not built.
 - A record literal for a parameter with type parameters is made before its place is known, and keeps a field that its member
-  lacks where `checkFields` can't see it: at a field left out, or at what a variable or a call gives. Making it later ends this.
-- So does one in one of several members that differ there, in a lambda there, or read out of a new record. Others that are
+  lacks where `checkFields` can't see it: in a list of several or an arm of a choice, at what a variable or a call gives.
+- So does one that is read out of a new record. Others that are
   made before they meet their place are listed in [core-open-work.md](../../internals/core-open-work.md#faults).
 - A test of a record or a list that holds a container of a nominal type, as `{ m: N | B }` for `{ m: B }`, takes it for a
   `B`. A read of it can then trap, and a write put in what `N` does not hold.
