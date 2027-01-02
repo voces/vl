@@ -50,9 +50,13 @@ nothing may be known yet: the walks go on until no answer changes, and each of t
 What refused the `i64` may itself have its type from the walk at an `i32` that came before: a variable that began as
 `null`, or a new record or list that went into an empty one. So the module begins anew with that number at an `i64` from
 its first round on (`Run.longs`), and no walk at an `i32` comes first. Once the places have their types, it is asked for
-as any other. One that is refused then too, or that nothing needs as an `i64` any more, is an `i32` for good, and the
-module begins anew without what it gave. All numbers of a round are judged in it, so that is two new beginnings for all
-of them, and more only where one waits for another.
+as any other. One that is refused then too, or that nothing needs as an `i64` any more, is an `i32`, and the module
+begins anew without what it gave, never again with that number at an `i64`. All numbers of a round are judged in it, so
+that is two new beginnings for all of them, and more only where one waits for another.
+
+One call may run several functions, so a number goes by the function too: where it is written, its type arguments and the
+types that it captured. A type whose own name changes from round to round is left out (`calls.vl:LEFT_OUT`), so two
+functions may share a name. What one of them refused is then asked of the other all the same.
 
 What is wrong at an `i64` may come from another number, of the same call or of another call in the ring: in a function
 that calls itself, both `f(1)`, whose result is refused as an `i64`, and `f(2147483647)` run the same body. If each
@@ -105,7 +109,8 @@ once the program's instances are filled.
   refuse an `i64` alike. Where a variable of the module that began as `null`, or a list that began empty, gets an
   `i32` from another number, the order of the calls and statements decides: if the `i32` comes first, the number stays
   one, and if it comes after, the number is an `i64`. It stays an `i32` too where a lambda in the same call shares its
-  type parameter: `ap(2147483647, (v) => v)`.
+  type parameter: `ap(2147483647, (v) => v)`. And where one call runs two functions that share a name as above, and one of
+  them refuses the `i64`, the number stays an `i32` in the other if that stores it in such a place.
 - Where a use needs the result of a call as an `i32`, an unannotated variable that the function stored the
   number in stays an `i64`.
 - What a try of a literal at another type calls through a function type counts as run in the check of what a start reads
