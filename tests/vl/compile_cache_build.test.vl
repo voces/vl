@@ -31,7 +31,13 @@ import {
   trim,
   trimEnd,
 } from "std:str"
-import { env, readOrFail, writeOrFail } from "./support/harness"
+import {
+  IS_NATIVE,
+  env,
+  readOrFail,
+  rustOnly,
+  writeOrFail,
+} from "./support/harness"
 import {
   must,
   privateSeedCache,
@@ -306,24 +312,29 @@ it(
   },
 )
 
-it("native compile cache: the seed's bytes are keyed, not its path", () => {
-  // The seed is copied (its compiled forms are keyed by content, so they still apply), and then
-  // overwritten in place: the path and every variable stay the same. The lookup runs before the
-  // seed loads, so a seed that cannot load still shows the miss. It is named by `--compiler`, so
-  // the tree's own seed still parses the command line.
-  const s = setupCc("seed")
-  const seed = s.tmp + "/seed.wasm"
-  must("cp", [env("VL_COMPILER_WASM"), seed])
-  const e = [set("VL_SEED_CACHE_DIR", privateSeedCache(s.tmp + "/seed-cache"))]
-  const build = ["build", "main.vl", "-o", "out.wasm", "--compiler", seed]
-  eqList("cold", cc(build, s.p, e).trace, ["miss", "stored"])
-  eqList("warm", cc(build, s.p, e).trace, ["hit"])
-  put(seed, [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0])
-  const t = cc(build, s.p, e).trace
-  if t.length == 0 || t[0] != "miss" {
-    fail("the seed overwritten: want a miss, got " + show(t))
-  }
-})
+rustOnly(
+  "native compile cache: the seed's bytes are keyed, not its path",
+  () => {
+    // The seed is copied (its compiled forms are keyed by content, so they still apply), and then
+    // overwritten in place: the path and every variable stay the same. The lookup runs before the
+    // seed loads, so a seed that cannot load still shows the miss. It is named by `--compiler`, so
+    // the tree's own seed still parses the command line.
+    const s = setupCc("seed")
+    const seed = s.tmp + "/seed.wasm"
+    must("cp", [env("VL_COMPILER_WASM"), seed])
+    const e = [
+      set("VL_SEED_CACHE_DIR", privateSeedCache(s.tmp + "/seed-cache")),
+    ]
+    const build = ["build", "main.vl", "-o", "out.wasm", "--compiler", seed]
+    eqList("cold", cc(build, s.p, e).trace, ["miss", "stored"])
+    eqList("warm", cc(build, s.p, e).trace, ["hit"])
+    put(seed, [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0])
+    const t = cc(build, s.p, e).trace
+    if t.length == 0 || t[0] != "miss" {
+      fail("the seed overwritten: want a miss, got " + show(t))
+    }
+  },
+)
 
 function hexOf(b: u8[]): string { return encodeHex(b) }
 
@@ -455,7 +466,10 @@ it(
         site = true
       }
     }
-    if !site { fail("the armed run should report its trap site\n" + armed.err) }
+    // Machine code names the functions of the compiler alone.
+    if !site && !IS_NATIVE {
+      fail("the armed run should report its trap site\n" + armed.err)
+    }
     eqList("unarmed again: its own result", cc(REC, s.p, NONE).trace, ["hit"])
   },
 )

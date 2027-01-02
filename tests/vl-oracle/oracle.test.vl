@@ -3,7 +3,7 @@
 // A block splits into `spawnJobs()` contiguous runs, each checked on one instance in case order,
 // which is what lets the oracle see a state leak: a plain check, `--codegen` for run-mode,
 // `@emit-error` and `@known` cases, and one
-// `vl run --batch` of the modules the codegen check kept. The CLI face (`directives.vl:cliFace`)
+// `vl run --batch` of the modules the codegen check kept, or of the sources by the native `vl`. The CLI face (`directives.vl:cliFace`)
 // also runs its run-mode cases from source and checks its other cases over the whole import graph.
 // A case filed as a `compiler_trap` is checked alone. The first graded case runs every batch; a
 // failed test re-instantiates the file, so every result is read back from disk.
@@ -186,6 +186,7 @@ if SHARD == null {
   panic("$VL_CI_SHARD must be <k>/<n> with 1 <= k <= n, got \"\{SHARD_ENV}\"")
 }
 const JOBS = spawnJobs()
+const IS_NATIVE = getEnv("VL_NATIVE") != null
 const ALL = oracleCases(CASES)
 // `$VL_ORACLE_ONLY`, a case-name prefix, grades only the cases under it.
 const ONLY = envOr("VL_ORACLE_ONLY")
@@ -272,14 +273,19 @@ function kept(path: string): string {
     + ".wasm"
 }
 
-// The modules whose run a case may ask for: every run-mode case the codegen check kept.
-function runModules(records: Map<string, CheckRecord>): string[] {
+// What the run leg runs: the kept module of a case, or its source where the host makes machine code of that.
+function ranAs(p: Planned): string {
+  return if IS_NATIVE { p.key } else { kept(p.key) }
+}
+
+// What a case may ask the run leg for: every run-mode case the codegen check kept.
+function runsOf(records: Map<string, CheckRecord>): string[] {
   const out: string[] = []
   for p in PLAN {
     if p.skip != "" || !(p.d.run || p.d.known != "") { continue }
     const rec = records[p.key]
     if rec == null { continue }
-    if rcOf(nativeErrors(rec.diagnostics)) == 0 { out.push(kept(p.key)) }
+    if rcOf(nativeErrors(rec.diagnostics)) == 0 { out.push(ranAs(p)) }
   }
   return out
 }
@@ -326,6 +332,7 @@ function setup() {
     first.push(w)
   }
   makeDir(DIR + "/face")
+  makeDir(DIR + "/ran")
   for w in runLegWaves(VL, SEED, FACE_RUN, JOBS, DIR + "/face") {
     first.push(w)
   }
@@ -346,8 +353,7 @@ function setup() {
     }
     break
   }
-  const second: Wave[] = []
-  for w in moduleRunWaves(VL, runModules(recs), JOBS, DIR) { second.push(w) }
+  const second = if IS_NATIVE { runLegWaves(VL, SEED, runsOf(recs), JOBS, DIR + "/ran") } else { moduleRunWaves(VL, runsOf(recs), JOBS, DIR) }
   const why2 = runWaves(DIR, second, JOBS)
   if why2 != "" { fail("the run legs: " + why2) }
   writeOrFail(DIR + "/done", "1\n")
@@ -383,7 +389,12 @@ let RUNS_READ = false
 
 function runs(): Map<string, RunResult> {
   if RUNS_READ { return RUNS }
-  readModuleRuns(runModules(records()), JOBS, DIR, RUNS)
+  const ran = runsOf(records())
+  if IS_NATIVE {
+    legRuns(ran, DIR + "/ran", RUNS)
+  } else {
+    readModuleRuns(ran, JOBS, DIR, RUNS)
+  }
   RUNS_READ = true
   return RUNS
 }
@@ -393,10 +404,15 @@ const FACE_RUNS: Map<string, RunResult> = Map()
 // The CLI face's `vl run <file>` results.
 function faceRuns(): Map<string, RunResult> {
   if FACE_RUNS.length > 0 || FACE_RUN.length == 0 { return FACE_RUNS }
-  const leg = readRunLeg(FACE_RUN, JOBS, DIR + "/face")
-  if leg.err != "" { fail("the CLI face's run leg: " + leg.err) }
-  for k, v in leg.results { FACE_RUNS[k] = v }
+  legRuns(FACE_RUN, DIR + "/face", FACE_RUNS)
   return FACE_RUNS
+}
+
+// The results of a leg over the sources `ps` in the folder `dir`, into `out`.
+function legRuns(ps: string[], dir: string, out: Map<string, RunResult>) {
+  const leg = readRunLeg(ps, JOBS, dir)
+  if leg.err != "" { fail("the run leg in \{dir}: \{leg.err}") }
+  for k, v in leg.results { out[k] = v }
 }
 
 const REASONS = trapReasons(ROOT)
@@ -407,7 +423,7 @@ function outcomeOf(p: Planned): Outcome {
   const errs = nativeErrors(rec.diagnostics)
   const rc = rcOf(errs)
   let module = ""
-  if rc == 0 && p.codegen { module = kept(p.key) }
+  if rc == 0 && p.codegen { module = ranAs(p) }
   return { rc: rc, diags: errs, module: module }
 }
 

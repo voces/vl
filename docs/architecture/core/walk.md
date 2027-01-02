@@ -75,7 +75,9 @@ which every way out waits for what its own call gives begins once more, with a v
 stand (`settleModule`), and then they are closed: a later module reads them and cannot change them
 ([M7.1](../../spec/modules.md#m7-1)). A function whose types are not all written is walked there with those left out,
 so that what it stores whatever it is called with counts as well. A module of `std` is walked only as far as a program
-uses it, so no other function of it counts. A top-level variable that no function holds and no import names is a local
+uses it, so no other function of it counts, and one that only declares is started where
+code of the program uses its variables: every walk that code comes of, those of `mend` too, ends with `module.vl:settle`,
+which starts such modules and makes the calls of the loop. A top-level variable that no function holds and no import names is a local
 of the module's start. The walk of a cell begins with what the tests above its declaration showed of the variables that
 its first value names (`Instance.shown`). The start finds that out (`handed_facts.vl:handToCell`). Once a round changes
 nothing else, `handsOver` gives each cell what is news, what uses gave the variables goes, and the module is walked again. A
@@ -254,6 +256,8 @@ its function writes is never taken as known.
 
 ## Prevents by construction
 
+- A variable of `std` read before its module has started, or a timer or task that nothing calls, because the code that uses
+  it was walked late.
 - A loop's bound read from a place that its body has given to another value.
 - A body checked at one type and compiled at another.
 - A call on a union that runs another function than one on its member, but where `self` writes that member out.
@@ -272,8 +276,8 @@ its function writes is never taken as known.
 `tests/vl/core/linked/` holds the tests that compile. `walk.vl` compiles small programs and compares their output or
 their refusal, and the shape of a function's code where that is the point. `names.vl` holds the sentences for names.
 `optimized.vl` compiles for `-O`. `scripts/other-builds.vl` builds every program that runs once more with `-O`, and every
-fourth one a second time from the cache folder (`--all` takes all of them), and compares what they do. It also builds one
-program again and again in processes of their own, and harms the files between two builds.
+fourth one a second time from the cache folder, as it is and with a line added (`--all` takes all of them), and compares
+what they do. It also builds one program again and again in processes of their own, and harms the files between two builds.
 
 ## Gaps
 
