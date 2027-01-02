@@ -169,6 +169,7 @@ import { Walked } from "./module"
 import { join as joinText, startsWith } from "std:str"
 import { every, indexOf, mapIndexed, some } from "std:array"
 import { atRep, newSteps, placeSteps } from "./retag"
+import { testBodyKey, testPartKey } from "./tested_rings"
 import { PartOp, Way, fieldNames, nameIn, partFunction } from "./parts"
 import { addLookups } from "./fixed_texts"
 import {
@@ -251,7 +252,8 @@ import {
 } from "./glance"
 import { fill } from "./saved_code"
 import { ownKeyAt } from "./equals"
-import { Run, isNum } from "./values"
+import { Run } from "./walk_state"
+import { isNum } from "./values"
 import {
   functionObject,
   isSmall,
@@ -675,7 +677,8 @@ export function buildProgram(
       }
     }
   }
-  for key, _a in asks { numbers[key] = numbers.length }
+  const testKey = (key: string) => if ringOf(g, key) != null { testBodyKey(key) } else { key }
+  for key, _a in asks { numbers[testKey(key)] = numbers.length }
   for key in lookups?.keys() ?? [] { numbers[key] = numbers.length }
   if throughs.some((t) => t.twoWays) {
     return {
@@ -724,7 +727,7 @@ export function buildProgram(
   const names = imports.map((f) => f.key)
   for key in inOrder { names.push(key) }
   for key, _p in parts { names.push(key) }
-  for key, _a in asks { names.push(key) }
+  for key, _a in asks { names.push(testKey(key)) }
   for key in lookups?.keys() ?? [] { names.push(key) }
   for h in w.helpers { shown.push(numbers[h.code.key] ?? 0) }
   for key in slotParts(w.lives) { shown.push(numbers[key] ?? 0) }
@@ -858,10 +861,11 @@ export function buildProgram(
       return { why, bytes: [], entries: [], units: [], side: null }
     }
   }
-  for key, a in asks {
+  for of_, a in asks {
+    const key = testKey(of_)
     const why = add(key, null, () => {
       const l = lookAt(p, a)
-      const f = lookFunction(gen, boxing(p), key, a.t, l)
+      const f = lookFunction(gen, boxing(p, ringOf(g, of_)), key, a.t, l)
       addMapReads(p, f)
       for v in f.irVars { p.kin[v.vRep] = true }
       return f
@@ -946,7 +950,7 @@ export function buildProgram(
     if u != null { units.push(u) }
   }
   for key, _a in asks {
-    const u = made[key]
+    const u = made[testKey(key)]
     if u != null { units.push(u) }
   }
   for key in lookups?.keys() ?? [] {
@@ -1020,6 +1024,13 @@ export function buildProgram(
         isShared: memory.mfShared > 0,
       } },
       window: globals[WINDOW],
+      jobs: if w.serve == null || x.ready == null { null } else { {
+        ready: x.ready,
+        serve: numberOf(p, w.serve.key),
+        entries: w.helpers
+          .filter((h) => h.name.startsWith(JOB_ENTRIES))
+          .map((h) => ({ name: h.name, at: numberOf(p, h.code.key) })),
+      } },
       strings: { text: sTy(gen), bytes: sBackTy(gen) },
       sources: sourcesOf(owns, numbers),
       placesOf: (nodes) => nodes.map((_) => ({ file: "", line: 0, col: 0 })),
@@ -1342,8 +1353,13 @@ function memberKey(p: Build, at: i32): string {
   return key
 }
 
+// The tests of the program that lead back to themselves in the way of test `key`, where it does.
+function ringOf(g: Glance, key: string): Map<string, Ask> | null {
+  return [g.rings.waits, g.rings.several].find((r) => r.has(key))
+}
+
 // What `boxes.vl` reads of the program.
-function boxing(p: Build): Boxing {
+function boxing(p: Build, ring: Map<string, Ask> | null = null): Boxing {
   return {
     ts: p.ts,
     ls: p.layouts,
@@ -1360,7 +1376,11 @@ function boxing(p: Build): Boxing {
     look: (a) => lookAt(p, a),
     ask: (f, a, o): Rhs => {
       const key = askKey(p.ts, a)
-      const k = numberOf(p, key)
+      const part = testPartKey(key)
+      const k = numberOf(
+        p,
+        if ring != null && ring.has(key) { part } else { key },
+      )
       irSigNote(f, k, [repOf(p, a.t)], repOf(p, BOOL))
       return callOf(k, [o])
     },
@@ -1421,7 +1441,7 @@ function asksOf(
     const a = todo.pop()
     const key = askKey(ts, a)
     if looks.has(key) { continue }
-    const l = lookOf(ts, ls, a)
+    const l = g.rings.looks[key] ?? lookOf(ts, ls, a)
     looks[key] = l
     if isPlainLook(l)
       || shares && isFixedType(ts, a.t) && byReference(ts, l) != null {

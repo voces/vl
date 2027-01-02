@@ -1,0 +1,281 @@
+// `compiler/native/threads.vl`: a loop has the results and the stop of one thread, also where helpers are late at random and where they end
+// in the middle of a call.
+
+import { readTextFile } from "std:fs"
+import { expect, fail, it, toEqual } from "std:test"
+import { startsWith } from "std:str"
+import { IoError, runProgram } from "std:process"
+import { scratchDir, writeProgram } from "../../support/harness"
+import { decodeUtf8Lossy } from "std:utf8"
+import {
+  closedProgram,
+  dropClosed,
+  keepClosed,
+} from "../../../../compiler/core_build"
+import { THREADS_MODULE } from "../../../../compiler/check_intrinsics"
+import {
+  asWritten,
+  compileSrc,
+  modCommitStr,
+  modPendingCount,
+  modPendingKeyAt,
+  modReset,
+  setHostModules,
+  setOptimized,
+  srcReset,
+  vcDiagMsg,
+} from "../../../../compiler/driver"
+import { mimpBegin } from "../../../../compiler/missing_import"
+import { Shape, shapeOf } from "../../../../compiler/native/collect"
+import { SMALL_SIZES } from "../../../../compiler/native/layout"
+import { nativeFile } from "../../../../compiler/native/program"
+import { SERVED, moduleText } from "../../../../compiler/native/system"
+import { HERE, byArm, ranNative } from "../../support/native_ir"
+
+// Each job makes enough objects for its thread to collect. The last call stops in item 150.
+const PROGRAM = "import { panic } from \"std:panic\"
+import { parallel, parallelInto } from \"std:thread\"
+type Cell = { k: i32, name: string, more: f64[] }
+type In = { base: i32, words: readonly string[], stop: i32 }
+const NAMES = [\"first\", \"second\"]
+function job(q: In, i: i32): Cell {
+  const all: Cell[] = []
+  for j in 0 until 300 {
+    const more: f64[] = []
+    for m in 0 until 20 { more.push((i * m) as f64 / 3.0) }
+    all.push({ k: i * j + q.base, name: \"\\{q.words[j % q.words.length]}\\{i}-\\{NAMES[j % 2]}\", more })
+  }
+  let k = 0
+  let name = \"\"
+  for c in all {
+    k = (k * 31 + c.k + c.name.length) & 0xffffff
+    if c.k % 97 == 0 { name = name + c.name }
+  }
+  if i == q.stop { panic(\"stopped at \\{k}\") }
+  return { k, name, more: all[i % 300].more }
+}
+type Item = { k: i32, name: string, more: f64[], at: i32 }
+const words = [\"a\", \"héé\", \"a text that is longer\"]
+const want: Cell[] = []
+for i in 0 until 200 { want.push(job({ base: 5, words, stop: -1 }, i)) }
+let wrong = 0
+function compare(k: i32, name: string, more: f64[], i: i32) {
+  const w = want[i]
+  if k != w.k || name != w.name || more.length != 20 || more[19] != w.more[19] { wrong += 1 }
+}
+const items: Item[] = []
+for i in 0 until 200 { items.push({ k: 0, name: \"\", more: [], at: i }) }
+for round in 0 until 12 {
+  for g, i in parallel(200, { base: 5, words, stop: -1 }, job) { compare(g.k, g.name, g.more, i) }
+  items.parallelInto({ base: 5, words, stop: -1 }, job)
+  for g, i in items {
+    compare(g.k, g.name, g.more, i)
+    g.k = 0
+  }
+}
+print(\"wrong: \\{wrong}\")
+print(parallel(200, { base: 5, words, stop: 150 }, job).length)
+"
+
+// One call, which takes half a second on one thread.
+const ONCE = "
+import { parallel } from \"std:thread\"
+function job(q: i32, i: i32): i32 {
+  let s = i
+  for j in 0 until q { s = (s * 31 + j) & 0xffffff }
+  return s
+}
+let sum = 0
+for g in parallel(200, 2000000, job) { sum = (sum * 7 + g) & 0xffffff }
+let want = 0
+for i in 0 until 200 { want = (want * 7 + job(2000000, i)) & 0xffffff }
+print(sum == want)
+"
+
+// A table that takes much memory to make, and a job that reads it.
+const POOR = "
+import { parallel } from \"std:thread\"
+function build(n: i32): i32[] {
+  const out: i32[] = []
+  for i in 0 until n { out.push(i + 1) }
+  return out
+}
+const TABLE: readonly i32[] = build(20000000)
+function job(q: i32, i: i32): i32 {
+  let s = i
+  for j in 0 until 3000 { s = (s * 31 + j * q) & 0xffffff }
+  for x, j in TABLE {
+    if j > 1000 { break }
+    s = (s * 31 + x) & 0xffffff
+  }
+  return s
+}
+const want: i32[] = []
+for i in 0 until 300 { want.push(job(17, i)) }
+let wrong = 0
+for r in 0 until 60 {
+  for g, i in parallel(300, 17, job) { if g != want[i] { wrong += 1 } }
+}
+print(\"wrong: \\{wrong}\")
+"
+
+type Change = { from: string, to: string }
+
+// What the tests change in the module, each with what it finds there. Here: seven helpers on any machine, and a letter on stderr for each
+// part that one brings.
+const LETTERS: readonly Change[] = [
+  {
+    from: "count = min(MOST_HELPERS, processors() - 1)",
+    to: "count = MOST_HELPERS",
+  },
+  {
+    from: "  if size == 0 { __shared_set__(open + FRONT",
+    to: "  if size != 0 { brought += 1 }\n  if size == 0 { __shared_set__(open + FRONT",
+  },
+  {
+    from: "function finish() {\n",
+    to: "let calls = 0\nlet brought = 0\nfunction finish() {\n  if brought > 0 { sys(\{HERE.calls.write}, 2, __bytes_address__([72 as! u8]), 1) }\n  brought = 0\n",
+  },
+]
+
+// And for the first ones: room for the results of few parts and a stop where they get more, that every second call goes to helpers and the
+// others after a few items, and helpers that wait at random and stop now and then, as a job can.
+const CHANGES: readonly Change[] = [
+  ...LETTERS,
+  {
+    from: "const KEPT_BYTES: i64 = 268435456",
+    to: "const KEPT_BYTES: i64 = 20000",
+  },
+  {
+    from: "  keptSize += size as i64\n",
+    to: "  keptSize += size as i64\n  if keptSize > KEPT_BYTES { __trap__() }\n",
+  },
+  {
+    from: "  how = 3\n  from = 0\n",
+    to: "  if shared == 0 { start() }\n  how = 1\n  from = 0\n  calls += 1\n  if calls % 2 == 1 { how = 3 }\n  if count > 0 { return how }\n",
+  },
+  {
+    from: "  if plain < most { return 0 }\n",
+    to: "  if done < calls % 5 { return 0 }\n  from = done\n  return 1\n",
+  },
+  {
+    from: "function nextPart(to: i32): i32 {\n",
+    to: "let seed: i64 = 1\nfunction nextPart(to: i32): i32 {\n"
+      + "  seed = (seed * 1103515245 + 12345 + mine ~/ 64) % 2147483648\n"
+      + "  const end = monotonicNanos() + seed ~/ 65536 % 3 * 60000\n"
+      + "  while monotonicNanos() < end {}\n"
+      + "  if seed ~/ 65536 % 300 == 0 { __trap__() }\n",
+  },
+]
+
+function read(path: string): string {
+  const text = readTextFile(path)
+  if !(text is string) { fail("can't read \{path}") }
+  return text
+}
+
+function textOf(key: string, changes: readonly Change[]): string {
+  if !key.startsWith("std:native/") {
+    return read("std/\{key.slice(4, key.length)}.vl")
+  }
+  let text = moduleText(HERE, key, (name) => read("compiler/native/\{name}.vl"))
+  if key == THREADS_MODULE {
+    for c in changes {
+      const parts = text.split(c.from)
+      if parts.length != 2 { fail("nothing to change: \{c.from}") }
+      text = parts[0] + c.to + parts[1]
+    }
+  }
+  return text
+}
+
+// The native file of a program with those changes.
+function fileOf(
+  program: string,
+  changes: readonly Change[] = CHANGES,
+): (Shape) => u8[] {
+  setHostModules([...SERVED], asWritten)
+  setOptimized(1)
+  keepClosed()
+  srcReset()
+  modReset()
+  modCommitStr("main.vl", program, 1)
+  while modPendingCount() > 0 {
+    const key = modPendingKeyAt(0)
+    // The lines more keep it apart from what builds without these modules know of the same text.
+    modCommitStr(key, textOf(key, changes) + "\n\n", 1)
+  }
+  const code = compileSrc()
+  const closed = closedProgram()
+  setHostModules([], asWritten)
+  setOptimized(0)
+  dropClosed()
+  if code != 0 || closed == null { fail(vcDiagMsg(0)) }
+  // What other tests are told goes by their own modules.
+  mimpBegin([], [])
+  return (shape) => {
+    const n = nativeFile(closed, true, shape, machine: HERE)
+    for why in n.refused.concat(n.wrong) { fail(why) }
+    return n.file
+  }
+}
+
+// Programs for macOS have one thread.
+function itOnLinux(name: string, test: () => void) {
+  if !HERE.isMac { it(name, test) }
+}
+
+itOnLinux(
+  "a native program has the same results with helpers that are late or end",
+  () => {
+    const file = fileOf(PROGRAM)
+    const shapes: Shape[] = [
+      shapeOf(SMALL_SIZES, false),
+      shapeOf(
+        SMALL_SIZES,
+        false,
+        short: true,
+        checked: true,
+      ),
+    ]
+    for shape in shapes {
+      const r = ranNative("threads", file(shape))
+      expect(decodeUtf8Lossy(r.stdout)).toEqual("wrong: 0\n")
+      expect(r.code).toEqual(134)
+      const said = decodeUtf8Lossy(r.stderr)
+      expect(said.startsWith("HHH")).toEqual(true)
+      expect(said.includes("stopped at ")).toEqual(true)
+    }
+  },
+)
+
+itOnLinux("a thread that has no memory for its constants runs no job", () => {
+  const path = writeProgram(
+    scratchDir("native_program_poor") + "/program",
+    fileOf(POOR)(shapeOf(SMALL_SIZES, false)),
+  )
+  // The addresses run out in another thread, and at another place of it, for each.
+  for k in 0 until 12 {
+    const r = runProgram(
+      "sh",
+      [
+        "-c",
+        "ulimit -v \{8000000 + 1000000 * k} && exec \"$@\"",
+        "sh",
+        ...byArm,
+        path,
+      ],
+    )
+    if r is IoError { fail(r.msg) }
+    expect(decodeUtf8Lossy(r.stdout)).toEqual("wrong: 0\n")
+  }
+})
+
+itOnLinux("a loop that goes on for long gets helpers in its first call", () => {
+  const r = ranNative(
+    "once",
+    fileOf(ONCE, LETTERS)(shapeOf(SMALL_SIZES, false)),
+  )
+  expect(decodeUtf8Lossy(r.stdout)).toEqual("true\n")
+  expect(decodeUtf8Lossy(r.stderr).startsWith("H")).toEqual(true)
+})

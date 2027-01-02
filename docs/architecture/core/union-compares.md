@@ -10,7 +10,7 @@ read as: every field of the member is stored, and holds something that the field
 are as one of the members that both may be.
 
 - `compiler/core/unions.vl:someWay`, `isOfWay`: which members a compare takes a stored record as.
-- `compiler/core/exprs.vl:pooled`: which compares call the function.
+- `compiler/core/equality.vl:pooled`: which compares call the function.
 - `compiler/core/overlaps.vl:between`: how two members are compared, in place and in the function.
 - `compiler/core/equals.vl`: the function (`bothAre`), with the other compares of [containers](containers.md).
 
@@ -96,3 +96,23 @@ many members at many places.
   grows with each place. The function would have to give such a list the layout for both, as `lists.vl:asOne` does.
 - A record that fits two members of a union goes by its box, which names one: `{ x: 3, y: 4 }` that went in as an
   `{ x: i64 | null }` is unequal to itself in a union that has only the other member for it.
+
+## Comparisons that are refused
+
+For unions and `new` types of any size:
+
+- A list or a record that is written out beside a value of a nominal type over several types, as `new (i32[] | null)`, also
+  in a new list, a choice, results and `includes`. A written type or a test for null before it helps.
+- A choice of a tested list or record and one that is written out, beside one of the type found: `(if c { a } else { { v: 3 } }) == b`
+  for an `a: { v: N }` past `is { v: i32 }` and a `b: { v: i32 }`.
+- A text or boolean that is computed, as `"a" + ""`, with a value of a nominal type over several.
+- A record written out in a field of a `new` type: `{ f: { id: 3 } }` in an `{ f: NB }` for `NB` a `new { id: i64 }`.
+- `[v] == [x]` for an `i32` beside an `i64`, as `v == x` is, and an `(i32 | null)[]` with an `(i64 | null)[]`. So is `==`
+  where a call gives a function's variables numbers of two types, as an `i64 | string` and a `3`.
+- Beside an arm that has a type, a named constant or a choice or sum of texts: `if b { k } else { c }`.
+- A new list or record with a choice in it that tells neither arm: `[w ?? { a: 2 }]` beside a `new { a: i32 }`.
+- `x == y` or `x == 3` where a test left a member that shares nothing with the other side (`newtypes.vl:atBase`). Where the
+  places share a type E3.1a asks for a warning.
+- A record in a variable that holds an `i32[]`, with a union of which a member has an `i64[]` there, is not built.
+- A field that all records of a nominal type over several have is read only past a test: `s.k == "a"`.
+- A literal of a nominal record type that holds itself, in a list: `xs[0] == { a: 5, next: null }`.

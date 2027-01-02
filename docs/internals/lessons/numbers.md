@@ -15,7 +15,7 @@ Read before changing how literals get a type, constants, calculations with choic
 
 ## Literals handed through functions
 
-- The search runs on near instances with an `Instances` of their own (`values.vl:askAmong` is the only switch), and leaves nothing behind: no type in shared variables and open parts. New code that writes to `raised`, `narrow`, `remade` or `opens` of another instance needs a `mayTell` guard. Merges bring such code without a text conflict.
+- The search runs on near instances with an `Instances` of their own (`walk_state.vl:askAmong` is the only switch), and leaves nothing behind: no type in shared variables and open parts. New code that writes to `raised`, `narrow`, `remade` or `opens` of another instance needs a `mayTell` guard. Merges bring such code without a text conflict.
 - Shapes that find faults: functions as values beside a searched call, makers that return a closure over a changed `let`, records that hold themselves, a generic function that returns a lambda, functions declared in other orders, and a build from the cache against a fresh one.
 - Literal texts are one shared object each, compared by identity. What can't be put right makes the whole program compare by text ("loose"), never an internal error, so caution in `literal_flow.vl` is always right and only slower. A program is loose as a whole: one scenario per test file. Any function shared by storage and called by a container's own code is built at `shapes.vl:asStored`.
 - Giving variables without a written type the same treatment gains nothing, and neither does swapping every run-time text for the shared copy.

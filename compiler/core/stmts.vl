@@ -22,7 +22,7 @@ import { writtenAs } from "./export_slots"
 import { isGeneric, isOutdated } from "./known_funcs"
 import { standingBody, typedIn } from "./stands"
 import { donePuts } from "./storage"
-import { isLiteral } from "./calls"
+import { isLiteral, needsAround } from "./calls"
 import { hearAgain } from "./hear"
 import { operatorDeclared } from "./operators"
 import { getterDeclared } from "./getters"
@@ -178,19 +178,15 @@ import {
   unnamed,
 } from "./shapes"
 import { deliver, isBetween } from "./deliver"
+import { assigned, begins, expr, namesGeneric, typeBegun } from "./exprs"
 import {
   armType,
-  assigned,
-  begins,
   condition,
-  expr,
   isWords,
-  namesGeneric,
   notOne,
   takesConstant,
-  typeBegun,
   wordsAmong,
-} from "./exprs"
+} from "./choices"
 import { findsKept, findsTask, refuseDropped } from "./tasks"
 import { readsCall } from "./unused"
 import { keepsOpen } from "./open_values"
@@ -273,6 +269,7 @@ import {
 import { isMaps, keyAt, valueAt, walkedIn } from "./maps"
 import { WALK_COUNT, WALK_LIVE, WALK_MARK, WALK_MOVED, WALK_ON } from "./code"
 import { asTaken, eachWay, literalOf } from "./unions"
+import { namesElement, namesKey } from "./overlaps"
 import { heldAt, isInText, markOf, slotType } from "./types"
 import { mayBuild } from "./build_records"
 import { turnsDone } from "./building"
@@ -306,64 +303,71 @@ import {
   Unset,
   Value,
   Walk,
-  asSmall,
-  asWide,
   askAmong,
-  asked,
-  badConstant,
   bare,
-  beside,
   besideFact,
   binding,
   bindingOf,
+  event,
+  factAt,
+  fault,
+  hearName,
+  heard,
+  isGone,
+  isLoose,
+  isUncallable,
+  meetUnset,
+  newWalk,
+  storeShared,
+  toSlot,
+  twinsMeet,
+} from "./walk_state"
+import {
+  asked,
+  badConstant,
+  beside,
   bringIn,
   commonPlace,
   constant,
-  deliverTo,
   dropped,
-  eitherNow,
   endsPath,
-  event,
-  exactly,
-  factAt,
-  fault,
   givenBy,
-  hearName,
-  heard,
-  heldAs,
-  heldBy,
+  hearsNeeds,
   isApart,
-  isFunction,
-  isGone,
-  isLoose,
   isNum,
   isShared,
-  isUncallable,
   keeperOf,
   lambdaAt,
   lasting,
   mayBeNull,
-  meetUnset,
-  meets,
-  namesMeeting,
   narrowed,
-  newWalk,
   noValue,
-  oneOf,
   operand,
   placed,
   plain,
   raise,
   raisedTo,
   readOf,
+  resizes,
   scoped,
   seat,
-  storeShared,
-  toSlot,
-  twinsMeet,
   unbuilt,
   unseat,
+  variableOf,
 } from "./values"
+import {
+  asSmall,
+  asWide,
+  deliverTo,
+  eitherNow,
+  exactly,
+  heldAs,
+  heldBy,
+  isFunction,
+  meets,
+  namesMeeting,
+  oneOf,
+} from "./into_places"
 import { hasUntyped, numbersIn } from "./written_numbers"
 import {
   DISCARD,
@@ -1032,6 +1036,11 @@ function commonDeclared(
   b.written = written >= 0
   b.generic = written < 0 && namesGeneric(w, n.letInit) && isGeneric(w, v.ty)
   if written < 0 { b.begins = v.ty }
+  const r = if written < 0 && isNum(shapeOf(w.ts, v.ty)) { variableOf(v) } else { null }
+  if r != null {
+    b.from = r.from
+    b.brought = r.brought
+  }
   return b
 }
 
@@ -2058,6 +2067,7 @@ function turnVar(
   b.made = made
   b.declared = said
   b.open = e.open
+  if !isAssigned(w, body, name) { b.nominal = e.named }
   bindTurn(w, b, body)
 }
 
@@ -2137,6 +2147,7 @@ function listLoop(w: Walk, n: ForIn, v: Value, node: i32) {
   const from = w.b.code.stmts.length
   const enter = () => {
     const e = if text { eitherAt(w, v.ty, list, k, after) } else { checkedAt(w, v.ty, list, ovOf(k)) }
+    namesElement(w.ts, e, v)
     const said = turnSays(w, node, n.fiVar, n.fiIter, e.ty, false)
     turnVar(w, n.fiVar, node, n.fiBody, e, said, madeElement(w, v, e))
     indexVar(w, n, node, if text { count } else { k }, text)
@@ -2255,6 +2266,7 @@ function mapLoop(w: Walk, n: ForIn, v: Value, node: i32) {
   const turns = if set && n.fiVar2 != "" { local(w.b, I32) } else { -1 }
   const enter = () => {
     const bound = (name: string, e: Value, isKey: boolean) => {
+      if isKey { namesKey(w.ts, e, v) } else { namesElement(w.ts, e, v) }
       twinsMeet(w, e.ty, node)
       const said = turnSays(w, node, name, n.fiIter, e.ty, isKey)
       turnVar(w, name, node, n.fiBody, e, said, null)
@@ -2489,6 +2501,16 @@ function walkRounds(run: Run, i: Instance, declared: Answer | null) {
       }
     }
     if h != null { h.gives = t }
+    const anew = resizes(run, i)
+    if anew == "module" {
+      run.resized = true
+      run.stale = true
+    } else if anew == "function" {
+      i.raised = Map()
+      i.opens = Map()
+      rounds = 0
+      continue
+    }
     if w.again { continue }
     if i.open {
       if t >= 0 { meetsResult(w, i.decl, t) }
@@ -2619,7 +2641,7 @@ function sameParameter(vs: Value[]): i32 {
   let all = -1
   for v, i in vs {
     const r = v.read
-    const from = if r == null || r.writes > 0 { -1 } else { givenBy(r) }
+    const from = if r == null || r.writes > 0 || r.common >= 0 { -1 } else { givenBy(r) }
     if from < 0 || i > 0 && from != all { return -1 }
     all = from
   }
@@ -2630,6 +2652,7 @@ function topLevel(w: Walk) {
   const p = nodeAt(w.m.root)
   if p is Program {
     for s in p.progStmts { onPath(w, () => { statement(w, s) }) }
+    hearsNeeds(w, (name, node) => commonRaised(w, name, node))
     walkDropped(w, p.progStmts)
     checkTypeofs(w)
     event(w, "end", "", w.m.root)
@@ -2750,6 +2773,7 @@ function functionBody(w: Walk, i: Instance) {
         -1,
       )
       x.written = true
+      if isNum(shapeOf(w.ts, b.ty)) { x.from = b.from }
       bind(w, x)
       continue
     }
@@ -2765,6 +2789,8 @@ function functionBody(w: Walk, i: Instance) {
   }
   const given = exprBodyOf(i.decl)
   if given >= 0 { giveBack(w, given, given) } else { inBlock(w, d.fnBody) }
+  hearsNeeds(w, (name, node) => commonRaised(w, name, node))
+  needsAround(w, around)
   const result = if w.i.bound >= 0 { w.i.bound } else { w.result }
   if w.live && w.doubt {
     w.live = false

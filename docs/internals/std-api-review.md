@@ -40,6 +40,7 @@ taste.
 | **where a list operation has both forms, the plain verb works in place and answers nothing, and the "-ed" form returns a copy** | `sort`/`sorted`, `reverse`/`reversed`. `map`, `filter`, `slice` and `concat` return new lists |
 | **the module header names what the module does NOT do** | `base64.vl`: *"The URL-safe alphabet is not here; when it arrives it gets its own name rather than a boolean parameter."* |
 | **a width-suffixed family stays uniform** | `loadI8/loadU8/loadI16/loadU16/loadI32/loadI64/loadF32/loadF64` |
+| **options are parameters with defaults, which a call names, never one record of them.** A record is for a value that programs keep, list or give back, or for a choice between shapes | `fetch(url, requestSeconds: 5)`, `serve(app, port: 8080, maxConnections: 50)`; records: `Handlers`, `Address` |
 
 **The name must be self-sufficient in a flat namespace.** VL has **no namespace import**,
 so `fs.read(p)` is unspellable and a bare `read` collides with every other reader. That is why
@@ -51,7 +52,7 @@ field, a flat-row column); anything else is a method.**
 
 **std code calls an intrinsic only inside the export that formalizes it.** A floor module
 (`args`, `atomic`, `buffer`, `bytes`, `copy`, `env`, `fmt`, `fs`, `io`, `loop`, `net`, `process`, `random`, `simd`,
-`stats`, `time`, `utf8`, `wasm`), or a single floor function in a library module (`array:filled`, `json:toJson` (it gives
+`stats`, `time`, `utf8`), or a single floor function in a library module (`array:filled`, `json:toJson` (it gives
 its own buffer to the text; an export for that would be unsafe), `str:indexOf`, `work:begin`, `connect` of `websocket` with its `openByHost` and `takeEvents` (only it has a host's sockets), `askAny` of `http` with `askHost`, `takeAnswers` and `answerOf` (only it has a host's requests), `secure` (only it has TLS), and `putMember`, `putRecord` and `putValue`
 of `debug`, which ask for a type's own `toString`),
 wraps an intrinsic in an export that adds a contract; every other std module is library code,

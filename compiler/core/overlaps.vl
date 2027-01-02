@@ -16,9 +16,10 @@ import {
   tests,
   widens,
 } from "./fits"
-import { elementOf, split } from "./joins"
+import { elementOf, keyOf, split } from "./joins"
 import {
   baseIn,
+  baseOf,
   isLiteral,
   isNew,
   isSmall,
@@ -56,18 +57,17 @@ import {
   sortOf,
   typeAt,
 } from "./table"
-import { heldAt, slotType, unproved } from "./types"
 import {
-  NamedPart,
-  UNNAMED,
-  Value,
-  isFunction,
-  isGone,
-  isNum,
-  mayBeNull,
-  namedFrom,
-  nullable,
-} from "./values"
+  heldAt,
+  isWide,
+  isWrittenOut,
+  openedType,
+  slotType,
+  unproved,
+} from "./types"
+import { Value, isGone } from "./walk_state"
+import { isNum, mayBeNull } from "./values"
+import { UNNAMED, isFunction, namedFrom, nullable } from "./into_places"
 
 // What `==` finds of two types: values that are equal; no value in common; two number types `a` and `b`; two functions,
 // or two vectors, which `==` does not compare; or a type that the core does not compare.
@@ -303,17 +303,17 @@ export function canBeEqual(
   )
 }
 
-// `known` has the answers so far. A pair inside itself adds nothing to its own. `byBase`: nominal types keep nothing
-// apart. By "text" and as "kept", an empty list, map or set has its own type; as "kept", so has each
-// number, and a literal type is its base, as what is stored in a part says no more. As an "object", what both types may
-// show of one object: a `readonly` part at any two number types, and any two functions.
+// `known` has the answers so far. `byBase`: nominal types keep nothing apart. By "text" and as "kept", an empty list, map
+// or set has its own type; as "kept", so has each number, and a literal type is its base. As "named", they have too, but
+// a literal type is itself, and a constant number is of each number type. As an "object", what both types may show of one
+// object: a `readonly` part at any two number types, and any two functions.
 function equalIn(
   ts: Types,
   a: i32,
   b: i32,
   byBase: boolean,
   known: Map<string, boolean>,
-  by: "text" | "storage" | "kept" | "object",
+  by: "text" | "storage" | "kept" | "named" | "object",
 ): boolean {
   const s = shapeOf(ts, knownAs(ts, a))
   const t = shapeOf(ts, knownAs(ts, b))
@@ -333,7 +333,13 @@ function equalIn(
     && isLiteral(ts, s)
     && isLiteral(ts, t)
     && l == r {
-    return s == t
+    return typeAt(ts, s).name == typeAt(ts, t).name
+  }
+  if by == "named"
+    && (isConstant(ts, s) || isConstant(ts, t))
+    && isNumber(l)
+    && isNumber(r) {
+    return true
   }
   if l != s || r != t { return equalIn(ts, l, r, byBase, known, by) }
   const x = typeAt(ts, structure(ts, s))
@@ -355,6 +361,7 @@ function equalIn(
     return s == t && s != V128
       || isInt(s) && isInt(t)
       || by != "kept"
+      && by != "named"
       && isNumber(s)
       && isNumber(t)
       && (by != "storage" || !isApart)
@@ -395,110 +402,44 @@ export function haveOtherNames(ts: Types, a: i32, b: i32): boolean {
     && partsDiffer(ts, a, b, areOthers, Set())
 }
 
-// What a part of each of `all`, the types that a value may be of, is read as, and by its name where a test of that value took
-// it for something else (`nameBehind`); or nothing where no test did. `partOf` gives the type of the part, or -1.
-export function partsBehind(
-  ts: Types,
-  all: NamedPart[],
-  partOf: (t: i32) => i32,
-): NamedPart[] {
-  const out = all.map((x) => {
-    const seen = partOf(x.seen)
-    const own = if seen < 0 { -1 } else { partOf(x.ty) }
-    const ty = if own < 0 { -1 } else { nameBehind(ts, own, seen) }
-    return {
-      root: x.root,
-      of: if x.of < 0 { -1 } else { own },
-      seen,
-      ty: if ty < 0 { seen } else { ty },
-    }
-  })
-  return if out.every((x) => x.seen >= 0) && out.some((x) => x.ty != x.seen) { out } else { [] }
-}
-
-// What is left of `all`, of each record that a part may be read of, once a test showed the part to be a `to`.
-function knownBehind(ts: Types, all: NamedPart[], to: i32): NamedPart[] {
-  const out: NamedPart[] = []
-  // A record that is read may be narrower than its type says (`heldAt`), which takes none of `all` away.
-  const own = unionOf(
-    ts,
-    membersOf(ts, to).map(
-      (m) => if sortOf(ts, m) == "held" { typeAt(ts, m).kids[0] } else { m },
-    ),
-  )
-  for x in all {
-    const seen = split(ts, x.seen, own).yes
-    if seen == NEVER { continue }
-    const ty = nameBehind(ts, x.ty, seen)
-    out.push(
-      { root: x.root, of: x.of, seen, ty: if ty < 0 { seen } else { ty } },
-    )
-  }
-  return out
-}
-
-// Each member of `t` as a test showed it, and as its name has it; or nothing where no test did.
-export function eachProved(ts: Types, t: i32): NamedPart[] {
-  const ms = membersOf(ts, t)
-  if ts.brands.length == 0 || !ms.some((m) => sortOf(ts, m) == "proved") {
-    return []
-  }
-  return ms.map((m) => ({ root: m, of: m, seen: m, ty: unproved(ts, m) }))
-}
-
-// Gives `v`, a part of a value, its name: the one that it has in `each` of the records that it may be read of, or all of
-// them where they differ. `of` is the record, or null where nothing says which one it is.
+// Gives `v`, a part read of `of`, what it is by its name where a test took what has it for something else. `partOf` gives
+// the type of the part in a type, or -1.
 export function namesPartOf(
   ts: Types,
   v: Value,
-  of: Value | null,
-  path: string[],
-  each: NamedPart[],
+  of: Value,
+  partOf: (t: i32) => i32,
 ) {
-  if each.some((x) => x.ty != each[0].ty) {
-    v.also = { of, path, each }
-  } else if each.length > 0
-    && membersOf(ts, each[0].ty).some((m) => isNew(ts, slotType(ts, m))) {
-    // One that has parts keeps their names in its own type.
-    v.named = each[0].ty
+  if ts.brands.length == 0 || v.named >= 0 || isGone(v.ty) { return }
+  const before = unproved(ts, of.ty)
+  const own = if before == of.ty { -1 } else { partOf(before) }
+  if own < 0 { return }
+  const all = if mayBeNull(ts, v.ty) { nullable(ts, own) } else { own }
+  const name = nameBehind(ts, all, v.ty)
+  // One that has parts keeps their names in its own type.
+  if name >= 0 && membersOf(ts, name).some((m) => isNew(ts, m)) {
+    v.named = name
   }
 }
 
-// Gives `v`, an element or an entry of `list`, its name where a test took it for something else.
+// The same for an element or an entry of `list`.
 export function namesElement(ts: Types, v: Value, list: Value) {
-  if ts.brands.length == 0 || isGone(v.ty) { return }
-  const mayLack = mayBeNull(ts, v.ty)
-  const partOf = (t: i32) => {
-    const e = elementOf(ts, t)
-    return if e < 0 || !mayLack { e } else { unionOf(ts, [e, NULL]) }
-  }
-  const all = list.also?.each ?? eachProved(ts, list.ty)
-  namesPartOf(ts, v, null, [], partsBehind(ts, all, partOf))
+  namesPartOf(ts, v, list, (t) => elementOf(ts, t))
+}
+
+// The same for a key of `map`.
+export function namesKey(ts: Types, v: Value, map: Value) {
+  namesPartOf(ts, v, map, (t) => keyOf(ts, t))
 }
 
 // Gives `v`, which is `own` or null, the name of `own`.
 export function namesOrNull(ts: Types, v: Value, own: Value) {
   if own.named >= 0 { v.named = nullable(ts, own.named) }
-  const also = own.also
-  if also == null { return }
-  v.also = {
-    of: also.of,
-    path: also.path,
-    each: also.each.map(
-      (x) => ({ root: x.root, of: x.of, seen: nullable(ts, x.seen), ty: nullable(ts, x.ty) }),
-    ),
-  }
 }
 
 // Gives `v`, which a test or a read left of value `own`, what that one is by its name.
 export function passNames(ts: Types, v: Value, own: Value) {
   v.named = nameLeft(ts, own, v.ty)
-  const had = own.also
-  if had == null { return }
-  const each = knownBehind(ts, had.each, v.ty)
-  if each.some((x) => x.ty != x.seen) {
-    namesPartOf(ts, v, had.of, had.path, each)
-  }
 }
 
 // `Value.named` of what a test or a read left, a `ty`, of value `own`, or of what it reads where it may find nothing.
@@ -656,29 +597,6 @@ export function areOthers(ts: Types, a: i32, b: i32): boolean {
 // Whether `a` and `b` have a nominal type at one place beside another that its values are stored as.
 export function nominalPartsDiffer(ts: Types, a: i32, b: i32): boolean {
   return partsDiffer(ts, a, b, namesPart, Set())
-}
-
-// Whether a place in `t` has two records or lists of the same fields that only nominal types in them keep apart, as
-// `{ b: M | null }` and `{ b: i32 }`: what is written out there and what comes from elsewhere are of two types.
-export function holdsParted(ts: Types, t: i32): boolean {
-  return hasParted(ts, t, Set())
-}
-
-function hasParted(ts: Types, t: i32, done: Set<i32>): boolean {
-  const s = shapeOf(ts, knownAs(ts, t))
-  if done.has(s) { return false }
-  done.add(s)
-  const ms = shapeMembers(ts, s)
-  for a, i in ms {
-    for b in ms.slice(i + 1, ms.length) {
-      if !otherNames(kindOf(ts, a), kindOf(ts, b))
-        && nominalPartsDiffer(ts, a, b) {
-        return true
-      }
-    }
-    if kindOf(ts, a).kids.some((k) => hasParted(ts, k, done)) { return true }
-  }
-  return false
 }
 
 // Whether `a` and `b` have numbers of two types at one place, which `==` tells apart in a record.
@@ -1071,4 +989,266 @@ export function holdsItself(
   around.pop()
   done.add(s)
   return found
+}
+
+// A type of one side and one of the other that only the name of a nominal type keeps apart.
+export type NamedApart = { part: i32, beside: i32 }
+
+// What `namesApart` is asked for: an equality, one where a number may equal a number of another type, or a test.
+export type Apartness = "equal" | "number" | "test"
+
+// The first two types, one in `a` and one in `b`, that are the same when the program runs and have other names (T10.2), or
+// null. In a "test" `a` is the value's type, and a nominal type of several types is each of them.
+export function namesApart(
+  ts: Types,
+  a: i32,
+  b: i32,
+  how: Apartness,
+): NamedApart | null {
+  if ts.brands.length == 0
+    || a == b
+    || !holdsName(ts, knownAs(ts, a)) && !holdsName(ts, knownAs(ts, b)) {
+    return null
+  }
+  return apartIn(ts, a, b, how, Set())
+}
+
+function apartIn(
+  ts: Types,
+  a: i32,
+  b: i32,
+  how: Apartness,
+  done: Set<i64>,
+): NamedApart | null {
+  const s = shapeOf(ts, knownAs(ts, a))
+  const t = shapeOf(ts, knownAs(ts, b))
+  if s == t || s == NOTHING || t == NOTHING { return null }
+  const key = pairKey(s, t)
+  if done.has(key) { return null }
+  done.add(key)
+  const ms = shapeMembers(ts, s)
+  const ks = shapeMembers(ts, t)
+  const isTest = how == "test"
+  for m in ms {
+    const isShared = ks.includes(m)
+    // What is tested for by its own name fits whatever else it may be.
+    if isTest && isShared { continue }
+    for k in ks {
+      // Two members of one union are told apart as that union tells them: a nominal type from all others (T10.2), and by
+      // what they hold in an equality of two sides that have both.
+      if ms.includes(k)
+        && (if isTest { isNew(ts, m) || isNew(ts, k) } else { isShared }) {
+        continue
+      }
+      const isLit = !ms.includes(k)
+        && !ks.includes(m)
+        && (isValueOf(ts, m, k) || !isTest && isValueOf(ts, k, m))
+      const found = if isLit { { part: m, beside: k } } else { membersApart(ts, m, k, how, done) }
+      if found != null { return found }
+    }
+  }
+  return null
+}
+
+// What a side of an `==` is by its names, and by what tests found in it (T10.2).
+export type Known = { own: i32, shown: i32 }
+
+// `namesApart` of two sides in an equality. A part that a test found is of its nominal type and of what it found, so it
+// is apart from the part beside it only where it is so by both, and two such parts are told by their names alone.
+export function sidesApart(
+  ts: Types,
+  a: Known,
+  b: Known,
+  how: Apartness,
+): NamedApart | null {
+  return knownApart(ts, a, b, how, Set())
+}
+
+function knownApart(
+  ts: Types,
+  a: Known,
+  b: Known,
+  how: Apartness,
+  done: Set<string>,
+): NamedApart | null {
+  const first = namesApart(ts, a.own, b.own, how)
+  if first == null || a.own == a.shown && b.own == b.shown { return first }
+  const key = [a.own, a.shown, b.own, b.shown].map((t) => intText(t)).join(" ")
+  if done.has(key) { return null }
+  done.add(key)
+  const ms = knownParts(ts, a)
+  const ks = knownParts(ts, b)
+  if ms == null || ks == null { return first }
+  for m in ms {
+    for k in ks {
+      const x = kindOf(ts, m.own)
+      const y = kindOf(ts, k.own)
+      const isParts = [x, y].every((n) => n.form == "record" || isContainer(n))
+        && isOneForm(x, y)
+        && !isNew(ts, m.own)
+        && !isNew(ts, k.own)
+      if !isParts {
+        const own = namesApart(ts, m.own, k.own, how)
+        if own != null
+          && namesApart(ts, m.shown, k.own, how) != null
+          && namesApart(ts, m.own, k.shown, how) != null {
+          return own
+        }
+        continue
+      }
+      if otherNames(x, y) { continue }
+      const p = kindOf(ts, m.shown)
+      const q = kindOf(ts, k.shown)
+      for name, i in (if x.form == "record" { x.names } else { x.kids.map((_) => "") }) {
+        const at = (n: TypeNode) => if x.form == "record" { n.names.indexOf(name) } else { i }
+        const found = knownApart(
+          ts,
+          { own: x.kids[i], shown: p.kids.get(at(p)) ?? x.kids[i] },
+          {
+            own: y.kids[at(y)],
+            shown: q.kids.get(at(q)) ?? y.kids[at(y)],
+          },
+          how,
+          done,
+        )
+        if found != null { return found }
+      }
+    }
+  }
+  return null
+}
+
+// Each member that tests left of `a`, with what it is by its names, or null where that is one of several.
+function knownParts(ts: Types, a: Known): Known[] | null {
+  const own = membersOf(ts, knownAs(ts, a.own))
+  const shown = membersOf(ts, knownAs(ts, a.shown))
+  if own.length == 1 && shown.length == 1 {
+    return [{ own: own[0], shown: shown[0] }]
+  }
+  // A constant beside it in a choice is of no name.
+  const named = own.filter((m) => !isConstant(ts, m))
+  const whole = if named.length == 0 || named.length == own.length { a.own } else { unionOf(ts, named) }
+  const out: Known[] = []
+  for k in shown {
+    const name = if own.some((m) => same(ts, m, k)) { k } else { nameBehind(ts, whole, k) }
+    if name < 0 { return null }
+    out.push({ own: name, shown: k })
+  }
+  return out
+}
+
+// Whether `t` is the literal type of a constant.
+function isConstant(ts: Types, t: i32): boolean {
+  return isLiteral(ts, t) && typeAt(ts, t).marks.length > 0
+}
+
+// Whether `m` is a declared literal type and `k` a nominal type made of what that is a value of.
+function isValueOf(ts: Types, m: i32, k: i32): boolean {
+  return isLiteral(ts, m)
+    && !isConstant(ts, m)
+    && isNew(ts, k)
+    && membersOf(ts, nameless(ts, k)).some(
+    (b) => b == m || b == literalBase(ts, m),
+  )
+}
+
+// `apartIn` of two members.
+function membersApart(
+  ts: Types,
+  m: i32,
+  k: i32,
+  how: Apartness,
+  done: Set<i64>,
+): NamedApart | null {
+  // A literal that the other side names is asked for as itself.
+  if m == k || isLiteral(ts, m) || isLiteral(ts, k) { return null }
+  const isTest = how == "test"
+  // A test for one of several types that a nominal type is made of is answered by what is stored.
+  if isTest && isWide(ts, m) { return apartIn(ts, rootOf(ts, m), k, how, done) }
+  // What is written out takes the name.
+  if isWrittenOut(typeAt(ts, m)) && isNew(ts, k) {
+    return apartIn(ts, m, rootOf(ts, k), how, done)
+  }
+  if isWrittenOut(typeAt(ts, k)) && isNew(ts, m) {
+    return apartIn(ts, rootOf(ts, m), k, how, done)
+  }
+  const p = nameless(ts, m)
+  const q = nameless(ts, k)
+  // Records with other fields are never equal (E3.1a).
+  if !isTest
+    && otherNames(typeAt(ts, structure(ts, p)), typeAt(ts, structure(ts, q))) {
+    return null
+  }
+  const isShared = () => if isTest { membersOf(ts, q).some((x) => tests(ts, p, x) != NEVER_FITS) } else { equalIn(ts, p, q, true, Map(), if how == "number" { "text" } else { "named" }) }
+  if isNew(ts, m) || isNew(ts, k) {
+    // One that a use may still make the other is that.
+    return if !isShared() || isTest && tests(ts, m, k) != NEVER_FITS { null } else { { part: m, beside: k } }
+  }
+  const x = kindOf(ts, m)
+  const y = kindOf(ts, k)
+  // A function is told by the types that it is written with.
+  if ["prim", "func", "known"].includes(x.form) || !isOneForm(x, y) {
+    return null
+  }
+  if !isShared() { return null }
+  for kid, i in x.kids {
+    const j = if x.form == "record" { y.names.indexOf(x.names[i]) } else { i }
+    const found = if j < 0 { null } else { apartIn(ts, kid, y.kids[j], how, done) }
+    if found != null { return found }
+  }
+  return null
+}
+
+// Whether `f` holds of two members of `t`, or of a part of it.
+function inMembers(
+  ts: Types,
+  t: i32,
+  f: (m: i32, k: i32) => boolean,
+  done: Set<i32>,
+): boolean {
+  const s = shapeOf(ts, knownAs(ts, t))
+  if done.has(s) || !holdsName(ts, s) { return false }
+  done.add(s)
+  const ms = shapeMembers(ts, openedType(ts, s))
+  return ms.some((m) => ms.some((k) => m != k && f(m, k)))
+    || ms.some(
+    (m) => kindOf(ts, m).kids.some((kid) => inMembers(ts, kid, f, done)),
+  )
+}
+
+// Whether only a name keeps two members of `t` apart, or of a part of it.
+export function namesInside(ts: Types, t: i32): boolean {
+  return inMembers(
+    ts,
+    t,
+    (m, k) => namesApart(ts, m, k, "equal") != null,
+    Set(),
+  )
+}
+
+// Whether `t`, or a part of it, may be a number of a nominal type or one of another number type.
+export function numbersInside(ts: Types, t: i32): boolean {
+  const number = (m: i32) => literalBase(ts, nameless(ts, m))
+  return inMembers(
+    ts,
+    t,
+    (m, k) => isNumber(number(m))
+      && isNumber(number(k))
+      && number(m) != number(k)
+      && (isNew(ts, m) || isNew(ts, k)),
+    Set(),
+  )
+}
+
+// Whether the types alone answer a test of a `t` for an `x`: a value of one type is none of the nominal types that it is
+// not of, and one of several is not the nominal type made of just those. Nothing is asked at run time.
+export function isSaidByType(ts: Types, t: i32, x: i32): boolean {
+  const own = shapeOf(ts, knownAs(ts, t))
+  const ms = shapeMembers(ts, own)
+  const ks = shapeMembers(ts, knownAs(ts, x))
+  const isPlain = (m: i32) => !holdsName(ts, if isNew(ts, m) { rootOf(ts, m) } else { m })
+  return ms.length == 1 && isPlain(ms[0]) && ks.every(isPlain)
+    || ks.length == 1
+    && isNew(ts, ks[0])
+    && shapeOf(ts, baseOf(ts, ks[0])) == own
 }
