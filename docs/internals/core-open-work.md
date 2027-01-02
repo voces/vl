@@ -254,6 +254,11 @@ With another message:
 - So can one taken out of a new record or list, `{ a: { v: 1, n: 2 } }.a` or `[{ v: 1, n: 2 }].pop()!` as an argument of a generic
   function; one that a function gives from an `if` with another, as `f() == u` for `function f() { return if c { { v: 1, n: 2 } } else { { v: 2 } } }`, or whose
   written result has a record beside a type parameter; and one for a union with a name of its own, `new (A | B)`.
+- So can one that a generic function hands on through another call, a variable, or a captured or rest parameter, and one beside
+  an argument that isn't new or only has the type in it: `p({ v: 1, n: "a" }, q)` for `function p<T>(a: T, b: T): T { return a }`
+  and a variable `q`, also with an `if` of two literals in place of the first.
+- `insert` of an `if` of two literals with unlike fields, into a list that `map` gave, can be refused: the list then takes the
+  type of the two and no longer fits its union.
 - The compiler traps in place of an error where `includes` of a list without a type gets a literal with a function:
   `q.includes({ v: s, n: [{ x: 1, y: "q" }, { x: 2 }], k: (i) => i })` for `const q = [{ v: s }, u]`, with `k` in one member of `u`'s type.
 - `vl check` doesn't end on an exported value with a function in a record or list that makes the value again at a larger type:
