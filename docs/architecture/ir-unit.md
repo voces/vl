@@ -197,8 +197,8 @@ hold one another are written once, as one group, numbered from one that no other
 what holds a part of the group names it by the group's digest and that number (`compiler/ir_unit_store.vl:graphIn`). So a
 graph costs what it has of its own. Two graphs have one text where they
 are the same, whichever part of them a pass reads or compares and in whatever order the reps were made. The
-key holds a digest of each graph's text, and is itself a digest (`compiler/core/digest.vl`), so it means the
-same in every process. The price is that an edit to a
+key holds a digest of each graph's text, and is itself a digest, so it means the same in every process: the quick one
+(`compiler/core/digest.vl:quickDigest`), as it is held only against the key kept for the same function. The price is that an edit to a
 type also gives up the code of each function that lists a type reaching it. The compiler itself is not in
 the key: who keeps units beyond one process names the compiler
 ([`core-reuse`](core/reuse.md#what-the-cache-folder-keeps)).
