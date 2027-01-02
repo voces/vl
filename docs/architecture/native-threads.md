@@ -40,7 +40,7 @@ Jobs run on threads beside the program's own. [`jobs`](core/jobs.md), "Helpers",
 - **How many** of each kind: one less than the processors that the program may use, and at most 7; but always one worker. Workers start with the jobs. Those of the loops start with the first call that wants them: the fourth of a loop that takes 0.1 ms, or
   the first that has gone on for 2 ms, which gives them the rest of its items ([`jobs`](core/jobs.md), "Whether it pays").
 
-**On macOS** only the system's library may make a thread, and it must end as the library has it, or what the library holds for it is never given back.
+**On macOS** only the system's library may make a thread, and it must end as the library has it, and be waited for, or what the library holds for it is never given back.
 
 - **Start and end.** `pthread_create` calls `thread_start.vl`'s code as a function of C, on a small stack of the library's, where all its functions run. The thread still has its own stack and block for vl, which
   the program makes before. It ends as that function returns, with the registers and the stack pointer that C left there.
@@ -48,7 +48,7 @@ Jobs run on threads beside the program's own. [`jobs`](core/jobs.md), "Helpers",
   and has no heap. It stops the worker, and if the worker is in the program's own code and may be ended, it has it go on at `Runtime.over`. Then it waits until the thread is gone, and frees its place.
   The program's thread only wakes it, as a busy Mac can take milliseconds to stop a thread.
 - **Two words say when.** `MAY` is 1 where the worker may be ended: as it makes its constants, runs a job or sleeps. `LOST` is 1 once its job is cancelled. A worker sets `MAY` and then looks at `LOST`, and the ender
-  looks at `MAY` only while the worker stands still. So either the ender moves it, or it finds `LOST` by itself. A place is free once its thread is joined and its words are 0, the first word last.
+  looks at `MAY` only while the worker stands still. So either the ender moves it, or it finds `LOST` by itself. While `MAY` is 1 the only call of the library is the wait. A place is free once its thread is joined and its words are 0, the first word last.
 - **Waiting** is by a semaphore of the system for each thread. It counts, so a wake that comes before the wait isn't lost.
 - **A fault** in a thread ends the program: the signals for that are the only ones that a thread lets through.
 
@@ -63,7 +63,8 @@ while it cancels some. Others cancel jobs just as they are done, and run where n
 
 ## Gaps
 
-- CI runs no program on a Mac, so the code for macOS is only built there.
+- On macOS the library keeps a little for each helper of a loop whose job stopped, at most seven, until the program ends.
+- CI runs no program on a Mac. Nothing in the repository delays the ender between its steps, and the test where addresses run out is for Linux alone.
 - What a call wrote into the shared mapping, and the heap of each thread, stay until the program ends. So a large call costs its memory once more, and once for each
   thread that reads its input.
 - Each thread makes every constant that a job of the program reads, also the one that follows a cancelled job.
