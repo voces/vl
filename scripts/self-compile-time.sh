@@ -49,6 +49,10 @@
 #   SELF_COMPILE_BASE_TRUST_CACHE=1                # take the base's fixpoint and readings from a cached entry
 #   SELF_COMPILE_EMIT=<file>                       # on a pass, write the candidate's readings there (scripts/early-base-status.sh)
 #
+# ON THE NATIVE `vl` ($VL writes no seed) one census reads both: the instructions that the candidate runs on Node, which are
+# wasmtime's fuel, and its allocations, and what it built proves the fixpoint. There is no live set to read: that is
+# wasmtime's collector's.
+#
 # THE PHASE SPLIT is printed, never graded: the run's fuel shared out by guest-profile sample
 # (scripts/perf/profile-phases.vl), so a rise can be read by phase. The pair's stage 4 is already
 # profiled on a `--names` seed, so `--pair` prints it free; `--phases` builds that seed first.
@@ -80,6 +84,10 @@ TIER="${TIER:-$(awk -F'[:,]' '/"tier"/{gsub(/[^0-9.]/, "", $2); print $2}' "$BAS
 [ -n "$TIER" ] || TIER=0.01
 
 [ -x "$VL" ] || { echo "missing vl binary: $VL (cd scripts/vl-host && cargo build --release)"; exit 1; }
+NATIVE=0; HOST="$VL"
+"$VL" seed > /dev/null 2>&1 || { NATIVE=1; HOST="${VL_NATIVE:-build/vl-native}"; }
+[ "$NATIVE" = 0 ] || [ -z "$PAIR" ] && [ "$NATIVE$PHASES" != 11 ] \
+  || { echo "self-compile-time: --pair and --phases read wasmtime's profiler, which the native vl has none of"; exit 2; }
 [ -f "$SEED" ] || { echo "missing seed: $SEED (scripts/refresh-compiler.sh)"; exit 1; }
 
 WORK="$(mktemp -d)"
@@ -96,20 +104,27 @@ trap '[ -z "$BASE_BG" ] || wait "$BASE_BG" 2>/dev/null; rm -rf "$WORK"' EXIT
 # a time: beside a fueled build of the candidate and one of the base, a second overruns 16 GiB.
 ROOT=$(pwd)
 ALLOC_CENSUS="${ALLOC_CENSUS:-$(realpath "$VL") run $ROOT/scripts/alloc-census.vl --}"
+# On the native `vl` also what it built, to $4, and the instructions that took, to $4.fuel as the host's `[fuel]` line.
 alloc_of() {
-  local seed="$1" dir="$2" err="${3:-$WORK/ac.err}" vl row n b
+  local seed="$1" dir="$2" err="${3:-$WORK/ac.err}" out="${4:-$WORK/ac.wasm}" more="" vl row n b w
+  [ "$NATIVE" = 0 ] || more="--work --out $out"
   vl=$(realpath "$VL")
   until mkdir "$WORK/census.lock" 2> /dev/null; do sleep 1; done
   # shellcheck disable=SC2086
   row=$(cd "$dir" && VL="$vl" AC_GUEST="$ROOT/scripts/lib/guest.mjs" timeout 900 $ALLOC_CENSUS \
-    --json --no-same-output --self "$seed" "$SRC" 2> "$err" | tail -1) || { rmdir "$WORK/census.lock"; return 1; }
+    --json --no-same-output $more --self "$seed" "$SRC" 2> "$err" | tail -1) || { rmdir "$WORK/census.lock"; return 1; }
   rmdir "$WORK/census.lock"
   n=$(printf '%s' "$row" | sed -n 's/.*"total_count":\([0-9][0-9]*\).*/\1/p')
   b=$(printf '%s' "$row" | sed -n 's/.*"total_bytes":\([0-9][0-9]*\).*/\1/p')
   [ -n "$n" ] && [ -n "$b" ] || return 1
+  if [ "$NATIVE" = 1 ]; then
+    w=$(printf '%s' "$row" | sed -n 's/.*"work":\([0-9][0-9]*\).*/\1/p')
+    [ -n "$w" ] || return 1
+    echo "[fuel] guest: $w" > "$out.fuel"
+  fi
   echo "$n $b"
 }
-( alloc_of "$(realpath "$SEED")" "$ROOT" "$WORK/ac.cand.err" > "$WORK/ac.cand" ) &
+( alloc_of "$(realpath "$SEED")" "$ROOT" "$WORK/ac.cand.err" "$WORK/l2.wasm" > "$WORK/ac.cand" ) &
 CAND_ALLOC_PID=$!
 
 # THE BASE'S MEASUREMENT RUNS BESIDE THE CANDIDATE'S: when no
@@ -129,7 +144,7 @@ CAND_ALLOC_PID=$!
 # A base entry's key: the base's compiler/ tree, its fixpoint seed, this host and the build env.
 BF_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/vl/base-fuel-seed"
 bf_key() { # <tree> <seed>
-  { echo "$1"; sha256sum < "$2"; sha256sum < "$VL"; echo "$SRC $VL_COMPILE_GC $VL_COMPILE_GC_HEAP"; } \
+  { echo "$1"; sha256sum < "$2"; sha256sum < "$HOST"; echo "$SRC $VL_COMPILE_GC $VL_COMPILE_GC_HEAP"; } \
     | sha256sum | cut -c1-24
 }
 # A cached fixpoint of <tree>: an entry whose key recomputes from its own seed, so the tree, the
@@ -185,15 +200,19 @@ base_fuel() {
     fi
     # Fueled: the fixpoint builds the base compiler again, which is the base's L2, with its
     # allocation census beside it (both are counts, which load does not move).
-    ( alloc_of "$fix" "$dir" "$WORK/ac.base.err" > "$WORK/ac.base" ) &
+    ( alloc_of "$fix" "$dir" "$WORK/ac.base.err" "$WORK/b3.wasm" > "$WORK/ac.base" ) &
     census=$!
     built=0; counted=0
-    ( cd "$dir" || exit 1
+    [ "$NATIVE" = 1 ] || ( cd "$dir" || exit 1
       VL_FUEL=1 timeout 600 "$vl" build "$WORK/warm.vl" -o "$WORK/base-warm.wasm" --compiler "$fix" > /dev/null 2>&1
       VL_FUEL=1 VL_GC_STATS=1 \
         timeout 900 "$vl" build "$SRC" -o "$WORK/b3.wasm" --compiler "$fix" \
         > /dev/null 2> "$WORK/bt" ) || built=$?
     wait "$census" || counted=$?
+    if [ "$NATIVE" = 1 ]; then
+      [ "$counted" = 0 ] || { echo "base $ref: its counted rebuild failed:" >&2; tail -n 20 "$WORK/ac.base.err" >&2; return 1; }
+      { cat "$WORK/b3.wasm.fuel"; echo "peak live after a collection: 0 KiB"; } > "$WORK/bt"
+    fi
     [ "$built" = 0 ] \
       || { echo "base $ref: the fueled rebuild failed, rc $built:" >&2; tail -n 20 "$WORK/bt" >&2; return 1; }
     cmp -s "$fix" "$WORK/b3.wasm" && break
@@ -244,6 +263,11 @@ else
 # compiler's. The measured run's output is the next rung, so when it differs from the seed the run
 # is taken again from it, at most twice, and the allocation census follows it.
 measure_candidate() {
+  if [ "$NATIVE" = 1 ]; then
+    wait "$CAND_ALLOC_PID" || { echo "L2 self-compile FAILED:"; cat "$WORK/ac.cand.err"; exit 1; }
+    { cat "$WORK/l2.wasm.fuel"; echo "peak live after a collection: 0 KiB"; } > "$WORK/t"
+    return
+  fi
   # WARM THE FUEL ENGINE'S `.cwasm` SIDECAR FIRST, untimed. A fuel engine compiles the seed to
   # different code and caches it under its own sidecar; a fresh seed has none, and Cranelift
   # costs CPU but no fuel, so this only keeps the printed CPU honest.
@@ -274,7 +298,7 @@ for rung in 1 2 3; do
   echo "L2 self-compile: $SEED is not this tree's fixpoint; measuring again from its output (rung $((rung + 1)))"
   wait "$CAND_ALLOC_PID" 2>/dev/null || true
   cp "$WORK/l2.wasm" "$WORK/cand$rung.wasm"; SEED="$WORK/cand$rung.wasm"
-  ( alloc_of "$(realpath "$SEED")" "$ROOT" "$WORK/ac.cand.err" > "$WORK/ac.cand" ) &
+  ( alloc_of "$(realpath "$SEED")" "$ROOT" "$WORK/ac.cand.err" "$WORK/l2.wasm" > "$WORK/ac.cand" ) &
   CAND_ALLOC_PID=$!
 done
 fi
@@ -289,9 +313,10 @@ LIVE_KIB=$(sed -n 's/.*peak live after a collection: \([0-9][0-9]*\) KiB.*/\1/p'
 wait "$CAND_ALLOC_PID" || { echo "the allocation census of the candidate failed:"; cat "$WORK/ac.cand.err"; exit 1; }
 read -r ALLOCS ALLOC_BYTES < "$WORK/ac.cand"
 [ -n "$ALLOC_BYTES" ] || { echo "the allocation census of the candidate failed:"; cat "$WORK/ac.cand.err"; exit 1; }
-"$VL" run scripts/heap-headroom.vl -- grade "$WORK/t"
+[ "$NATIVE" = 1 ] || "$VL" run scripts/heap-headroom.vl -- grade "$WORK/t"
 
 if [ "$WRITE" = 1 ]; then
+  [ "$NATIVE" = 0 ] || LIVE_KIB=$(awk -F'[:,]' '/"peak_live_kib"/{gsub(/[^0-9]/, "", $2); print $2}' "$BASELINE")
   COMMIT=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
   printf '{\n"fuel": %s,\n"peak_live_kib": %s,\n"alloc_count": %s,\n"alloc_bytes": %s,\n"factor": %s,\n"tier": %s,\n"commit": "%s",\n"note": "candidate compiles the compiler, VL_FUEL=1 guest fuel: a count, so load cannot move it; the peak live set beside it, sampled by its own collections; the count and field bytes of its allocations (scripts/alloc-census.vl). A rise past the tier is accepted with scripts/self-compile-time.sh --write-baseline and a line in scripts/self-compile-ledger.txt; write it from a fixpoint seed"\n}\n' \
     "$FUEL" "$LIVE_KIB" "$ALLOCS" "$ALLOC_BYTES" "$FACTOR" "$TIER" "$COMMIT" > "$BASELINE"
@@ -429,7 +454,9 @@ awk -v c="$FUEL" -v b="$PRBASE" -v t="$TIER" 'BEGIN{exit !(c < b * (1 - t))}' &&
   echo "  fell ${PRPCT}% on its base: the PR that earned it may lower the baseline (--write-baseline and a ledger line)"
 
 # MEMORY, on the same base as fuel: the peak live set, printed and not graded (header).
-if [ -z "$PRLIVE" ]; then
+if [ "$NATIVE" = 1 ]; then
+  :
+elif [ -z "$PRLIVE" ]; then
   echo "L2 self-compile peak live $LIVE_KIB KiB: no base reading"
 else
   LIVEPCT=$(awk -v c="$LIVE_KIB" -v b="$PRLIVE" 'BEGIN{printf "%+.2f", 100 * (c - b) / b}')
