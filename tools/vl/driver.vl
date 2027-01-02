@@ -125,6 +125,8 @@ export type Programs = {
   kindOf: (path: string) => "plain" | "none" | "other",
   // Cuts or stretches plain file `path`.
   setLength: (path: string, n: i32) => IoResult,
+  // The path of this program.
+  ownFile: () => string,
   // Whether it is a copy, which compiles for the one that started it.
   isCopy: boolean,
   // How many processors there are.
@@ -556,14 +558,16 @@ function keptName(path: string): string {
 export const fault = envOr("VL_FAULT_INJECT", "")
 
 // Runs the checkout's `scripts/fault-inject.vl` with `args`, and stops with what it says against them.
-function runFault(args: string[]) {
+function runFault(by: Programs | null, args: string[]) {
   const script = (if stdDir == "" { cwd } else { stdDir.dirname() }).joinPath(
     "scripts/fault-inject.vl",
   )
   if pathKind(script) != "file" {
     stop("$VL_FAULT_INJECT needs the checkout's scripts/fault-inject.vl")
   }
-  const own = pathOrStop(realPath("/proc/self/exe"))
+  const own = pathOrStop(
+    realPath(if by == null { "/proc/self/exe" } else { by.ownFile() }),
+  )
   const ran = runProgram(
     own,
     ["run", script, "--", ...args],
@@ -585,7 +589,7 @@ function withFault(module: u8[]): u8[] {
   const from = scratchFile()
   const to = scratchFile()
   must(writeFile(from, module))
-  runFault([fault, from, to])
+  runFault(programs, [fault, from, to])
   const bytes = readFile(to)
   if bytes is IoError { stop(bytes.msg) }
   return bytes
@@ -764,7 +768,7 @@ const EFBIG = 22
 
 // Lets file `path` be run. A device stays as it is, and so does a file that can be run already.
 function letRun(path: string) {
-  const line = "[ ! -f \"$0\" ] || [ -x \"$0\" ] || chmod +x -- \"$0\""
+  const line = "[ ! -f \"$0\" ] || [ -x \"$0\" ] || chmod -- +x \"$0\""
   const r = runProgram("sh", ["-c", line, path])
   if r is IoError || r.code != 0 { stop("cannot make `\{path}` a program") }
 }
@@ -1158,7 +1162,7 @@ function serveLine(by: Programs | null, all: string[]): i32 {
   for a in before {
     if a.startsWith("--root=") { rootFlag = absolute(a.slice(7, a.length)) }
   }
-  if fault != "" { runFault([fault]) }
+  if fault != "" { runFault(by, [fault]) }
   const argv = argvOf(all)
   isBuild = ["build", "run"].includes(argv[0])
   if by != null && by.isCopy {

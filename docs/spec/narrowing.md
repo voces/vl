@@ -152,6 +152,57 @@ print(f("abc")) // prints 3
 `x is T` is true exactly when the value fits `T`, not when its declared type is `T`. [N2.2a](#n2-2a)
 covers records, and [N2.2b](#n2-2b) lists and maps.
 
+**Types that only a name keeps apart.** A value does not hold the name of its `new` type ([functions.md
+§T10.2](functions.md#t10-2)). So `x is T` is refused if only such a name keeps a member of `x`'s type, or a
+part of one, from fitting `T`. Test for the type that `x` declares, and convert the value after that. If a
+value could belong to two members of a union but for such a name, as with `{ v: UserId | string }` and
+`{ v: i32 | boolean }`, give each a field that tells them apart, such as `kind`.
+
+```vl
+type UserId = new i32
+function f(x: UserId | string): i32 {
+  return if x is i32 { x } else { 0 } // refused: `is i32` can't be decided
+}
+```
+
+```vl
+type UserId = new i32
+function f(x: UserId | string): i32 {
+  return if x is UserId { x as i32 } else { 0 }
+}
+print(f(7)) // prints 7
+```
+
+The same goes for a pattern of a `match`. A `new` type over several types, such as `new (i32 | string)`, can be
+tested for one of them by that member's own type, because the value itself shows which one it is. You can always
+test for a literal or a union of literals ([N2.3](#n2-3)), for the same reason. A function keeps the types that it
+is written with, so they answer the test: a `() => UserId` is no `() => i32`.
+
+**The types alone answer** in two cases, and nothing is asked when the program runs:
+- `x` has one type, and there is no `new` type inside a list, map, set, record or function type in `x` or
+  `T`, nor inside a `new` type over several types. `x`, `T` and the members of `T` can themselves be `new`
+  types: for an `x: UserId`, `x is i32` is `false`, and for an `x: i32`, so is `x is UserId | string`.
+- `T` is a `new` type made of exactly the type of `x`. The answer is then `false`.
+
+This is mainly for generic functions, where `x is T` may have any two types:
+
+```vl
+type UserId = new i32
+function isOne<T>(x): boolean { return x is T }
+print(isOne<UserId>(7 as UserId)) // prints true
+print(isOne<UserId>(7)) // prints false
+```
+
+With a `new` type inside a list, map, set or record, the first case does not apply. The test is then refused if only
+the name keeps the two types apart:
+
+```vl
+type UserId = new i32
+function isIt<T>(x): boolean { return x is T }
+const ids: UserId[] = [7]
+print(isIt<i32[]>(ids)) // refused: `is i32[]` can't be decided
+```
+
 ### <a id="n2-2a"></a>**N2.2a** `is` with a record type
 
 A record fits a record type when it has all of the type's fields and the value in each one fits that
@@ -206,7 +257,9 @@ call.
 > promise a field that `x`'s type does not.
 
 > Status: partial: in a function that has a type parameter or an unannotated parameter, a test that this
-> rule refuses is false instead where no type is written for the variable. A cast to a type that shares a
+> rule refuses is false instead where no type is written for the variable. A field that the type of `x` does not
+> show is not refused where only the name of a `new` type decides it: for `x: { b: i32 } | { v: UserId, c: string }` and a
+> record with a `b` and a `v` that is an `i32`, `x is { v: UserId }` is false. A cast to a type that shares a
 > member's field names but no value with it is refused as not a member.
 
 ### <a id="n2-2b"></a>**N2.2b** `is` with a list or map type
@@ -436,8 +489,9 @@ print(pick(1, null)) // prints 1
 print(pick(1, 5)) // prints 5
 ```
 
-If `T` is a `new` type there, a value of any other type does not fit
-([functions.md §T9.11](functions.md#t9-11), [T10.2](functions.md#t10-2)).
+If `T` is a `new` type there, a `y` of another type does not fit
+([functions.md §T9.11](functions.md#t9-11), [T10.2](functions.md#t10-2)). If only the name keeps it from
+fitting, [N2.2](#n2-2) says when the call is refused instead.
 
 ## <a id="n3"></a>N3. Where narrowing holds
 

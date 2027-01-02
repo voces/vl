@@ -14,6 +14,7 @@ import { EnvOverride, ProcessOutput, runProgram } from "std:process"
 import {
   IS_NATIVE,
   env,
+  runIn,
   scratchDir,
   vlIn,
   writeIn,
@@ -339,3 +340,40 @@ it(
     }
   },
 )
+
+it("what `vl test` and `vl run --batch` start ends when they are ended", () => {
+  const dir = scratchDir("std-process-ended")
+  const loop = "const _ = writeTextFile(\"id\", \"\\{processId()}\")\n  let n = 0\n  while true { n = n ^ 1 }\n"
+  const needs = "import { writeTextFile } from \"std:fs\"\nimport { processId } from \"std:process\"\n"
+  writeIn(
+    dir,
+    "a.test.vl",
+    "import { it } from \"std:test\"\n\{needs}it(\"a\", () => {\n  \{loop}})\n",
+  )
+  writeIn(dir, "b.vl", needs + loop)
+  const line = "rm -f id; signal=$1; shift; \"$0\" \"$@\" > out 2>&1 & p=$!\n"
+    + "for i in $(seq 300); do [ -s id ] && break; sleep 0.1; done; q=$(cat id) || { cat out; exit; }\n"
+    + "kill -$signal $p; wait $p 2> /dev/null\n"
+    + "for i in $(seq 50); do kill -0 $q 2> /dev/null || { echo gone; exit; }; sleep 0.1; done; echo stays; kill -9 $q"
+  for how in ["test a.test.vl", "run --batch --out-dir made b.vl"] {
+    for signal in ["KILL", "TERM"] {
+      const r = runIn(
+        dir,
+        [
+          "bash",
+          "-c",
+          line,
+          env("VL_BIN"),
+          signal,
+          ...split(how, " "),
+          "--compiler",
+          env("VL_COMPILER_WASM"),
+        ],
+      )
+      const said = decodeUtf8Lossy(r.stdout)
+      if said != "gone\n" {
+        fail("\{how}, \{signal}: \{said}\{decodeUtf8Lossy(r.stderr)}")
+      }
+    }
+  }
+})
