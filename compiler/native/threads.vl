@@ -1,29 +1,46 @@
-// The host's side of `std:thread` in a native program, on Linux: threads that run jobs beside the program's own
+// The host's side of `std:thread` in a native program: threads that run jobs beside the program's own
 // (docs/architecture/core/jobs.md, "Helpers"; docs/architecture/native-threads.md). A native build adds this file to a program that
 // asks for jobs, as module `std:native/threads`, whose `thread_jobs` answers `__thread_jobs__`.
 //
 // Each thread has its own of all that the code writes, these variables too. They share one mapping alone, whose words all go by
 // `__shared_get__`, `__shared_set__` and `__shared_add__`. Its bytes belong to one thread at a time: the words say to whom.
 
+import { MMAP, MUNMAP, net_watch, processors, sys } from "std:native/linux"
 import {
-  EVENTFD2,
-  FUTEX,
-  GETPID,
-  GETPRIORITY,
-  MMAP,
-  MUNMAP,
-  READ,
-  SETPRIORITY,
-  SIGACTION,
-  SIGPROCMASK,
-  TGKILL,
-  WRITE,
-  net_watch,
-  processors,
-  putLong,
-  sys,
-  zeros,
-} from "std:native/linux"
+  MAPS,
+  endOthers,
+  endWorker,
+  letEnd,
+  makeWays,
+  noEnd,
+  startThread,
+  takeWakes,
+  tellProgram,
+  waitForCall,
+  waitForJob,
+  waitUntilGone,
+  wakeHelpers,
+  wakeProgram,
+  wakeWorker,
+} from "std:native/thread_calls"
+import {
+  AT,
+  BEGAN,
+  BYTES,
+  ENDS,
+  HELD,
+  HELD_BYTES,
+  JOB,
+  LINE_BYTES,
+  LOST,
+  READS,
+  RESULT,
+  RESULT_BYTES_AT,
+  STATE,
+  WAKES,
+  WHICH,
+  WORKER_BYTES,
+} from "std:native/thread_lines"
 import { max, min } from "std:math"
 import { monotonicNanos } from "std:time"
 
@@ -40,14 +57,6 @@ const CALL = 0
 const READY = 64
 const ASLEEP = 128
 const LINES = 192
-// The line of a helper: the system's number of its thread, 0 once it is gone; the call that it reads, 0 for none; and which helper it is.
-const LINE_BYTES = 64
-const READS = 8
-const WHICH = 16
-// Above 0 in the line of a worker alone ("Jobs in the background").
-const WAKES = 24
-// Which signals the thread holds back while it makes its constants, where `thread_start.vl:SIGNALS_AT` has it.
-const LOUD = 48
 // The head of a slot: the call that it is for, 0 for none; the entry, the parts, the items and the bytes of the input; the number of the first item; the next part from the
 // end and 1; the part that the caller is at; and for each part the bytes of its results and 1, once they are there, and their address.
 const SLOTS = 4
@@ -91,10 +100,9 @@ function wordOf(head: i64, at: i32, part: i32): i64 {
   return head + (at + 8 * part) as i64
 }
 
-// So many addresses, which cost nothing until they are used, or below 0. 3 is to read and write, and 0x4022 private to this process, of no file, and not
-// set aside.
+// So many addresses, which cost nothing until they are used, or below 0. 3 is to read and write.
 function mapping(bytes: i64): i64 {
-  return __system__(MMAP, 0, bytes, 3, 0x4022, -1, 0)
+  return __system__(MMAP, 0, bytes, 3, MAPS, -1, 0)
 }
 
 // ── the caller's side ────────────────────────────────────────────────────────
@@ -105,7 +113,7 @@ let count = -1
 let call: i64 = 0
 let open: i64 = 0
 
-// Starts the helpers. No signal reaches them, so those that the program hears come to its own thread.
+// Starts the helpers.
 function start() {
   const at = mapping(
     INPUTS as i64
@@ -120,23 +128,11 @@ function start() {
   for k in 0 until count {
     const line = lineOf(k)
     __shared_set__(line + WHICH as i64, k as i64)
-    __shared_set__(line + LOUD as i64, -1)
-    if !startQuiet(line) {
+    if !startThread(line) {
       count = k
       break
     }
   }
-}
-
-// Starts a thread with that line which no signal reaches: whether there is one.
-function startQuiet(line: i64): boolean {
-  const all = zeros(8)
-  for i in 0 until 8 { all[i] = 255 }
-  const before = zeros(8)
-  sys(SIGPROCMASK, 2, __bytes_address__(all), __bytes_address__(before), 8)
-  const r = __start_thread__(line)
-  sys(SIGPROCMASK, 2, __bytes_address__(before), 0, 8)
-  return r >= 0
 }
 
 // Whether a helper is still at the call that had slot `k` last.
@@ -175,8 +171,7 @@ function begin(entry: i32, at: i32, size: i32, n: i32): i32 {
   open = head
   __shared_set__(shared, call)
   if __shared_get__(shared + ASLEEP as i64) > 0 {
-    // All that wait there, in this process.
-    sys(FUTEX, shared, 129, 0x7fffffff)
+    wakeHelpers(shared, lineOf(0), count)
   }
   return parts
 }
@@ -368,7 +363,9 @@ let used: i64 = 0
 // below 0: a job stopped, and the caller comes to that part and stops there itself, or it has no memory for its constants.
 export function thread_serve(at: i64) {
   const line = if at < 0 { -at } else { at }
-  if __shared_get__(line + WAKES as i64) > 0 { return serveAlone(line, at < 0) }
+  const kind = __shared_get__(line + WAKES as i64)
+  if kind > 0 { return serveAlone(line, at < 0) }
+  if kind < 0 { return endOthers(line) }
   if at < 0 {
     if mine == 0 { return }
     __shared_add__(shared + READY as i64, -1)
@@ -403,8 +400,7 @@ function nextCall(): i64 {
       __shared_add__(asleep, -1)
       return now
     }
-    // Only while that word, of 32 bits, is still the same.
-    sys(FUTEX, shared, 128, call & 0xffffffff)
+    waitForCall(mine, shared, call)
   }
 }
 
@@ -438,30 +434,10 @@ function give(at: i32, size: i32) {
 // a mapping of its own, and so does the result. The state of a worker says whose they are: only the program changes `IDLE` and `OVER`, and only the worker
 // `GIVEN`. It gives both mappings back once the program wants no more of them.
 
-// The line of a worker has, besides the words above: the file that wakes the program, and 1; the state; which signals it holds back between jobs, and in
-// `LOUD` while it waits or runs one; what it adds to that file; the entry, and where the input is and its size, until the worker has them; the same while it
-// has them; where the result is and its size; whether the worker ever began; 1 once its thread ends, which only the worker writes; and 1 once the
-// program wants nothing more of it.
-const STATE = 32
-const QUIET = 40
-const ONE = 56
-const JOB = 64
-const AT = 72
-const BYTES = 80
-const HELD = 88
-const HELD_BYTES = 96
-const RESULT = 104
-const RESULT_BYTES_AT = 112
-const BEGAN = 120
-const ENDS = 128
-const LOST = 136
-const WORKER_BYTES = 192
 // It waits; it has a job; and that is done.
 const IDLE = 0
 const GIVEN = 1
 const OVER = 2
-// The signal that ends one, which no other thread of the program lets through and nothing else sends.
-const CANCELS = 64
 // More than there are workers, so that a new one needn't wait for the end of one that was cancelled.
 const PLACES_ALONE = 32
 
@@ -475,9 +451,10 @@ let front = 0
 // Whether they get no worker, so that the program's thread has to run them.
 let isStuck = false
 let made = 0
-// The most that work at once, -1 before the first job; and the file that wakes the program.
+// The most that work at once, -1 before the first job; the file that wakes the program, and the one that is written to for that.
 let most = -1
 let wakes: i64 = -1
+let tells: i64 = -1
 // What came last, which the program takes before it asks for more: the worker, or the job alone where it has none.
 let cameBy: Worker | null = null
 let cameOf: Job | null = null
@@ -491,20 +468,13 @@ function unmapAt(at: i64, size: i64) {
 function prepare() {
   most = 0
   const at = mapping((PLACES_ALONE * WORKER_BYTES) as i64)
-  // Neither a read of it waits nor does another program have it.
-  const fd = sys(EVENTFD2, 0, 0x80800)
-  if at < 0 || fd < 0 { return }
+  if at < 0 { return }
+  const ways = makeWays(at, PLACES_ALONE)
+  if ways == null { return }
   // No source has that number, so the loop only wakes.
-  if net_watch(fd as% i32, 0, 1, -1) < 0 { return }
-  const action = zeros(32)
-  putLong(action, 0, __end_address__())
-  // Like `linux.vl:hear`, and with all signals held back meanwhile.
-  putLong(action, 8, 0x14000004)
-  putLong(action, 24, -1)
-  if sys(SIGACTION, CANCELS as i64, __bytes_address__(action), 0, 8) < 0 {
-    return
-  }
-  wakes = fd
+  if net_watch(ways[0] as% i32, 0, 1, -1) < 0 { return }
+  wakes = ways[0]
+  tells = ways[1]
   for k in 0 until PLACES_ALONE {
     workers.push(
       {
@@ -566,7 +536,7 @@ function hand() {
     __shared_set__(w.line + AT as i64, job.at)
     __shared_set__(w.line + STATE as i64, GIVEN as i64)
     if w.isThere {
-      wake(w)
+      wakeWorker(w.line)
     } else if !begins(w) {
       w.job = null
       __shared_set__(w.line + AT as i64, 0)
@@ -576,31 +546,18 @@ function hand() {
       if ending() != null { continue }
       if workers.some((w) => w.isLost) { return }
       isStuck = true
-      const one = zeros(8)
-      one[0] = 1
-      sys(WRITE, wakes, __bytes_address__(one), 8)
+      wakeProgram(tells)
       return
     }
     next()
   }
 }
 
-function wake(w: Worker) { sys(FUTEX, w.line + STATE as i64, 129, 1) }
-
 // Whether there is a thread for `w` now.
 function begins(w: Worker): boolean {
-  __shared_set__(w.line + WAKES as i64, wakes + 1)
-  __shared_set__(w.line + QUIET as i64, -1)
-  __shared_set__(w.line + LOUD as i64, 0x7fffffffffffffff)
-  __shared_set__(w.line + ONE as i64, 1)
+  __shared_set__(w.line + WAKES as i64, tells + 1)
   for at in [BEGAN, ENDS, LOST] { __shared_set__(w.line + at as i64, 0) }
-  w.isThere = startQuiet(w.line)
-  // The program's own thread and its helpers have their turn first. The system gives 20 less a thread's number, where a higher one comes later.
-  // No number, as of a thread that is gone already, would mean this one.
-  const id = __shared_get__(w.line)
-  if w.isThere && id != 0 {
-    sys(SETPRIORITY, 0, id, 30 - sys(GETPRIORITY, 0, 0))
-  }
+  w.isThere = startThread(w.line)
   return w.isThere
 }
 
@@ -633,16 +590,11 @@ function clear(w: Worker) {
   w.isLost = false
 }
 
-// The place of a worker that is at the last step of its end, for which this waits, or null.
+// The place of a worker that is at the last step of its end, for which this waits where that is short, or null.
 function ending(): Worker | null {
   const w = workers.find((w) => w.isLost && isEnding(w))
-  if w == null { return null }
-  while w.isLost {
-    const id = __shared_get__(w.line)
-    // The system wakes who waits there, and not by the address in this process alone.
-    if id != 0 { sys(FUTEX, w.line, 0, id & 0xffffffff) }
-    clear(w)
-  }
+  if w == null || !waitUntilGone(w.line) { return null }
+  clear(w)
   return w
 }
 
@@ -666,7 +618,7 @@ function cancel(id: i32) {
       w.job = null
       w.isLost = true
       __shared_set__(w.line + LOST as i64, 1)
-      sys(TGKILL, sys(GETPID), __shared_get__(w.line), CANCELS as i64)
+      endWorker(w.line)
     } else {
       free(w)
     }
@@ -679,14 +631,13 @@ function cancel(id: i32) {
 function free(w: Worker) {
   w.job = null
   __shared_set__(w.line + STATE as i64, IDLE as i64)
-  if front == waiting.length { wake(w) }
+  if front == waiting.length { wakeWorker(w.line) }
 }
 
 // The number of a job that is over, or 0.
 function came(): i32 {
   if wakes < 0 { return 0 }
-  const all = zeros(8)
-  sys(READ, wakes, __bytes_address__(all), 8)
+  takeWakes(wakes)
   sweep()
   hand()
   for w in workers {
@@ -745,13 +696,9 @@ function bring(to: i32) {
 let worksAt: i64 = 0
 let hasGiven = false
 
-function signals(line: i64, which: i32) {
-  sys(SIGPROCMASK, 2, line + which as i64, 0, 8)
-}
-
 function serveAlone(line: i64, isEnd: boolean) {
   if isEnd {
-    signals(line, QUIET)
+    noEnd(line)
     // Where it stopped by itself, the program still reads the input.
     if __shared_get__(line + LOST as i64) != 0 {
       giveBack(line)
@@ -764,7 +711,7 @@ function serveAlone(line: i64, isEnd: boolean) {
     tellOf(line, ENDS, 1)
     return
   }
-  signals(line, QUIET)
+  noEnd(line)
   worksAt = line
   __shared_set__(line + BEGAN as i64, 1)
   while true {
@@ -780,24 +727,22 @@ function serveAlone(line: i64, isEnd: boolean) {
       __shared_set__(line + AT as i64, 0)
       hasGiven = false
       const entry = __shared_get__(line + JOB as i64) as% i32
-      signals(line, LOUD)
+      letEnd(line)
       __run_job__(entry)
-      signals(line, QUIET)
+      noEnd(line)
       if !hasGiven {
         __shared_set__(line + RESULT_BYTES_AT as i64, -1)
         tellOf(line, STATE, OVER)
       }
     } else {
       if state == IDLE as i64 { giveBack(line) }
-      // Here it takes the signal that came as it was done with a job which was just cancelled.
-      signals(line, LOUD)
-      sys(FUTEX, line + STATE as i64, 128, state)
-      signals(line, QUIET)
+      // Here it ends where that was asked as it was done with a job which was just cancelled.
+      waitForJob(line, state)
     }
   }
 }
 
-// No signal comes while it does this, so a mapping is always either in the line or gone.
+// It isn't ended while it does this, so a mapping is always either in the line or gone.
 function giveBack(line: i64) {
   unmapAt(
     __shared_get__(line + HELD as i64),
@@ -814,11 +759,11 @@ function giveBack(line: i64) {
 // Changes a word, and wakes the program.
 function tellOf(line: i64, which: i32, to: i32) {
   __shared_set__(line + which as i64, to as i64)
-  sys(WRITE, __shared_get__(line + WAKES as i64) - 1, line + ONE as i64, 8)
+  tellProgram(line)
 }
 
 function giveAlone(at: i32, size: i32) {
-  signals(worksAt, QUIET)
+  noEnd(worksAt)
   const to = mapping(size as i64)
   if to < 0 { return }
   __copy_at__(to, __memory_address__(at), size as i64)

@@ -1,0 +1,125 @@
+// What the threads of a native program ask of the system, on Linux (docs/architecture/native-threads.md): `threads.vl` has all that is the
+// same on every system. `mac_thread_calls.vl` has a function of the same name for each.
+//
+// A worker may be ended at any instruction between `letEnd` and `noEnd`, by a signal that no other thread of the program lets through.
+
+import {
+  EVENTFD2,
+  FUTEX,
+  GETPID,
+  GETPRIORITY,
+  READ,
+  SETPRIORITY,
+  SIGACTION,
+  SIGPROCMASK,
+  TGKILL,
+  WRITE,
+  putLong,
+  sys,
+  zeros,
+} from "std:native/linux"
+import { LOUD, ONE, QUIET, STATE, WAKES } from "std:native/thread_lines"
+
+// How memory is mapped that is private to this process, of no file, and not set aside.
+export const MAPS: i64 = 0x4022
+
+// What ends a worker. Nothing else sends it.
+const CANCELS = 64
+
+// Starts a thread with that line, which no signal reaches: whether there is one. So those that the program hears come to its own thread.
+export function startThread(line: i64): boolean {
+  const isWorker = __shared_get__(line + WAKES as i64) > 0
+  __shared_set__(line + QUIET as i64, -1)
+  __shared_set__(
+    line + LOUD as i64,
+    if isWorker { 0x7fffffffffffffff } else { -1 },
+  )
+  __shared_set__(line + ONE as i64, 1)
+  const all = zeros(8)
+  for i in 0 until 8 { all[i] = 255 }
+  const before = zeros(8)
+  sys(SIGPROCMASK, 2, __bytes_address__(all), __bytes_address__(before), 8)
+  const r = __start_thread__(line)
+  sys(SIGPROCMASK, 2, __bytes_address__(before), 0, 8)
+  // The program's own thread and its helpers have their turn before a worker. The system gives 20 less a thread's number, where a higher one comes later.
+  // No number, as of a thread that is gone already, would mean this one.
+  const id = __shared_get__(line)
+  if isWorker && r >= 0 && id != 0 {
+    sys(SETPRIORITY, 0, id, 30 - sys(GETPRIORITY, 0, 0))
+  }
+  return r >= 0
+}
+
+// Makes what the workers need, whose `count` lines begin at `lines`: the files by which the program hears of them and they tell it,
+// or null.
+export function makeWays(_lines: i64, _count: i32): i64[] | null {
+  // Neither a read of it waits nor does another program have it.
+  const fd = sys(EVENTFD2, 0, 0x80800)
+  if fd < 0 { return null }
+  const action = zeros(32)
+  putLong(action, 0, __end_address__())
+  // Like `linux.vl:hear`, and with all signals held back meanwhile.
+  putLong(action, 8, 0x14000004)
+  putLong(action, 24, -1)
+  const r = sys(SIGACTION, CANCELS as i64, __bytes_address__(action), 0, 8)
+  return if r < 0 { null } else { [fd, fd] }
+}
+
+// Has the program's loop go on, and takes from the file all that made it do so.
+export function wakeProgram(fd: i64) {
+  const one = zeros(8)
+  one[0] = 1
+  sys(WRITE, fd, __bytes_address__(one), 8)
+}
+export function takeWakes(fd: i64) {
+  sys(READ, fd, __bytes_address__(zeros(8)), 8)
+}
+
+// The same by the worker with that line.
+export function tellProgram(line: i64) {
+  sys(WRITE, __shared_get__(line + WAKES as i64) - 1, line + ONE as i64, 8)
+}
+
+// Has a helper wait while the low 32 bits of `word` are those of `seen`, or for less; and wakes all `count` that do, whose lines
+// begin at `lines`.
+export function waitForCall(_line: i64, word: i64, seen: i64) {
+  sys(FUTEX, word, 128, seen & 0xffffffff)
+}
+export function wakeHelpers(word: i64, _lines: i64, _count: i32) {
+  sys(FUTEX, word, 129, 0x7fffffff)
+}
+
+// Has a worker wait while its state is `seen`, or for less. It may be ended meanwhile.
+export function waitForJob(line: i64, seen: i64) {
+  letEnd(line)
+  sys(FUTEX, line + STATE as i64, 128, seen)
+  noEnd(line)
+}
+export function wakeWorker(line: i64) {
+  sys(FUTEX, line + STATE as i64, 129, 1)
+}
+
+export function letEnd(line: i64) {
+  sys(SIGPROCMASK, 2, line + LOUD as i64, 0, 8)
+}
+export function noEnd(line: i64) {
+  sys(SIGPROCMASK, 2, line + QUIET as i64, 0, 8)
+}
+
+// Ends the worker with that line, whose `LOST` says so already, once it may be ended.
+export function endWorker(line: i64) {
+  sys(TGKILL, sys(GETPID), __shared_get__(line), CANCELS as i64)
+}
+
+// Waits for the last step of a thread that ends: whether it is gone.
+export function waitUntilGone(line: i64): boolean {
+  while true {
+    const id = __shared_get__(line)
+    if id == 0 { return true }
+    // The system wakes who waits there, and not by the address in this process alone.
+    sys(FUTEX, line, 0, id & 0xffffffff)
+  }
+}
+
+// What the thread does that ends others. There is none here.
+export function endOthers(_line: i64) {}

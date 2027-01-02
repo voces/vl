@@ -10,7 +10,9 @@ import {
   A1,
   A2,
   A4,
+  Asm,
   FRAME,
+  LibraryThreads,
   S0,
   S1,
   STACK,
@@ -31,14 +33,26 @@ import {
   system,
   whenIs,
 } from "./asm"
+import {
+  CLASS,
+  ENDER,
+  FROM,
+  GONE,
+  HANDLE,
+  LOST,
+  LOUD,
+  MAY,
+  OVER_AT,
+  PORT,
+  TILL,
+  WAKES,
+} from "./thread_lines"
+import { ATOMIC_GET, ATOMIC_SET } from "./system"
 import { JOB_ENTRIES } from "../check_intrinsics"
 
 // `CLONE_VM`, `_FS`, `_FILES`, `_SIGHAND`, `_THREAD`, `_SYSVSEM`, `_PARENT_SETTID` and `_CHILD_CLEARTID`: the system writes the thread's
 // number at an address, and a 0 once it is gone.
 const AS_THREAD = 0x350f00
-
-// Where the line of a thread says which signals it holds back while it makes its constants (`threads.vl:LOUD`).
-export const SIGNALS_AT = 48
 
 // Writes the code of `Runtime.startThread`, `runJob` and `over`. `first` is the label of what the variables begin with.
 export function writeThreads(g: Gen, first: i32) {
@@ -50,6 +64,8 @@ export function writeThreads(g: Gen, first: i32) {
   const child = newLabel(a)
   const back = newLabel(a)
   const own = newLabel(a)
+  const serves = newLabel(a)
+  const library = a.m.threads
   enter(a, g.runtime.startThread, "__start_thread__")
   for r in [S0, S1] { a.m.push(a, r) }
   mov(a, S0, A0)
@@ -58,14 +74,24 @@ export function writeThreads(g: Gen, first: i32) {
   mapMemory(a)
   a.m.goIf(a, { isBelow0: T0 }, true, back)
   a.m.address(a, S1, memAt(T0, STACK_BYTES))
-  movImm(a, A0, AS_THREAD)
-  mov(a, A1, S1)
-  // Which of the last ones has the address for the end depends on the processor.
-  mov(a, T2, S0)
-  mov(a, A4, S0)
-  mov(a, A2, S0)
-  system(a, a.m.calls.clone)
-  whenIs(a, T0, "eq", 0, child)
+  if library == null {
+    movImm(a, A0, AS_THREAD)
+    mov(a, A1, S1)
+    // Which of the last ones has the address for the end depends on the processor.
+    mov(a, T2, S0)
+    mov(a, A4, S0)
+    mov(a, A2, S0)
+    system(a, a.m.calls.clone)
+    whenIs(a, T0, "eq", 0, child)
+  } else {
+    // Where its handle goes, how it is made, its first code, and what that gets, which is the block with the line in it.
+    mov(a, memAt(S1, HELPER_AT), S0)
+    a.m.address(a, A0, memAt(S0, HANDLE))
+    movImm(a, A1, 0)
+    a.m.labelAddress(a, T2, child)
+    mov(a, A4, S1)
+    system(a, a.m.calls.clone)
+  }
   a.m.goIf(a, { isBelow0: T0 }, false, back)
   // There is no thread, so nobody has the stack.
   a.m.push(a, T0)
@@ -76,7 +102,12 @@ export function writeThreads(g: Gen, first: i32) {
   a.m.giveBack(a)
   bind(a, child)
   enter(a, newLabel(a), "__thread__", false)
-  mov(a, THREAD, S1)
+  if library == null {
+    mov(a, THREAD, S1)
+  } else {
+    library.enter(a)
+    mov(a, S0, memAt(THREAD, HELPER_AT))
+  }
   mov(a, STACK, THREAD)
   a.m.address(a, T1, memAt(THREAD, STACK_SPARE - STACK_BYTES))
   mov(a, STACK_LIMIT, T1)
@@ -85,33 +116,54 @@ export function writeThreads(g: Gen, first: i32) {
   a.m.address(a, A0, globalAt(0))
   movImm(a, T1, 8 * g.p.globals.length as i64)
   a.m.copyBytes(a)
+  if library != null { beginByLibrary(g, library, first, serves, room) }
   makeHeap(g, () => { a.m.jump(a, g.runtime.over) })
   movImm(a, FRAME, 0)
   if room > 0 { changeBy(a, "sub", STACK, room) }
   // From here on the thread can end as one whose job stopped does.
-  movImm(a, A0, 2)
-  mov(a, A1, memAt(THREAD, HELPER_AT))
-  changeBy(a, "add", A1, SIGNALS_AT)
-  movImm(a, T2, 0)
-  movImm(a, A4, 8)
-  system(a, a.m.calls.sigprocmask)
+  if library == null {
+    movImm(a, A0, 2)
+    mov(a, A1, memAt(THREAD, HELPER_AT))
+    changeBy(a, "add", A1, LOUD)
+    movImm(a, T2, 0)
+    movImm(a, A4, 8)
+    system(a, a.m.calls.sigprocmask)
+  } else {
+    letEnd(g, library)
+  }
   for s in jobs.ready { callOf(a, fnLabel(g, s), room) }
+  bind(a, serves)
   mov(a, A0, memAt(THREAD, HELPER_AT))
   callOf(a, fnLabel(g, jobs.serve), room)
   // A job stopped, or the code that makes the constants, or there is no memory for them. What the thread left on the stack is over. `serve`
   // hears of it by the same address below 0, and makes no object then.
   bind(a, g.runtime.over)
+  if library != null { library.atBase(a) }
   a.m.address(a, STACK, memAt(THREAD, -room))
   movImm(a, FRAME, 0)
   mov(a, A0, memAt(THREAD, HELPER_AT))
   a.m.negate(a, A0)
   callOf(a, fnLabel(g, jobs.serve), room)
+  if library != null {
+    mov(a, S0, memAt(THREAD, HELPER_AT))
+    mov(a, S1, memAt(S0, ENDER))
+  }
   unmap(g, () => { mov(a, A0, memAt(THREAD, MAPPED_AT)) }, null)
   // Without a stack from here on.
   unmap(g, () => { a.m.address(a, A0, memAt(THREAD, -STACK_BYTES)) }, size)
-  movImm(a, A0, 0)
-  system(a, a.m.calls.endThread)
-  does(a, "stop", NONE, NONE, 0)
+  if library == null {
+    movImm(a, A0, 0)
+    system(a, a.m.calls.endThread)
+    does(a, "stop", NONE, NONE, 0)
+  } else {
+    const isHelper = newLabel(a)
+    whenIs(a, memAt(S0, WAKES), "eq", 0, isHelper)
+    share(a, GONE)
+    mov(a, A0, S1)
+    system(a, library.signal)
+    bind(a, isHelper)
+    library.leave(a)
+  }
   // The signal that ends the thread of a job that is cancelled. Another program may send it to this program's own
   // thread, which ends with the code that a shell gives for it.
   enter(a, g.runtime.ended, "__ended__", false)
@@ -134,6 +186,73 @@ export function writeThreads(g: Gen, first: i32) {
     bind(a, other)
   }
   a.m.giveBack(a)
+}
+
+// The thread that ends others goes on to `serves` here, before there is a heap. Its line, in `S0`, gets what it has to know of the code.
+// Each kind has its own class of work: 0x21 is that of what a person waits for, and 0x11 of what may take long.
+function beginByLibrary(
+  g: Gen,
+  library: LibraryThreads,
+  codeEnd: i32,
+  serves: i32,
+  room: i32,
+) {
+  const a = g.a
+  const isHelper = newLabel(a)
+  const isWorker = newLabel(a)
+  const known = newLabel(a)
+  whenIs(a, memAt(S0, WAKES), "eq", 0, isHelper)
+  whenIs(a, memAt(S0, WAKES), "gt", 0, isWorker)
+  const places = [
+    { at: FROM, label: g.tables.code },
+    { at: TILL, label: codeEnd },
+    { at: OVER_AT, label: g.runtime.over },
+  ]
+  for p in places {
+    a.m.labelAddress(a, T1, p.label)
+    mov(a, memAt(S0, p.at), T1)
+  }
+  setClass(a, library, 0x21)
+  movImm(a, FRAME, 0)
+  if room > 0 { changeBy(a, "sub", STACK, room) }
+  a.m.jump(a, serves)
+  bind(a, isHelper)
+  setClass(a, library, null)
+  a.m.jump(a, known)
+  bind(a, isWorker)
+  setClass(a, library, 0x11)
+  bind(a, known)
+}
+
+// The class that the line says where `to` is null.
+function setClass(a: Asm, library: LibraryThreads, to: i64 | null) {
+  if to == null { mov(a, A0, memAt(S0, CLASS)) } else { movImm(a, A0, to) }
+  movImm(a, A1, 0)
+  system(a, library.setClass)
+}
+
+// From here on a worker may be ended, which finds here that it was asked to before.
+function letEnd(g: Gen, library: LibraryThreads) {
+  const a = g.a
+  const isHelper = newLabel(a)
+  mov(a, S0, memAt(THREAD, HELPER_AT))
+  whenIs(a, memAt(S0, WAKES), "eq", 0, isHelper)
+  system(a, library.self)
+  mov(a, A1, T0)
+  write(a, PORT)
+  share(a, MAY)
+  a.m.atomic(a, ATOMIC_GET, 3, memAt(S0, LOST), [], "i64", T0)
+  whenIs(a, T0, "ne", 0, g.runtime.over)
+  bind(a, isHelper)
+}
+
+// Writes 1, or `A1`, to the word at `at` of the line in `S0`, for all threads to see.
+function share(a: Asm, at: i32) {
+  movImm(a, A1, 1)
+  write(a, at)
+}
+function write(a: Asm, at: i32) {
+  a.m.atomic(a, ATOMIC_SET, 3, memAt(S0, at), [A1], "i64", null)
 }
 
 // Gives the system back the mapping at the address that `at` puts in `A0`, of `size` bytes, or as many as the block says.
