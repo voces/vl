@@ -801,7 +801,6 @@ function asTests(): Tests | null {
   const errors = numbers[0] as i64
   // No program that a test starts gets the file.
   sys(FCNTL, errors, 2, 1)
-  endWithStarter()
   return {
     errors,
     first: numbers[1],
@@ -1139,7 +1138,10 @@ function step(b: Beside): boolean | i64 {
     b.open[i] = -1
   }
   const isOpen = b.open[1] >= 0 || b.open[2] >= 0
-  if isOpen && !(b.isDropped && b.ended >= 0) { return false }
+  if isOpen && !(b.isDropped && b.ended >= 0) {
+    askAgain(b.poll)
+    return false
+  }
   // Once is enough, and the system refuses a second time.
   if b.ended >= 0 { watchIn(b.poll, 1, b.ended, 1, 0) }
   const status = zeros(4)
@@ -1151,7 +1153,10 @@ function step(b: Beside): boolean | i64 {
     if b.ended < 0 { 0 } else { 1 },
     __bytes_address__(used),
   )
-  if r == 0 { return false }
+  if r == 0 {
+    askAgain(b.poll)
+    return false
+  }
   for fd in [...b.open, b.ended, b.poll] {
     if fd >= 0 { close(fd) }
   }
@@ -1393,7 +1398,7 @@ export function sharedErrors(): i64 {
 export function closeFile(fd: i64) { close(fd) }
 
 // Starts the program at `path` beside this one, with its name and arguments in `argv`: its process. It reads nothing,
-// and writes to the files `out` and `err`.
+// and writes to the files `out` and `err`. It ends when this program ends, in any way.
 export function startBeside(path: u8[], argv: u8[][], out: i64, err: i64): i64 {
   const none = openFile("/dev/null".bytes(), 0)
   if none < 0 { return none }
@@ -1428,13 +1433,14 @@ function startOn(path: u8[], argv: u8[][], streams: i64[]): i64 {
   for fd, i in streams {
     if fd == i as i64 { sys(FCNTL, fd, 2, 0) }
   }
-  return startIn([path], [], argv, environment([]), "child", streams)
+  return startIn([path], [], argv, environment([]), "tied", streams)
 }
 
 // Ends the program of `process`, which `startBeside` started.
 export function endBeside(process: i64) {
   sys(KILL, process, 9)
   const _ = sys(WAIT4, process)
+  untie(process)
 }
 
 // Waits for the end of any program that `startBeside` started: its process, or an error, and its exit code, which is
@@ -1445,6 +1451,7 @@ export function nextEnded(): { process: i64, code: i32 } {
     const process = sys(WAIT4, -1, __bytes_address__(status), 2)
     const how = word(status, 0)
     if process < 0 || (how & 255) != 127 {
+      untie(process)
       return { process, code: exitCode(how) }
     }
     if how >> 8 == SIGSTOP { return { process, code: PAUSED } }
@@ -1461,13 +1468,17 @@ export function pause() {
 }
 export function goOn(process: i64) { sys(KILL, process, SIGCONT) }
 
+// Has `wait4` tell of a program that was started in any way.
+const OF_ANY_KIND = 0x40000000
 // How `process` has ended or stopped, as the system says it, or -1 for neither; where `waits`, once it has.
 export function stateOf(process: i64, waits: boolean): i32 {
   const status = zeros(4)
-  // Of a program that this one started in any way.
-  const how = 0x40000000 | (if waits { 0 } else { 1 })
+  const how = OF_ANY_KIND | (if waits { 0 } else { 1 })
   const r = sys(WAIT4, process, __bytes_address__(status), how)
-  return if r > 0 { word(status, 0) } else { -1 }
+  if r <= 0 { return -1 }
+  const state = word(status, 0)
+  if (state & 127) != 127 { untie(process) }
+  return state
 }
 export function codeOfState(how: i32): i32 { return exitCode(how) }
 
@@ -1717,7 +1728,6 @@ export const CLONE = 56
 const SIGPROCMASK = 14
 const GETCWD = 79
 const PTRACE = 101
-const GETPPID = 110
 const SIGTIMEDWAIT = 128
 const PRCTL = 157
 const GETDENTS64 = 217
@@ -1767,11 +1777,46 @@ function namesIn(fd: i64): u8[][] | i64 {
   }
 }
 
-// Has the system end this program when the one that started it ends. Where that is `starter` and has ended already, this
-// ends it.
-export function endWithStarter(starter: i64 = 0) {
-  sys(PRCTL, 1, 9)
-  if starter != 0 && sys(GETPPID) != starter { end(1) }
+// Has the system end this program when the one that started it ends.
+export function endWithStarter() { sys(PRCTL, 1, 9) }
+
+// The path of the file that this program was started from.
+export function ownFile(): u8[] { return "/proc/self/exe".bytes() }
+
+// How many bytes of memory this program has now.
+export function memoryUsed(): i64 {
+  const all = fs_read("/proc/self/statm".bytes())
+  const at = all.indexOf(' ' as% u8)
+  return if at < 0 { 0 } else { numberIn(all.slice(at + 1, all.length)) * 4096 }
+}
+
+// How many bytes of memory new programs can have, as the system says and as the container's limit leaves, or below 0 where neither is known.
+export function memoryFree(): i64 {
+  const head = "MemAvailable:".bytes()
+  const all = fs_read("/proc/meminfo".bytes())
+  let free: i64 = -1
+  let from = 0
+  for c, i in all {
+    if c != '\n' { continue }
+    const line = all.slice(from, i)
+    from = i + 1
+    if line.length < head.length || !same(line.slice(0, head.length), head) {
+      continue
+    }
+    let at = head.length
+    while at < line.length && line[at] == ' ' { at += 1 }
+    free = numberIn(line.slice(at, line.length)) * 1024
+  }
+  // What a container may take, `max` where it has no limit.
+  const most = fs_read("/sys/fs/cgroup/memory.max".bytes())
+  const used = fs_read("/sys/fs/cgroup/memory.current".bytes())
+  if most.length == 0 || used.length == 0 || most[0] < '0' || most[0] > '9' {
+    return free
+  }
+  const left = numberIn(most) - numberIn(used)
+  // One can have more than it may for a moment.
+  if left < 0 { return 0 }
+  return if free < 0 || left < free { left } else { free }
 }
 
 // How many processors this program may use.
@@ -2048,6 +2093,7 @@ function watchIn(poll: i64, how: i64, fd: i64, asks: i32, tag: i64): i64 {
 
 // The processor's number in a program's file.
 export const PROCESSOR = 62
+export const IS_MAC = false
 
 // Where the addresses of the arguments stand, this program's name first, and those of the variables.
 function argumentsAt(): i64 { return __start_address__() + 8 }
@@ -2120,6 +2166,8 @@ function startIn(
 }
 // Does what is to do once a program of `startIn` has ended.
 function untie(_pid: i64) {}
+// Lets what watches `poll` see that nothing is ready there any more.
+function askAgain(_poll: i64) {}
 
 // A file that can be read once `pid` has ended, or below 0.
 function endOf(pid: i64): i64 { return sys(PIDFD_OPEN, pid) }

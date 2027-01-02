@@ -1589,7 +1589,8 @@ print(keep("a")) // prints a
 
 These cases differ:
 - **A `new` type** ([T10.2](#t10-2)) fits only `_` and a pattern that names it. It does not fit its base
-  type. A name bound by `infer` can stand for a `new` type.
+  type. Inside a list, map, set or record pattern it does, although a test of a value may be refused there
+  ([narrowing.md §N2.2](narrowing.md#n2-2)). A name bound by `infer` can stand for a `new` type.
 - **`record`** fits one record type, **`function`** one function type, and a **list, map or set**
   pattern one list, map or set type, `readonly` or not ([records.md §T4.9](records.md#t4-9)). A union
   of such types does not fit.
@@ -1763,7 +1764,8 @@ and each call is checked against them.
 **Tests on values.** `x is P`, where `P` is a type parameter, an `infer` name or the type name of a
 walk, tests against the type `P` has in that call ([narrowing.md §N2.7](narrowing.md#n2-7)).
 - Where the test holds, `x` is a `P`. Where it fails, `x` keeps its type.
-- A value does not fit a `new` type unless it already has that type ([T10.2](#t10-2)).
+- A value does not fit a `new` type unless it already has that type ([T10.2](#t10-2)). Where only the name keeps
+  it from fitting, the call may be refused ([narrowing.md §N2.2](narrowing.md#n2-2)).
 - If every value of `x` fits in that call, or none does, the answer is a constant.
 - In a function with type parameters, `P` can also be `typeof v`, where `v` is a variable of the function and has no
   written type. If the type of `v` depends on the call, a test that never holds in one call is `false` there, with no
@@ -2744,6 +2746,11 @@ A `new` type over several types cannot:
 type N = new (i32 | string)
 type U = N | "none" // refused: `"none"` and `N` are the same at run time
 ```
+
+**In `==`, tests and casts.** If only the name of a `new` type could decide the answer, `==`
+([expressions.md §E3.1a](expressions.md#e3-1a)), a test, a `match` pattern
+([narrowing.md §N2.2](narrowing.md#n2-2)) or a cast ([expressions.md §E8.6](expressions.md#e8-6)) is refused. A test
+of a value of one type is the exception: the types can answer it.
 
 > Why: Passing one kind of id where another is expected is the mistake a `new` type exists to catch.
 > A literal needs no `as` because it has no earlier meaning to confuse. A `new` type leaves no mark on

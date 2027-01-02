@@ -82,8 +82,7 @@ from it, as a `let`, an empty list or a result, takes the nominal type (`asTyped
 what the test showed. Where it meets others, in a choice, a loop or several results, `namesMeeting` says the name of what
 they are together. A function inside takes it at its nominal type, with what the test showed as a
 fact beside it (`functions.vl:keepsWhole`). A string takes it as what the test
-left, so a `toString` can write its own `self`. A field that a test of its record took at the base of its nominal type has its
-name there too, but a variable takes the base from it (`values.vl:isOfSeveral`).
+left, so a `toString` can write its own `self`.
 
 What follows `?.` in one chain, its calls, reads and indexes, runs only where the value before it is
 one (T5.2a). `exprs.vl:guardOf` finds the first `?.` of a chain, and `optional` tests its receiver once

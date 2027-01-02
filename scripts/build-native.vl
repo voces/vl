@@ -6,10 +6,11 @@
 // Siblings: scripts/refresh-compiler.sh makes the wasm compiler of the same sources; scripts/native.vl makes a native
 // program of any file, and grades them
 //
-//     vl run --compiler build/vl-compiler.wasm scripts/build-native.vl [-- [--fresh] [--arm64]]
+//     vl run --compiler build/vl-compiler.wasm scripts/build-native.vl [-- [--fresh] [--arm64|--macos]]
 //
 //   --fresh   by the seed in any case
 //   --arm64   `build/vl-native-arm64`, for Linux on 64-bit ARM; where this machine can't run it, it isn't tried
+//   --macos   `build/vl-native-macos`, for Macs with Apple silicon, likewise
 //
 // `VL_NATIVE=build/vl-native bash scripts/vl-test.sh` runs the tests with it.
 
@@ -71,11 +72,14 @@ function sources(): string {
 
 const args = programArgs()
 if !(args is string[]) { die("build-native: " + args.msg, 2) }
+const isMac = hasFlag(args, "--macos")
 const isArm = hasFlag(args, "--arm64")
+// Whether it is for this machine.
+const isOwn = !isMac && !isArm
 const isFresh = hasFlag(args, "--fresh")
 // What builds it, if it is there.
 const OWN = "build/vl-native"
-const OUT = if isArm { "build/vl-native-arm64" } else { OWN }
+const OUT = if isMac { OWN + "-macos" } else if isArm { OWN + "-arm64" } else { OWN }
 
 must(host, ["run", "--compiler", seed, "scripts/gen-std.vl"])
 // A build belongs to its sources where the file beside it has both digests.
@@ -92,7 +96,7 @@ const next = OUT + ".next"
 const ownBuild = [
   "build",
   MAIN,
-  if isArm { "--target=linux-arm64" } else { "--target=linux-x64" },
+  "--target=\{if isMac { "macos-arm64" } else if isArm { "linux-arm64" } else { "linux-x64" }}",
   "--gc=throughput",
   "-o",
   next,
@@ -100,7 +104,7 @@ const ownBuild = [
 // For another processor it is done by the one of these sources or not at all.
 const byItself = !isFresh
   && exists(OWN)
-  && (!isArm || readTextFile(OWN + ".key") == keyOf(OWN))
+  && (isOwn || readTextFile(OWN + ".key") == keyOf(OWN))
   && ran(OWN, ownBuild).code == 0
 if !byItself {
   must(
@@ -111,7 +115,7 @@ if !byItself {
       seed,
       "scripts/native.vl",
       "--",
-      ...(if isArm { ["--arm64"] } else { [] }),
+      ...(if isMac { ["--macos"] } else if isArm { ["--arm64"] } else { [] }),
       "build",
       MAIN,
       next,
@@ -120,7 +124,7 @@ if !byItself {
 }
 const says = runProgram(next, ["run", "-e", "print(6 * 7)"], env: std)
 if says is IoError {
-  if !isArm { die("build-native: " + says.msg, 2) }
+  if isOwn { die("build-native: " + says.msg, 2) }
 } else if decodeUtf8Lossy(says.stdout) != "42\n" {
   die(
     "build-native: \{next} doesn't run a program:\n\{decodeUtf8Lossy(says.stderr)}",

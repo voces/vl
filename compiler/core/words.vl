@@ -38,6 +38,7 @@ import {
   AskedLabel,
   AskedLeft,
   AskedName,
+  AskedNamed,
   AskedNoMethod,
   AskedPair,
   AskedPart,
@@ -78,14 +79,18 @@ import {
   typeAt,
 } from "./table"
 import {
+  isNew,
   isSmall,
   isWhole,
   membersOf,
+  nameless,
+  rootOf,
   same,
   shapeOf,
   showType,
   smallRange,
   structure,
+  unionOf,
 } from "./shapes"
 import { fieldOf, isIntegerOp, mixes } from "./joins"
 import { endsWith, join, replaceAll, split, startsWith } from "std:str"
@@ -93,6 +98,7 @@ import { bare, isNum, placeText } from "./values"
 import { namesOf, tornBetween } from "./deliver"
 import {
   dropsTask,
+  holdsName,
   isTask,
   kindOf,
   knownAs,
@@ -100,7 +106,7 @@ import {
   noObject,
   ownOf,
 } from "./fits"
-import { unproved } from "./types"
+import { isWide, unproved } from "./types"
 import { DISCARD, nodeAt, nodeTokOf, tokCol, tokLine } from "./tree"
 
 // How the sentence about a value without a text begins, and what it adds.
@@ -145,6 +151,7 @@ export function words(ts: Types, a: Asked): string {
   if a is AskedPair {
     return ofPair(ts, a, showType(ts, a.left), showType(ts, a.right))
   }
+  if a is AskedNamed { return ofNamed(ts, a, "x") }
   if a is AskedCount { return ofCount(a) }
   if a is AskedLeft { return ofLeft(a) }
   if a is AskedLabel { return ofLabel(a) }
@@ -926,6 +933,91 @@ export function wholeQuotient(l: string, r: string): string {
     + " / "
     + r
     + "` to keep it"
+}
+
+// A test, a cast or an equality that only a name decides. `x` is the value of a cast as the text has it.
+export function ofNamed(ts: Types, a: AskedNamed, x: string): string {
+  const part = showType(ts, a.part)
+  const beside = showType(ts, a.beside)
+  const same = "`" + part + "` and `" + beside + "` are the same at run time"
+  const ms = membersOf(ts, a.left)
+  if a.op == "==" || a.op == "!=" {
+    const isPart = kindOf(ts, a.part).form == "new"
+    const name = if isPart { part } else { beside }
+    // The side that an `as` makes one of that name.
+    const ns = membersOf(ts, if isPart { a.right } else { a.left })
+    const isOnly = (all: i32[]) => all.every((m) => m == NULL || m == (if isPart { a.beside } else { a.part }))
+    return "cannot compare "
+      + showType(ts, a.left)
+      + " with "
+      + showType(ts, a.right)
+      + ": "
+      + same
+      + ", and only the name tells them apart — "
+      + (if !isOnly(ns) { "declare both sides with one type" } else if ns.length == 1 { "give both sides one type: declare it, or convert with `x as " + name + "`" } else { "give both sides one type: declare it, or write `if x == null { null } else { x as "
+      + name
+      + " }`" })
+  }
+  const asks = "`"
+    + a.op
+    + " "
+    + showType(ts, a.right)
+    + "` can't be decided: "
+    + same
+    + ", and only the name tells them apart — "
+  if ms.includes(a.right) {
+    return asks
+      + "give one of the two a field that tells them apart, as `kind: \"a\"`"
+  }
+  if !ms.includes(a.part) {
+    return asks + "write `" + part + "` in place of `" + beside + "` there"
+  }
+  const isCast = a.op != "is"
+  // No cast gives a value of that name to one whose parts have other names.
+  if isNew(ts, a.beside)
+    && !isNew(ts, a.part)
+    && (holdsName(ts, a.part)
+      || holdsName(ts, rootOf(ts, a.beside)) && !isWide(ts, a.beside)) {
+    return asks + "declare both with one type"
+  }
+  const others = ms.filter((m) => m != NULL)
+  const made = membersOf(ts, nameless(ts, rootOf(ts, a.beside)))
+  const isWhole = others.every((m) => made.includes(m))
+  if a.op == "as?"
+    && ms.length > others.length
+    && (others.every((m) => m == a.part) || isWhole) {
+    return asks
+      + "write `if "
+      + x
+      + " == null { null } else { "
+      + x
+      + " as "
+      + beside
+      + " }`"
+  }
+  if isCast && a.op != "as?" && (isWhole || others.every((m) => m == a.part)) {
+    const all = showType(ts, unionOf(ts, others))
+    const to = if others.length > 1 { "(" + all + ")" } else { all }
+    return asks
+      + "write `("
+      + x
+      + " "
+      + a.op
+      + " "
+      + to
+      + ") as "
+      + beside
+      + "`"
+  }
+  if isWhole && others.length > 1 && ms.length > others.length {
+    return asks + "test for `null` first, then convert with `as " + beside + "`"
+  }
+  return asks
+    + "test `is "
+    + part
+    + "` first, then convert with `as "
+    + beside
+    + "`"
 }
 
 function ofPair(ts: Types, a: AskedPair, left: string, right: string): string {

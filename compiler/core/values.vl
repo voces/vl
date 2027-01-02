@@ -275,6 +275,7 @@ export function binding(
     brought: -1,
     whole: -1,
     wide: -1,
+    nominal: -1,
     words: -1,
     written: false,
     bare: false,
@@ -299,15 +300,6 @@ export function binding(
     ours: false,
   }
 }
-
-// What a part that a test read at another type is by its name where nothing but the record around it says it:
-// `each` has it for every one of the members of that record, which is `of`, in a variable, with the fields in `path` that
-// lead to the part. `of` is null for a choice with such a part, and then nothing says it any more.
-export type Behind = { of: Value | null, path: string[], each: NamedPart[] }
-
-// A part known as a `seen`, and by its name a `ty`, of the record `root` that it is read of or -1. Before any test it is
-// an `of`, or -1 where that record doesn't name it.
-export type NamedPart = { root: i32, of: i32, seen: i32, ty: i32 }
 
 // How the numbers in a value came there (T9.6b): a "typed" one keeps its type at any place. Else all are "written" out, also
 // in the arguments of a call that gives the value, and with "hex" one has the bits of a radix constant that spells another
@@ -370,14 +362,11 @@ export type Value = {
   // For what a test left of a value whose nominal type is made of several: the type it had, which still takes it. For a
   // meeting of values that are written out `UNNAMED`, else -1.
   named: i32,
-  // For a part that a test took for what its nominal type is made of: what it is by its name, which `==` may ask for.
-  also: Behind | null,
-  // What a test found this record to be, where its view says nothing of the types that the parts have their names of.
-  shown: Value | null,
   // For a choice by a type that nothing says, whose type is `UNKNOWN`: what each arm gives (idle.vl). Else null.
   ways: Way[] | null,
-  // The arms of a choice with constants in it, beside which no other gives a number, a text or a `boolean` of no nominal type.
-  // Else null.
+  // The arms of a choice. Else null.
+  chosen: Value[] | null,
+  // `chosen` where some are constants, and no other gives a number, a text or a `boolean` of no nominal type. Else null.
   constants: Value[] | null,
   // For a choice: the `let`s that its arms read, whose uses decide the width of their number (T2.5). Else null.
   reads: Binding[] | null,
@@ -750,8 +739,8 @@ export type Walk = {
   copies: Copy[],
   // The value of each expression that is evaluated already, for a call that takes its node.
   ready: Map<i32, Value>,
-  // Whether the sides of the `==` being built say what they are by themselves, and not by their places (`equalPair`).
-  isUnplaced: boolean,
+  // Where the `==` being built compares without the names of nominal types, two types whose names it leaves out (`exprs.vl:equalPair`).
+  bare: { part: i32, beside: i32 } | null,
   // The node whose value a loop goes over and nothing else reads, or -1.
   passing: i32,
   // The functions that stand as a part of the value which the walk gives a variable: none of them runs before
@@ -1314,7 +1303,7 @@ function madeWalk(run: Run, i: Instance): Walk {
     handing: [],
     before: null,
     ready: Map(),
-    isUnplaced: false,
+    bare: null,
     passing: -1,
     kept: [],
     late: [],
@@ -1420,9 +1409,8 @@ export function readOf(w: Walk, b: Binding, node: i32): Value {
     words: b.words,
     typed: -1,
     named: -1,
-    also: null,
-    shown: null,
     ways: null,
+    chosen: null,
     constants: null,
     reads: null,
     ours: b.ours,
@@ -1688,9 +1676,8 @@ export function plain(ty: i32, op: Opnd): Value {
     words: -1,
     typed: -1,
     named: -1,
-    also: null,
-    shown: null,
     ways: null,
+    chosen: null,
     constants: null,
     reads: null,
     ours: false,
@@ -1735,9 +1722,8 @@ export function constant(t: Tree, called: boolean): Value {
     words: -1,
     typed: -1,
     named: -1,
-    also: null,
-    shown: null,
     ways: null,
+    chosen: null,
     constants: null,
     reads: null,
     ours: false,
@@ -1998,12 +1984,11 @@ export function held(w: Walk, v: Value, mark: i32): Value {
     words: v.words,
     typed: v.typed,
     named: v.named,
-    also: v.also,
-    shown: v.shown,
     called: v.called,
     annotated: v.annotated,
     room: v.room,
     ways: v.ways,
+    chosen: v.chosen,
     constants: v.constants,
     reads: v.reads,
     ours: v.ours,
@@ -3709,29 +3694,6 @@ export function namedAmong(w: Walk, a: Value, b: Value): i32 {
   return if mayBeNull(ts, other.ty) { nullable(ts, name) } else { name }
 }
 
-// `Behind.each` for the meeting of `arms`: that of each of them, or what it is.
-function behindAll(ts: Types, arms: Value[]): NamedPart[] {
-  const out: NamedPart[] = []
-  for x in arms {
-    if x.tree != null || isGone(x.ty) { continue }
-    const ty = if x.named >= 0 { x.named } else { x.ty }
-    for k in x.also?.each ?? [{ root: -1, of: -1, seen: x.ty, ty }] {
-      out.push(k)
-    }
-  }
-  // A constant is of what the others are where that takes it.
-  const own = out.map((k) => openedType(ts, k.ty))
-  for x in arms {
-    const t = x.tree
-    if t == null { continue }
-    const fits = own.some(
-      (k) => deliver(ts, numeralIn(ts, t), k, true).how != "refused",
-    )
-    if !fits { out.push({ root: -1, of: -1, seen: x.ty, ty: x.ty }) }
-  }
-  return out
-}
-
 // Whether `v` is still of a nominal type over several, of which a test left some (`Value.named`).
 export function isOfSeveral(ts: Types, v: Value): boolean {
   return v.named >= 0 && openedType(ts, v.named) != v.named
@@ -3740,6 +3702,7 @@ export function isOfSeveral(ts: Types, v: Value): boolean {
 // Gives `v`, the meeting of `arms` at `node`, the type that it has by its name, and what the arms read.
 export function namesMeeting(w: Walk, v: Value, arms: Value[], node: i32) {
   if arms.length == 0 || isGone(v.ty) || v.ty == VOID { return }
+  v.chosen = arms
   if arms.some(isOfConstants)
     && arms.every((x) => isOfConstants(x) || !holdsBase(w.ts, x.ty)) {
     v.constants = arms
@@ -3758,17 +3721,6 @@ export function namesMeeting(w: Walk, v: Value, arms: Value[], node: i32) {
     const next = plain(x.ty, x.op)
     next.named = namedAmong(w, all, x)
     all = next
-  }
-  // What a test took at their bases meets there, though their names are of several types.
-  const isBase = (t: i32) => t >= 0 && openedType(w.ts, t) == t
-  const isMixed = if all.named >= 0 { isBase(all.named) && holdsTwins(w.ts, all.named) } else { arms.some((x) => isBase(x.named)) }
-  if isMixed || arms.some((x) => x.also != null) {
-    const each = behindAll(w.ts, arms)
-    const isOne = each.every(
-      (x) => x.ty == each[0].ty && x.seen == each[0].seen,
-    )
-    all.named = if isOne && each.length > 0 { each[0].ty } else { -1 }
-    if !isOne { v.also = { of: null, path: [], each } }
   }
   if all.named >= 0 { twinsMeet(w, all.named, node) }
   v.named = if openedType(w.ts, v.ty) == v.ty { all.named } else { -1 }
@@ -4178,6 +4130,7 @@ export function replaced(w: Walk, v: Value) {
 export function writtenLike(x: Value, v: Value) {
   x.made = v.made
   x.arms = v.arms
+  x.chosen = v.chosen
   x.constants = v.constants
   x.numbers = if v.numbers === CHOSEN_BITS { HEX } else { v.numbers }
 }
@@ -4196,7 +4149,6 @@ export function inVariable(w: Walk, v: Value): Value {
   r.words = v.words
   r.typed = v.typed
   r.named = v.named
-  r.also = v.also
   writtenLike(r, v)
   r.tick = v.tick
   return r
