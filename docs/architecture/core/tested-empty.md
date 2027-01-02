@@ -176,7 +176,9 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
 - An arm that hides a use outside the arms for another part: a use fills in only the parts that its own test shows
   (`opens.vl:givenShown`).
 - A use past the arms that counts as one and gives no type: once no test shows a part, what decides it outside is told to it
-  (`opens.vl:tellIn`).
+  (`opens.vl:tellIn`, and a value beside several records counts for one only where `tellIn` tells that one (`opens.vl:isToldOf`).
+- An open part that loses its name where its record meets others: a join goes by shapes, and `exprs.vl:severalOf` takes each
+  member that it keeps from the types that met.
 - Two arms that agree and are refused, since their tests name the part through different holders.
 
 ## How it is checked
