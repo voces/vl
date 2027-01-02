@@ -49,7 +49,7 @@ calls it.
 
 **A build after another.** What is saved never rests on a walk with such fields (`saved.vl:restsOnTags`). A module that
 had any is not saved, and where something is wrong in a program with a test of such a field (`Module.testsTags`),
-nothing of it is, but for std's modules. A walk of std's that an earlier round gave up is no mistake (`saved.vl:wrongIn`).
+nothing of it is, but for std's modules. A walk that an earlier round gave up is no mistake (`saved.vl:wrongIn`).
 The tests of a walk that is taken from the build before are not known, so a module that is refused with one of those in it is walked again with none before its fields are chosen (`Tags.took`,
 `Tags.whole`).
 

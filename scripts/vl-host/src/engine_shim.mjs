@@ -73,6 +73,7 @@ const WASI = {
   EPERM: 63,
   EROFS: 69,
   ESPIPE: 70,
+  ESRCH: 71,
   EXDEV: 75,
 };
 const ALIAS = { ERR_INVALID_ARG_VALUE: "EINVAL", ETXTBSY: "EBUSY", EOPNOTSUPP: "ENOTSUP" };
@@ -112,6 +113,9 @@ const NEEDS = {
   __fs_write_from__: "--allow-write",
   __env_get__: "--allow-env",
   __proc_spawn__: "--allow-run and --allow-env",
+  __proc_begin__: "--allow-run and --allow-env",
+  __proc_apart__: "--allow-run and --allow-env",
+  __proc_signal__: "--allow-run and --allow-env",
   __fs_mkdirs__: "--allow-write",
   __fs_rmtree__: "--allow-write and --allow-sys=homedir",
   __fs_unlink__: "--allow-read and --allow-write",
@@ -238,62 +242,118 @@ const occupied = (p) => {
 };
 const sigNum = (s) => os.constants.signals[s] ?? 0;
 
-// The spawn both process rows share: the argv block, run in `cwd` when one is given.
-function procRun(row, block, cwd, extra) {
-  const parts = [];
-  let start = 0;
-  for (let i = 0; i <= block.length; i++) {
-    if (i === block.length || block[i] === 0) {
-      parts.push(block.subarray(start, i));
-      start = i + 1;
-    }
+// What a row that starts a program is given, as `child_process` takes it: the program, its arguments, and the
+// directory and the edited copy of this process's environment that it gets. Throws what `errnoOf` reads.
+function toStart(dirList, block, edits) {
+  const [prog, ...args] = text(bytesOf(block)).split("\0");
+  const bad = (code) => Object.assign(new Error(code), { code });
+  if (prog === "") throw bad("EINVAL");
+  // No prototype, so a variable named `__proto__` is one like any other.
+  const env = Object.assign(Object.create(null), process.env);
+  const eb = bytesOf(edits);
+  for (const ent of eb.length > 0 ? text(eb).split("\0") : []) {
+    const k = ent.indexOf("=");
+    if (k < 0) delete env[ent];
+    else env[ent.slice(0, k)] = ent.slice(k + 1);
   }
-  if (parts.length === 0 || parts[0].length === 0) {
-    errno = WASI.EINVAL;
-    return -WASI.EINVAL;
-  }
+  const dir = bytesOf(dirList);
+  const cwd = dir.length > 0 ? text(dir) : undefined;
   // Deno spawns into a `cwd` that is a file and reports a clean exit, so the directory is
   // checked first; the native host learns the same from its `chdir`.
-  if (cwd !== undefined) {
-    try {
-      if (!fs.statSync(cwd).isDirectory()) {
-        errno = WASI.ENOTDIR;
-        return -errno;
-      }
-    } catch (e) {
-      errno = errnoOf(row, e);
-      return -errno;
-    }
-  }
-  flushOut();
-  let r;
-  try {
-    r = child.spawnSync(
-      text(parts[0]),
-      parts.slice(1).map(text),
-      {
-        stdio: ["pipe", "pipe", "pipe"],
-        cwd,
-        input: extra.input,
-        env: extra.env,
-        maxBuffer: 1 << 30,
-      },
-    );
-  } catch (e) {
-    errno = errnoOf(row, e);
-    return -errno;
-  }
-  // A child that stops reading its input early still ran: EPIPE beside its status is no failure.
-  // Deno answers an empty object for one, its status and output lost: EIO.
-  if (r.status === undefined || (r.error && !(r.error.code === "EPIPE" && (r.status !== null || r.signal)))) {
-    errno = errnoOf(row, r.error);
-    return -errno;
-  }
-  errno = 0;
-  procIo = [r.stdout ?? EMPTY, r.stderr ?? EMPTY];
-  if (r.status !== null) return r.status;
-  return r.signal ? 128 + sigNum(r.signal) : 128;
+  if (cwd !== undefined && !fs.statSync(cwd).isDirectory()) throw bad("ENOTDIR");
+  return { prog, args, cwd, env };
 }
+
+// Starts a program that runs beside this one. An engine says only later why there is none, so that is asked for again
+// with a call that waits.
+function startBeside({ prog, args, cwd, env }, stdio, detached) {
+  flushOut();
+  const p = child.spawn(prog, args, { cwd, env, stdio, detached });
+  p.on("error", () => {});
+  if (p.pid !== undefined) return p;
+  const r = child.spawnSync(prog, args, { cwd, env, stdio: "ignore", timeout: 1 });
+  throw r.error ?? new Error("the program did not start");
+}
+
+// Whether the system tells of processes in `/proc`, which Deno reads only for a program that may do anything; else `ps` does.
+const hasProc = process.platform === "linux" && !globalThis.Deno;
+const ps = (...args) => (onWindows ? "" : child.spawnSync("ps", args, { encoding: "utf8" }).stdout ?? "");
+
+// The exit code of a child, `128 + signal` as a shell answers for one that a signal ended.
+const codeOf = (code, signal) => code ?? (signal ? 128 + sigNum(signal) : 128);
+// Whether process `pid` has ended, and its starter hasn't asked the system for it yet.
+function isLeftOver(pid) {
+  if (!hasProc) return ps("-o", "stat=", "-p", String(pid)).trim().startsWith("Z");
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, "latin1");
+    return stat[stat.lastIndexOf(")") + 2] === "Z";
+  } catch {
+    return false;
+  }
+}
+
+// The programs that run beside this one, by their number, and what each has given so far.
+const beside = new Map();
+let madeBeside = 0;
+let procCode = 0;
+
+// Process `pid` and all below it, by what the system says of each one's parent.
+function withAllBelow(pid) {
+  const parents = [];
+  try {
+    if (hasProc) {
+      for (const name of fs.readdirSync("/proc")) {
+        if (!/^\d+$/.test(name)) continue;
+        try {
+          const stat = fs.readFileSync(`/proc/${name}/stat`, "latin1");
+          parents.push([Number(name), Number(stat.slice(stat.lastIndexOf(")") + 4).split(" ")[0])]);
+        } catch {
+          // It has ended meanwhile.
+        }
+      }
+    } else {
+      for (const l of ps("-A", "-o", "pid=,ppid=").split("\n")) parents.push(l.trim().split(/\s+/).map(Number));
+    }
+  } catch {
+    // Then only the program itself is known.
+  }
+  const all = [pid];
+  for (const at of all) for (const [own, parent] of parents) if (parent === at) all.push(own);
+  return all;
+}
+// A signal by the name of Linux's number.
+const SIGNALS = { 1: "SIGHUP", 2: "SIGINT", 9: "SIGKILL", 10: "SIGUSR1", 12: "SIGUSR2", 15: "SIGTERM" };
+function sendTo(pid, signal) {
+  try {
+    process.kill(pid, SIGNALS[signal] ?? signal);
+  } catch {
+    // It has ended, or isn't this user's.
+  }
+}
+// Whether the system still keeps the process id of `p`, a program of `beside`, for it. Once the engine has asked for its end, another
+// process can have that id, while something else may still hold the program's output.
+const isOurs = (p) => p.child.exitCode === null && p.child.signalCode === null;
+// They end with this program. Code of its own can't see to that when a signal or a full memory ends the engine, or while
+// the program runs on, so each has a shell that waits until this process is gone.
+function tie(p) {
+  if (onWindows) return;
+  const guard = child.spawn("/bin/sh", ["-c", 'read -r _; kill -9 "$1"', "sh", String(p.pid)], {
+    stdio: ["pipe", "ignore", "ignore"],
+    detached: true,
+  });
+  guard.on("error", () => {});
+  if (guard.pid === undefined) {
+    p.kill("SIGKILL");
+    throw new Error("nothing can end the program with this one");
+  }
+  guard.stdin?.on("error", () => {});
+  guard.unref();
+  guard.stdin?.unref?.();
+  p.on("exit", () => guard.kill("SIGKILL"));
+}
+process.on("exit", () => {
+  for (const p of beside.values()) if (isOurs(p)) sendTo(p.child.pid, 9);
+});
 
 const onWindows = process.platform === "win32";
 const nativeReal = (p) => fs.realpathSync.native(p, { encoding: "buffer" });
@@ -510,27 +570,103 @@ const floor = {
     }
     return -errno;
   },
-  // The environment edit is applied to a copy of this process's; child CPU is not measured here.
+  // Child CPU is not measured here.
   __proc_spawn__: (d, b, e, i) => {
     procIo = [EMPTY, EMPTY];
-    // No prototype, so a variable named `__proto__` is one like any other.
-    const env = Object.create(null);
-    const eb = bytesOf(e);
-    const dir = bytesOf(d);
-    let cwd;
+    let r;
     try {
-      Object.assign(env, process.env);
-      if (dir.length > 0) cwd = text(dir);
-      for (const ent of eb.length > 0 ? text(eb).split("\0") : []) {
-        const k = ent.indexOf("=");
-        if (k < 0) delete env[ent];
-        else env[ent.slice(0, k)] = ent.slice(k + 1);
+      const { prog, args, cwd, env } = toStart(d, b, e);
+      flushOut();
+      const input = bytesOf(i);
+      r = child.spawnSync(prog, args, { stdio: ["pipe", "pipe", "pipe"], cwd, input, env, maxBuffer: 1 << 30 });
+      // A child that stops reading its input early still ran: EPIPE beside its status is no failure.
+      // Deno answers an empty object for one, its status and output lost: EIO.
+      if (r.status === undefined || (r.error && !(r.error.code === "EPIPE" && (r.status !== null || r.signal)))) {
+        throw r.error;
       }
     } catch (err) {
       errno = errnoOf("__proc_spawn__", err);
       return -errno;
     }
-    return procRun("__proc_spawn__", bytesOf(b), cwd, { input: bytesOf(i), env });
+    errno = 0;
+    procIo = [r.stdout ?? EMPTY, r.stderr ?? EMPTY];
+    return codeOf(r.status, r.signal);
+  },
+  __proc_begin__: (d, b, e, i) => {
+    let p;
+    try {
+      p = startBeside(toStart(d, b, e), ["pipe", "pipe", "pipe"], false);
+      tie(p);
+    } catch (err) {
+      errno = errnoOf("__proc_begin__", err);
+      return -errno;
+    }
+    errno = 0;
+    const id = madeBeside++;
+    const held = { child: p, out: [[], []], code: 0, isOver: false };
+    beside.set(id, held);
+    const arrived = vlh.waitFor(() => isOurs(held) && sendTo(p.pid, 9));
+    for (const [k, from] of [p.stdout, p.stderr].entries()) from.on("data", (c) => held.out?.[k].push(c));
+    // A child that exits without reading closes the pipe; that is its answer.
+    p.stdin.on("error", () => {});
+    p.stdin.end(bytesOf(i));
+    // Once it has ended and its output has, too.
+    p.on("close", (code, signal) => {
+      held.isOver = true;
+      held.code = codeOf(code, signal);
+      arrived();
+    });
+    return id;
+  },
+  __proc_step__: (id) => {
+    const p = beside.get(id);
+    if (!p) return -WASI.EBADF;
+    if (!p.isOver) return 0;
+    beside.delete(id);
+    procIo = (p.out ?? [[], []]).map((c) => Buffer.concat(c));
+    procCode = p.code;
+    return 1;
+  },
+  __proc_code__: () => procCode,
+  __proc_end__: (id, signal) => {
+    const p = beside.get(id);
+    if (!p || p.isOver) return 0;
+    // Its output is still read, so that it can write while it ends, and its own end is the end of it all.
+    const drop = () => [p.child.stdout, p.child.stderr].forEach((s) => s.destroy());
+    if (p.out) {
+      p.out = null;
+      p.child.stdin.destroy();
+      isOurs(p) ? p.child.on("exit", drop) : drop();
+    }
+    if (isOurs(p)) for (const pid of withAllBelow(p.child.pid)) sendTo(pid, signal);
+    return 0;
+  },
+  __proc_apart__: (d, b, e, o) => {
+    let to;
+    try {
+      const start = toStart(d, b, e);
+      const output = bytesOf(o);
+      if (output.length > 0) to = fs.openSync(pathOf(o), "a");
+      const p = startBeside(start, ["ignore", to ?? "ignore", to ?? "ignore"], true);
+      p.unref();
+      errno = 0;
+      return p.pid;
+    } catch (err) {
+      errno = errnoOf("__proc_apart__", err);
+      return -errno;
+    } finally {
+      if (to !== undefined) fs.closeSync(to);
+    }
+  },
+  __proc_signal__: (pid, signal) => {
+    try {
+      const isOver = isLeftOver(pid);
+      if (!isOver) process.kill(pid, SIGNALS[signal] ?? signal);
+      errno = isOver ? WASI.ESRCH : 0;
+    } catch (err) {
+      errno = errnoOf("__proc_signal__", err);
+    }
+    return -errno;
   },
   __proc_cpu__: () => -1n,
   __fs_mkdirs__: (p) => {
@@ -705,7 +841,7 @@ function reportTrap(e) {
     ...frames.map((f) => String(f.offset)),
   ];
   fs.writeFileSync(path.join(dir, "trap.txt"), body.join("\n") + "\n");
-  process.exit(1);
+  process.exit(134);
 }
 
 const ext = {};

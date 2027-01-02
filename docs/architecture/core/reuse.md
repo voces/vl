@@ -50,7 +50,8 @@ whatever program it is in (`Module.own`), not those that the host's exports aske
 whether a function is called at all, is found for the whole program on each build. An
 argument's open parts are named by their places (`opens.vl:anyOpen`), and an open part of an instance by
 the instance and the node, so the next build finds the same names. The answer to `call` says what the
-instance did with them (`opens.vl:openText`).
+instance did with them (`opens.vl:openText`). The record of a variable has what the tests above it showed
+(`Instance.shown`), since a function in its first value is named by that.
 
 Only a program's first walk takes and leaves records. One that is refused at a call through a function type is walked
 again from nothing with what the first found ([core-calls](calls.md)), and leaves the first walk's records.
