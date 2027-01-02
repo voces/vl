@@ -1,0 +1,67 @@
+// Has a loop read its float constants from variables that are set before it: a float register can't be given a constant
+// by an instruction, and one that finds no free register is read from the frame as it is used.
+import { some } from "std:array"
+import {
+  IrFn,
+  OImm,
+  Opnd,
+  SLoop,
+  irNodeNew,
+  irNodeOpnds,
+  irNodeWith,
+  irPushBodies,
+  irVarNew,
+  ovOf,
+} from "../ir"
+import { REP_NEVER, repPrim } from "../rep_table"
+
+export function holdConstants(f: IrFn) { inBody(f, f.irBody) }
+
+function inBody(f: IrFn, body: i32[]) {
+  const old = body.slice(0, body.length)
+  while body.length > 0 { body.pop() }
+  for id in old {
+    if f.irNodes[id] is SLoop {
+      inLoop(f, id, body)
+    } else {
+      const bodies: i32[][] = []
+      irPushBodies(f, id, bodies, [])
+      for b in bodies { inBody(f, b) }
+    }
+    body.push(id)
+  }
+}
+
+// Whether `o` is a float that takes more than one instruction to make.
+function isHeld(o: Opnd): boolean {
+  if !(o is OImm) || o.oiBits == 0 { return false }
+  const p = repPrim(o.oiRep)
+  return p == "f64" || p == "f32"
+}
+
+// Sets variables for the constants in loop `loop`, and in those in it, at the end of `before`.
+function inLoop(f: IrFn, loop: i32, before: i32[]) {
+  const held: Map<i32, Map<i64, i32>> = Map()
+  const holds = (o: Opnd): Opnd => {
+    if !(o is OImm) || !isHeld(o) { return o }
+    const own = held[o.oiRep] ?? Map<i64, i32>()
+    held[o.oiRep] = own
+    const had = own[o.oiBits]
+    if had != null { return ovOf(had) }
+    const v = irVarNew(f, o.oiRep, "temp", -1)
+    own[o.oiBits] = v
+    before.push(irNodeNew(f, { lDst: v, lRhs: { cpV: o } }, REP_NEVER))
+    return ovOf(v)
+  }
+  const bodies: i32[][] = []
+  irPushBodies(f, loop, bodies, [])
+  while bodies.length > 0 {
+    for id in bodies.pop() ?? [] {
+      const n = f.irNodes[id]
+      if irNodeOpnds(n).some(isHeld) {
+        f.irNodes[id] = irNodeWith(n, { omAt: holds }) ?? n
+      }
+      irPushBodies(f, id, bodies, [])
+    }
+  }
+}
