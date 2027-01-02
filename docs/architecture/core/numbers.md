@@ -14,7 +14,7 @@ refused.
 |---|---|---|
 | what a function inside needs a number from around it as | the record of `compiler/core/values.vl:needsName`, written by `widen` and `saysNeeds` | `values.vl:hearsNeeds` |
 | which variable a value is, as it was read or where a test showed its number | `compiler/core/values.vl:variableOf` | `values.vl:asked`, `calls.vl:handedOn`, `exprs.vl:begins`, `stmts.vl:commonDeclared` |
-| which numbers of a function took another size in this round, and which functions gave a place its type | `Walk.grown`; `Run.fillers` and `Instance.raisers` | `compiler/core/stmts.vl:reopen` |
+| what has to be walked anew once a number in it has another size | `compiler/core/values.vl:resizes`, from `Run.sizes`, `Run.resizes` and `Run.learned` | `stmts.vl:walkRounds`; `module.vl:settleModule` by `resizesAll` |
 
 ## How it works
 
@@ -97,15 +97,24 @@ too (`uncalled.vl:walkAlone`). So needs go outwards one function at a time. Wher
 (`commonHolder`), its record keeps them.
 
 **What came of the old size.** A place that began empty, as `[]`, `Map()` or `null`, has its type from what goes into it
-first, and that may be a number that grows later. So where a number of a function changes its size (`Walk.grown`), the
-places that its own walk gave a type begin empty again in the next round (`stmts.vl:reopen`). One that a function inside
-filled does so only where that function rests on one that is handed such a number (`known_funcs.vl:functionsOf`), since no
-other is walked again. While a type may still change in the round, no use takes an `i64` back (`values.vl:narrowed`): the
-next round says what the place takes.
+first, and a value made from a number has the type that the number had. Both may be of a number that has another size
+later. So no place is mended by itself: once a use gives a number another size, what may hold the old one is walked anew
+with the new one known from the start. `Run.sizes` keeps the sizes, and `values.vl:sized` gives them to each walk as it
+begins. At the end of a walk `values.vl:resizes` says what that is:
 
-**Two sizes.** A `let` that one use puts in an `i64` is one in every use. Where another use needs an `i32`, in the same
-function, in one inside or through a list that it went into, that use is refused, as it is beside `let n: i64`: nothing
-else would show that the number may wrap. A parameter's number goes back to an `i32` there
+- the function that declares the number, if nothing outside it was given an `i32` since it began. Its walk starts over
+  without what its rounds found.
+- the module otherwise, as the old size may be in a shared variable, in a list of another function or in what a function
+  was made for. `Run.learned` has the types that uses gave such places, and `Run.begunAt` where in it each walk and each
+  shared variable began.
+
+A number takes each size once in a module, and goes back to an `i32` for good, so this ends. Until the walk anew, no use
+takes an `i64` back (`values.vl:narrowed`), and no try of a call at an `i64` is dropped, since what they met may be of the
+old size.
+
+**Two sizes.** A `let` that one use puts in an `i64` is one in every use. Where a function inside, or a list that it went
+into, needs an `i32`, that is refused, as it is beside `let n: i64`. Where the value itself goes to an `i32`, as in
+`to32(n)` beside `to64(n)`, the `let` goes back to an `i32` and arithmetic on it may wrap. So does a parameter's number
 ([T9.5a](../../spec/functions.md#t9-5a), [Literals that are handed on](handed-literals.md)).
 
 **Without a sign.** A `u32` or a `u64` ([T1.8](../../spec/types.md#t1-8)) is a type of its own in the checker and the
@@ -160,7 +169,8 @@ forms of the same calculations side by side.
 `tests/cases/inference/number-begun-by-a-literal-goes-through-a-choice.vl` overflow an `i32` in each place, and
 `tests/cases/inference/number-begun-by-a-literal-goes-through-a-choice-to-a-generic-call.vl` where the place is known only
 once the call is. `tests/cases/inference/whole-number-that-a-function-inside-needs-as-an-i64.vl` has the uses in functions
-inside, `tests/cases/inference/place-that-a-function-inside-fills-follows-a-number-that-grows.vl` the places that began empty, and
+inside, `tests/cases/inference/place-that-a-function-inside-fills-follows-a-number-that-grows.vl` and
+`tests/cases/inference/place-outside-a-function-follows-its-number.vl` the places that began empty, and
 `tests/cases/inference/error-number-that-uses-need-at-two-sizes.vl` the uses that are refused.
 
 ## Gaps
@@ -186,6 +196,7 @@ inside, `tests/cases/inference/place-that-a-function-inside-fills-follows-a-numb
 - `std:json` refuses a `u32` and a `u64`, and `std` has no functions of its own for them.
 - What a function value that nothing calls does with a number says nothing of it: `{ add, save: () => to64(total) }`
   where only `add` is called.
+- A `let` that goes back to an `i32` for one use wraps in arithmetic without a message: `to64(n)`, `to32(n)`, `n + 1`.
 - A `let` that one use makes an `i64` is refused where another needs an `i32` and `narrowed` can't take it back, which it
   does only where the value itself is refused: a generic call with an `i32[]` (`l.fill(x)`, then `m.fill(x)`), a choice
   of it that has a name, a variable that it was stored in, or a function inside its own (`const g = (): i32 => x`).

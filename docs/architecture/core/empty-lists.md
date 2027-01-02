@@ -32,7 +32,7 @@ in its arguments (`compiler/core/opens.vl:toldBy`). Where a name with a type get
 | a list of zeros that no use types | changes | changes | changes | changes | changes |
 | a `readonly` place | stays | changes | changes | changes | changes |
 | a number written out | stays | widens, `i64` to `f64` too | widens, or another number type | changes | changes |
-| another value written | stays | widens, a number only | widens | changes | changes |
+| another value written | stays | widens, a number only, `i64` to `f64` too | widens | changes | changes |
 | a slot of a settled type | stays | stays | stays | stays | changes |
 | a place the whole list goes to | stays | stays | stays | stays | stays |
 
