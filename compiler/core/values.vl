@@ -228,6 +228,7 @@ import {
   heldAt,
   holdsMark,
   isView,
+  mayFill,
   oneFunc,
   openedType,
   provedAs,
@@ -711,9 +712,10 @@ export type Walk = {
   looks: i32,
   // The innermost of those around what is walked, where its value is asked for.
   looked: i32,
-  // The expression whose list, map or set a method writes to, and the one whose value goes where nothing writes to it, or -1.
-  filled: i32,
-  onlyRead: i32,
+  // By read of a list, a map or a set that is logged as lent: how many `writes` there were before (`lends`).
+  lentAt: Map<i32, i32>,
+  // Whether what is walked is an assignment whose value is used, which gives back what it stores.
+  givesBack: boolean,
   // The expression that the code around it only looks at and takes values out of to use them, the way to each, and the same
   // for what is walked.
   drawn: i32,
@@ -1279,8 +1281,8 @@ function madeWalk(run: Run, i: Instance): Walk {
     passed: -1,
     looks: -1,
     looked: -1,
-    filled: -1,
-    onlyRead: -1,
+    lentAt: Map(),
+    givesBack: false,
     drawn: -1,
     drawnAt: [],
     waysOut: [],
@@ -2928,6 +2930,12 @@ function deliveredNow(
     endAside(w.b, at)
   }
   if isGone(v.ty) || isGone(to) { return v.op }
+  if w.lentAt.length > 0
+    && !w.givesBack
+    && text >= 0
+    && !mayFill(w.ts, to, false, []) {
+    unlends(w, text, false)
+  }
   // In a walk of the text, something unknown goes to any place, as a call may have what fits there.
   if w.i.asText && holdsMark(w.ts, v.ty) { return v.op }
   const e = w.run.exact
@@ -3719,8 +3727,10 @@ export function readsBy(w: Walk, t: i32, name: string, one: i32, node: i32) {
   )
 }
 
-// Logs that code which may write to what field `name` of a value of type `t` holds, a `value`, gets it.
+// Logs that code which may write to what field `name` of a value of type `t` holds, a `value`, gets it. It stays so until
+// `unlends` is told what the code does.
 export function lends(w: Walk, t: i32, name: string, value: i32, node: i32) {
+  w.lentAt[bare(node)] = w.writes.length
   for m in membersOf(w.ts, t) {
     w.writes.push(
       {
@@ -3732,6 +3742,28 @@ export function lends(w: Walk, t: i32, name: string, value: i32, node: i32) {
       },
     )
   }
+}
+
+// Forgets that `node` is lent, where the code that gets its value writes nothing to it. `isPart`: the code gets what is inside.
+export function unlends(w: Walk, node: i32, isPart: boolean) {
+  const at = bare(node)
+  const n = nodeAt(at)
+  // An element is part of what it is taken out of.
+  if !isPart && n is Index { unlends(w, n.idxArr, false) }
+  const from = w.lentAt[at]
+  if from == null { return }
+  // What only reads all of it settles it.
+  if !isPart { w.lentAt.delete(at) }
+  const left: Write[] = []
+  while w.writes.length > from {
+    const x = w.writes.pop()
+    if x == null { break }
+    const isRead = x.kind == "lent"
+      && bare(x.node) == at
+      && !(isPart && mayFill(w.ts, x.value, true, []))
+    if !isRead { left.push(x) }
+  }
+  w.writes.push(...left.reversed())
 }
 
 // Logs that a value of type `ty` went to field `name` of a record, `NEVER` where that isn't told.
