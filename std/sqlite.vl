@@ -21,7 +21,8 @@ import {
 //
 // Each call gives its error as a value. **Outside a transaction, a bare `db.run(...)` loses its error**: nothing else tells of it, so
 // look at each result there. In a transaction the first error undoes everything, looked at or not. The kinds are:
-// - `busy`: another program holds a lock on the file, for longer than `lockWait`. The same call may work later.
+// - `busy`: another program holds a lock on the file, for longer than `lockWait` or than what is left of `limit`. The
+//   same call may work later.
 // - `timeout`: the call took longer than `limit`.
 // - `unique`, `constraint`: a row would break a `unique` or `primary key`, or another rule of its table.
 // - `undone`: the program undid its transaction itself, with `rollback`.
@@ -78,7 +79,8 @@ function textOf(b: u8[]): string | null {
 // - **`wal`** has writes go to a second file first, `game.db-wal`, so that other programs can read while one writes. That file
 //   and `game.db-shm` belong to the database while it is open. On a network drive, pass `wal: false`, which also ends it for a
 //   file that has it, and is `busy` while another program has that file open.
-// - **`lockWait`** is how many milliseconds a call waits for another program's lock.
+// - **`lockWait`** is how many milliseconds a call waits for another program's lock. Set it here, as a `limit` overrides what
+//   `pragma busy_timeout` says.
 // - **`limit`** is how many milliseconds a call may take, with the wait for a lock, or `null` for any. What a call that is
 //   stopped has written is undone. SQLite looks at the clock between its steps, and a script between its statements. So a call can
 //   take longer, and then still succeed: one step may be to write or to make a large value, to count a large table, or to
@@ -221,6 +223,8 @@ function at(self: SqlError, path: string): SqlError {
 //   store `null`. One of a `new` type needs a cast to the type that it is made of. For `in (...)` with a list, pass it as JSON: `in (select value from json_each(?))` with `[toJson(ids)]`.
 // - **SQL from elsewhere**, such as a name of a column that the program picks, needs a cast, `text as Sql`. Never do that
 //   with what a user typed.
+// - **A `pragma`** may change its setting as soon as SQLite reads it, also where the call then gives an error or only
+//   explains it.
 //
 // **Rows** are read as the type that is asked for, a record or a single value:
 // - Each field takes the column of its name, in any order. Other columns are ignored. A field without a column, or with two, is an error.
@@ -367,7 +371,7 @@ export function migrate(
     return self.failed
       ?? self.fail(wrong("other", "`migrate` can't run in a transaction"))
   }
-  // Most often there is nothing to do, which takes no lock.
+  // Most often there is nothing to do, which takes no lock for writing.
   const had = self.stepsHad(steps.length)
   if had is SqlError { return had }
   if had == steps.length { return null }
@@ -427,10 +431,14 @@ function runSteps(
   return if e is SqlError { e } else { null }
 }
 
-// Runs `f`, whose calls take their time out of that of one.
-function asOne<R>(self: Database, f: () => R): R | SqlError {
+// Runs `f`, whose calls take their time out of that of one, which has begun already unless it `isNew`.
+function asOne<R>(
+  self: Database,
+  f: () => R,
+  isNew: boolean = true,
+): R | SqlError {
   if self.id < 0 { return closed() }
-  __sqlite_begin__(self.id, 1)
+  if isNew { __sqlite_begin__(self.id, 1) }
   self.isPart = true
   const r = f()
   self.isPart = false
@@ -735,6 +743,7 @@ function rows<T, P>(
   if !s.isReading && !s.isPragma && !self.isInside {
     return self.asOne<T[] | SqlError>(
       () => self.transaction<T[] | SqlError>(() => self.rows<T, P>(sql, values, most)),
+      isNew: false,
     )
   }
   const r = read<T, P>(s, values, most)

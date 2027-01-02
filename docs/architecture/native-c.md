@@ -45,7 +45,8 @@ one list `homes.vl:SAVES`.
   read the clock and are no code of the program's, so the line above holds. Where the system refuses to tell the time, it is late.
   Between the statements of a script `sqlite.vl:onTime` asks the same, and the wait for a lock is no longer than the time left.
 - **One statement.** SQLite runs many a `pragma` as soon as it reads it. So `sqlite.vl` itself finds that more follows a statement,
-  before SQLite reads that, and for a pragma before SQLite reads anything.
+  before SQLite reads that, and for a pragma before SQLite reads anything. A lone pragma that gives an error, or stands behind
+  `explain`, may have done its work all the same.
 - **Versions.** SQLite swaps nothing in silence from version 3.20 on, where it tells that it has made a statement anew, and
   `sqlite.vl:load` refuses an older one.
 - **Waiting.** SQLite waits for its files, and the program with it. OpenSSL reads and writes only in memory (`BIO_s_mem`), and `std/secure.vl` moves those bytes over

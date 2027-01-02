@@ -288,7 +288,7 @@ what they do. It also builds one program again and again in processes of their o
 ## Gaps
 
 - A `return` of a call that gives nothing counts as a value in an arm that the types of the call rule out, which has no walk, so
-  at that type argument the function gives null and not nothing (D21183).
+  at that type argument the function gives null and not nothing.
 - A shared `let` that begins as `null` and is stored a new value made of a variable that a test showed to be `null`, where
   another function stores something else in that one: after `if a != null { panic("x") }`, `let b = a`, `let c = null` and
   `c = box(b)` with `() => { b = "z" }` is refused. `let c: { v: string | null } | null = null` works.
