@@ -1322,7 +1322,8 @@ print(pick(r, [6])[0]) // prints 6
 type A<T> = { a: T }
 type B<T> = { b: T }
 function list<T>(_x: A<T> | B<T>): T[] { return [] }
-const fs = list({ a: 1, b: 2.5 }) // an f64[]
+const ab = { a: 1, b: 2.5 }
+const fs = list(ab) // an f64[]
 fs.push(0.5)
 print(fs[0]) // prints 0.5
 ```

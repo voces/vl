@@ -932,8 +932,8 @@ Another branch can decide the element type, as in `if c { [] } else { [1] }`, wh
 
 **A function** takes the member that [T8.3](functions.md#t8-3) gives.
 
-**A record** that fits several record members is all of them, and `is` is true for each. This holds for
-an existing record and for a record literal:
+**An existing record, or a variable that holds a literal,** is all of the record members that it fits, and `is` is
+true for each:
 
 ```vl
 type A = { x: i32 }
@@ -942,20 +942,34 @@ const r: { x: i32, y: i32, z: i32 } = { x: 1, y: 2, z: 3 }
 const v: A | B = r
 print(v is A) // prints true
 print(v is B) // prints true
-const w: A | B = { x: 1, y: 2 }
-print(w is A) // prints true
-print(w is B) // prints true
 ```
 
-**A field of a record literal** can have only one type. If the literal fits some members that have all its
-fields, only those count. Where they give the field different types, it takes the type that its value would take in
-a union of those types. So `{ x: 1 }` as an `{ x: i64 } | { x: f64 }` has an `i64`, as `1` has in an
-`i64 | f64`. It is then only the first of the two members.
+**A record literal** must fit a member that has all of its fields ([T4.4](records.md#t4-4)). Only such members
+decide the types of its fields. `is` still goes by the value, so it can be true for a smaller member too:
 
-**A record literal that leaves out a field** ([T4.4](records.md#t4-4)) may fit several of those members.
-If it has every field of one of them, no field is added. Otherwise, one of them must have all the fields
-that are left out, or the literal is refused. You can write a field that only one of them has, such as
-`email: null`:
+```vl
+type A = { x: i32 }
+type Both = { x: i32, y: i32 }
+const v: A | Both = { x: 1, y: 2 }
+print(v is A) // prints true
+print(v is Both) // prints true
+```
+
+```vl
+type A = { x: i32 }
+type B = { y: i32 }
+const w: A | B = { x: 1, y: 2 } // refused: this object literal sets `y`, which A does not declare
+```
+
+**A field of a record literal** can have only one type. Where several such members give it different types, it
+takes the type that its value would take in a union of those types. So `{ x: 1 }` as an
+`{ x: i64 } | { x: f64 }` has an `i64`, as `1` has in an `i64 | f64`. It is then only the first of the two
+members.
+
+**A record literal that leaves out a field** ([T4.4](records.md#t4-4)) may fit several members that have
+all the fields that it gives. If it has every field of one of them, no field is added. Otherwise, one of them
+must have all the fields that are left out, or the literal is refused. You can write a field that only one of
+them has, such as `email: null`:
 
 ```vl
 type Person = { name: string, email: string | null }
@@ -968,6 +982,8 @@ const v: Person | Company = { name: "Ann" } // refused: this object literal fits
 > Why: A union is a set, so the order you write it in should not matter. A literal states a value, so
 > `x = 1; x is 1` should be true wherever `1` is a member. A constant that fits both float types takes
 > `f64`, which loses nothing and is the default float.
+
+> Status: partial: in a call of a generic function, a whole number in a record literal is an `i32` if any member has the field as an `i32`, also one that lacks another field of the literal. So is one in a literal inside another, where the Status of [T4.4](records.md#t4-4) says that an extra field can be accepted.
 
 ### <a id="t3-2"></a>**T3.2** Literal types
 

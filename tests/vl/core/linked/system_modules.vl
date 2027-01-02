@@ -22,7 +22,9 @@ import {
   srcReset,
   vcDiagMsg,
 } from "../../../../compiler/driver"
-import { servedFor } from "../../../../compiler/native/system"
+import { SERVED, moduleText } from "../../../../compiler/native/system"
+import { ARM64_MAC } from "../../../../compiler/native/arm64_mac"
+import { Machine } from "../../../../compiler/native/asm"
 import { X64 } from "../../../../compiler/native/x64_machine"
 
 // A program for each module that a native build adds, which has the compiler call it.
@@ -35,19 +37,20 @@ PROGRAMS[TESTS_MODULE] = "import { it } from \"std:test\"\nit(\"a\", () => {})\n
 const MISTAKE = " const planted: i32 = \"\";"
 const SAYS = "`planted`: expected i32, got \"\""
 
-function textOf(key: string): string {
-  const name = key.slice("std:".length, key.length)
-  const path = if name.startsWith("native/") { "compiler/\{name}.vl" } else { "std/\{name}.vl" }
+function read(path: string): string {
   const text = readTextFile(path)
   if !(text is string) { fail("can't read \{path}") }
   return text
 }
+function textOf(key: string, m: Machine): string {
+  return if key.startsWith("std:native/") { moduleText(m, key, (name) => read("compiler/native/\{name}.vl")) } else { read("std/\{key.slice("std:".length, key.length)}.vl") }
+}
 
 // Builds `src` with a mistake in the first line of function `name` of `key`, or of each that it exports for "", and expects to
 // hear of it at that line.
-function hears(src: string, key: string, name: string = "") {
+function hears(src: string, key: string, name: string = "", m: Machine = X64) {
   const head = if name == "" { "export function " } else { "export function \{name}(" }
-  const lines = textOf(key).split("\n")
+  const lines = textOf(key, m).split("\n")
   const at: i32[] = []
   for l, i in lines {
     const body = if l.endsWith("{") { l.length - 2 } else { l.indexOf(" {") }
@@ -61,7 +64,7 @@ function hears(src: string, key: string, name: string = "") {
   while modPendingCount() > 0 {
     const k = modPendingKeyAt(0)
     // The line more keeps it apart from what builds without these modules know of the same text.
-    const text = if k == key { lines.join("\n") } else { textOf(k) }
+    const text = if k == key { lines.join("\n") } else { textOf(k, m) }
     modCommitStr(k, text + "\n", 1)
   }
   const code = compileSrc()
@@ -74,17 +77,17 @@ function hears(src: string, key: string, name: string = "") {
 
 it("a mistake in a module that a native build adds is an error", () => {
   const all: HostModule[] = [
-    ...servedFor(X64),
+    ...SERVED,
     {
       key: TESTS_MODULE,
       serves: (name) => name == "vltServe",
     },
   ]
   setHostModules(all)
-  for m in all {
-    const src = PROGRAMS[m.key]
-    if src == null { fail("no program here has the compiler call \{m.key}") }
-    hears(src, m.key)
+  for { key } in all {
+    const src = PROGRAMS[key]
+    if src == null { fail("no program here has the compiler call \{key}") }
+    for m in [X64, ARM64_MAC] { hears(src, key, "", m) }
   }
   setHostModules([])
 })

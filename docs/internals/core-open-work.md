@@ -7,14 +7,13 @@ it could. Each entry names a program that shows it. A case is under `tests/cases
 
 ### Silent wrong answers
 
-24 rows: 3 in ordinary code, 13 in rare code, and 8 that wait for a rule on the names of `new` types. The kind goes by the
+26 rows: 2 in ordinary code, 16 in rare code, and 8 that wait for a rule on the names of `new` types. The kind goes by the
 program that one has to write to meet the fault. The order is the order of repair. Those of hexadecimal numbers and of literals
 in a join are in the last table of this page.
 
 | Kind | What | Example | What to write |
 |---|---|---|---|
 | ordinary code | a whole number stays an `i32`, and may wrap, where the function stores it in an unannotated variable, list, map or field that holds an `i32`, also one that it has from this number itself, though the function puts it in an `i64` ([T9.5a](../spec/functions.md#t9-5a)) | `const l = [0]`, `l.push(x)`, `const b: i64 = x` in a function called with 2147483647: `l[1] + 1` is -2147483648. So is `x + 1` with `g = x` for a `let g = null` of the module, or `g.push({ v: x })` for a `const g = []` | `const l: i64[] = [0]` |
-| ordinary code | a field of a new record that the member it goes to doesn't have is left out without a message, where another member has it at a type that doesn't take it, or the same in a record inside, where members differ in another way ([T4.4](../spec/records.md#t4-4)) | `{ id: 1, size: 4 }` at `{ id: i32 } \| { id: i32, size: string }` is `{ id: 1 }`; so is `{ k: "a", id: 1, size: 4 }` at `{ k: "a", id: i32 } \| { k: "b", id: i32, size: string }` without its `size`, and `{ v: 1, w: { a: 1, typo: 2 } }` at `{ v: i32, w: { a: i32 } } \| { v: i32, w: string }` has no `typo` | the type of the one member |
 | ordinary code | `==` of a record written out where a member with fewer fields takes a number or a record in it as it is, and the one that has all of its fields takes it at another type ([E3.1](../spec/expressions.md#e3-1)) | `{ v: 1, n: "a" } == m` is false for `const m: U = { v: 1, n: "a" }` and `type U = { v: i32 } \| { v: f64, n: string }`. So with an `i64` or a `new` record in the larger one, and in an arm of a choice in a list: `[if c { … } else { … }] == [m]` | `const o: U = { v: 1, n: "a" }`, `o == m` |
 | rare | after a test for one of two records, a test for the other is false, though the value fits both ([T4.9](../spec/records.md#t4-9)) | `if x is A { if x is B { print(1) } }` prints nothing for `type A = { readonly n: i64, a: i32 }`, `type B = { readonly n: f64, b: i32 }`, `const v = { n: 3, a: 1, b: 2 }` and `const w: B = v`, given `w` | `const isB = x is B` before the first test |
 | rare | a `match` with an arm for each of two records runs none for a record with the fields of both, where a test found it to be one of them and it went to a place that may be `null` ([T4.9](../spec/records.md#t4-9)) | `type A = { readonly n: i32 \| null, a: i32 }`, `type B = { readonly n: f64 \| null, b: i32 }`: `if x is A { r(x) }`, and in `r(x: A \| B \| null)`, past a test for `null`, `match x { A => …, B => … }` | a field with a literal of its own in each, as `kind: "a"` |
@@ -22,6 +21,9 @@ in a join are in the last table of this page.
 | rare | a record with an empty list, or a `new` type whose argument a call left open, beside a record without that field, or a text or a number: the test for its type is false ([T6.1a](../spec/records.md#t6-1a)) | `const b = if q { { v: [] } } else { { k: "s" } }`, `if b is { v: i32[] } { b.v } else { y }` for `y: string[]` gives `y`. So with `if q { mk() } else { "s" }` and `b is N<i32>`, for `type N<T> = new { v: T[] }` and `mk<T>(): N<T>` | write the type of `b` |
 | rare | a whole number for a type parameter that also types a lambda in the call stays an `i32`, though the function puts it in an `i64` ([T9.5a](../spec/functions.md#t9-5a)) | `ap(2147483647, (v) => v)` for `function ap<T>(x: T, f: (t: T) => T): i64 { const y: i64 = x; return x * 2 }` gives -2 | `ap<i64>(…)` |
 | rare | a `let` begun by a whole number, or a parameter given one, stays an `i32`, and may wrap, where only a function value that nothing calls puts it in an `i64`, or where another use puts the `let` in an `i32` ([T2.5](../spec/types.md#t2-5), [T9.5a](../spec/functions.md#t9-5a)) | `return { next: () => n + 1, save: () => to64(n) }` with `n = 2147483647` and no call of `save`: `next()` is -2147483648. So is `n + 1` after `to64(n)` and `to32(n)` | `let n: i64 = 2147483647` |
+| rare | a record written out for a generic function is accepted with a field that its member lacks, where it leaves out a field of the member that has them all, or where a variable, a call or a lambda gives what shows it ([T4.4](../spec/records.md#t4-4)) | `g({ c: "a", t: 1 }, 1)` for `function g<T>(u: Full<T> \| Less<T>, x: T)`, `type Full<T> = { c: "a", t: i32, v: T }` and `type Less<T> = { c: "a" } \| { c: "b", v: T }`: `t` is lost | leave the field out |
+| rare | a record inside a record is accepted with a field that its member lacks, where the outer one fits several members whose types for it differ, or in the result of a lambda there ([T4.4](../spec/records.md#t4-4)) | `{ k, o: { v: x, n: 2 } }` for a `k: "a"` and an `x: i32` at `{ k: "a", o: In } \| { k: "b", o: In \| null }`, `type In = { v: i32 } \| { v: i64, n: i32 }`: `n` is lost | write the tag in the record |
+| rare | a number written out in a record for a generic function counts as an `i32` where the members of a union differ in its type, also where only one that has it as an `f64` declares all of the fields ([T3.1a](../spec/types.md#t3-1a)) | `g({ v: 4, x: "s" })` for `type U<T> = { v: f64, x: T } \| { v: i32 }` and `function g<T>(u: U<T>): boolean { return u is { x: T } }` is false | `g({ v: 4.0, x: "s" })` |
 | rare | a call that leaves a type parameter open is accepted where nothing expects its result at another type, though the body returns what another member of the union took (T9.6) | `G(5)` for `function G<A>(v: A \| i32): A { return v }` gives the 5 | `function G(v: i32): i32` |
 | rare | a type test gives a `readonly` list in a field back as one to write, so a function can change a constant ([T6.2](../spec/records.md#t6-2)) | `if u is O { u.l.push(9) }` for `type O = { readonly l: i32[] }`, `u: {} \| O` and a record of type `{ readonly l: readonly i32[] }` given as `{}` | `readonly i32[]` in `O` |
 | rare | in a union of two records, an arm that only looks into a list that nothing decided gives it the tested type (T6.1a) | `if b is N<boolean> { print(b.v.length) }`, then `if b is N<string> { print("s") }`, for `const b = mk()`, `type N<T> = { v: T[] }` and `mk<T>(): N<T> \| { z: string }` that gives an empty one: the first arm runs, the second doesn't. Refused where the second looks into the list or writes to it | write the type of `b` |
@@ -157,6 +159,9 @@ With "expected …, got …":
 
 - A list or a record in a variable that holds a new record, at a union with a `new` type inside: `const l = [{ a: 1 }]` at an
   `(N | M)[]` for `type N = new { a: i32 }` and `type M = { a: i32, w: i32 | null }`. `usualIn` asks only the outermost type.
+- A list of new records in a record, where only the records in the list tell the members apart: `{ at: [{ x: 1, n: 2 }] }` at
+  `{ at: { x: i32 }[] } | { at: { x: i32, n: i32 }[] }` ("can't tell which"). So is `[[{ t: "b" }]]` at a `U[]` for
+  `type U = A[] | N[] | C[]`, `type N = new { t: "b" }`, `type A = { a: string, t: { q: string } }` and `type C = { b: "a" }`.
 - New numbers that a function hands on to another one at the place of its own result:
   `function two(x): f64[] { return id(x) }` with `two([3])`.
 - A new record with an empty list, handed on by a function without types to a generic one, where nothing says the list's type
@@ -236,6 +241,8 @@ With another message:
 
 ## Faults
 
+- A record literal in a variable can have another number type in a union than one written there: `const l = { v: 1, n: 2 }` at a
+  `{ v: i32 } | { v: i64, n: i32 }` has an `i32` in `v`, the literal itself an `i64` ([T3.1a](../spec/types.md#t3-1a)).
 - `vl check` doesn't end on an exported value with a function in a record or list that makes the value again at a larger type:
   `export const s = mk(1)` for `function mk<T>(x: T) { return { f: () => mk([x]) } }`. The host's view of `s` has each function at a
   written type, whose result is a record with the next (`stands.vl:standsAt`). Without the `export`, or with the function alone, it ends.
