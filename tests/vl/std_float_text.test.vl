@@ -14,7 +14,8 @@ import { indexOf, join, replaceAll, split } from "std:str"
 import { ProcessOutput, runProgram } from "std:process"
 import { IoError, readTextFile } from "std:fs"
 import { nextBits, seedBits, wantDigests } from "./support/digest"
-import { env, scratchDir, vlEnv, writeIn } from "./support/harness"
+import { build, env, scratchDir, writeIn } from "./support/harness"
+import { costOf, makeCounting, runCounted } from "../../scripts/lib/counted"
 
 const RANDOM_VECTORS = 5000
 
@@ -318,14 +319,12 @@ it("toString(f64) stays on its fast path", () => {
   const dir = scratchDir("float-fuel")
   const src = "let x = 0.1\nlet n = 0\nfor i in 0 until 2000 {\n  x = x * 1.0137\n"
     + "  n += \"\\{x}\".length\n}\nprint(n)\n"
-  const r = vlEnv(
-    ["run", writeIn(dir, "a.vl", src)],
-    [{ name: "VL_FUEL", value: "1" }],
-  )
-  const rows = split(decodeUtf8Lossy(r.stderr), "program: ")
-  const fuel = if rows.length > 1 { parseI64(split(rows[1], "\n")[0]) } else { null }
-  if fuel is null { fail("no fuel row in:\n" + rows[0]) }
-  if fuel > 16000000 {
-    fail("2,000 floats cost \{fuel} fuel, want under 16,000,000")
+  const wasm = build(writeIn(dir, "a.vl", src), dir + "/a.wasm", [])
+  makeCounting(wasm, dir + "/counting.wasm")
+  const r = runCounted(dir + "/counting.wasm", dir + "/counted", [])
+  if r.ran.code != 0 { fail(r.ran.err) }
+  const work = costOf(r.counts).work
+  if work > 16000000 {
+    fail("2,000 floats cost \{work} instructions, want under 16,000,000")
   }
 })

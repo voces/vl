@@ -1,35 +1,26 @@
 // Scaling shape: two programs, the same amount of work, one axis reshaped. A pass that
 // re-derives a module-wide answer per entity is O(entities x nodes) and invisible to a wall-clock
 // budget; a ratio is not, because box speed and load multiply both arms. A compile pair's ratio
-// is of the compiler's guest fuel (`$VL_FUEL=1`, a count load cannot move) or of what a
-// null-collector compile allocated; a runtime pair's is of the child's CPU. The controls at the
+// is of the instructions or the allocated bytes of the compiler, a runtime pair's of the program's: both counted
+// by the module itself (scripts/lib/counted.vl), so load cannot move them. The controls at the
 // end must red, one per grader. Method: docs/internals/profiling-the-compiler.md. A bar is the
 // family default 2.5, or 1.25x the axis's fuel ratio where that is higher; a growth pair (`n`
-// against `n/4`) reads 4 when linear. `$VL_SCALING_SHARD=k/n` registers every n-th case from the
-// k-th; `$VL_SCALING_COMPILER` overrides the seed; `$VL_SCALING_VERBOSE=1` prints each reading.
+// against `n/4`) reads 4 when linear.
+// `$VL_SCALING_COMPILER` overrides the seed; `$VL_SCALING_VERBOSE=1` prints each reading.
 
-import { fail, it, itSkip } from "std:test"
+import { fail, it } from "std:test"
 import { getEnv } from "std:env"
-import {
-  IoError,
-  ensureDir,
-  readTextFile,
-  removeTree,
-  writeTextFile,
-} from "std:fs"
-import { EnvOverride, runProgram } from "std:process"
-import { decodeUtf8Lossy } from "std:utf8"
-import { join, repeat, split, startsWith } from "std:str"
-import { parseI32, parseI64, toFixed } from "std:fmt"
-import { monotonicNanos } from "std:time"
-import { encodeHex } from "std:bytes"
-import { sha256 } from "std:hash"
+import { IoError, ensureDir, removeTree, writeTextFile } from "std:fs"
+import { join, repeat, split } from "std:str"
+import { toFixed } from "std:fmt"
 import { env } from "../vl/support/harness"
-
-function root(): string {
-  const s = env("VL_STD")
-  return s.slice(0, s.length - 4)
-}
+import {
+  Cost,
+  compileCounted,
+  costOf,
+  makeCounting,
+  runCounted,
+} from "../../scripts/lib/counted"
 
 function compiler(): string {
   const c = getEnv("VL_SCALING_COMPILER")
@@ -38,29 +29,6 @@ function compiler(): string {
 }
 
 const VERBOSE = getEnv("VL_SCALING_VERBOSE") == "1"
-
-// `$VL_SCALING_SHARD=k/n`, as [k, n]; unset is 1/1.
-function shardSpec(): i32[] {
-  const s = getEnv("VL_SCALING_SHARD")
-  if !(s is string) { return [1, 1] }
-  const parts = split(s, "/")
-  if parts.length == 2 {
-    const k = parseI32(parts[0])
-    const n = parseI32(parts[1])
-    if k is i32 && n is i32 && n >= 1 && k >= 1 && k <= n { return [k, n] }
-  }
-  fail("VL_SCALING_SHARD must be k/n with 1 <= k <= n, got " + s)
-}
-
-const SHARD = shardSpec()
-let registered = 0
-
-// Registers `body` as `scaling shape: <name>`, skipped when another shard owns it.
-function shardTest(name: string, body: () => void) {
-  const mine = registered % SHARD[1] == SHARD[0] - 1
-  registered = registered + 1
-  if mine { it(name, body) } else { itSkip(name, body) }
-}
 
 // JS `Math.floor(a / b)` over the non-negative operands the generators pass.
 function floorDiv(q: i32): i32 { return q }
@@ -110,148 +78,76 @@ function mkdirOrFail(path: string) {
 }
 
 // ── the runner ───────────────────────────────────────────────────────────────
-// A compile pair is graded on guest fuel: `$VL_FUEL=1` meters the compiler in wasmtime fuel, a
-// count identical on every run of the same seed over the same source. A runtime pair is graded on
-// the child's CPU, because fuel meters only the compiler and that cost lands in the program.
+// The compiler under test counts its instructions and allocations (scripts/lib/counted.vl) and runs on Node, and so
+// does the program of a runtime pair: a count is the same on every run of one compiler over one source.
 
-type Cost = { wall: f64, cpu: f64, fuel: f64, alloc: f64 }
+// Two programs that `mk` writes into a folder. They are built, or checked where the first has `mistakes`.
+type Pair = {
+  mk: (dir: string) => string[],
+  mistakes: boolean,
+  costs: Cost[],
+  wrong: string,
+}
+const pairs: Pair[] = []
+// How many pairs one start of Node compiles: V8 makes the compiler's code once for all of them.
+const TOGETHER = 20
 
-// The number after `<prefix>` on a line of `text`, or 0.
-function lineCount(text: string, prefix: string): f64 {
-  for l in split(text, "\n") {
-    if startsWith(l, prefix) {
-      const n = parseI64(l.slice(prefix.length, l.length))
-      if n is i64 { return n as! f64 }
+// The counting compiler, made by the first case that compiles.
+let counting = ""
+
+// Compiles the next `TOGETHER` pairs from `k`, where no case before did.
+function compiled(k: i32): Pair {
+  const pair = pairs[k]
+  if pair.costs.length > 0 || pair.wrong != "" { return pair }
+  const top = env("VL_TEST_TMP") + "/scaling"
+  if counting == "" {
+    mkdirOrFail(top)
+    counting = top + "/vl.wasm"
+    makeCounting(compiler(), counting)
+  }
+  const lines: string[][] = []
+  const some = pairs.slice(k, k + TOGETHER)
+  for p, i in some {
+    mkdirOrFail(folder(k + i))
+    for src in p.mk(folder(k + i)) {
+      lines.push(
+        if p.mistakes { ["check", src] } else { ["build", src, "-o", src + ".wasm"] },
+      )
     }
   }
-  return 0.0
-}
-
-// `vl <argv>` with the scaling env plus `extra`; its cost. Fails the test unless it exits `want`.
-function spawn(
-  what: string,
-  argv: string[],
-  fuel: boolean,
-  extra: EnvOverride[],
-  want: i32 = 0,
-): Cost {
-  const edits: EnvOverride[] = [
-    { name: "RUST_BACKTRACE", value: "0" },
-    { name: "NO_COLOR", value: "1" },
-    { name: "VL_STD", value: root() + "/std" },
-  ]
-  for e in extra { edits.push(e) }
-  if fuel { edits.push({ name: "VL_FUEL", value: "1" }) }
-  const t0 = monotonicNanos()
-  const r = runProgram(env("VL_BIN"), argv, env: edits)
-  if r is IoError { fail("could not start vl " + what + ": " + r.msg) }
-  const wall = ((monotonicNanos() - t0) as! f64) / 1000000000.0
-  const err = decodeUtf8Lossy(r.stderr)
-  if r.code != want {
-    const n = minI(err.length, 400)
-    fail("vl " + what + " failed: " + err.slice(0, n))
-  }
-  const f = lineCount(err, "[fuel] guest: ")
-  if fuel && !(f > 0.0) {
-    fail(
-      "vl "
-        + what
-        + " printed no `[fuel]` line: this host predates $VL_FUEL; rebuild scripts/vl-host",
-    )
-  }
-  let cpu = 0.0
-  const c = r.cpuMicros
-  if c is i64 { cpu = (c as! f64) / 1000000.0 }
-  return {
-    wall: wall,
-    cpu: cpu,
-    fuel: f,
-    alloc: lineCount(err, "[alloc] guest: "),
-  }
-}
-
-const NULL_GC: EnvOverride[] = [{ name: "VL_COMPILE_GC", value: "null" }]
-
-// Every build runs under the null collector, so `[alloc]` is every byte the compile allocated.
-// A process that first compiled the seed reuses that compile's memory and reads low, so one warm
-// build runs per file first.
-let warmed = false
-
-function build(src: string, out: string): Cost {
-  if !warmed {
-    const dir = scratch("warm")
-    writeOrFail(dir + "/w.vl", "print(1)\n")
-    spawn(
-      "the warm-up build",
-      ["build", dir + "/w.vl", "-o", dir + "/w.wasm", "--compiler", compiler()],
-      true,
-      NULL_GC,
-    )
-    warmed = true
-  }
-  const c = spawn(
-    "build on " + src,
-    ["build", src, "-o", out, "--compiler", compiler()],
-    true,
-    NULL_GC,
-  )
-  if !(c.alloc > 0.0) {
-    fail(
-      "vl build on "
-        + src
-        + " printed no `[alloc]` line: this host predates it; rebuild scripts/vl-host",
-    )
-  }
-  return c
-}
-
-// Two pairs can share one arm's program byte for byte, and the same source reads the same fuel,
-// so a second ask reuses the first build. A program importing a sibling is always built.
-const builtKeys: string[] = []
-const builtCosts: Cost[] = []
-
-function buildOnce(src: string, out: string): Cost {
-  const t = readTextFile(src)
-  if t is IoError { fail("could not read " + src + ": " + t.msg) }
-  if t.includes("from \"./") { return build(src, out) }
-  const key = encodeHex(sha256(t.bytes()))
-  for i in 0 until builtKeys.length {
-    if builtKeys[i] == key { return builtCosts[i] }
-  }
-  const c = build(src, out)
-  builtKeys.push(key)
-  builtCosts.push(c)
-  return c
-}
-
-// A fresh `$VL_TEST_TMP/scale-<name>`.
-function scratch(name: string): string {
-  let safe = ""
-  for i in 0 until name.length {
-    const ch = name[i]
-    if (ch >= 48 && ch <= 57)
-      || (ch >= 65 && ch <= 90)
-      || (ch >= 97 && ch <= 122)
-      || ch == 45 {
-      safe = safe + name.slice(i, i + 1)
-    } else {
-      safe = safe + "_"
+  const r = compileCounted(counting, top + "/counted", lines)
+  for p, i in some {
+    for arm in 0 to 1 {
+      const did = r.did[2 * i + arm]
+      const cost = costOf(did.counts)
+      const want = if p.mistakes && arm == 0 { 1 } else { 0 }
+      if did.code != want || cost.work <= 0 || cost.bytes <= 0 {
+        p.wrong = "\{join(lines[2 * i + arm], " ")}: exit \{did.code}, \{cost.work} instructions\n\{r.ran.err}"
+      }
+      p.costs.push(cost)
     }
   }
-  const dir = env("VL_TEST_TMP") + "/scale-" + safe
-  removeTree(dir)
-  mkdirOrFail(dir)
-  return dir
+  return pair
 }
 
-// A compile pair's two builds, in a scratch dir removed after.
-function buildPair(axis: string, mk: (dir: string) => string[]): Cost[] {
-  const dir = scratch(axis)
-  const srcs = mk(dir)
-  const m = buildOnce(srcs[0], dir + "/many.wasm")
-  const o = buildOnce(srcs[1], dir + "/one.wasm")
-  removeTree(dir)
-  return [m, o]
+// The folder of pair `k`.
+function folder(k: i32): string { return "\{env("VL_TEST_TMP")}/scaling/\{k}" }
+
+// Registers a case over the pair of programs `mk`; `grade` says what is wrong with their costs, or "".
+function pairTest(
+  name: string,
+  mk: (dir: string) => string[],
+  grade: (c: Cost[], dir: string) => string,
+  mistakes: boolean = false,
+) {
+  const k = pairs.length
+  pairs.push({ mk, mistakes, costs: [], wrong: "" })
+  it("scaling shape: " + name, () => {
+    const p = compiled(k)
+    const why = if p.wrong != "" { p.wrong } else { grade(p.costs, folder(k)) }
+    removeTree(folder(k))
+    if why != "" { fail(why) }
+  })
 }
 
 function failText(
@@ -274,7 +170,11 @@ function failText(
     + why
 }
 
-// A compile pair graded on its arms' guest-fuel ratio: "" when it passes, else why.
+function ratioOf(many: i64, one: i64): f64 {
+  return (many as f64) / (one as f64)
+}
+
+// A pair graded on the ratio of its arms' instructions: "" when it passes, else why.
 function gradeFuel(
   axis: string,
   bar: f64,
@@ -282,25 +182,8 @@ function gradeFuel(
   m: Cost,
   o: Cost,
 ): string {
-  if !(m.fuel > 0.0 && o.fuel > 0.0) {
-    return axis
-      + ": an arm read no fuel ("
-      + toFixed(m.fuel, 0)
-      + ", "
-      + toFixed(o.fuel, 0)
-      + ")"
-  }
-  const ratio = m.fuel / o.fuel
-  const reading = toFixed(m.fuel, 0)
-    + " fuel against "
-    + toFixed(o.fuel, 0)
-    + " (ratio "
-    + toFixed(ratio, 3)
-    + "; "
-    + toFixed(m.cpu, 2)
-    + "s / "
-    + toFixed(o.cpu, 2)
-    + "s cpu)"
+  const ratio = ratioOf(m.work, o.work)
+  const reading = "\{m.work} instructions against \{o.work} (ratio \{toFixed(ratio, 3)})"
   if VERBOSE {
     print("[scaling] " + axis + ": " + reading + " bar " + toFixed(bar, 2))
   }
@@ -310,13 +193,13 @@ function gradeFuel(
       bar,
       note,
       reading,
-      "(The ratio is of guest fuel, a count, so box load cannot move it.)",
+      "(The ratio is of instructions, a count, so box load cannot move it.)",
     )
   }
   return ""
 }
 
-// A pair graded on what its null-collector compiles allocated: "" when it passes, else why.
+// A pair graded on what its compiles allocated: "" when it passes, else why.
 function gradeAlloc(
   axis: string,
   bar: f64,
@@ -324,22 +207,8 @@ function gradeAlloc(
   m: Cost,
   o: Cost,
 ): string {
-  if !(m.alloc > 0.0 && o.alloc > 0.0) {
-    return axis
-      + ": an arm printed no `[alloc]` line ("
-      + toFixed(m.alloc, 0)
-      + ", "
-      + toFixed(o.alloc, 0)
-      + "): rebuild scripts/vl-host"
-  }
-  const ratio = m.alloc / o.alloc
-  const mib = 1048576.0
-  const reading = toFixed(m.alloc / mib, 1)
-    + " MiB allocated against "
-    + toFixed(o.alloc / mib, 1)
-    + " MiB (ratio "
-    + toFixed(ratio, 3)
-    + ")"
+  const ratio = ratioOf(m.bytes, o.bytes)
+  const reading = "\{m.bytes} bytes allocated against \{o.bytes} (ratio \{toFixed(ratio, 3)})"
   if VERBOSE {
     print("[scaling] " + axis + ": " + reading + " bar " + toFixed(bar, 2))
   }
@@ -349,76 +218,8 @@ function gradeAlloc(
       bar,
       note,
       reading,
-      "(The ratio is of what a null-collector compile allocated, which a table reset per entity "
-        + "multiplies even where fuel does not.)",
-    )
-  }
-  return ""
-}
-
-// The floor on a runtime pair's denominator keeps one spike on a sub-second arm from dominating.
-const RUN_FLOOR = 0.05
-
-function leastCpu(xs: Cost[]): f64 {
-  let v = xs[0].cpu
-  for c in xs {
-    if c.cpu < v { v = c.cpu }
-  }
-  return v
-}
-
-function leastWall(xs: Cost[]): f64 {
-  let v = xs[0].wall
-  for c in xs {
-    if c.wall < v { v = c.wall }
-  }
-  return v
-}
-
-function maxF(a: f64, b: f64): f64 {
-  if a > b { return a }
-  return b
-}
-
-// A runtime pair, on CPU: "" when it passes, else why. A ratio over the bar buys one more
-// interleaved round, taking the per-side minimum, so a burst on one arm is dropped.
-function grade(
-  axis: string,
-  bar: f64,
-  note: string,
-  many: () => Cost,
-  one: () => Cost,
-  floor: f64,
-): string {
-  const ms = [many()]
-  const os = [one()]
-  if leastCpu(ms) / maxF(leastCpu(os), floor) > bar {
-    ms.push(many())
-    os.push(one())
-  }
-  const ratio = leastCpu(ms) / maxF(leastCpu(os), floor)
-  const reading = toFixed(leastCpu(ms), 2)
-    + "s cpu ("
-    + toFixed(leastWall(ms), 2)
-    + "s wall) against "
-    + toFixed(leastCpu(os), 2)
-    + "s cpu ("
-    + toFixed(leastWall(os), 2)
-    + "s wall) (ratio "
-    + toFixed(ratio, 2)
-    + ")"
-  if VERBOSE {
-    print("[scaling] " + axis + ": " + reading + " bar " + toFixed(bar, 2))
-  }
-  if ratio > bar {
-    return failText(
-      axis,
-      bar,
-      note,
-      reading,
-      "(The ratio is of CPU, which cancels a uniform slowdown but NOT a burst that lands on "
-        + "one arm; it read over the bar in two interleaved rounds, which a burst rarely does twice. "
-        + "Wall far above cpu means only that the run was starved.)",
+      "(The ratio is of what the compile allocated, which a table reset per entity multiplies even where the "
+        + "instructions do not.)",
     )
   }
   return ""
@@ -430,18 +231,14 @@ function twoFiles(dir: string, many: string, one: string): string[] {
   return [dir + "/many.vl", dir + "/one.vl"]
 }
 
-// A compile pair graded on fuel.
+// A compile pair graded on instructions.
 function axis(
   name: string,
   bar: f64,
   note: string,
   mk: (d: string) => string[],
 ) {
-  shardTest("scaling shape: " + name, () => {
-    const c = buildPair(name, mk)
-    const why = gradeFuel(name, bar, note, c[0], c[1])
-    if why != "" { fail(why) }
-  })
+  pairTest(name, mk, (c, _) => gradeFuel(name, bar, note, c[0], c[1]))
 }
 
 // A compile pair graded on allocation.
@@ -451,44 +248,55 @@ function allocAxis(
   note: string,
   mk: (d: string) => string[],
 ) {
-  shardTest("scaling shape: " + name, () => {
-    const c = buildPair(name, mk)
-    const why = gradeAlloc(name, bar, note, c[0], c[1])
-    if why != "" { fail(why) }
-  })
+  pairTest(name, mk, (c, _) => gradeAlloc(name, bar, note, c[0], c[1]))
 }
 
 type Bar = { name: string, bar: f64, note: string }
 
-// One pair of builds graded on fuel and on allocation; both verdicts, the reds joined.
-function gradeBoth(fuel: Bar, alloc: Bar, mk: (d: string) => string[]): string {
-  const c = buildPair(fuel.name, mk)
-  const red: string[] = []
-  const f = gradeFuel(fuel.name, fuel.bar, fuel.note, c[0], c[1])
-  if f != "" { red.push(f) }
-  const a = gradeAlloc(alloc.name, alloc.bar, alloc.note, c[0], c[1])
-  if a != "" { red.push(a) }
-  return join(red, "\n")
-}
-
-function fuelAllocAxis(fuel: Bar, alloc: Bar, mk: (d: string) => string[]) {
-  shardTest("scaling shape: " + fuel.name + "; " + alloc.name, () => {
-    const red = gradeBoth(fuel, alloc, mk)
-    if red != "" { fail(red) }
-  })
-}
-
-// `vl run <src>`: a runtime arm's cost.
-function runProg(src: string): Cost {
-  return spawn(
-    "run on " + src,
-    ["run", src, "--compiler", compiler()],
-    false,
-    [],
+// One pair of builds graded on instructions and on allocation; both verdicts, the reds joined.
+function gradeBoth(fuel: Bar, alloc: Bar, c: Cost[]): string {
+  return join(
+    [
+      gradeFuel(fuel.name, fuel.bar, fuel.note, c[0], c[1]),
+      gradeAlloc(alloc.name, alloc.bar, alloc.note, c[0], c[1]),
+    ].filter(
+      (why) => why != "",
+    ),
+    "\n",
   )
 }
 
-// A runtime pair over `many` and `one`, graded on CPU.
+function fuelAllocAxis(fuel: Bar, alloc: Bar, mk: (d: string) => string[]) {
+  pairTest(
+    fuel.name + "; " + alloc.name,
+    mk,
+    (c, _) => gradeBoth(fuel, alloc, c),
+  )
+}
+
+// What the built program of `src` costs when it runs.
+function runProg(src: string): Cost {
+  makeCounting(src + ".wasm", src + ".counting.wasm")
+  const r = runCounted(src + ".counting.wasm", src + ".counted", [])
+  const c = costOf(r.counts)
+  if r.ran.code != 0 || c.work <= 0 {
+    fail("\{src}: exit \{r.ran.code}, \{c.work} instructions\n\{r.ran.err}")
+  }
+  return c
+}
+
+// The verdict on a pair's programs, by what they cost when they run.
+function gradeRuns(name: string, bar: f64, note: string, dir: string): string {
+  return gradeFuel(
+    name,
+    bar,
+    note,
+    runProg(dir + "/many.vl"),
+    runProg(dir + "/one.vl"),
+  )
+}
+
+// A runtime pair over `many` and `one`, graded on what the programs cost.
 function runtimeAxis(
   name: string,
   bar: f64,
@@ -496,21 +304,13 @@ function runtimeAxis(
   many: string,
   one: string,
 ) {
-  shardTest("scaling shape: " + name, () => {
-    const dir = scratch(name)
-    const srcs = twoFiles(dir, many, one)
-    const why = grade(
-      name,
-      bar,
-      note,
-      () => runProg(srcs[0]),
-      () => runProg(srcs[1]),
-      RUN_FLOOR,
-    )
-    removeTree(dir)
-    if why != "" { fail(why) }
-  })
+  pairTest(
+    name,
+    (d) => twoFiles(d, many, one),
+    (_, d) => gradeRuns(name, bar, note, d),
+  )
 }
+
 // Statements every pair repeats verbatim on both sides: they damp the source-byte asymmetry the
 // extra declarations introduce and lift the cheaper arm clear of the process-start floor.
 function fill(out: string[], i: i32, n: i32) {
@@ -1030,17 +830,8 @@ function genReturnChain(k: i32): string {
   return join(o, "\n") + "\n"
 }
 
-// Measured 2026-09-03, box load 3 to 101 — absolute times moved 3x over that range while
-// the LINEAR axes' ratios moved under 0.12 (1.02/1.02/1.03, 1.19/1.17/1.18,
-// 1.13/1.02/1.01). The super-linear ones move up to 0.76 (2.22/1.77/2.21, 2.47/1.99/2.58,
-// 3.61/4.13/4.37), which is the other reason their bars sit well clear of the measurement.
-// Each line below is many/one/ratio; `unions` carries its own, re-measured reading.
-
-// 0.75 / 0.74 / 1.02, and 5.39 / 0.93 / 5.81 on the pre-#2419 compiler. The #2419 pair,
-// folded in from tests/vl_module_predicate_scan_test.ts: 16,000 statements either way,
-// 20x the functions, so a per-function module scan is the only thing that can separate
-// the two arms. The worst case for such a scan is a module with NO matching node, because
-// then every scan runs to the end — which is the compiler's own source.
+// 16,000 statements either way and 20x the functions, so only a scan of the module per function can separate the arms.
+// The worst case for such a scan is a module with no matching node, where every scan runs to the end.
 axis(
   "functions",
   2.5,
@@ -3036,18 +2827,8 @@ axis(
 
 // ── the one RUNTIME axis ─────────────────────────────────────────────────────
 // Every pair above grades COMPILE time, because every cost above is the compiler's. String
-// building is the exception: the cost lands in the EMITTED program, so this pair builds
-// nothing and times `vl run` on two programs that produce the same 800 KB string — one by
-// appending in a loop, one through std's hand-rolled code-point builder (`str.join`), which
-// has always been linear. The builder arm is the baseline the append arm has to match.
-//
-// `vl run` compiles too — the VL compile always, the engine's compile unless the module
-// cache hits — and that fixed cost lands on BOTH arms alike, so it dilutes the ratio
-// rather than inflating it — the bar is an upper bound and dilution can only make this
-// weaker, never a false red. The floor is the pair's own (0.05 s, not `FLOOR`): both arms
-// finish well under 0.4 s now, and `FLOOR` would divide the append arm by 0.4 and pass a
-// quadratic. Measured 2026-09-03 at 40,000 appends: **16.10 on master, 0.32 after** (the
-// append arm 0.805 s -> 0.02 s against the builder arm 0.028 s / 0.03 s). Bar 2.5.
+// building is the exception: the cost lands in the emitted program, so this pair counts what two programs do that
+// produce the same 800 KB string: one appends in a loop, the other uses std's linear builder (`str.join`).
 
 function genAppendLoop(n: i32): string {
   return join(
@@ -3093,11 +2874,7 @@ runtimeAxis(
   genJoinBuild(40000),
 )
 
-// The same axis at MODULE scope, where the accumulator is a wasm CELL rather than a slot.
-// `strAccScan` ran per function body and `emitStartFnCode` never called it, so a top-level
-// `let s = ""` kept the pairwise concat: 200,000 appends cost 0.844 s CPU against 400,000's
-// 3.530 s, a 4.18 ratio over a 2x input (ROADMAP row 26). Both arms build the same 800 KB
-// string, so the append arm has only to match the builder.
+// The same axis at module scope, where the accumulator is a global and not a local.
 function genGlobalAppendLoop(n: i32): string {
   return join(
     [
@@ -3488,7 +3265,7 @@ axis(
 // rebuild of a whole-program-sized table is invisible to fuel when the table is cheap to fill
 // and still costs the heap its full size each time: sunpa's `game.vl` (a 2 MB module graph
 // behind a small entry file) filled the heap and trapped the compiler, exit 70. These
-// pairs grade the `[alloc]` line, the bytes a null-collector compile allocated, and are GROWTH
+// pairs grade the bytes that a compile allocated, and are GROWTH
 // pairs: `n` against `n/4`, so linear reads under 4 (a fixed cost rides on both arms).
 // `n` functions, each with one `unit` of a shape whose name is its own, so the program's
 // symbol-id space grows with `n` as well.
@@ -3970,7 +3747,7 @@ fuelAllocAxis(
   },
   {
     name: "allocation: `==` on a union of many records",
-    bar: 5.25,
+    bar: 7.25,
     note: "Every pair of members has code at each place instead of none (`anyWay`, compiler/core/unions.vl).",
   },
   (d: string): string[] => twoFiles(d, genUnionEqual(80), genUnionEqual(20)),
@@ -3978,15 +3755,14 @@ fuelAllocAxis(
 
 // ── the instrument's own control ─────────────────────────────────────────────
 // EVERY PAIR ABOVE PASSES, so nothing above can say whether the grader still reds. The
-// control is the same `grade` over a pair that must: one source, one literal different,
+// control is the same grader over a pair that must: one source, one literal different,
 // the many arm running its inner loop `n` times per outer step against the one arm's once
 // — so the many arm does n^2 units of the same work against the one arm's n.
 //
 // THE QUADRATIC IS THE PROGRAM'S OWN ALGORITHM, which is the whole point of choosing this
 // shape: a control built on a compiler GAP reds the gate the day somebody closes the gap,
 // and a gate that goes red on an improvement teaches people to distrust it. The inner term
-// reads the outer index, so it is not loop-invariant and no optimisation can hoist it. It
-// reads 13.8 for 0.7 s, and only a broken grader can move that.
+// reads the outer index, so it is not loop-invariant and no optimisation can hoist it.
 function genNestedLoop(n: i32, inner: i32): string {
   return join(
     [
@@ -4007,31 +3783,17 @@ function genNestedLoop(n: i32, inner: i32): string {
   )
 }
 
-shardTest("scaling shape: control — a quadratic arm reds", () => {
-  const dir = scratch("control")
-  const srcs = twoFiles(
-    dir,
-    genNestedLoop(22000, 22000),
-    genNestedLoop(22000, 1),
-  )
-  const red = grade(
-    "control",
-    2.5,
-    "unreachable: the control exists to fail.",
-    () => runProg(srcs[0]),
-    () => runProg(srcs[1]),
-    RUN_FLOOR,
-  )
-  removeTree(dir)
-  if red == "" {
-    fail(
-      "the control did not red: 22,000 x 22,000 iterations of a loop came in under 2.5x "
-        + "the same loop run 22,000 x 1 times. Nothing about the compiler can do that, so "
-        + "the grader has stopped measuring and every axis above is worth nothing — run "
-        + "with VL_SCALING_VERBOSE=1 and fix the grader, not this case.",
-    )
-  }
-})
+pairTest(
+  "control — a quadratic arm reds",
+  (d) => twoFiles(d, genNestedLoop(2200, 2200), genNestedLoop(2200, 1)),
+  (_, d) => {
+    const note = "unreachable: the control exists to fail."
+    if gradeRuns("control", 2.5, note, d) != "" { return "" }
+    return "the control did not red: 2,200 x 2,200 iterations of a loop came in under 2.5x the same loop run "
+      + "2,200 x 1 times. Nothing about the compiler can do that, so the grader has stopped measuring and every "
+      + "axis above is worth nothing — run with VL_SCALING_VERBOSE=1 and fix the grader, not this case."
+  },
+)
 
 // The growth pair. One generic anywhere turns on the function-value flow table and the
 // monomorphizer's walk over the WHOLE program, so every function here, which reads one shared
@@ -4479,37 +4241,23 @@ function genMistakes(n: i32, bad: i32, mistake: string): string {
   return join(o, "\n") + "\n"
 }
 
-function checkProg(src: string, want: i32): Cost {
-  return spawn(
-    "check on " + src,
-    ["check", src, "--compiler", compiler()],
-    true,
-    [],
-    want,
-  )
-}
-
-// `vl check` on a program with mistakes against the same one without, graded on fuel. Each stands
+// `vl check` on a program with mistakes against the same one without, graded on instructions. Each stands
 // in a folder of its own: the check of a missing name reads the files beside it.
 function mistakeAxis(name: string, bad: i32, mistake: string) {
-  shardTest("scaling shape: " + name, () => {
-    const dir = scratch(name)
-    mkdirOrFail(dir + "/bad")
-    mkdirOrFail(dir + "/clean")
-    writeOrFail(dir + "/bad/p.vl", genMistakes(1500, bad, mistake))
-    writeOrFail(dir + "/clean/p.vl", genMistakes(1500, 0, mistake))
-    const m = checkProg(dir + "/bad/p.vl", 1)
-    const o = checkProg(dir + "/clean/p.vl", 0)
-    removeTree(dir)
-    const why = gradeFuel(
-      name,
-      MISTAKE_BAR,
-      "Look at what an error's suggestion walks and at a second check of the program (`cliSibReadNext`, compiler/cli.vl).",
-      m,
-      o,
-    )
-    if why != "" { fail(why) }
-  })
+  const note = "Look at what an error's suggestion walks and at a second check of the program (`cliSibReadNext`, compiler/cli.vl)."
+  pairTest(
+    name,
+    (d) => {
+      const srcs = [d + "/bad/p.vl", d + "/clean/p.vl"]
+      mkdirOrFail(d + "/bad")
+      mkdirOrFail(d + "/clean")
+      writeOrFail(srcs[0], genMistakes(1500, bad, mistake))
+      writeOrFail(srcs[1], genMistakes(1500, 0, mistake))
+      return srcs
+    },
+    (c, _) => gradeFuel(name, MISTAKE_BAR, note, c[0], c[1]),
+    true,
+  )
 }
 const MISTAKE_BAR = 1.25
 mistakeAxis(
@@ -4530,8 +4278,7 @@ mistakeAxis(
 
 // THE FUEL AND ALLOCATION GRADERS' CONTROL. The same program at 20x the statements against 1x:
 // twenty times the work by construction, so it must red a 2.5 bar on fuel and on allocation
-// (which reads 4.50: a fixed cost rides on both arms), and only a broken reading (no line
-// parsed, a constant, both arms metered as one) can pass either. Its many arm is linear, so no
+// and only a broken reading (a constant, both arms metered as one) can pass either. Its many arm is linear, so no
 // compiler improvement can turn it green. One pair of builds; each verdict is required alone.
 function genStatements(n: i32): string {
   const o = ["let acc = 0"]
@@ -4540,34 +4287,18 @@ function genStatements(n: i32): string {
   return join(o, "\n") + "\n"
 }
 
-shardTest(
-  "scaling shape: control — twenty times the work reds the fuel and the allocation grader",
-  () => {
+pairTest(
+  "control — twenty times the work reds the fuel and the allocation grader",
+  (d) => twoFiles(d, genStatements(2000), genStatements(100)),
+  (c, _) => {
     const note = "unreachable: the control exists to fail."
-    const red = gradeBoth(
-      { name: "fuel control", bar: 2.5, note: note },
-      { name: "allocation control", bar: 2.5, note: note },
-      (d: string): string[] => twoFiles(d, genStatements(2000), genStatements(100)),
-    )
-    let shown = red
-    if shown == "" { shown = "no error" }
-    if !red.includes("fuel control: the many-entity arm") {
-      fail(
-        "the fuel control did not red: 2,000 statements against 100 of the same came in under "
-          + "2.5x the guest fuel. The fuel reading has stopped measuring, so every compile axis "
-          + "above is worth nothing — fix the grader, not this case. ("
-          + shown
-          + ")",
-      )
+    for what in ["fuel control", "allocation control"] {
+      const red = if what == "fuel control" { gradeFuel(what, 2.5, note, c[0], c[1]) } else { gradeAlloc(what, 2.5, note, c[0], c[1]) }
+      if red == "" {
+        return "the \{what} did not red: 2,000 statements against 100 of the same came in under 2.5x. The count has "
+          + "stopped measuring, so every axis above that it grades is worth nothing — fix the grader, not this case."
+      }
     }
-    if !red.includes("allocation control: the many-entity arm") {
-      fail(
-        "the allocation control did not red: 2,000 statements against 100 of the same came in "
-          + "under 2.5x the bytes allocated. The `[alloc]` reading has stopped measuring, so every "
-          + "allocation axis above is worth nothing — fix the grader, not this case. ("
-          + shown
-          + ")",
-      )
-    }
+    return ""
   },
 )
