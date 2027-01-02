@@ -72,7 +72,7 @@ it is long. The order of keys means nothing. A written name is an alias node, ke
 without its names, and two types are the same when their shapes are one handle. A nominal type stands for itself;
 `baseOf` is the one way to what it is made of, and storage, reads and tests all ask it.
 
-**Kept answers.** `membersOf`, `stands`, `tests`, `deliver`, `split` and `join` keep their answers in
+**Kept answers.** `structure`, `membersOf`, `stands`, `tests`, `deliver`, `split` and `join` keep their answers in
 the `Types` table, by handle. An answer rests on the bodies of the names in it, which are set before it
 is asked, and it may rest on `knownFits` or `knownPicks`, which set `leaned`. `begin` and `keep` go
 around the work for one answer, and `Kept` holds those that rest on neither apart from those that do.
