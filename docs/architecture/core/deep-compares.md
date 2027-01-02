@@ -1,18 +1,19 @@
-# Comparing values that hold their own type (`core-deep-compares`)
+# Comparing and testing values that hold their own type (`core-deep-compares`)
 
 [Architecture](../README.md) › [`core`](README.md) › `core-deep-compares`
 
 **Status:** partial: the gaps name what is done without taking from the count.
 
-**Invariant.** Each compare and each hash of a value that can hold its own type has one count, from which its calls and
-those of the compares of keys inside it are taken, and which says when a compare begins to keep the pairs that it meets
-and when a hash stops.
+**Invariant.** Each compare, hash and type test of a value that can hold its own type has one count or memory, which says
+when it begins to keep what it meets, or when a hash stops. One that runs inside it puts back all that it wrote, and takes
+at most `KEY_TAKES` calls from a compare's count.
 
-So both end for every value, in a stack that doesn't grow with it, and equal keys have one hash.
+So all end for every value, in a stack that doesn't grow with it, and equal keys have one hash.
 
 - `compiler/core/equals.vl`: the functions for the parts ([containers](containers.md)).
 - `compiler/core/deep.vl`: the forms of those functions for values that hold others of their own type.
 - `compiler/core/tracks.vl`: the walk that finds pairs that come again.
+- `compiler/core/tested_rings.vl`: the same for type tests.
 
 ## The groups
 
@@ -76,6 +77,24 @@ are stored:
   same share of the count for its key and its value, and a map with more entries than are left is not looked into
   (`deep.vl:inShares`).
 
+## A type test
+
+A test by `is` asks the parts of a value with tests of their own, which can lead back to it (`tested_rings.vl:testsInRings`).
+It is a compare of a value with itself: a kind is a test, and a pair counts as passed while it waits. A test never
+comes here where a literal tells all records that the union may hold apart, as `kind` does: `looks.vl:tellingParts` asks
+that alone. A member with fewer fields may have been given a record with more of them, and then each field is asked.
+
+A test may wait in the list of the compares only where its answer is that of all its parts together (`looks.vl:areApart`).
+In a union where one part may pass in several ways, a no to one way isn't the answer. If a ring has such a test, all of
+its tests call each other and keep what they know: one met again passes, a no is final, and those that passed since one
+failed are forgotten (Pierce, 2002, 21.9). Past `DEEP` open calls a test waits in a list of its own and counts as passed.
+The last of these is asked first (`tested_rings.vl:waitedFunction`). Where it fails, the one that it came from is asked
+again, with all that passed since that one began forgotten.
+
+They keep nothing before some thousands of tests or `OPEN` calls. Each test pays for a few steps of a search, and each
+object that is found for many more, so a tree of objects that look alike costs little more than its calls, and shared
+parts are still found. A test of another ring that is asked on the way puts all of this back (`asAlone`).
+
 ## One object
 
 An object and itself are equal without a look inside, also where a function is in it (`equals.vl:isOneWithItself`).
@@ -90,18 +109,25 @@ the parts, as `showAlike` doesn't foretell what those find.
 - Sets whose elements hold empty lists that only their place links (`equals.vl:linkEmpty`) are compared element by element,
   both ways where a lookup fails, so the time grows with the square of their size.
 - A compare or a hash that doesn't end, whose stack grows with the value, or that does shared parts again for each way.
+- A type test that doesn't end, or that loses what it knows to a test asked inside it.
 - Two equal keys with two hashes.
 - An object that is equal to itself where an equal copy isn't, functions aside: only a proof that both sides read each
   part as one type skips the look inside.
 
 ## How it is checked
 
+`tests/vl/core/linked/tested_rings.vl` tests rings, chains and shared parts. Tests of random graphs are held against such
+a model as well, also with limits so small that every test is kept and waits.
 `tests/vl/core/linked/equals.vl` compares chains, trees, shared parts and rings of many lengths. Random graphs are held
 against a model that lowers the answer of each pair of nodes until nothing changes, also with counts so small that every
 compare goes through the list and every hash is cut.
 
 ## Gaps
 
+- Where a part may pass in several ways, objects that look alike share a bucket too: a test takes two seconds for 3,000
+  with two links each, and over half a minute for 10,000.
+- Each such part that fails has the parts that passed since asked again, so a graph with many of them takes more than the
+  square of its size: 4 seconds for 4,000 records, 16 for 6,000.
 - Objects whose plain fields and sizes are all alike share a bucket, in a ring or not, so a compare takes time that
   grows with the number of links times the number of such objects: about 70 ms for 3,000 with three links each, a second
   for 10,000, and half a minute for 1,000 lists of 1,000 links each.
