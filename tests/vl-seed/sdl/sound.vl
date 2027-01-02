@@ -29,37 +29,70 @@ said(s.write([0.75, 0.0], cut: true))
 
 const song: f32[] = []
 for i in 0 until 48000 * 3 { song.push(0.0) }
-let begun: i64 = 0
-// How far the time of the sound is from what the stand-in did, whose first samples go 30 ms after they are there.
-const isNear = (at: f64, want: f64): boolean => at - want < 0.0021 && want - at < 0.0021
+// Goes on one turn of a timer at a time, in which the stand-in's clock moves a millisecond or two. `last` is the time of the sound in the
+// turn before, and `jump` the most that it went ahead in one turn, which the song itself never does by more than a step of 10 ms.
 let turn = 0
+let last = 0.0
+let jump = 0.0
+let begun: i64 = 0
 let heldAt = 0.0
+const isNear = (a: f64, b: f64): boolean => a - b < 0.0021 && b - a < 0.0021
 every(1, (t) => {
   turn += 1
+  s.secondsQueued()
   const now = s.now()
-  const since = (now - begun) as f64 / 1000000000.0 - 0.03
   const at = s.timeAt(now)
-  if turn == 20 { said(s.write(song, cut: true)); begun = now }
-  if turn == 21 { print("before it goes out: \{at}") }
-  if turn == 1000 {
-    print("on time: \{isNear(at, since)}")
-    print("a key before: \{isNear(s.timeAt(now - 500000000), since - 0.5)}")
-    s.pause()
-    heldAt = s.timeAt(now)
-  }
-  if turn == 1100 { print("held: \{isNear(at, heldAt)}"); s.resume() }
-  if turn == 1700 {
-    print("still as far behind: \{at > heldAt + 0.4 && at < since - 0.09}")
-  }
-  if turn == 4000 {
-    print("at the end: \{at}, \{s.waiting()} s wait"); s.write(song)
-  }
-  if turn == 4600 {
-    print("goes on after the silence: \{at > 3.4 && at < 3.7}")
-    s.close()
-    s.close()
-    said(s.write([1.0]))
-    print(s.waiting())
-    t.cancel()
+  if at - last > jump { jump = at - last }
+  last = at
+  match turn {
+    20 => {
+      said(s.write(song, cut: true)); begun = now; last = 0.0; jump = 0.0
+    }
+    21 => print("before it goes out: \{at}")
+    500 => {
+      // The stand-in's first samples go 30 ms after they are there.
+      const since = (now - begun) as f64 / 1000000000.0 - 0.03
+      print("on time: \{isNear(at, since)}")
+      print("a key before: \{isNear(s.timeAt(now - 300000000), since - 0.3)}")
+      s.pause()
+      s.pause()
+      heldAt = s.timeAt(now)
+    }
+    900 => {
+      print("held: \{at == heldAt}"); s.resume()
+    }
+    1000 => print(
+      "goes on from there: \{at > heldAt && at < heldAt + 0.3}, without a jump: \{jump < 0.011}",
+    )
+    3500 => {
+      print("at the end: \{at}, \{s.secondsQueued()} s wait"); s.write(song)
+    }
+    3600 => print(
+      "goes on after the silence: \{at > 3.0 && at < 3.3}, without a jump: \{jump < 0.011}",
+    )
+    3601 => {
+      s.pause(); s.write(song, cut: true)
+    }
+    3700 => {
+      print("a pause, then again: \{at}"); s.resume()
+    }
+    3800 => {
+      print(
+        "it plays: \{at > 0.05 && at < 0.3}, without a jump: \{jump < 0.011}",
+      )
+      if !(mono is SoundError) {
+        said(s.play(mono, cut: true, from: 0.00005))
+        said(s.play(mono, from: 1.0))
+        print(s.timeAt(s.now()))
+      }
+      // Nothing of this timer holds the program any more: it ends once the clip is over, though the sound is open.
+      const other = openSound(channels: 1) as! Sound
+      other.close()
+      other.close()
+      said(other.write([1.0]))
+      print(other.secondsQueued())
+      t.cancel()
+    }
+    _ => {}
   }
 })

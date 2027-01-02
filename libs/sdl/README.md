@@ -24,6 +24,7 @@ Without it `openWindow` gives a `WindowError` that says what is missing. SDL's l
 ## Limits
 
 - On macOS the picture stands still while the player resizes the window.
+- Songs come from `.wav` files or as samples that the game makes: `.ogg` and `.mp3` aren't read.
 - The place in a song is that of the samples which SDL hands on to the system. In the first seconds it can be a few milliseconds off, later about one.
 - On macOS a press on a pad has the time at which the game looked, about each millisecond but for the time that a frame takes. On Linux it is the
   system's own time of the press.

@@ -108,7 +108,7 @@ bool SDL_PollEvent(Event *e) {
 
 // Pads: number 1 is a gamepad, and 2 one of six buttons and a hat. On the stand-in's Mac 3 is missing until Apple's interface is off.
 static int mfi = 1, changes_, hasPads;
-static uint16_t hid[2][64]; // vendor at byte 8, product at 10, usage page and usage at 48 and 50, the next one at 72
+static uint16_t hid[2][64]; // vendor at byte 8, usage page and usage at 48 and 50, the next one at 72
 const char *SDL_GetPlatform(void) { return strstr(title_, "Mac") ? "macOS" : "Linux"; }
 static void padHere(int id) { PUT(add(0x605), int, 16, id); }
 static void openPads_(void) { hasPads = 1; padHere(1); padHere(2); if (!mfi) padHere(3); }
@@ -122,12 +122,11 @@ void *SDL_GetJoystickFromID(uint32_t id) { return (void *)0x6000; }
 int SDL_GetNumJoystickButtons(void *p) { return 6; }
 void SDL_CloseJoystick(void *p) { say("close pad", 0, 0); }
 const char *SDL_GetJoystickNameForID(uint32_t id) { return id == 1 ? "Gamepad" : "Dance pad"; }
-uint16_t SDL_GetJoystickVendorForID(uint32_t id) { return 0x1000; }
-uint16_t SDL_GetJoystickProductForID(uint32_t id) { return id; }
+uint16_t SDL_GetJoystickVendorForID(uint32_t id) { return 0x1000 * id; }
 uint32_t *SDL_GetJoysticks(int *n) { static uint32_t ids[4]; ids[0] = 1; ids[1] = 2; ids[2] = mfi ? 0 : 3; return ids; }
 uint32_t SDL_hid_device_change_count(void) { return changes_; }
 void *SDL_hid_enumerate(uint16_t v, uint16_t p) {
-  for (int i = 0; i < 2; i++) { hid[i][4] = 0x1000; hid[i][5] = i ? 3 : 2; hid[i][24] = 1; hid[i][25] = i ? 5 : 4; }
+  for (int i = 0; i < 2; i++) { hid[i][4] = i ? 0x3000 : 0x2000; hid[i][24] = 1; hid[i][25] = i ? 5 : 4; }
   *(void **)((char *)hid[0] + 72) = hid[1]; *(void **)((char *)hid[1] + 72) = NULL;
   return hid[0];
 }
