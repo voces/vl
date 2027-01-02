@@ -2,7 +2,7 @@
 
 [Architecture](README.md) › `native-c`
 
-**Status:** partial. Built in `compiler/native/c.vl`, `tls.vl`, `sqlite.vl` and `system.vl:writeOutside`, and in `std/secure.vl`,
+**Status:** partial. Built in `compiler/native/c.vl`, `mac_c.vl`, `tls.vl`, `sqlite.vl` and `system.vl:writeOutside`, and in `std/secure.vl`,
 `std/client.vl` and `std/sqlite.vl`; the gaps are below.
 
 **Spec:** `docs/spec/std.md`, for `fetch` of `std:http` and for `std:sqlite`.
@@ -20,15 +20,15 @@ one list `homes.vl:SAVES`.
 
 ## Interface
 
-- **Libraries.** `compiler/native/c.vl` is the module `std:native/c`, which alone loads and calls C. Each module of
+- **Libraries.** `compiler/native/c.vl`, or `mac_c.vl` on macOS ([`native-macos`](native-macos.md)), is the module `std:native/c`, which alone loads and calls C. Each module of
   `check_intrinsics.vl:LIBRARY_MODULES` serves the rows of one prefix of the [host floor](host-floor.md) with one library: `tls.vl`
-  the `__tls_*` rows with OpenSSL, and `sqlite.vl` the `__sqlite_*` rows with SQLite. Above the rows there are numbers and bytes, never
+  the `__tls_*` rows with OpenSSL, or LibreSSL on macOS, and `sqlite.vl` the `__sqlite_*` rows with SQLite. Above the rows there are numbers and bytes, never
   an address, so what a program passes to a row can't reach memory that isn't the library's. The file stays static and starts
   without a C library, and a program that never uses one needs none.
-- **The system's loader.** The first use maps it into the program and has it load a program of 1 KiB from
+- **The system's loader,** on Linux. The first use maps it into the program and has it load a program of 1 KiB from
   memory, which needs the C library and has `dlopen`, `dlsym` and `dlerror` put where vl code finds them (`c.vl:load`).
   The loader goes on at that program's first code, which is the program's own way back.
-- **Errors of loading.** A loader that finds something missing or wrong ends the program that it runs in, and a library can do
+- **Errors of loading,** on Linux. A loader that finds something missing or wrong ends the program that it runs in, and a library can do
   that too. So a copy of the program first loads and starts each library (`c.vl:tried`), for 5 seconds at most, and what the
   loader says there, or that the copy crashes, hangs or can't be made, is an error that the program gets. No failure is kept: each later use tries again,
   in which time the program does nothing else.
@@ -36,7 +36,7 @@ one list `homes.vl:SAVES`.
   modules have them. C checks no stack limit and keeps other registers, so it runs on a stack of 1 MiB with a guard, and
   the registers of `homes.vl:SAVES` are put aside (`asm.vl:Machine.leaveTo`, `comeBack`). Where the program's own stack
   stands is kept behind that guard, so neither the loader nor a library that it brings along gets to see it. `system.vl:WAY_BACK` says
-  where, and `c.vl:load` asks for it to lay out the stack.
+  where, and `c.vl:load` and `mac_c.vl:newStack` ask for it to lay out the stack.
 - **Floats.** C takes an `f64` in a register of its own, so `writeOutside` puts the bits of the third argument there too, and keeps
   what is in that register when C comes back behind the way back, for `c.vl:floatGiven`.
 - **Addresses.** C gets no address of an object but of bytes for one call, and never calls the program, so the collector
