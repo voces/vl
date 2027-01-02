@@ -363,8 +363,8 @@ that says so. The memory flags decide what the program's raw memory begins with 
 
 1. The rows and files that still need the Rust host: what the driver is to learn, and what tests only that host and leaves
    with it.
-2. Which `std` a `vl` beside a checkout reads, the commit that `--version` names (`tools/vl/version.vl`, which a release
-   has to write), and what users download. The owner decides on the last.
+2. Which `std` a `vl` beside a checkout reads. The Linux downloads are the driver (`scripts/native-binary.sh`, which writes
+   the commit that `--version` names into `tools/vl/version.vl`), each with the Rust host's beside it for what the driver lacks.
    The Rust host leaves with the last target of step 12.
 
 ## Builds and platforms
