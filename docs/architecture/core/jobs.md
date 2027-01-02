@@ -2,7 +2,7 @@
 
 [Architecture](../README.md) › [`core`](README.md) › `core-jobs`
 
-**Status:** partial. `std:thread` asks for it. Helpers run jobs in pages and in Node; everywhere else the caller's thread runs all.
+**Status:** partial. `std:thread` asks for it. Helpers run jobs in pages, in Node and, but for `background`, in native programs on Linux; everywhere else the caller's thread runs all.
 
 A job is a function that may run on another thread, with a copy of its input, and that gives back a copy of its result. So it
 may only calculate: its result has to rest on its input alone, or it would depend on when and where the job ran.
@@ -127,7 +127,8 @@ A call gives the same results, the same stop and the same raw memory on any numb
 the size of the memory may differ, which the message of a failed `Buffer` names.
 
 In a page, in Node and in Bun, workers help with a call. `std/thread.vl:sent` and `sentInto` are the caller's side, `serve` is the helper's,
-`std/parcel.vl` writes values as bytes and reads them, and `runtime/loader.js:helpersFor` has the workers and the shared bytes.
+`std/parcel.vl` writes values as bytes and reads them, and `runtime/loader.js:helpersFor` has the workers and the shared bytes. A native program on Linux has threads in place of
+workers, and `compiler/native/threads.vl` in place of the loader, by the same rules.
 
 **The caller is the plain loop.** It goes through the parts of the loop from the first to the last, and runs each, unless a
 helper has finished it. Helpers take parts from the end. So:
@@ -187,11 +188,14 @@ both sides use goes through `Atomics`:
    slot from being used.
 5. Where a helper is ended, or more room is needed, there are new shared bytes for all. The old ones are never written again.
 
+A native program differs in two places. Its shared bytes have room for the largest call from the start, which costs addresses and no memory, so 5 isn't needed. And
+each helper writes down which call it is at, in place of a count in the slot, so one that ends, where a job stopped, takes its mark along and keeps no slot.
+
 **Whether it pays** is timed: each entry runs without helpers first, and from 0.3 ms on with them, and the faster way stays
-until its time or the number of items has changed much. Without the two headers of a page there are no shared bytes, and no helpers.
+until its time or the number of items has changed much. Native helpers begin sooner, so there it is 0.1 ms, and a loop under 0.02 ms is timed only now and then. Without the two headers of a page there are no shared bytes, and no helpers.
 
 **Results that go into items** wait as bytes (`sentInto`), also when the loader has the call run without helpers, so that
-they leave no objects for the collector.
+they leave no objects for the collector. A native program runs such a call as the plain loop, which is faster there.
 
 ## Jobs in the background
 
@@ -269,7 +273,7 @@ jobs and plants one act at a random place in what they run; the check has to fin
 - Nothing checks that the modules of `HELPS` start without other modules' variables. One that read such a list or record would
   find it empty, and not stop.
 - A helper reads the whole input, also the fields that the job doesn't look at.
-- `vl run` and native programs have no helpers.
+- `vl run` and native programs for macOS have no helpers, and in no native program one runs a job of `background`.
 - A call through a wrapper whose parameter has no type is told at the call in the wrapper, and doesn't say which use of the
   wrapper is at fault.
 - A job that compares objects, where an object of the input could stand at two types, gets a copy of all of its input.

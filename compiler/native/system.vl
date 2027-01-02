@@ -3,6 +3,7 @@ import { inObject } from "./layout"
 import { START_AT } from "./collect"
 import { Fn, Gen, Outside, inReg, moveAll, moveOf, refuse } from "./gen"
 import { getPart } from "./objects"
+import { callAt, keptAt, laterAt } from "./chains"
 import { SAVES } from "./homes"
 import { NONE, Place } from "./machine"
 import { rawAt } from "./memory"
@@ -14,15 +15,18 @@ import {
   A4,
   Asm,
   F0,
+  F1,
   Machine,
   S0,
   S1,
   S2,
   SAME_SIGNAL,
   STACK,
+  Source,
   T0,
   T1,
   T2,
+  T3,
   THREAD,
   bind,
   callOf,
@@ -44,6 +48,8 @@ import { includes, join } from "std:str"
 import { i32ToStr } from "../ast"
 import {
   SYSTEM_MODULE,
+  THREADS_MODULE,
+  THREAD_JOBS,
   TLS_MODULE,
   TLS_PREFIX,
   nameIsFsIntrinsic,
@@ -55,11 +61,15 @@ import { RCall } from "../ir"
 export const SERVED: readonly { key: string, serves: (name: string) => boolean }[] = [
   {
     key: SYSTEM_MODULE,
-    serves: (name) => name == "extern" || nameIsFsIntrinsic(name),
+    serves: (name) => name == "extern" || nameIsFsIntrinsic(name) && name != THREAD_JOBS,
   },
   {
     key: TLS_MODULE,
     serves: (name) => name.startsWith(TLS_PREFIX),
+  },
+  {
+    key: THREADS_MODULE,
+    serves: (name) => name == THREAD_JOBS,
   },
   {
     key: FLOATS_MODULE,
@@ -72,6 +82,8 @@ function isHeading(line: string): boolean {
   return line.startsWith("// ── ") && line.includes(" alone ──")
 }
 
+const NO_THREADS = "export function thread_jobs(_w: i32, _a: i32, _b: i32, _c: i32, _d: i32): i32 { return 0 }\n"
+
 // The text of module `key` for the processor and system of `m`, where `read` gives that of `compiler/native/<name>.vl`. Each constant
 // of `m.constants` has its value from there.
 export function moduleText(
@@ -80,6 +92,8 @@ export function moduleText(
   read: (name: string) => string,
 ): string {
   if key == TLS_MODULE && m.isMac { return read("mac_tls") }
+  // Nothing starts a thread there.
+  if key == THREADS_MODULE && m.isMac { return NO_THREADS }
   const text = read(key.slice("std:native/".length, key.length))
   if key != SYSTEM_MODULE { return text }
   let lines = text.split("\n")
@@ -105,6 +119,11 @@ export function moduleText(
 
 // Clone, wait until the child has started its program or ended, and tell when it ends: `CLONE_VM`, `CLONE_VFORK`, `SIGCHLD`.
 const AS_VFORK = 0x4111
+
+// The low bytes of wasm's numbers for the atomic read, write and sum of an i64.
+const ATOMIC_GET = 0x11
+const ATOMIC_SET = 0x18
+const ATOMIC_ADD = 0x1f
 
 // Writes the call `r` of the system's `name`, whose value goes to `to`; false where it is none of these.
 export function systemCall(
@@ -149,6 +168,45 @@ export function systemCall(
     "__send_prints__" => callOf(a, g.runtime.flush, 0)
     "__send_all__" => callOf(a, g.runtime.sendAll, 0)
     "__is_tool__" => g.isTool = true
+    "__start_thread__" => {
+      mov(a, A0, inReg(g, fn, x[0], A0))
+      callOf(a, g.runtime.startThread, 0)
+    }
+    "__run_job__" => {
+      read32(a, A0, inReg(g, fn, x[0], A0))
+      // A job makes objects, so the collector comes by here.
+      callAt(
+        g,
+        g.runtime.runJob,
+        fn.room,
+        keptAt(g, fn, laterAt(g, fn, fn.now)),
+      )
+    }
+    "__shared_get__" | "__shared_set__" | "__shared_add__" => {
+      const op = match name {
+        "__shared_get__" => ATOMIC_GET
+        "__shared_set__" => ATOMIC_SET
+        _ => ATOMIC_ADD
+      }
+      moveAll(
+        a,
+        [A0, A1].slice(0, x.length).mapIndexed((p, i) => moveOf(g, fn, p, x[i])),
+      )
+      const all: Source[] = if x.length > 1 { [A1] } else { [] }
+      a.m.atomic(
+        a,
+        op,
+        3,
+        memAt(A0, 0),
+        all,
+        "i64",
+        if to == null { null } else { T0 },
+      )
+    }
+    "__copy_at__" => {
+      moveAll(a, [T2, T0, T1].mapIndexed((p, i) => moveOf(g, fn, p, x[i])))
+      a.m.callSmall(a, g.runtime.copy, [T0, T2, T1], [T0, T1, T2, T3, F0, F1])
+    }
     "__start_program__" => {
       bytesAddress(g, fn, r)
       a.m.push(a, T0)

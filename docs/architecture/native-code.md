@@ -72,6 +72,15 @@ made, or that a call of one of those made, is still open.
   laid out beside `OUT_LEN` in `compiler/native/gen.vl`. They are reached through a register, and not by their distance
   from the code, so that each thread can have its own. The word for the heap's start is the source, and `HEAP_START`
   a copy that the first code loads.
+- **Threads.** On Linux the jobs of `std:thread` run on threads of their own beside the program's ([`jobs`](core/jobs.md), "Helpers"). All that the code writes hangs on
+  `THREAD` and `HEAP_START`, so a thread is a second program in the same addresses: a stack, a block with its own copy of the module's variables, and a heap with its own raw memory
+  and its own constants. **No thread has a reference into another one's heap**, so each collects its own whenever it must, and no other one waits.
+  `thread_start.vl:writeThreads` writes how one starts, and how it ends: it gives its memory back. Then it is in `threads.vl:thread_serve`, which waits for
+  calls. What the threads share is one mapping of numbers and bytes. `threads.vl` alone knows it, and reaches its words by the atomic operations below.
+  - A thread runs no top level. `Closed.jobs` names what it runs in place of that, the function that it then is in, and the jobs (`core/unit.vl`).
+  - A job that stops comes to `start.vl:writeStopped` like the program, which goes to `Runtime.over` there: the thread ends, its output goes nowhere, and the program goes on.
+  - No signal reaches these threads, so `onStop` and the end of a child program are the program's own. The program's end ends them all.
+  - A program that asks for no jobs has none of this.
 - **Input.** `compiler/core/closed.vl:Closed`: the functions after every pass that both backends share, the types of
   their objects, what the module's variables hold first, and the host's functions by name. A build for `-O` makes it,
   and only where `compiler/core_build.vl:keepClosed` was called, which has it leave the wasm file out. `Closed.externs` names
@@ -148,7 +157,7 @@ made, or that a call of one of those made, is still open.
   an array. Nothing is aligned to 16, so only moves that allow this touch memory. Registers that calls keep are saved by
   8 bytes alone, so a vector that lives over a call has slots. The sign and the other bits of a NaN are the processor's.
 - **Atomic operations.** `compiler/native/memory.vl:atomic` asks for the alignment first and then for the end, as wasm's
-  engines do. A program has one thread, so a notify wakes nobody, and a wait is a trap, but in shared memory where the value
+  engines do. No other thread reaches a program's raw memory, so a notify wakes nobody, and a wait is a trap, but in shared memory where the value
   is not the awaited one. Wasm asks for one order
   of all atomic operations that every thread sees. What gives it, in `x64_atomics.vl` and `arm64_atomics.vl`:
 
@@ -318,7 +327,8 @@ made, or that a call of one of those made, is still open.
   indexes that name another variable. `tests/vl/core/linked/native.vl` runs a fixed set of cases,
   with every operation, on lists, texts, maps and sets also with every kind of element and key, that `tests/cases` reaches without an import, against their own `@log` and `@trap` lines, as
   built, and in the smallest and the largest sizes while objects move; one that is refused fails. `tests/vl/core/linked/native_host.vl` runs one text both natively and on the
-  host of the test, and compares every line on files, links, trees, programs and clocks. `tests/vl-seed/vl_host_in_vl.test.vl` has the compiler
+  host of the test, and compares every line on files, links, trees, programs and clocks. `native_threads.vl` beside it has seven threads help that are late at random
+  and stop in the middle of a call. `tests/vl-seed/vl_host_in_vl.test.vl` has the compiler
   compile itself twice, the second time as the native program, to the same file, and build the wasm compiler with no tool in
   reach. A change to
   `compiler/native/` also runs `vl run scripts/native.vl -- grade` by hand, also with `--moves` and `--sizes`, which
@@ -332,7 +342,7 @@ Programs are made for Linux on x86-64 and on 64-bit ARM, and for macOS on 64-bit
 processor (`Machine.linux`). `vl run --profile` reads x86-64 alone (`tools/vl/profile.vl`).
 
 It compiles numbers, vectors, booleans, control flow, calls between known functions, module variables, records, boxes, values of
-several types, function values, lists, texts, maps, sets, raw memory, atomic operations, prints, and what std asks of a host. A program has one thread. It
+several types, function values, lists, texts, maps, sets, raw memory, atomic operations, prints, and what std asks of a host. `background` runs its jobs on the program's own thread, as all jobs do on macOS. It
 refuses a function with more than six parameters of 16 bytes, a record of more than 128 KiB, one given back of more numbers than there are registers for
 results (`homes.vl:resultHomes`), `std:wasm` and what a program declares
 `extern` itself, but for the clocks and random bytes that std has too and what `given` has. Raw memory ends at 2 GiB, and what it takes is not counted

@@ -1,0 +1,404 @@
+// The host's side of `std:thread` in a native program, on Linux: threads that run jobs beside the program's own
+// (docs/architecture/core/jobs.md, "Helpers"; docs/architecture/native-code.md, "Threads"). A native build adds this file to a program that
+// asks for jobs, as module `std:native/threads`, whose `thread_jobs` answers `__thread_jobs__`.
+//
+// Each thread has its own of all that the code writes, these variables too. They share one mapping alone, whose words all go by
+// `__shared_get__`, `__shared_set__` and `__shared_add__`. Its bytes belong to one thread at a time: the words say to whom.
+
+import {
+  FUTEX,
+  MMAP,
+  SIGPROCMASK,
+  processors,
+  sys,
+  zeros,
+} from "std:native/linux"
+import { max, min } from "std:math"
+import { monotonicNanos } from "std:time"
+
+// The most helpers that a program has, which is one less than the processors that it may use if those are fewer.
+const MOST_HELPERS = 7
+
+// ── what the threads share ───────────────────────────────────────────────────
+//
+// `CALL` is the number of the last call. Then come the lines of the helpers, a few slots with a head each, the inputs of the slots, and for each
+// helper the results of the call that it is at. All of it takes memory only where it is written.
+
+// The last call, how many helpers there are, and how many of them wait for the system to wake them.
+const CALL = 0
+const READY = 64
+const ASLEEP = 128
+const LINES = 192
+// The line of a helper: the system's number of its thread, 0 once it is gone; the call that it reads, 0 for none; and which helper it is.
+const LINE_BYTES = 64
+const READS = 8
+const WHICH = 16
+// The head of a slot: the call that it is for, 0 for none; the entry, the parts, the items and the bytes of the input; the next part from the
+// end and 1; the part that the caller is at; and for each part the bytes of its results and 1, once they are there, and their address.
+const SLOTS = 4
+const HEADS = 1024
+const HEAD_BYTES = 1024
+const OF = 0
+const ENTRY = 8
+const PARTS = 16
+const ITEMS = 24
+const SIZE = 32
+const NEXT = 64
+const FRONT = 128
+const DONE = 192
+const PLACES = 448
+const MOST_PARTS = 32
+// The most bytes of an input (`std/thread.vl:MOST`), and of a helper's results in one call.
+const INPUTS = 8192
+const INPUT_BYTES: i64 = 8388608
+const RESULT_BYTES: i64 = 67108864
+// What the caller holds of results until the call is over: as many as its parts can have.
+const KEPT_BYTES: i64 = 268435456
+
+// Where that mapping is, 0 before there is one.
+let shared: i64 = 0
+
+function headOf(call: i64): i64 {
+  return shared + HEADS as i64 + (call % SLOTS as i64) * HEAD_BYTES as i64
+}
+function inputOf(call: i64): i64 {
+  return shared + INPUTS as i64 + (call % SLOTS as i64) * INPUT_BYTES
+}
+function resultsOf(which: i64): i64 {
+  return shared
+    + INPUTS as i64
+    + SLOTS as i64 * INPUT_BYTES
+    + which * RESULT_BYTES
+}
+function lineOf(k: i32): i64 { return shared + (LINES + LINE_BYTES * k) as i64 }
+function wordOf(head: i64, at: i32, part: i32): i64 {
+  return head + (at + 8 * part) as i64
+}
+
+// So many addresses, which cost nothing until they are used, or below 0. 3 is to read and write, and 0x4022 private to this process, of no file, and not
+// set aside.
+function mapping(bytes: i64): i64 {
+  return __system__(MMAP, 0, bytes, 3, 0x4022, -1, 0)
+}
+
+// ── the caller's side ────────────────────────────────────────────────────────
+
+// How many helpers there may be, -1 before anybody asked.
+let count = -1
+// The number of the last call, and the head of the one that runs, 0 for none.
+let call: i64 = 0
+let open: i64 = 0
+
+// Starts the helpers. No signal reaches them, so those that the program hears come to its own thread.
+function start() {
+  const at = mapping(
+    INPUTS as i64
+      + SLOTS as i64 * INPUT_BYTES
+      + count as i64 * RESULT_BYTES,
+  )
+  if at < 0 {
+    count = 0
+    return
+  }
+  shared = at
+  const all = zeros(8)
+  for i in 0 until 8 { all[i] = 255 }
+  const before = zeros(8)
+  sys(SIGPROCMASK, 2, __bytes_address__(all), __bytes_address__(before), 8)
+  for k in 0 until count {
+    const line = lineOf(k)
+    __shared_set__(line + WHICH as i64, k as i64)
+    if __start_thread__(line) < 0 {
+      count = k
+      break
+    }
+  }
+  sys(SIGPROCMASK, 2, __bytes_address__(before), 0, 8)
+}
+
+// Whether a helper is still at the call that had slot `k` last.
+function isRead(k: i64): boolean {
+  for i in 0 until count {
+    const line = lineOf(i)
+    const of = __shared_get__(line + READS as i64)
+    if of != 0 && of % SLOTS as i64 == k && __shared_get__(line) != 0 {
+      return true
+    }
+  }
+  return false
+}
+
+// Gives the helpers a call of `entry` for `n` items, whose input is `size` bytes at `at`: how many parts it has, or 0 for no help.
+function begin(entry: i32, at: i32, size: i32, n: i32): i32 {
+  if shared == 0
+    || __shared_get__(shared + READY as i64) == 0
+    || size as i64 > INPUT_BYTES {
+    return 0
+  }
+  call += 1
+  if isRead(call % SLOTS as i64) { return 0 }
+  const head = headOf(call)
+  const parts = min(n, MOST_PARTS)
+  __copy_at__(inputOf(call), __memory_address__(at), size as i64)
+  for p in 0 until parts { __shared_set__(wordOf(head, DONE, p), 0) }
+  __shared_set__(head + ENTRY as i64, entry as i64)
+  __shared_set__(head + PARTS as i64, parts as i64)
+  __shared_set__(head + ITEMS as i64, n as i64)
+  __shared_set__(head + SIZE as i64, size as i64)
+  __shared_set__(head + NEXT as i64, parts as i64)
+  __shared_set__(head + FRONT as i64, -1)
+  __shared_set__(head, call)
+  open = head
+  __shared_set__(shared, call)
+  if __shared_get__(shared + ASLEEP as i64) > 0 {
+    // All that wait there, in this process.
+    sys(FUTEX, shared, 129, 0x7fffffff)
+  }
+  return parts
+}
+
+// The size of the results of part `p` and 1 where a helper has finished it. Otherwise the caller is at it from now on.
+function done(p: i32): i32 {
+  const size = __shared_get__(wordOf(open, DONE, p))
+  if size == 0 { __shared_set__(open + FRONT as i64, p as i64) }
+  return size as% i32
+}
+
+// The call is over. Who joins it late finds its number gone.
+function close() {
+  keptSize = 0
+  while keptOf.length > 0 { keptOf.pop() }
+  while keptAt.length > 0 { keptAt.pop() }
+  if open != 0 { __shared_set__(open, 0) }
+  open = 0
+}
+
+// The results that are held for the caller; for each part so far their size and 1, 0 where a helper has them, or -1 where the caller has
+// them itself; and where they begin.
+let kept: i64 = 0
+let keptSize: i64 = 0
+const keptOf: i32[] = []
+const keptAt: i64[] = []
+
+function keep(p: i32, at: i32, size: i32) {
+  while keptOf.length <= p {
+    keptOf.push(0)
+    keptAt.push(0)
+  }
+  if size < 0 {
+    keptOf[p] = -1
+    return
+  }
+  keptOf[p] = size + 1
+  keptAt[p] = kept + keptSize
+  __copy_at__(kept + keptSize, __memory_address__(at), size as i64)
+  keptSize += size as i64
+}
+
+function held(p: i32): i32 {
+  const size = if p < keptOf.length { keptOf[p] } else { 0 }
+  if size != 0 { return max(size, 0) }
+  return if open == 0 { 0 } else { __shared_get__(wordOf(open, DONE, p)) as% i32 }
+}
+
+function fetch(p: i32, to: i32) {
+  const isKept = p < keptOf.length && keptOf[p] > 0
+  const from = if isKept { keptAt[p] } else { __shared_get__(wordOf(open, PLACES, p)) }
+  // An address in the program's memory is asked for last, behind all calls.
+  const size = held(p) as i64 - 1
+  __copy_at__(__memory_address__(to), from, size)
+}
+
+// ── whether it pays ──────────────────────────────────────────────────────────
+
+// How long the last calls of an entry took, without helpers and with them, for about `n` items. `way` is the better one, 1 for
+// helpers, and -1 before that is known, and `took` what it took then. `rest`: how many calls go by untimed.
+type Row = {
+  n: i32,
+  alone: i64[],
+  helped: i64[],
+  way: i32,
+  took: i64,
+  rest: i32,
+}
+const rows: Map<i32, Row> = Map()
+let row: Row = newRow(0)
+let began: i64 = 0
+let how = 0
+
+function newRow(n: i32): Row {
+  return { n, alone: [], helped: [], way: -1, took: 0, rest: 0 }
+}
+
+// Work of less time stays on the caller's thread, and work of much less isn't even timed each time.
+const WORTH: i64 = 100000
+const LIGHT: i64 = 20000
+
+function middle(all: i64[]): i64 {
+  const xs = all.slice(0, all.length)
+  xs.sort((a, b) => a < b)
+  return xs[xs.length >> 1]
+}
+
+// How a call of `entry` for `n` items goes: 0 for the plain loop, 1 with helpers, and 3 for the plain loop that `finish` times.
+function choose(entry: i32, n: i32): i32 {
+  if open != 0 || keptSize > 0 { close() }
+  if count < 0 { count = min(MOST_HELPERS, processors() - 1) }
+  if kept == 0 { kept = mapping(KEPT_BYTES) }
+  if count == 0 || kept < 0 { return 0 }
+  const had = rows[entry]
+  if had == null || n as i64 > had.n as i64 * 2 || n as i64 * 2 < had.n as i64 {
+    row = newRow(n)
+    rows[entry] = row
+  } else {
+    row = had
+  }
+  if row.rest > 0 {
+    row.rest -= 1
+    return 0
+  }
+  how = 3
+  if row.alone.length >= 3 && (row.way == 1 || middle(row.alone) >= WORTH) {
+    if shared == 0 { start() }
+    how = if row.helped.length < 8 || row.way == 1 { 1 } else { 3 }
+  }
+  began = monotonicNanos()
+  return how
+}
+
+function finish() {
+  close()
+  const took = monotonicNanos() - began
+  const times = if how == 1 { row.helped } else { row.alone }
+  if times.length == 8 {
+    for i in 1 until 8 { times[i - 1] = times[i] }
+    times[7] = took
+  } else {
+    times.push(took)
+  }
+  if row.alone.length < 3 { return }
+  if how == 3 && middle(row.alone) < LIGHT { row.rest = 15 }
+  if row.helped.length < 8 { return }
+  // The first calls with helpers are slow, so only the last five count.
+  const alone = middle(row.alone.slice(-5))
+  const helped = middle(row.helped.slice(-5))
+  const now = if row.way == 1 { helped } else { alone }
+  if row.way < 0 {
+    row.way = if helped < alone { 1 } else { 0 }
+    row.took = if helped < alone { helped } else { alone }
+  } else if now * 2 > row.took * 3 || now * 3 < row.took * 2 {
+    // The work has changed, so both are timed again.
+    const again = newRow(row.n)
+    row.alone = again.alone
+    row.helped = again.helped
+    row.way = -1
+  }
+}
+
+// ── a helper's side ──────────────────────────────────────────────────────────
+
+// Its line, the call that it is at, the part that it runs, and how many bytes of results it has.
+let mine: i64 = 0
+let part: i64 = 0
+let used: i64 = 0
+
+// What a thread does once it is ready. It waits for calls and runs parts of each until none is left. It comes here again if a job
+// stopped, and then it ends: the caller comes to that part and stops there itself.
+export function thread_serve(line: i64) {
+  if mine != 0 {
+    __shared_add__(shared + READY as i64, -1)
+    __shared_set__(mine + READS as i64, 0)
+    return
+  }
+  mine = line
+  const which = __shared_get__(line + WHICH as i64)
+  shared = line - (LINES as i64 + which * LINE_BYTES as i64)
+  __shared_add__(shared + READY as i64, 1)
+  while true {
+    const now = nextCall()
+    call = now
+    used = 0
+    // The caller writes a slot only while nobody reads it, and takes its number out first.
+    __shared_set__(line + READS as i64, now)
+    open = headOf(now)
+    if __shared_get__(open) == now {
+      __run_job__(__shared_get__(open + ENTRY as i64) as% i32)
+    }
+    __shared_set__(line + READS as i64, 0)
+  }
+}
+
+// Waits for a call behind the one that this helper was at.
+function nextCall(): i64 {
+  const asleep = shared + ASLEEP as i64
+  __shared_add__(asleep, 1)
+  while true {
+    const now = __shared_get__(shared)
+    if now != call {
+      __shared_add__(asleep, -1)
+      return now
+    }
+    // Only while that word, of 32 bits, is still the same.
+    sys(FUTEX, shared, 128, call & 0xffffffff)
+  }
+}
+
+// The part that it is to run, whose first item and the one behind its last go to position `to`, or -1.
+function nextPart(to: i32): i32 {
+  part = __shared_add__(open + NEXT as i64, -1) - 1
+  if part <= __shared_get__(open + FRONT as i64)
+    || __shared_get__(open) != call {
+    return -1
+  }
+  const n = __shared_get__(open + ITEMS as i64)
+  const parts = __shared_get__(open + PARTS as i64)
+  __store_i32__(to, (part * n ~/ parts) as% i32)
+  __store_i32__(to + 4, ((part + 1) * n ~/ parts) as% i32)
+  return part as% i32
+}
+
+function give(at: i32, size: i32) {
+  if used + size as i64 > RESULT_BYTES { return }
+  const to = resultsOf(__shared_get__(mine + WHICH as i64)) + used
+  __copy_at__(to, __memory_address__(at), size as i64)
+  used += size as i64
+  __shared_set__(wordOf(open, PLACES, part as% i32), to)
+  __shared_set__(wordOf(open, DONE, part as% i32), size as i64 + 1)
+}
+
+// ── what std asks ────────────────────────────────────────────────────────────
+
+// Question `what` of `std/thread.vl`, where each has its number and says what its arguments are.
+export function thread_jobs(what: i32, a: i32, b: i32, c: i32, d: i32): i32 {
+  match what {
+    0 => {
+      return begin(a, b, c, d)
+    }
+    1 => {
+      return done(a)
+    }
+    2 => fetch(a, b)
+    3 => finish()
+    4 => {
+      return __shared_get__(open + SIZE as i64) as% i32
+    }
+    5 => __copy_at__(
+      __memory_address__(a),
+      inputOf(call),
+      __shared_get__(open + SIZE as i64),
+    )
+    6 => {
+      return nextPart(a)
+    }
+    7 => give(b, c)
+    8 => {
+      return choose(a, b)
+    }
+    9 => keep(a, b, c)
+    10 => {
+      return held(a)
+    }
+    _ => {}
+  }
+  return 0
+}

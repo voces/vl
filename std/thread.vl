@@ -5,9 +5,9 @@
 //
 // What they call is a job: it only calculates, from its input. It can't write to its input, use a variable that changes, print,
 // read a clock, ask the host for anything, or ask by `===` or an identity map whether an object of the input is one in a constant.
-// The JavaScript loader has helpers that run jobs (runtime/README.md); elsewhere one thread runs all. `background` needs a host
-// that calls later, as `std:timer` does, so not plain `vl run` or `vl test`. It has the job first, as in `job(input)`; the loops
-// have it last, and only `parallelInto` is a method. NOT here: a job that calls a function it was handed.
+// The JavaScript loader has helpers that run jobs (runtime/README.md), and a native program on Linux has some for the loops;
+// elsewhere one thread runs all. `background` needs a host that calls later, as `std:timer` does, so not plain `vl run` or `vl test`.
+// It has the job first, as in `job(input)`; the loops have it last, and only `parallelInto` is a method. NOT here: a job that calls a function it was handed.
 
 import { bufferPeak } from "std:buffer"
 import { clone } from "std:copy"
@@ -65,8 +65,8 @@ import { panic } from "std:panic"
 // - With an `n` of 0 or less, `job` isn't called, and the list is empty.
 // - When the program runs out of stack or memory isn't fixed. Copies and more threads can make that happen sooner.
 //
-// Not yet: more than one thread in `vl run` and in a native program. In Node, Bun and a page that allows it there are more,
-// but not for every job. An input or a result that `clone` can't copy is refused with an error that points into `std`, and
+// Not yet: more than one thread in `vl run` and in a native program for macOS. In Node, Bun, a page that allows it and a native
+// program on Linux there are more, but not for every job. An input or a result that `clone` can't copy is refused with an error that points into `std`, and
 // so is a job that gives no value.
 
 // The results of `job(input, i)` for each `i` from 0 until `n`, in that order, and none for an `n` below 1. The input counts
@@ -124,8 +124,8 @@ function copies<I, R>(
 // ── helpers ──────────────────────────────────────────────────────────────────
 
 // What the host is asked for, by `__thread_jobs__(what, a, b, c, d)` (docs/architecture/core/jobs.md).
-// Whether helpers are to serve entry `a` for `b` items: 0 for no, 1 for yes, and 2 for a call that the host times without them,
-// until it is over.
+// Whether helpers are to serve entry `a` for `b` items: 0 for no, 1 for yes, 2 for a call that the host times without them, until it
+// is over, and 3 for one that it times as the plain loop.
 const ASK = 8
 // To begin: entry `a`, and the input's bytes, `c` of them from `b`, for `d` items. Gives the number of parts, 0 for no help.
 const BEGIN = 0
@@ -253,9 +253,10 @@ function sentInto<T, I, R>(
   if entry < 0 { serve<I, R>(job) }
   const n = self.length
   const how = if n < 2 { 0 } else { __thread_jobs__(ASK, entry, n, 0, 0) }
-  if how == 0 {
+  if how == 0 || how == 3 {
     each(0, n, input, job, out)
     storeAll(self, out)
+    if how > 0 { __thread_jobs__(FINISH, 0, 0, 0, 0) }
     return
   }
   const shared = if how == 1 { begin(entry, n, input, asksLinks(job, input, out)) } else { 0 }
