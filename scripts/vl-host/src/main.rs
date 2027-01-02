@@ -3612,6 +3612,7 @@ fn register_fs_imports(
         if lacking(name) {
             let module = match name.trim_start_matches('_').split('_').next().unwrap_or_default() {
                 "tls" => "http",
+                "library" => "c",
                 own => own,
             };
             if *mark == "loader" {
