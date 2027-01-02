@@ -1384,6 +1384,47 @@ export function proc_signal(pid: i32, signal: i32): i32 {
   return counted(sys(KILL, pid as i64, signal as i64))
 }
 
+// ── signals that the program hears ──────────────────────────────────────────
+
+const HEARD = [2, 15]
+// 0 before the program hears them, 1 until one of them came, and 2 from then on.
+let hearing = 0
+
+// The set of them.
+function ofHeard(): u8[] {
+  const set = zeros(8)
+  for n in HEARD { putLong(set, 0, long(set, 0) | (1 as i64) << (n - 1)) }
+  return set
+}
+
+// Which signal came, or 0. The code that the system calls for one leaves it to the system to know that
+// (`system.vl:writeSignalled`).
+function heard(): i32 {
+  const action = zeros(32)
+  for n in HEARD {
+    sys(SIGACTION, n as i64, 0, __bytes_address__(action), 8)
+    if long(action, 0) == 0 && long(action, 8) != 0 { return n }
+  }
+  return 0
+}
+
+export function proc_heard(): i32 {
+  if hearing == 0 {
+    const action = zeros(32)
+    putLong(action, 0, __signal_address__())
+    // The system goes on with a call that the signal interrupts (`SA_RESTART`), and tells of the signal in a place that the code
+    // writes to (`SA_SIGINFO`). x86-64 asks for a way back (`SA_RESTORER`), which that code has itself.
+    putLong(action, 8, 0x14000004)
+    __array_copy__(action, 24, ofHeard(), 0, 8)
+    for n in HEARD { sys(SIGACTION, n as i64, __bytes_address__(action), 0, 8) }
+    hearing = 1
+    return 0
+  }
+  const came = if hearing == 1 { heard() } else { 0 }
+  if came != 0 { hearing = 2 }
+  return came
+}
+
 // What the system says a program used (`struct rusage`).
 const USED_BYTES = 144
 
@@ -1628,6 +1669,36 @@ export function endsWithin(process: i64, millis: i64): i64 {
   const r = sys(PPOLL, __bytes_address__(about), 1, __bytes_address__(time))
   close(fd)
   return r
+}
+
+// Waits for the end of `process`, which `nextEnded` still tells of. Meanwhile a SIGINT or SIGTERM doesn't end this program, but is the
+// other's: what a terminal sends has reached it too, and what another process sends goes on to it.
+export function passStops(process: i64) {
+  const set = ofHeard()
+  putLong(set, 0, long(set, 0) | long(ofChildren(), 0))
+  const before = zeros(8)
+  sys(SIGPROCMASK, 0, __bytes_address__(set), __bytes_address__(before), 8)
+  const about = zeros(128)
+  while endsWithin(process, 0) == 0 {
+    const n = sys(
+      SIGTIMEDWAIT,
+      __bytes_address__(set),
+      __bytes_address__(about),
+      0,
+      8,
+    )
+    // Above 0 it is the system's own.
+    if HEARD.includes(n as% i32) && word(about, 8) <= 0 {
+      sys(KILL, process, n)
+    }
+  }
+  sys(SIGPROCMASK, 2, __bytes_address__(before), 0, 8)
+}
+
+// Ends this program as a signal that it doesn't hear would.
+export function endBy(signal: i32) {
+  __send_all__()
+  sys(KILL, sys(GETPID), signal as i64)
 }
 
 // Starts the program that `file` holds beside this one, on this one's streams, for `watch`: its process.
@@ -1949,15 +2020,27 @@ export function net_wait(into: u8[], millis: i64): i32 {
   const most = (into.length ~/ EVENT_BYTES) as i64
   const p = pollHere()
   if p < 0 { stop("vl: cannot wait for sockets or timers", p) }
-  const r = __system__(
+  const before = zeros(8)
+  if hearing == 1 {
+    // Until the system waits, a signal is held back, since one that comes now would not end the wait.
+    sys(
+      SIGPROCMASK,
+      0,
+      __bytes_address__(ofHeard()),
+      __bytes_address__(before),
+      8,
+    )
+  }
+  const r = if hearing == 1 && heard() != 0 { 0 } else { __system__(
     EPOLL_PWAIT,
     p,
     __bytes_address__(into),
     most,
     if millis > 0x7fffffff { 0x7fffffff } else { millis },
-    0,
-    0,
-  )
+    if hearing == 1 { __bytes_address__(before) } else { 0 },
+    8,
+  ) }
+  if hearing == 1 { sys(SIGPROCMASK, 2, __bytes_address__(before), 0, 8) }
   // Std has the tag right behind the four bytes.
   for k in 0 until (if EVENT_BYTES == 12 || r < 0 { 0 } else { r as% i32 }) {
     const at = k * EVENT_BYTES

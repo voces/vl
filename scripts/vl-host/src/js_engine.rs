@@ -285,6 +285,8 @@ pub(crate) fn run(engine: &JsEngine, bytes: &[u8]) -> Result<()> {
     }
     if l.code != 0 {
         std::io::stdout().flush().ok();
+        #[cfg(unix)]
+        end_by(l.code);
         std::process::exit(l.code);
     }
     Ok(())
@@ -412,7 +414,7 @@ pub(crate) fn launch(engine: &JsEngine, bytes: &[u8], capture: bool) -> Result<L
         let out = cmd.output().map_err(started)?;
         (out.status, out.stdout, out.stderr)
     } else {
-        (cmd.status().map_err(started)?, Vec::new(), Vec::new())
+        (run_through(&mut cmd).map_err(started)?, Vec::new(), Vec::new())
     };
     let trap = std::fs::read_to_string(dir.join("trap.txt"))
         .ok()
@@ -435,6 +437,70 @@ pub(crate) fn launch(engine: &JsEngine, bytes: &[u8], capture: bool) -> Result<L
         stderr,
         trap,
     })
+}
+
+/// The engine that runs now, or 0, and the signal that came before it did.
+#[cfg(unix)]
+static ENGINE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+#[cfg(unix)]
+static EARLY: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// From here on a SIGINT or SIGTERM doesn't end this process, but is the engine's, whose program may hear it: what a terminal sends
+/// reaches the engine too, and what another process sends goes on to it.
+#[cfg(unix)]
+fn pass_stops() {
+    use std::sync::atomic::Ordering::SeqCst;
+    extern "C" fn pass(signal: i32, info: *mut libc::siginfo_t, _: *mut libc::c_void) {
+        let engine = ENGINE.load(SeqCst);
+        if engine == 0 {
+            EARLY.store(signal, SeqCst);
+        } else if unsafe { (*info).si_code } <= 0 {
+            // Above 0 it is the system's own.
+            unsafe { libc::kill(engine, signal) };
+        }
+    }
+    let handler: extern "C" fn(i32, *mut libc::siginfo_t, *mut libc::c_void) = pass;
+    for signal in [libc::SIGINT, libc::SIGTERM] {
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = handler as usize;
+            action.sa_flags = libc::SA_SIGINFO | libc::SA_RESTART;
+            libc::sigaction(signal, &action, std::ptr::null_mut());
+        }
+    }
+}
+
+/// Waits for `cmd`, which gets the signals meanwhile.
+fn run_through(cmd: &mut std::process::Command) -> std::io::Result<std::process::ExitStatus> {
+    #[cfg(not(unix))]
+    return cmd.status();
+    #[cfg(unix)]
+    {
+        use std::sync::atomic::Ordering::SeqCst;
+        pass_stops();
+        let mut child = cmd.spawn()?;
+        ENGINE.store(child.id() as i32, SeqCst);
+        let early = EARLY.swap(0, SeqCst);
+        if early != 0 {
+            unsafe { libc::kill(child.id() as i32, early) };
+        }
+        let status = child.wait();
+        ENGINE.store(0, SeqCst);
+        status
+    }
+}
+
+/// Ends this process as `code` says a signal ended the engine, so that a shell sees what it was and stops a loop around `vl run`.
+#[cfg(unix)]
+fn end_by(code: i32) {
+    for signal in [libc::SIGINT, libc::SIGTERM] {
+        if code == 128 + signal {
+            unsafe {
+                libc::signal(signal, libc::SIG_DFL);
+                libc::raise(signal);
+            }
+        }
+    }
 }
 
 /// The report `vl run` prints for a trap on a JavaScript engine, from the shim's `trap.txt`: its

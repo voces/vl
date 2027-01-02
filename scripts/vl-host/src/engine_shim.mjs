@@ -330,6 +330,29 @@ function sendTo(pid, signal) {
     // It has ended, or isn't this user's.
   }
 }
+// The signals that the program hears once it has asked. Node calls for one between two other calls only. With no listener
+// left, the next one ends the process. But what sends a signal to a program often sends it to a whole group too, so for a moment
+// the same one is dropped.
+let hears = false;
+let came = 0;
+let first = "";
+let until = 0;
+function onStop(name) {
+  if (name === first) return;
+  const hearNoMore = () => {
+    for (const n of [2, 15]) process.off(SIGNALS[n], onStop);
+  };
+  if (first !== "") {
+    // Deno lets a program signal itself only if it may run others, so this is the code that a shell gives for the signal.
+    process.exit(name === "SIGINT" ? 130 : 143);
+  }
+  first = name;
+  until = performance.now() + 50;
+  setTimeout(hearNoMore, 50).unref();
+  came = name === "SIGINT" ? 2 : 15;
+  // Has the program called, which goes on only if something else keeps it.
+  vlh.waitFor(() => {})();
+}
 // Whether the system still keeps the process id of `p`, a program of `beside`, for it. Once the engine has asked for its end, another
 // process can have that id, while something else may still hold the program's output.
 const isOurs = (p) => p.child.exitCode === null && p.child.signalCode === null;
@@ -352,6 +375,9 @@ function tie(p) {
   p.on("exit", () => guard.kill("SIGKILL"));
 }
 process.on("exit", () => {
+  // The same signal can still come, and would end the process in place of this.
+  const left = until - performance.now();
+  if (left > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, left);
   for (const p of beside.values()) if (isOurs(p)) sendTo(p.child.pid, 9);
 });
 
@@ -668,6 +694,15 @@ const floor = {
     }
     return -errno;
   },
+  __proc_heard__: () => {
+    if (!hears) {
+      hears = true;
+      for (const n of [2, 15]) process.on(SIGNALS[n], onStop);
+    }
+    const n = came;
+    came = 0;
+    return n;
+  },
   __proc_cpu__: () => -1n,
   __fs_mkdirs__: (p) => {
     let dir;
@@ -894,6 +929,12 @@ try {
     },
   });
   await vl.ended;
+  // A signal that came during the last call is told of only now.
+  for (let had = first; hears; had = first) {
+    await new Promise((f) => setImmediate(() => setImmediate(f)));
+    if (had === first) break;
+    await vl.ended;
+  }
 } catch (e) {
   if (e instanceof WebAssembly.RuntimeError || e instanceof RangeError) reportTrap(e);
   flushOut();
