@@ -370,6 +370,51 @@ panic("boom")
   assertEq(events[0], "out:partial", "the pending stdout line comes before the reason");
 });
 
+test("loader: an export is refused before the start has ended and after it failed, but not in an extern", { skip: SKIP }, async () => {
+  const src = `
+import { panic } from "std:panic"
+extern function ask(): i32
+function made(n: i32): i32[] {
+  if n > 0 { panic("no") }
+  return [1]
+}
+let early: i32[] = [7, 8]
+export function size(): i32 { return early.length }
+export let top = 3
+const got = ask()
+print("line")
+let late: i32[] = made(got)
+late.push(got)
+`;
+  const said = (f: () => unknown) => {
+    try {
+      return f();
+    } catch (e) {
+      return e instanceof VlLoadError ? e.message : "other: " + e;
+    }
+  };
+  for (const flags of [[], ["-O"]]) {
+    // deno-lint-ignore no-explicit-any
+    let h: any;
+    const seen: unknown[] = [];
+    const use = () => {
+      seen.push(said(() => h.exports.size()), said(() => h.exports.top));
+      return 2;
+    };
+    let ended = "loaded";
+    try {
+      await load(build(src, flags), { imports: (x) => (h = x, {}), externs: { ask: use }, print: use, trap: () => {} });
+    } catch {
+      ended = "failed";
+    }
+    assertEq(ended, "failed", "the start");
+    use();
+    const early = "was used before the program's start has ended";
+    const failed = "was used after the program's start failed; load the program anew";
+    assertEq(seen, [2, 3, `export \`size\` ${early}`, `global \`top\` ${early}`, `export \`size\` ${failed}`, `global \`top\` ${failed}`], "each use");
+  }
+});
+
 test("loader: no section loads raw; an unknown generation is refused; memory follows growth", { skip: SKIP }, async () => {
   const bytes = build(`export function f(x: i32): i32 { return x + 1 }`);
   const stripped = stripCustom(bytes, "vl-abi");

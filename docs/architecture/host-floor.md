@@ -56,7 +56,7 @@ call it again. This keeps out a call into the program while its code runs, and a
 since `std/loop.vl` alone orders what is due.
 
 **Sockets of the host's.** A page has no TCP connections, only whole WebSockets, so `connect` of `std:websocket` has two bodies:
-one over `std:net`, and one over the `__websocket_*` rows, marked `loader`. `__is_native__()`, a boolean that is known at compile time and that only std may ask,
+one over `std:secure`, and one over the `__websocket_*` rows, marked `loader`. `__is_native__()`, a boolean that is known at compile time and that only std may ask,
 picks one, and `compiler/core/stmts.vl:armWhere` leaves the other out of the program, with the rows that it needs. The loader
 (`runtime/loader.js:hostThings`) keeps what happens to its sockets in a queue and calls `turn`, which has std take the events
 one by one (`std/loop.vl:eachTurn`). A turn takes those that were there when it began. So no event of a socket calls into the program by itself, and none comes inside a call. An open

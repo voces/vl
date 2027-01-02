@@ -4,6 +4,7 @@ import { connect, createServer } from "node:net";
 import { createServer as createSecure } from "node:tls";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
+import { createHash } from "node:crypto";
 
 const dir = process.argv[2];
 const ports = [];
@@ -81,6 +82,19 @@ function serve(c) {
     const path = head.split(" ")[1];
     if (path === "/elsewhere") return c.end(moved(302, `http://127.0.0.1:${ports[1]}/echo`));
     if (path === "/to-plain") return c.end(moved(307, `http://127.0.0.1:${ports[0]}/echo`));
+    // All goes on to another port, and back.
+    const port = Number(/^\/relay\/(\d+)/.exec(path)?.[1]);
+    if (port) {
+      const to = connect(port, "127.0.0.1", () => to.write(got));
+      to.on("error", () => c.destroy());
+      return c.pipe(to).pipe(c);
+    }
+    // It agrees to a WebSocket and ends without a goodbye of its own.
+    if (path === "/leaves") {
+      const key = /^sec-websocket-key: *(\S+)/im.exec(head)[1];
+      const sign = createHash("sha1").update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
+      return c.end(`HTTP/1.1 101 x\r\nupgrade: websocket\r\nconnection: upgrade\r\nsec-websocket-accept: ${sign}\r\n\r\n`);
+    }
     if (path === "/never") return c.write("HTTP/1.1 200 OK\r\ncontent-length: 9\r\n\r\nne");
     if (path === "/torn") return c.write("HTTP/1.1 200 OK\r\n\r\nhalf", () => c.destroy());
     if (path === "/silent") return;
