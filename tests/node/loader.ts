@@ -748,7 +748,7 @@ export function open(url: string, most: i32) {
       }
     },
     close: (c) => { print("closed \\{c.code} \\{c.reason} \\{inside}") },
-  }), { unsentBytes: most })
+  }), maxUnsentBytes: most)
 }
 export function send(text: string) { inside = true; s?.send(text); inside = false }
 export function bytes(n: i32) {
@@ -967,7 +967,7 @@ export function ask(url: string, method: string, body: string, most: i32, second
   inside = true
   const headers = Map<string, string>()
   headers["x-sent"] = "früh"
-  const t = fetch(url, method: method, headers: headers, body: body, limits: { bodyBytes: most, requestSeconds: seconds })
+  const t = fetch(url, method: method, headers: headers, body: body, maxBodyBytes: most, requestSeconds: seconds)
   t.onEnd(() => { print("end") })
   t.onDone((r) => {
     answers += 1
@@ -1011,7 +1011,7 @@ for (const flags of [[], ...(WASM_OPT ? [["-O3"]] : [])]) {
       assertEq(await answer("/moved"), "200 früh 2 GET  false", "a redirect is followed");
       assertEq(await answer("/kept", "POST", "b".repeat(9)), "200 früh 2 POST bbbbbbbbb false", "a redirect that keeps the body");
       assertEq(await answer("/zip", "GET", "", 5000), "200 - 0 5000 bytes false", "a body as large as the limit, unpacked");
-      assertEq(await answer("/zip", "GET", "", 4999), "22 an answer longer than the limit `bodyBytes: 4999` false", "one that is larger");
+      assertEq(await answer("/zip", "GET", "", 4999), "22 an answer longer than the limit `maxBodyBytes: 4999` false", "one that is larger");
       assertEq((await answer("/cut")).startsWith("29 "), true, "a connection that is lost");
       assertEq((await answer("http://127.0.0.1:9/")).startsWith("29 "), true, "no server");
       assertEq((await answer("/echo", "A B")).startsWith("28 "), true, "a method that is none");
@@ -1085,7 +1085,7 @@ test("loader: a request that passes its limit is ended also where the program's 
   try {
     const bytes = build(`
 import { fetch } from "std:http"
-const t = fetch("${server.at}/drip", limits: { bodyBytes: 3 })
+const t = fetch("${server.at}/drip", maxBodyBytes: 3)
 t.onEnd(() => { print("end") })
 `);
     const vl = await load(bytes, { print: () => { throw new Error("no output") }, trap: () => {} });

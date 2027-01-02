@@ -240,7 +240,7 @@ export type Response = {
 // const _ = serve(app, port: 8080)
 // ```
 //
-// - The time limits of `serve` no longer count, but the connection counts among `connections`. `server.close()`
+// - The time limits of `serve` no longer count, but the connection counts among `maxConnections`. `server.close()`
 //   leaves it open, and the program with it.
 // - `q.headers` has `upgrade` only if `connection` names it too, and never for `HEAD` or HTTP/1.0.
 
@@ -299,49 +299,36 @@ export type RawHandlers = {
 
 // ── what a client may take ─────────────────────────────────────────────────
 //
-// `limits` changes how much a client may take. Each is at least 1, `bodyBytes` at least 0, and anything else stops
+// Six parameters of `serve` say how much a client may take. Each is at least 1, `maxBodyBytes` at least 0, and anything else stops
 // the program. What is left out is as here:
 //
-// - `headerBytes`: 16384 for the first line and the headers together, and for what stands beside the chunks of a
+// - `maxHeaderBytes`: 16384 for the first line and the headers together, and for what stands beside the chunks of a
 //   body, without the first 16 bytes or more for each chunk. Past it: status 431, or 414 for the first line alone.
-// - `bodyBytes`: 1048576. Past it: status 413.
+// - `maxBodyBytes`: 1048576. Past it: status 413.
 // - `headerSeconds`: 60 from the first byte until the headers are there. Past it: status 408.
 // - `requestSeconds`: 300 until the body is there. Past it: status 408. A client has the same time to read all that
 //   waits for it, or else 1000 bytes a second of it, as counted below. Past it: the end of the connection.
 // - `idleSeconds`: 75 without a request. Past it: the end of the connection.
-// - `connections`: 10000 sockets at once. Past it: the server makes room, as said below.
+// - `maxConnections`: 10000 sockets at once. Past it: the server makes room, as said below.
 //
-// More than 100 headers are refused with status 431, whatever `limits` says, and so are more than 100 behind a body
+// More than 100 headers are refused with status 431, whatever these say, and so are more than 100 behind a body
 // in chunks.
 //
 // **How fast a client has to read** is counted by what the system takes for it. The system keeps some megabytes on
 // their way, and tells of them only in large steps. So a client that gets a response of many megabytes may need
 // several thousand bytes a second. If yours are slower, set `requestSeconds` higher.
 //
-// **When the last of `connections` is taken**, the server makes room before the next client comes:
+// **When the last of `maxConnections` is taken**, the server makes room before the next client comes:
 // - It ends some connections that have had no request for about 2 seconds or longer.
 // - If there are none, new clients wait, and each response ends its connection.
 // - A connection also counts after its end, until the client has closed it too, or for 2 seconds.
 //
 // The system has a limit of its own on the files and connections of a program, often 1024 (`ulimit -n`). At that
-// limit, connections without a request are ended too, but a handler can open no file. So set `connections` below it.
+// limit, connections without a request are ended too, but a handler can open no file. So set `maxConnections` below it.
 //
-// **How much memory clients can take** follows from these limits: for each connection about twice `bodyBytes`, and 1
+// **How much memory clients can take** follows from these limits: for each connection about twice `maxBodyBytes`, and 1
 // MB and a response that it has yet to read. A WebSocket has limits of its own, in `std:websocket`. For a server that
-// everyone can reach, set `connections` to what the machine has room for.
-
-// What a client may take, at most: bytes of the request line and headers together (16384) and of the body (1048576),
-// seconds until the headers are there (60), until all is (300) and without a request (75), and connections at once (10000).
-// In `requestSeconds` it also has to read its responses, or 1000 bytes a second of them, counted in steps of megabytes. What
-// is left out has the value in brackets. `serve` stops the program if one is below 1, but for `bodyBytes`, which may be 0.
-export type ServeLimits = {
-  headerBytes: i32 | null,
-  bodyBytes: i32 | null,
-  headerSeconds: i32 | null,
-  requestSeconds: i32 | null,
-  idleSeconds: i32 | null,
-  connections: i32 | null,
-}
+// everyone can reach, set `maxConnections` to what the machine has room for.
 
 // The body wasn't what `readJson` was asked for, and `badBody` says why. A handler that returns it answers with status 400 and
 // that reason.
@@ -392,8 +379,8 @@ export type Server = new {
 // - **`readText` and `readJson`** take a `Response` too. Import them for it.
 // - **In a page the browser may withhold an answer** from another site, whose server has to allow the page with a header
 //   such as `access-control-allow-origin`. It doesn't tell the program so: this looks like a lost connection.
-// - **`limits`** holds `requestSeconds`, 60 for all of the request, and `bodyBytes`, 16777216 for the answer's body, which is
-//   counted while it comes, after unpacking. Passing one ends the request. `requestSeconds` is at least 1, `bodyBytes` at
+// - **`requestSeconds`** is 60 for all of the request, and **`maxBodyBytes`** 16777216 for the answer's body, which is
+//   counted while it comes, after unpacking. Passing one ends the request. `requestSeconds` is at least 1, `maxBodyBytes` at
 //   least 0, and anything else stops the program. In a page the time also counts while the browser has others to the same
 //   server to do first. Node has a limit of its own: 300 seconds in which nothing comes.
 // - **`method`** is written in capitals. Of header names that differ in capitals alone, the one added last is sent. A text
@@ -417,7 +404,7 @@ export type Server = new {
 //   method: "POST",
 //   headers: headers,
 //   body: "[1, 2]",
-//   limits: { requestSeconds: 5 },
+//   requestSeconds: 5,
 // )
 // saving.detach()
 // ```
@@ -432,7 +419,7 @@ export type Server = new {
 //   instead, as for a server of your own.
 // - Each request has a connection of its own, over HTTP/1.1. It sends `user-agent: vl` and `accept: */*` unless `headers` has
 //   others, and asks for gzip. It unpacks nothing else, so the body may come packed if `headers` has an `accept-encoding`.
-//   Before it is unpacked, a body may have 1048576 bytes more than `bodyBytes`.
+//   Before it is unpacked, a body may have 1048576 bytes more than `maxBodyBytes`.
 // - The headers of an answer may be 100 and have 65536 bytes, and it follows 20 redirects. More is `EIO`.
 // - A redirect from `https:` to `http:` is `EIO` if it would send the body or a header of yours unprotected. `authorization` and
 //   `cookie` are left out instead, and `accept`, `accept-encoding`, `accept-language` and `user-agent` may go.
@@ -441,14 +428,6 @@ export type Server = new {
 // - The variables that name a proxy, such as `HTTPS_PROXY`, are not looked at.
 //
 // Not yet: an answer that is read while it comes.
-
-// What an answer of `fetch` may take, at most: bytes of its body once unpacked (16777216), and seconds for the whole request
-// (60). What is left out has the value in brackets. `fetch` stops the program if `requestSeconds` is below 1 or `bodyBytes`
-// below 0.
-export type FetchLimits = {
-  bodyBytes: i32 | null,
-  requestSeconds: i32 | null,
-}
 
 type Asked = { done: (Answer | IoError) => void, most: i32 }
 
@@ -465,13 +444,12 @@ export function fetch(
   method: string = "GET",
   headers: readonly Map<string, string> | null = null,
   body: string | readonly u8[] = "",
-  limits: FetchLimits | null = null,
+  maxBodyBytes: i32 = 16777216,
+  requestSeconds: i32 = 60,
 ): Task<Response | IoError> {
-  const most = limits?.bodyBytes ?? 16777216
-  const seconds = limits?.requestSeconds ?? 60
-  if most < 0 || seconds < 1 {
+  if maxBodyBytes < 0 || requestSeconds < 1 {
     __trap__(
-      "std:http.fetch: `requestSeconds` is at least 1, and `bodyBytes` at least 0",
+      "std:http.fetch: `requestSeconds` is at least 1, and `maxBodyBytes` at least 0",
     )
   }
   let end = () => {}
@@ -481,7 +459,7 @@ export function fetch(
     method,
     headers,
     body: if body is string { body.bytes() } else { body },
-    most,
+    most: maxBodyBytes,
   }
   const done = (r: Answer | IoError) => {
     end()
@@ -493,10 +471,10 @@ export function fetch(
     finish(task, { status, headers, cookies, body })
   }
   const stop = askAny(q, done)
-  const clock = after(seconds as i64 * 1000, (_) => {
+  const clock = after(requestSeconds as i64 * 1000, (_) => {
     done(
       failure(
-        "no whole answer within the limit `requestSeconds: \{seconds}`",
+        "no whole answer within the limit `requestSeconds: \{requestSeconds}`",
         ETIMEDOUT,
       ),
     )
@@ -593,7 +571,7 @@ function takeAnswers() {
 function answerOf(kind: i32, head: u8[], most: i32): Answer | IoError {
   if kind == 3 {
     return failure(
-      "an answer longer than the limit `bodyBytes: \{most}`",
+      "an answer longer than the limit `maxBodyBytes: \{most}`",
       EFBIG,
     )
   }
@@ -760,35 +738,21 @@ function isTaken<T>() {
 // ── reading a request ────────────────────────────────────────────────────────
 
 type Bounds = {
-  headerBytes: i32,
-  bodyBytes: i32,
+  maxHeaderBytes: i32,
+  maxBodyBytes: i32,
   headerSeconds: i32,
   requestSeconds: i32,
   idleSeconds: i32,
-  connections: i32,
+  maxConnections: i32,
 }
 
-function boundsOf(l: ServeLimits | null): Bounds {
-  const b: Bounds = {
-    headerBytes: l?.headerBytes ?? 16384,
-    bodyBytes: l?.bodyBytes ?? 1048576,
-    headerSeconds: l?.headerSeconds ?? 60,
-    requestSeconds: l?.requestSeconds ?? 300,
-    idleSeconds: l?.idleSeconds ?? 75,
-    connections: l?.connections ?? 10000,
-  }
-  if b.headerBytes < 1
-    || b.bodyBytes < 0
-    || b.headerSeconds < 1
-    || b.requestSeconds < 1
-    || b.idleSeconds < 1
-    || b.connections < 1 {
-    __trap__(
-      "std:http.serve: each of `limits` is at least 1, and `bodyBytes` at least 0",
-    )
-  }
-  return b
-}
+// What `serve` allows unless it is told otherwise.
+const HEADER_BYTES = 16384
+const BODY_BYTES = 1048576
+const HEADER_SECONDS = 60
+const REQUEST_SECONDS = 300
+const IDLE_SECONDS = 75
+const CONNECTIONS = 10000
 
 type Head = {
   request: Request,
@@ -812,7 +776,7 @@ export function readRequest(
   bytes: readonly u8[],
 ): { request: Request, used: i32 } | RequestError | null {
   const r = fresh(0)
-  const e = advance(r, bytes.slice(0, bytes.length), boundsOf(null))
+  const e = advance(r, bytes.slice(0, bytes.length), HEADER_BYTES, BODY_BYTES)
   if e is RequestError { return e }
   const h = r.head
   return if e && h != null { { request: h.request, used: r.at } } else { null }
@@ -822,30 +786,26 @@ export function readRequest(
 function advance(
   r: Reading<Head>,
   b: u8[],
-  limits: Bounds,
+  headerBytes: i32,
+  bodyBytes: i32,
 ): boolean | RequestError {
   let h = r.head
   if h == null {
     const isThere = findHead(r, b)
     if isThere is RequestError { return isThere }
-    if r.at - r.from > limits.headerBytes {
-      if find(b, '\r', r.from + 2, r.at) - r.from > limits.headerBytes {
-        return bad(
-          "the first line is longer than \{limits.headerBytes} bytes",
-          414,
-        )
+    if r.at - r.from > headerBytes {
+      if find(b, '\r', r.from + 2, r.at) - r.from > headerBytes {
+        return bad("the first line is longer than \{headerBytes} bytes", 414)
       }
-      return bad("the headers are longer than \{limits.headerBytes} bytes", 431)
+      return bad("the headers are longer than \{headerBytes} bytes", 431)
     }
     if !isThere { return false }
-    const made = readHead(b, r.from, r.at, limits)
+    const made = readHead(b, r.from, r.at, bodyBytes)
     if made is RequestError { return made }
     r.head = made
     h = made
   }
-  if h.length < 0 {
-    return readChunks(r, h.chunks, b, limits.bodyBytes, limits.headerBytes)
-  }
+  if h.length < 0 { return readChunks(r, h.chunks, b, bodyBytes, headerBytes) }
   if b.length - r.at < h.length { return false }
   if h.length > 0 { h.request.body = b.slice(r.at, r.at + h.length) }
   r.at += h.length
@@ -858,7 +818,7 @@ function readHead(
   b: u8[],
   from: i32,
   end: i32,
-  limits: Bounds,
+  bodyBytes: i32,
 ): Head | RequestError {
   const start = if b[from] == '\r' { from + 2 } else { from }
   const stop = find(b, '\r', start, end)
@@ -912,7 +872,7 @@ function readHead(
       "content-length" => {
         if hasLength { return bad("two `content-length` headers") }
         hasLength = true
-        const n = lengthOf(value, limits.bodyBytes)
+        const n = lengthOf(value, bodyBytes)
         if n is RequestError { return n }
         length = n
       }
@@ -1258,14 +1218,29 @@ const SLOWEST = 1000
 // Starts a server and returns at once: `app` is called for one request at a time when the top-level code has ended. `host`
 // is as for `listen` of `std:net`: only this machine unless it is given, and every IPv4 network with `0.0.0.0`. The program
 // stays until `close`. For a `HEAD`, `app` gets the method `GET`, and the body isn't sent. If the port can't be opened, the
-// program ends with exit code 1 and the reason on stderr.
+// program ends with exit code 1 and the reason on stderr. The rest says what a client may take, as above.
 export function serve(
   app: (Request) => Response | BadBody,
   port: i32,
   host: string | null = null,
-  limits: ServeLimits | null = null,
+  maxHeaderBytes: i32 = HEADER_BYTES,
+  maxBodyBytes: i32 = BODY_BYTES,
+  headerSeconds: i32 = HEADER_SECONDS,
+  requestSeconds: i32 = REQUEST_SECONDS,
+  idleSeconds: i32 = IDLE_SECONDS,
+  maxConnections: i32 = CONNECTIONS,
 ): Server {
-  const s = tryServe(app, port, host, limits)
+  const s = tryServe(
+    app,
+    port,
+    host,
+    maxHeaderBytes,
+    maxBodyBytes,
+    headerSeconds,
+    requestSeconds,
+    idleSeconds,
+    maxConnections,
+  )
   if s is IoError {
     stderr.writeLine(
       if s.code == EADDRINUSE { "port \{port} is already in use" } else { s.msg },
@@ -1281,9 +1256,31 @@ export function tryServe(
   app: (Request) => Response | BadBody,
   port: i32,
   host: string | null = null,
-  limits: ServeLimits | null = null,
+  maxHeaderBytes: i32 = HEADER_BYTES,
+  maxBodyBytes: i32 = BODY_BYTES,
+  headerSeconds: i32 = HEADER_SECONDS,
+  requestSeconds: i32 = REQUEST_SECONDS,
+  idleSeconds: i32 = IDLE_SECONDS,
+  maxConnections: i32 = CONNECTIONS,
 ): Server | IoError {
-  const bounds = boundsOf(limits)
+  const bounds: Bounds = {
+    maxHeaderBytes,
+    maxBodyBytes,
+    headerSeconds,
+    requestSeconds,
+    idleSeconds,
+    maxConnections,
+  }
+  if maxHeaderBytes < 1
+    || maxBodyBytes < 0
+    || headerSeconds < 1
+    || requestSeconds < 1
+    || idleSeconds < 1
+    || maxConnections < 1 {
+    __trap__(
+      "std:http.serve: each limit is at least 1, and `maxBodyBytes` at least 0",
+    )
+  }
   const clients: Client[] = []
   let self: Server | null = null
   const l = listen({ port, host }, (c) => {
@@ -1412,7 +1409,7 @@ function begin(s: Server, connection: Connection): Handlers {
 // Takes connections while there is room for one. The others wait in the system's queue. `std:net` has no way to pause a
 // listener, so this asks the loop for its private `source`, as `listen` does when the system is full.
 function admit(s: Server) {
-  const isFull = s.clients.length + s.parting >= s.bounds.connections
+  const isFull = s.clients.length + s.parting >= s.bounds.maxConnections
   if isFull { makeRoom(s) }
   const source = s.listener.source
   if isFull == s.isFull || source == null { return }
@@ -1473,7 +1470,12 @@ function answer(s: Server, c: Client) {
   let isOver = false
   while !isOver && !c.isStuck && c.reading.from < c.bytes.length {
     const r = c.reading
-    const whole = advance(r, c.bytes, s.bounds)
+    const whole = advance(
+      r,
+      c.bytes,
+      s.bounds.maxHeaderBytes,
+      s.bounds.maxBodyBytes,
+    )
     const h = r.head
     if whole is RequestError {
       put(out, text(whole.msg, whole.status), s.date, asksHead(c), false)

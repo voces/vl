@@ -97,10 +97,11 @@ export type SocketHandlers = {
 
 // ── what the other side may take ───────────────────────────────────────────
 //
-// `limits` changes what the other side may take. Each is at least 1, and anything else stops the program:
+// Three parameters say what the other side may take. Each is at least 1, and anything else stops the program. In a page and in
+// Node `connect` keeps to `maxUnsentBytes` alone: the host sends no pings, and takes messages of any length.
 //
-// - `messageBytes`: 1048576 for one message. Past it: the other side gets code 1009.
-// - `unsentBytes`: 16777216 that still wait when another message is sent. Past it: the connection ends at once, with
+// - `maxMessageBytes`: 1048576 for one message. Past it: the other side gets code 1009.
+// - `maxUnsentBytes`: 16777216 that still wait when another message is sent. Past it: the connection ends at once, with
 //   1006.
 // - `pingSeconds`: 30 from one ping to the next. If nothing came from the other side in this time, the connection
 //   ends, with 1006. While bytes wait for it, it has to take all of them in this time instead, or 1000 bytes a second.
@@ -108,17 +109,16 @@ export type SocketHandlers = {
 // The system itself keeps some megabytes on their way, and tells of them only in large steps. So where the other side is
 // slow and gets much at once, set `pingSeconds` higher.
 
-// What the other side may take, at most: bytes of one message (1048576), bytes that wait for it when another is sent (16777216),
-// and the seconds from one ping to the next (30), in which something has to come from it, or if much waits, 1000 bytes a second
-// have to leave. What is left out has the value in brackets. One below 1 stops the program. In a page and in Node `connect`
-// keeps to `unsentBytes` alone: the host sends no pings, and takes messages of any length.
-export type SocketLimits = {
-  messageBytes: i32 | null,
-  unsentBytes: i32 | null,
-  pingSeconds: i32 | null,
+type Bounds = {
+  maxMessageBytes: i32,
+  maxUnsentBytes: i32,
+  pingSeconds: i32,
 }
 
-type Bounds = { messageBytes: i32, unsentBytes: i32, pingSeconds: i32 }
+// What the other side may take, unless the program says otherwise.
+const MESSAGE_BYTES = 1048576
+const UNSENT_BYTES = 16777216
+const PING_SECONDS = 30
 
 const TEXT = 1
 const BYTES = 2
@@ -193,9 +193,16 @@ export function upgrade(
   q: Request,
   start: (Socket) => SocketHandlers,
   origins: readonly string[] | null = null,
-  limits: SocketLimits | null = null,
+  maxMessageBytes: i32 = MESSAGE_BYTES,
+  maxUnsentBytes: i32 = UNSENT_BYTES,
+  pingSeconds: i32 = PING_SECONDS,
 ): Response {
-  const bounds = boundsOf(limits, "upgrade")
+  const bounds = boundsOf(
+    maxMessageBytes,
+    maxUnsentBytes,
+    pingSeconds,
+    "upgrade",
+  )
   const wanted = q.headers["upgrade"]
   const version = q.headers["sec-websocket-version"]
   if q.method != "GET"
@@ -249,22 +256,29 @@ export function upgrade(
 // Opens a WebSocket to `url`, as `"ws://example.com:8080/play"`: in a web page and in Node with the host's own, and in a native
 // Linux program with the system's OpenSSL for `wss:`. `start` is called at once for what to call later. What is sent before `open`
 // goes out with it, unless `close` comes first. If there is no connection, or the server refuses, `close` gets 1006, and the
-// reason as far as the host tells it. Only a native program keeps to all of `limits`.
+// reason as far as the host tells it. Only a native program keeps to all of the limits.
 export function connect(
   url: string,
   start: (Socket) => SocketHandlers,
-  limits: SocketLimits | null = null,
+  maxMessageBytes: i32 = MESSAGE_BYTES,
+  maxUnsentBytes: i32 = UNSENT_BYTES,
+  pingSeconds: i32 = PING_SECONDS,
 ): Socket {
-  const bounds = boundsOf(limits, "connect")
+  const bounds = boundsOf(
+    maxMessageBytes,
+    maxUnsentBytes,
+    pingSeconds,
+    "connect",
+  )
   if __is_native__() {
     return openByNet(url, start, bounds)
   } else {
-    return openByHost(url, start, bounds.unsentBytes)
+    return openByHost(url, start, bounds.maxUnsentBytes)
   }
 }
 
 // Sends a message. It never waits, and does nothing once the socket is closing. Bytes of a text that aren't UTF-8 become
-// U+FFFD. If more than `unsentBytes` wait already, the other side is too slow, and the connection ends.
+// U+FFFD. If more than `maxUnsentBytes` wait already, the other side is too slow, and the connection ends.
 export function send(self: Socket, message: string | readonly u8[]) {
   const f = self.give
   f(message)
@@ -313,16 +327,16 @@ function acceptOf(key: string): string {
   return sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").bytes()).encodeBase64()
 }
 
-function boundsOf(l: SocketLimits | null, by: string): Bounds {
-  const b: Bounds = {
-    messageBytes: l?.messageBytes ?? 1048576,
-    unsentBytes: l?.unsentBytes ?? 16777216,
-    pingSeconds: l?.pingSeconds ?? 30,
-  }
-  if b.messageBytes < 1 || b.unsentBytes < 1 || b.pingSeconds < 1 {
+function boundsOf(
+  maxMessageBytes: i32,
+  maxUnsentBytes: i32,
+  pingSeconds: i32,
+  by: string,
+): Bounds {
+  if maxMessageBytes < 1 || maxUnsentBytes < 1 || pingSeconds < 1 {
     __trap__("std:websocket.\{by}: a limit below 1")
   }
-  return b
+  return { maxMessageBytes, maxUnsentBytes, pingSeconds }
 }
 
 function hasPart(header: string, name: string): boolean {
@@ -446,7 +460,7 @@ function pushBig(out: u8[], x: i64, n: i32) {
 //   send cookies and an `origin`. A page doesn't learn why a connection failed.
 // - A native program (`--target=linux-x64`) sends no `origin` and offers no compression. It waits 20 seconds for a
 //   connection. For `wss:` it uses the system's OpenSSL and checks certificates as `fetch` of `std:http` does.
-//   `s.unsent()` and `unsentBytes` also count what the protocol and TLS add to each message.
+//   `s.unsent()` and `maxUnsentBytes` also count what the protocol and TLS add to each message.
 // - An address that is none doesn't stop the program: `close` gets 1006 and the reason, as for a server that isn't there.
 // - It offers no protocols and follows no redirects. A server that chooses a protocol is refused.
 // - The server pings, and ends a connection on which nothing comes back. So does a native program. A page and Node don't, so
@@ -651,8 +665,8 @@ function textBytes(s: string): u8[] {
 // Sends one frame. One for which too much waits already gets no other message, and is dropped.
 function give(s: Peer, kind: i32, content: readonly u8[]) {
   const waiting = s.link.unsent()
-  if waiting > s.bounds.unsentBytes && kind < CLOSE {
-    lose(s, "more than \{s.bounds.unsentBytes} bytes unread")
+  if waiting > s.bounds.maxUnsentBytes && kind < CLOSE {
+    lose(s, "more than \{s.bounds.maxUnsentBytes} bytes unread")
     return
   }
   const n = content.length
@@ -886,8 +900,8 @@ function readHead(s: Peer): boolean {
         if kind == 0 { "a later part of no message" } else { "a message inside another" },
       )
     }
-    if n > s.bounds.messageBytes - s.whole.length {
-      fail(s, 1009, "a message of more than \{s.bounds.messageBytes} bytes")
+    if n > s.bounds.maxMessageBytes - s.whole.length {
+      fail(s, 1009, "a message of more than \{s.bounds.maxMessageBytes} bytes")
       return false
     }
     if kind != 0 { s.kind = kind }
@@ -917,7 +931,7 @@ function finish(s: Peer, first: u8) {
     goodbye(s)
   } else if kind == PING {
     // One who asks again and again while too much waits gets no answer, which would add to it.
-    if !s.isClosing && s.link.unsent() <= s.bounds.unsentBytes {
+    if !s.isClosing && s.link.unsent() <= s.bounds.maxUnsentBytes {
       give(s, PONG, s.control)
     }
   } else if kind != PONG && first >= 128 {
