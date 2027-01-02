@@ -1482,8 +1482,8 @@ it, and you would not hear that an arm is missing.
 
 ### <a id="s8-1"></a>**S8.1** `return`
 
-`return e` leaves the function with the value `e`. A plain `return` leaves a function that returns
-nothing.
+`return e` leaves the function with the value `e`. A plain `return` names no value: it gives nothing, or
+`null` as below.
 
 **If the function has a return type**, other than `void`, it must return a value on every path:
 
@@ -1498,8 +1498,39 @@ function f(): i32 { return } // refused: this function gives i32, so `return` ne
 ```
 
 The exception is a return type that allows `null`, or, for a function with an `await`, a `Task` of one
-([expressions.md §E18.2](expressions.md#e18-2)). Reaching the end then returns `null`. In a body
-with braces, only `return` gives a value ([expressions.md §E13.1](expressions.md#e13-1)).
+([expressions.md §E18.2](expressions.md#e18-2)). Reaching the end then returns `null`. So does a plain
+`return`, and so does `return f()` if `f` returns nothing. The place where a lambda stands can give it such a return type:
+
+```vl
+function call(f: () => i32 | null): i32 | null { return f() }
+print(call(() => { return }) == null) // prints true
+```
+
+**If the function has no return type**, a plain `return` also gives `null` if another `return` in the function has a
+value, and so does `return f()` if `f` returns nothing. If no `return` has a value, the function returns nothing, or a
+`Task<null>` if it has an `await` ([§E18.2](expressions.md#e18-2)):
+
+```vl
+function half(n: i32) { // gives an `i32 | null`
+  if n % 2 != 0 { return }
+  return n ~/ 2
+}
+print(half(8)) // prints 4
+print(half(3)) // prints null
+```
+
+```vl
+let count = 0
+function bump() { count += 1 }
+function tick(n: i32) {
+  if n == 0 { return }
+  return bump()
+}
+tick(1)
+const t = tick(1) // refused: `tick(…)` returns no value (`void`), so it cannot initialize `t`
+```
+
+In a body with braces, only `return` gives a value ([expressions.md §E13.1](expressions.md#e13-1)).
 
 **Code after a `return`** in the same block never runs. It is allowed, and `vl check` warns:
 

@@ -1,0 +1,102 @@
+// `c.vl` for macOS: the system's own library (`libSystem`), which every program has there, opens the others, and says what is
+// wrong with one in place of ending the program.
+//
+// C never gets the address of an object but for bytes during one call, in which no object is made, and never calls the program
+// back. It runs on a stack of its own, since it checks no limit. Only the program's first thread may call C.
+
+import { decodeUtf8Lossy } from "std:utf8"
+import {
+  DLERROR,
+  DLOPEN,
+  DLSYM,
+  MMAP,
+  longAt,
+  sys,
+  textAt,
+} from "std:native/linux"
+
+const WRITE_ONLY_HERE = 0x1002 // MAP_PRIVATE and MAP_ANON
+const AT_PLACE = 0x1012 // and MAP_FIXED
+// A guard of more than a page of 16 KB, and room above for what C reads past its arguments.
+const GUARD_BYTES = 65536
+
+// Where C's stack begins, or 0 before there is one.
+let stack: i64 = 0
+
+// A library: what needs it and what people call it, as errors say; the names of its file, the first that is there; how to get
+// it; and the functions that are called.
+export type Library = {
+  user: string,
+  name: string,
+  files: readonly string[],
+  hint: string,
+  functions: readonly string[],
+}
+
+// Loads `l` and gives the addresses of its functions, or why that can't be. What fails is tried anew by the next call.
+export function functionsOf(
+  l: Library,
+  _begin: (found: i64[]) => void,
+): i64[] | string {
+  if stack == 0 {
+    stack = newStack()
+    if stack == 0 { return "\{l.user} needs more memory than there is" }
+  }
+  let library: i64 = 0
+  let said = ""
+  for file in l.files {
+    const b: u8[] = [...file.bytes(), 0]
+    library = sys(DLOPEN, __bytes_address__(b), 2)
+    if library != 0 { break }
+    const t = sys(DLERROR)
+    if t != 0 { said = decodeUtf8Lossy(textAt(t)) }
+  }
+  if library == 0 {
+    return "\{l.user} needs the system's \{l.name}, which can't be loaded: \{said}"
+  }
+  const out: i64[] = []
+  for n in l.functions {
+    const b: u8[] = [...n.bytes(), 0]
+    const f = sys(DLSYM, library, __bytes_address__(b))
+    if f == 0 { return "the system's \{l.name} has no `\{n}`" }
+    out.push(f)
+  }
+  return out
+}
+
+// From below: the page for the way back to the program, the guard, and the stack.
+function newStack(): i64 {
+  const below = __way_back__()
+  const size = below + GUARD_BYTES
+  const whole = __system__(MMAP, 0, size, 0, WRITE_ONLY_HERE, -1, 0)
+  if whole < 0 { return 0 }
+  const first = whole + 2 * GUARD_BYTES
+  const isDone = __system__(MMAP, whole, GUARD_BYTES, 3, AT_PLACE, -1, 0) >= 0
+    && __system__(
+    MMAP,
+    first,
+    whole + size - first,
+    3,
+    AT_PLACE,
+    -1,
+    0,
+  )
+    >= 0
+  return if isDone { whole + below } else { 0 }
+}
+
+// Calls the C function at address `f`. An `f64` for it is given as its bits, as `c`, whatever its place there is: `a` and `b`
+// are the whole numbers and addresses that the function takes, of which there may be no more beside it.
+export function call(
+  f: i64,
+  a: i64 = 0,
+  b: i64 = 0,
+  c: i64 = 0,
+  d: i64 = 0,
+  e: i64 = 0,
+): i64 {
+  return __call_c__(f, a, b, c, d, e, stack)
+}
+
+// The bits of the `f64` that the last call gave.
+export function floatGiven(): i64 { return longAt(stack - __way_back__() + 8) }

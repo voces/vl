@@ -49,7 +49,7 @@ import { Binding, Owed, isInside } from "./record"
 import { shapeOf } from "./shapes"
 import { VOID, typeAt } from "./table"
 import { Walk, bare, bindingOf, finds } from "./values"
-import { nodeAt } from "./tree"
+import { nodeAt, nodeChildren } from "./tree"
 
 // Notes that a function with no result ends its body `at` in a value that only a `return` would give.
 export function findsTail(w: Walk, at: i32) {
@@ -178,6 +178,27 @@ export function leavesValues(w: Walk, at: i32): boolean {
     || n is IfStmt && leavesValues(w, n.ifThen) && leavesValues(w, n.ifElse)
     || n is MatchExpr && n.matchBodies.every((b) => leavesValues(w, b))
     || !(n is Block || n is IfStmt || n is MatchExpr) && leavesValue(w, at)
+}
+
+// Whether every path through the value at `at` ends in a call of `Walk.silent`.
+export function isSilent(w: Walk, at: i32): boolean {
+  if at < 0 { return false }
+  const n = nodeAt(bare(at))
+  return match n {
+    Block => isSilent(w, lastOf(at))
+    IfStmt => isSilent(w, n.ifThen) && isSilent(w, n.ifElse)
+    MatchExpr => n.matchBodies.every((b) => isSilent(w, b))
+    _ => w.silent.has(bare(at))
+  }
+}
+
+// Whether a `return` in `at`, a part of the function at hand, names a value that isn't nothing. So does one whose type no one
+// knows yet, and one in an arm that the types of this call rule out, which has no walk. A silent call names none: what it gives is what the others give.
+export function namesValue(w: Walk, at: i32): boolean {
+  if at < 0 { return false }
+  const n = nodeAt(at)
+  if n is RetStmt { return n.retArg >= 0 && !(w.hollow[at] ?? false) }
+  return !(n is FuncDecl) && nodeChildren(at).some((k) => namesValue(w, k))
 }
 
 // Whether statement `at` is an `if` that does nothing where none of its tests of a type holds, and they

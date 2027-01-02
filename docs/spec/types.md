@@ -212,11 +212,31 @@ function call<T>(f: () => T): T { return f() }
 call(() => print(5)) // prints 5
 ```
 
-- `void` is not `null`, and nothing can hold it. There is no `void[]`, no `void | T`, and no `void`
+- A named function or a lambda that returns nothing can be used where a function type allows `null` as the
+  result. It gives `null` there ([statements.md §S8.1](statements.md#s8-1)). The same holds for a type parameter
+  if the result of the called function is written as a union with it as a member, such as `T | Undone`, and every
+  function that decides `T` returns nothing:
+
+```vl
+type Undone = new { why: string }
+let saved = 0
+function attempt<T>(f: () => T): T | Undone { return f() }
+const r = attempt(() => { saved += 1 }) // `r` is a `null | Undone`
+print(r is Undone) // prints false
+
+const tick: () => void = () => 5
+const n: i32 | Undone | null = attempt(tick) // refused: argument 1: expected () => null, got () => void
+```
+
+  A value of type `() => void` is refused there, because it may hold a function that returns something, as `tick` does.
+  `() => tick()` can be used instead.
+- `void` itself is not `null`, and nothing can hold it. There is no `void[]`, no `void | T`, and no `void`
   field or map value.
 
-> Why: Because a type parameter can be `void`, moving a lambda into a named function never breaks a
-> call. `void` is not `null`, because `T | null` already means a value that may be missing.
+> Why: Because a type parameter can be `void`, a function such as `call` above takes one that returns nothing. Such a
+> function gives `null` only where `null` is asked for, or after `return` beside another value
+> ([statements.md §S8.1](statements.md#s8-1)), so a forgotten `return` is still an error wherever the type that is asked
+> for has no `null`.
 
 ### <a id="t1-5"></a>**T1.5** `never`: functions that do not return
 
