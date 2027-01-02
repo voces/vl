@@ -225,6 +225,10 @@ there for its faults, and no program holds its code. An arm whose value is `NEVE
    reported and not the argument.
 4. One argument gets one error, which counts the other lines it breaks (`merged`).
 
+Each function that the code of an instance runs is in `Instance.calls`, also one that only the compiler calls
+(`served.vl:stdFunction`), since that list alone leads to its faults. One that isn't there would be built without the
+statement that is wrong, and nobody would hear of it.
+
 A fault that finds no call is reported in the function, so a program with one is always refused. The
 walks at `UNKNOWN` that placing asks for are forgotten after it, so no build takes one from another.
 
