@@ -112,7 +112,7 @@ export function close(self: Sound) {
 }
 
 // Queues `samples` behind what is queued already. With `cut` they come at once in place of it, and the time of the sound begins anew. A sound that
-// is paused stays so.
+// is paused stays so. Keep more than 30 ms queued while a song goes on, or there may be gaps.
 export function write(
   self: Sound,
   samples: readonly f32[],
@@ -124,7 +124,7 @@ export function write(
     } as SoundError
   }
   if !self.isLive() { return closed() }
-  if cut { self.restart(0.0) }
+  if cut { self.restart(0.0) } else { self.noteSilence() }
   if !self.floats.SDL_PutAudioStreamData(self.at, samples, 4 * samples.length) {
     return failed(self.sdl, "the samples can't be queued")
   }
@@ -132,7 +132,7 @@ export function write(
 }
 
 // Queues a clip, as `write` does, from `from` seconds on. It needs the rate and the channels of the sound. With `cut` the time begins at `from`, so
-// `timeAt` gives the place in the clip.
+// `timeAt` gives the place in the clip. SDL copies the clip, which takes some milliseconds for a whole song.
 export function play(
   self: Sound,
   clip: Clip,
@@ -150,7 +150,7 @@ export function play(
   }
   const skipped = (trunc(from * self.rate as f64) as! i32) * 4 * self.channels
   const bytes = if skipped == 0 { clip.bytes } else { clip.bytes.slice(skipped) }
-  if cut { self.restart(from) }
+  if cut { self.restart(from) } else { self.noteSilence() }
   if !self.sdl.SDL_PutAudioStreamData(self.at, bytes, bytes.length) {
     return failed(self.sdl, "the clip can't be queued")
   }
@@ -300,7 +300,10 @@ function keepLooking(self: Sound) {
   if self.isLooking || self.isPaused { return }
   self.isLooking = true
   every(1, (t) => {
-    if self.isLive() && !self.isPaused && self.look() { return }
+    if self.isLive() && !self.isPaused {
+      self.flushLast()
+      if self.look() { return }
+    }
     self.isLooking = false
     t.cancel()
   })
@@ -316,14 +319,36 @@ function look(self: Sound): boolean {
     l.step(now, now - l.taken * SECOND ~/ rate)
     l.taken = taken
   }
-  // SDL holds the last samples back for what may follow, if the loudspeaker has another rate.
-  if l.written - taken < rate ~/ 33 && !l.isFlushed {
-    l.isFlushed = true
-    self.sdl.SDL_FlushAudioStream(self.at)
-  }
   if taken < l.written { return true }
-  l.stop(l.from + l.written as f64 / rate as f64)
+  if l.end == null {
+    l.end = self.end()
+    // All is played, so it began at least that long ago, even if no step was seen in time.
+    const latest = now - l.written * SECOND ~/ rate
+    if l.start > latest { l.start = latest }
+  }
   return now - l.seen < SECOND ~/ 4
+}
+
+// The time at which all that is queued is played.
+function end(self: Sound): f64 {
+  return self.line.from + self.line.written as f64 / self.rate as f64
+}
+
+// SDL holds the last samples back for what may follow, if the loudspeaker has another rate.
+function flushLast(self: Sound) {
+  const l = self.line
+  if l.isFlushed || l.written - self.taken() >= (self.rate as i64) ~/ 33 {
+    return
+  }
+  l.isFlushed = true
+  self.sdl.SDL_FlushAudioStream(self.at)
+}
+
+// Before more is queued: the sound may have run dry while the program was too busy to look.
+function noteSilence(self: Sound) {
+  self.look()
+  const end = self.end()
+  if self.timeAt(self.now()) >= end { self.line.stop(end) }
 }
 
 // Notes a step that was seen `now` and says that the sound began at `start`.
@@ -359,7 +384,7 @@ export function now(self: Sound): i64 {
 // same loudspeaker: let the player tap along to a beat, and keep the difference.
 export function timeAt(self: Sound, at: i64): f64 {
   const l = self.line
-  const end = l.end ?? l.from + l.written as f64 / self.rate as f64
+  const end = l.end ?? self.end()
   if l.start == 0 || at <= l.start { return l.from }
   const t = l.from + (at - l.start) as f64 / SECOND as f64
   return if t < end { t } else { end }
