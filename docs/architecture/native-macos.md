@@ -33,6 +33,9 @@ listed as the same on both.
   shell waits at a pipe that closes with this program, and then ends the other.
 - **Signals that the program hears** ([`host-floor`](host-floor.md)) come to a function of C, `arm64_mac.vl:onSignal`, which has the next one end the program.
   Which one came is told by a `kqueue` that `mac.vl:hear` makes and that ends the loop's wait too, so no signal is held back.
+- **`vl` itself** is the same program as on Linux (`tools/vl/native.vl`), which asks the system module's `IS_MAC` what it makes. A
+  program of `vl run` takes its place by `posix_spawn` with `POSIX_SPAWN_SETEXEC`, which keeps the process. macOS starts nothing from memory,
+  so the program is a file in the temporary folder for a moment, and a shell removes it as soon as the program stands in the place of `vl` (`mac.vl:become`).
 - **The library's stack** is the one that the system gave, by the processor's own stack pointer, which vl code
   never uses. The first code leaves itself 1 KB there, until the program has made its own (`checkProcessor`). x18, which belongs to
   macOS, is never used.
@@ -51,7 +54,7 @@ and the exit code of the x86-64 one, to compare on a Mac; with `--moves` every o
 ## Gaps
 
 - `https:` and `wss:` addresses fail with an error that says so (`compiler/native/mac_tls.vl`).
-- What `vl` itself needs of the system, to run tests and programs in its place, is for Linux alone.
+- `vl run --profile` is refused on macOS: it needs the registers and the memory of another program.
 - A "tied" program lives on if the shell that waits for the end is ended first or can't be started.
 - A program's own file at the path `compiler/native/linux.vl` may make system calls (`check_intrinsics.vl:isSystemModule`), and one that
   declares `PROCESSOR` is taken for ours (`system.vl:textFor`).
