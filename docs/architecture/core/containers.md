@@ -298,7 +298,7 @@ directly. Random values of one type are compared, and used as keys, where the an
 - `has`, `add` and `delete` on one of several sets of records are refused as not built.
 - A record literal for a parameter with type parameters is made before its place is known, and keeps a field that its member
   lacks where `checkFields` can't see it: at a field left out, or at what a variable or a call gives. Making it later ends this.
-- So does one in one of several members that differ there, in a lambda there, read out of a new record, or a call's `if`.
+- So does one in one of several members that differ there, in a lambda there, read out of a new record, or in some `if`s.
 - A test of a record or a list that holds a container of a nominal type, as `{ m: N | B }` for `{ m: B }`, takes it for a
   `B`. A read of it can then trap, and a write put in what `N` does not hold.
 - A write to or `delete` on `Map<string, C> | Map<string, C | null>` out of a slot is refused, as not built or for a null
