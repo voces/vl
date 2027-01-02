@@ -21,7 +21,7 @@ A record literal is made at a member of its place that declares every field it g
 - `compiler/core/records.vl:recordLiteral` makes a record, `walks.vl:walkedRecord` one that walks a type's fields, and
   `build_records.vl:newOf` one built field by field. `declaring` leaves out the members of a literal's place that lack a
   field it gives, and `checkFields` tells one that all lack. `into_places.vl:madeWhole` has one that meets its place later
-  made there.
+  made there. Literals that share a type are made there together, or none is: an argument that isn't new keeps them as they are.
 - `compiler/core/maps.vl`: `newMap` makes a map or a set, `readEntry` and `writeEntry` are `m[k]`, `mapMethod` is a
   method call on one, and `walked` and `keyAt` are what a walk reads.
 - `compiler/core/overlaps.vl`: `overlap` answers whether two types have a value in common. For two places, `haveOtherNames`
