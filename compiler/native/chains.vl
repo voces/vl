@@ -1,6 +1,6 @@
 // Which calls take the place of their function's own frame, and the space for arguments that each caller keeps for a
 // whole chain of such calls: one function goes on in another and touches nothing above its own frame but that space.
-import { every, mapIndexed } from "std:array"
+import { every, mapIndexed, some } from "std:array"
 import { max } from "std:math"
 import {
   IrFn,
@@ -22,7 +22,7 @@ import {
 import { RNoValue } from "../rep_node"
 import { repNodeAt } from "../rep_table"
 import { Chain, Fn, Gen, fnLabel, kindOf, placeOf } from "./gen"
-import { helperOf } from "./frames"
+import { helperOf, makes, rhsOf } from "./frames"
 import { argHomes } from "./homes"
 
 export function isVar(o: Opnd, v: i32): boolean {
@@ -97,10 +97,17 @@ function walk(g: Gen, f: IrFn, c: Chain, ids: i32[], isLast: boolean) {
   }
 }
 
+function addTo(m: Map<i32, i32[]>, key: i32, x: i32) {
+  const xs = m[key]
+  if xs == null { m[key] = [x] } else { xs.push(x) }
+}
+
 // Fills in `g.chains`.
 export function findChains(g: Gen) {
   const from: Map<i32, i32[]> = Map()
+  const callers: Map<i32, i32[]> = Map()
   const todo: i32[] = []
+  const makers: i32[] = []
   for at in g.fns.keys() {
     const f = g.fns[at] ?? __trap__()
     const own = argHomes(f.irParams.map((v) => kindOf(f, f.irVars[v].vRep)))
@@ -109,16 +116,27 @@ export function findChains(g: Gen) {
       ends: [],
       others: [],
       room: 8 * own.filter((h) => h < 0).length,
+      // A rare call makes one only if the function that it calls does.
+      makes: f.irNodes.some((n) => makes(rhsOf(n))),
     }
     // What starts a module runs once, and stays there for a trap to name.
     walk(g, f, c, f.irBody, !g.p.starts.includes(at))
     g.chains[at] = c
-    for e in c.ends {
-      const xs = from[e] ?? []
-      xs.push(at)
-      from[e] = xs
-    }
+    for e in c.ends { addTo(from, e, at) }
+    for e in [...c.ends, ...c.others] { addTo(callers, e, at) }
     if c.room > 0 { todo.push(at) }
+    if c.makes { makers.push(at) }
+  }
+  while true {
+    const at = makers.pop()
+    if at == null { break }
+    for x in callers[at] ?? [] {
+      const c = g.chains[x]
+      if c != null && !c.makes {
+        c.makes = true
+        makers.push(x)
+      }
+    }
   }
   // Each function that needs more tells those that go on in it.
   while true {

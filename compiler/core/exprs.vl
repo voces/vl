@@ -222,6 +222,7 @@ import {
   meets,
   nullable,
   puts,
+  useLent,
 } from "./into_places"
 import { onlyCalled } from "./machine_sigs"
 import { machineAnswer } from "./numbers"
@@ -386,7 +387,9 @@ export function expr(w: Walk, node: i32, want: i32): Value {
   const around = w.gone
   w.gone = -1
   const as_ = valued(w, node, want)
-  if w.ts.inText.length > 0 && as_.ty == NEVER && w.live && runsCode(node) {
+  // In the walk of a text, what gives nothing may have run something unknown. Anywhere else it is a call whose own walk
+  // isn't over, and that says what it writes.
+  if w.i.asText && as_.ty == NEVER && w.live && runsCode(node) {
     bumpCall(w, null, "")
   }
   const own = if w.ts.inText.length == 0 { as_ } else { inText(w, node, as_, guardOf(node) != null) }
@@ -487,7 +490,7 @@ function valued(w: Walk, node: i32, want: i32): Value {
     Ident => readName(w, n, node)
     Unary => unary(w, n, node)
     BinExpr => binary(w, n, node, want)
-    Call => callOf(w, n, node, want)
+    Call => calledIn(w, n, node, want)
     IfStmt => ifValue(w, n, node, want)
     StrLit => literalText(n.strText)
     CharLit => character(n)
@@ -1049,9 +1052,32 @@ function isPlace(w: Walk, n: BinExpr, at: i32): boolean {
   return false
 }
 
+// What a call is given isn't what it gives back.
+function calledIn(w: Walk, n: Call, node: i32, want: i32): Value {
+  const around = w.givesBack
+  w.givesBack = false
+  const v = callOf(w, n, node, want)
+  w.givesBack = around
+  return v
+}
+
 // `used` says that something reads the value of the assignment. A step adds what its field or element held to
 // `held`.
 function assignment(
+  w: Walk,
+  n: BinExpr,
+  node: i32,
+  used: boolean,
+  held: Value[] | null,
+): Value {
+  const around = w.givesBack
+  w.givesBack = used
+  const v = assignmentOf(w, n, node, used, held)
+  w.givesBack = around
+  return v
+}
+
+function assignmentOf(
   w: Walk,
   n: BinExpr,
   node: i32,
@@ -1291,6 +1317,7 @@ function element(w: Walk, n: Index, node: i32): Value {
   if isStr(w, o.ty) || w.i.types.length > 0 {
     finds(w, node, isStr(w, o.ty), plainly("reads byte", STR, node, ""))
   }
+  useLent(w, n.idxArr, -1, true)
   const p = placeOf(w, n, asOne(w, lookedAt(w, o, -1)), false)
   w.ready.delete(n.idxIndex)
   if p == null { return noValue() }
@@ -1354,8 +1381,10 @@ function partOf(w: Walk, x: Value, name: string, of: i32, node: i32): Value {
   } else if isStr(w, v.ty) && name == "length" {
     return lengthOf(w, v)
   } else if isListy(w, v.ty) {
+    useLent(w, of, -1, false)
     return listField(w, v, name, node)
   } else if isKeyed(w, v.ty) || isMaps(w, v.ty) {
+    useLent(w, of, -1, false)
     return mapField(w, v, name, node)
   } else {
     return fieldRead(w, v, name, of, node)
@@ -1498,6 +1527,10 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
   const l = held(w, left, mark)
   w.b.node = node
   const none = if l.ty == VOID { n.binLeft } else if r.ty == VOID { n.binRight } else { -1 }
+  if compares || n.binIdent != 0 {
+    useLent(w, n.binLeft, -1, false)
+    useLent(w, n.binRight, -1, false)
+  }
   if n.binIdent != 0 {
     if none >= 0 { return valueless(w, none) }
     const x = unfolded(w, l)

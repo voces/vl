@@ -170,8 +170,8 @@ have a part in what it is set to: what writes a local of the start code that the
 looked for: `whyNotRead` refuses each one that code could write. A helper makes the constant if those statements
 only calculate (`jobs.vl:onlyMakes`) and read only what a helper has. They go into one function per module, `__vl_make<number>__`, and `__vl_ready__` runs these in the order of
 the modules. So each helper has its own objects, which are the program's to a job, as it tells no objects apart. A constant that rests on a clock, the host or a `let` is not
-there, nor is one that `parallel` makes, which asks the host. A test may let code write into a `readonly` list, map or set that is in a record (see Gaps). So where the program makes a record with such
-a field that may hold a list, map or set of the constant, the constant is there only if all that the program does with it is to read it by its name, also in the functions that it is handed to
+there, nor is one that `parallel` makes, which asks the host. Where the program makes a record with a `readonly` list, map or set in
+a field that may hold one of the constant, the constant is there only if all that the program does with it is to read it by its name, also in the functions that it is handed to
 (`job_makes.vl:isOpened`, `job_constants.vl:isOnlyNamed`). A job that reads one of these stays.
 
 **A type that nothing says**, as in a generic function that nothing calls, has no bytes. Where `std:parcel` chooses by one, the code stops, and reads the
@@ -265,7 +265,7 @@ jobs and plants one act at a random place in what they run; the check has to fin
   test at the top level.
 - A constant list, map or set that is exported, put into another value or handed to a function that does more than read is not made on helpers where the program makes a
   record with a `readonly` field of such a type, also where no test meets it or only std makes such a record. `std:regex` does, so a job that calls `regex` stays, and
-  a pattern made before can go in the input.
+  a pattern made before can go in the input. No test lets code write such a field ([readonly](readonly.md)), so this is stricter than it has to be.
 - A function whose types each call chooses can't go to a helper where the call names it, only in a lambda: its argument has the function type that `std:thread`
   writes, which doesn't say which function it is (`compiler/core/job_calls.vl:namedBy`).
 - A `new` type made from a union with a record, list, map or set in it has no bytes, so a job with one has no helpers.
@@ -286,9 +286,6 @@ jobs and plants one act at a random place in what they run; the check has to fin
   variables would have to count as the job's own, and what the maker kept of them would have to be known.
 - The input is one copy of all arguments of a call. What else can tell it from the original rests on how it is copied, such as a record that the
   input holds at two types, and is for whoever copies it to settle.
-- A test takes a record with a `readonly` list, map or set in a field for one of a type that may write it. Where a program uses that to write a constant that
-  counts as settled, a job that reads the constant passes. It runs on the caller's thread, and finds what the constant holds when it runs, which rests on the host for a write in a later
-  event. A job that writes one so itself is refused. To close this, such a test would have to be refused, as one for a list that may be `readonly` is (`tests.vl:tellsViews`).
 - A `===` in a function of std counts too, as the one by which `inspect` of `std:debug` finds a record inside itself. It is refused
   for a value that holds both a part of the input and a constant.
 - The elements of a list are one to `effects.vl`. A job that puts a part of its input into a list and then writes another
