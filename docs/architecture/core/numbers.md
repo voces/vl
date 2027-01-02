@@ -14,6 +14,7 @@ refused.
 |---|---|---|
 | what a function inside needs a number from around it as | the record of `compiler/core/values.vl:needsName`, written by `widen` and `saysNeeds` | `values.vl:hearsNeeds` |
 | which variable a value is, as it was read or where a test showed its number | `compiler/core/values.vl:variableOf` | `values.vl:asked`, `calls.vl:handedOn`, `exprs.vl:begins`, `stmts.vl:commonDeclared` |
+| whether a written number says nothing of its place yet | `compiler/core/outdated.vl:isForNow`, and `Run.unsure` for the rest of the round | `exprs.vl:fills`, `lists.vl:intoSlot`, `into_places.vl:meets`; `module.vl:settleModule`, `askStill` |
 | what has to be walked anew once a number in it has another size | `compiler/core/values.vl:resizes`, from `Run.sizes`, `Run.resizes` and `Run.learned` | `stmts.vl:walkRounds`; `module.vl:settleModule` by `resizesAll` |
 
 ## How it works
@@ -155,7 +156,7 @@ operand; no literal type is one past an `i64`.
 - A `let` whose width depends on what else its place takes, or on the names in other functions.
 - A `let` that keeps its width because the type of the place of a choice is known only after the choice.
 - A place that began empty and takes the number of a `let` itself at a size that the `let` no longer has.
-- A place that takes the type of a written number because the variable beside it has its own type one round later.
+- A place that takes the type of a written number because a variable in the same expression has its own type one round later.
 - A constant read one way by the estimate of a result and another by the code, but for the `>>>` in the gaps below: both
   take the one `Reading`.
 - An operator on a `u32` or a `u64` that works with a sign where its type is known: the type picks the instruction.
@@ -209,11 +210,11 @@ inside, `tests/cases/inference/place-that-a-function-inside-fills-follows-a-numb
 - A `u8 | null` beside a `u32` in a new list becomes an `i32 | null`: `smallsWidened` looks at the whole type of the small one.
 - The range of `u32` and `u64` is spelled in `casts.vl:numberOf`, `shapes.vl:kindsWith`, `consts.vl` and `words.vl` each.
 - `std:json` refuses a `u32` and a `u64`, and `std` has no functions of its own for them.
-- A place that began empty keeps the `i32` of the 0 in `best ?? 0`, and refuses an `i64` later, where that runs before
-  the variable has its first value. So it does where the 0 comes to it through a `const` or in a record
-  (`l.push({ v: best ?? 0 })`), or out of another list that began empty (`b.push(a.get(0) ?? 0)`), which can keep a
-  parameter's number an `i32`. Letting each such place begin empty again in every round of its module makes the
-  compiler's own build four times as long.
+- The 0 in `best ?? 0` is known to say nothing only where it is written in the same expression as the variable and goes
+  straight to the place. Through a `const`, a call, a parameter, a new list or record, another list that began empty, or
+  in an arm of an `if` statement, and where it runs before the variable has its first value, the place keeps its `i32`.
+  Then it refuses the `i64`, or leaves a parameter's number an `i32`. Letting each such place begin empty again in every
+  round of its module makes the compiler's own build four times as long.
 - A number of a module's own variable stays an `i32` where only a function that another module passes in needs it as an
   `i64`, or one that the module hands out and only another calls (`function saver() { return (): i64 => total }`): the
   module is done by then.
