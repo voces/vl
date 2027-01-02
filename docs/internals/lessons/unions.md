@@ -33,7 +33,7 @@ A second decider beside one of these is what reviews block, and what gives wrong
 
 ## `new` types
 
-- A comparison opens both sides. `== null` has a path of its own (`exprs.vl:isNothing`), and `??` and narrowing are in `nulls.vl`, so a repair in `equal` alone misses them. A repair in `isTest` alone leaves `match` and casts wrong.
+- A comparison opens both sides. `== null` has a path of its own (`choices.vl:isNothing`), and `??` and narrowing are in `nulls.vl`, so a repair in `equal` alone misses them. A repair in `isTest` alone leaves `match` and casts wrong.
 - Whether two types share a value (`alike.vl`) does not depend on type names.
 - Past a test at its base a part reads as the base in that arm, and has its name again where paths meet. Keeping the name during the arm, hiding it, or converting a record at every read all fail.
 - `ts.met` is shared by the whole program: only what no `new` type made may stand there.

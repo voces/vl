@@ -324,8 +324,8 @@ made, or that a call of one of those made, is still open.
   reach. A change to
   `compiler/native/` also runs `vl run scripts/native.vl -- grade` by hand, also with `--moves` and `--sizes`, which
   compares every program of `tests/cases` that has native code with wasmtime: output, exit code and trap reason.
-  `--arm64` does it for ARM under `qemu-aarch64-static`, and `--macos pack` writes programs to compare on a Mac. The tests above build their programs for ARM too, and run those
-  instead where `VL_ARM64_RUN` holds the command that runs one. CI sets none, so it only builds them.
+  `--arm64` does it for ARM under `qemu-aarch64-static`, and `--macos pack` writes programs to compare on a Mac. The tests above build their programs for both processors, and run
+  those of the machine, or ARM's where `VL_ARM64_RUN` holds the command that runs one. The Nightly has an ARM machine run them as well.
 
 ## Status and gaps
 

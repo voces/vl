@@ -11,7 +11,7 @@ Read before changing narrowing, what ends a fact, first values, loops, start ord
 - After a test the value's type is a union of proved types. Call `asDeclared` before a write, or valid values are refused.
 - New writers go through `intoPart` or `keyIn`, which ask `lists.vl:intoEach`. Several types of list stored as one have no list node, and `intoSlot` at `NEVER` takes anything without a word.
 - A `pop`, `clear` or `delete` is one row (`nulls.vl:tookOut`) with the container's type in `End.into`.
-- `exprs.vl:areShownApart` gives constants, so a mistake there is a silent wrong answer. Compare on literals too: they take their type late.
+- `equality.vl:areShownApart` gives constants, so a mistake there is a silent wrong answer. Compare on literals too: they take their type late.
 - "The list holds something" is a fact with one step of its own, `CUT`. A new store of a list calls `values.vl:replaced`; a statement that shortens a list is named in `code.vl:shortens`.
 - A new kind of fact is skipped in `nulls.vl:turned` where no turn read it. Otherwise its end widens the variable in loops. An extra fact per test costs compile time, so note it only where something can read it.
 - What a test leaves of a `new` value carries its name in `Value.named`. Every function that builds a `Value` from another copies it, and `read` and `reads` too, except for the result of a store.
@@ -26,7 +26,7 @@ Read before changing narrowing, what ends a fact, first values, loops, start ord
 
 ## Loops, blocks and records built by field
 
-- `Walk.unset` holds "no value yet" and "a path may have done this" (`Building.made`, `Building.full`). Every join keeps the second kind: use `values.vl:meetUnset`.
+- `Walk.unset` holds "no value yet" and "a path may have done this" (`Building.made`, `Building.full`). Every join keeps the second kind: use `walk_state.vl:meetUnset`.
 - What one turn adds holds after the loop, at an earlier `break`, and at `break @outer` from inside. `stmts.vl:afterLoop` does all of it. Test with labelled nested loops.
 - A variable made at a place's exact type refuses a record that a slot gave; one made at `types.vl:heldAt` takes it, but always doing that refuses `s.f = lambda` beside an unrelated wider record. Hold only where a value needs it (`loop_values.vl:holdsMore`).
 - Code after a loop over a list stays live even if the callback never returns (`build_lists.vl:forEach`).
