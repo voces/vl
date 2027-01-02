@@ -1,8 +1,9 @@
 // Linux as the generated code reaches it: the calls that `linux.vl` is written on (`machine_sigs.vl:SYSTEM_CALLS`).
 import { inObject } from "./layout"
 import { START_AT } from "./collect"
-import { Fn, Gen, inReg, moveAll, moveOf, refuse } from "./gen"
+import { Fn, Gen, Outside, inReg, moveAll, moveOf, refuse } from "./gen"
 import { getPart } from "./objects"
+import { SAVES } from "./homes"
 import { NONE, Place } from "./machine"
 import { rawAt } from "./memory"
 import {
@@ -12,6 +13,7 @@ import {
   A3,
   A4,
   Asm,
+  F0,
   Machine,
   S0,
   S1,
@@ -39,17 +41,46 @@ import {
 import { mapIndexed } from "std:array"
 import { join } from "std:str"
 import { i32ToStr } from "../ast"
+import {
+  SYSTEM_MODULE,
+  TLS_MODULE,
+  TLS_PREFIX,
+  nameIsFsIntrinsic,
+} from "../check_intrinsics"
+import { FLOATS_MODULE } from "../core/served"
 import { RCall } from "../ir"
+
+// The modules that a program for `m` has in place of a host, with the names that each serves.
+export function servedFor(
+  m: Machine,
+): { key: string, serves: (name: string) => boolean }[] {
+  const all = [
+    { key: FLOATS_MODULE, serves: (name: string) => name == "print" },
+  ]
+  if m.linux != null {
+    all.push(
+      {
+        key: SYSTEM_MODULE,
+        serves: (name: string) => name == "extern" || nameIsFsIntrinsic(name),
+      },
+      { key: TLS_MODULE, serves: (name: string) => name.startsWith(TLS_PREFIX) },
+    )
+  }
+  return all
+}
 
 // The text of `linux.vl` for the processor of `m`, whose value each of its constants has that `m.linux` names.
 export function forProcessor(m: Machine, text: string): string {
   const lines = text.split("\n")
-  for c in m.linux {
+  for c in m.linux ?? __trap__() {
     const head = "const " + c.name + " = "
-    const at = lines.findIndex((l) => l.startsWith(head))
+    const at = lines.findIndex(
+      (l) => l.startsWith(head) || l.startsWith("export " + head),
+    )
     // It names one that is not there.
     if at < 0 { __trap__() }
-    lines[at] = head + i32ToStr(c.value)
+    const shown = if lines[at].startsWith("export ") { "export " } else { "" }
+    lines[at] = shown + head + i32ToStr(c.value)
   }
   return join(lines, "\n")
 }
@@ -73,6 +104,16 @@ export function systemCall(
       moveAll(a, at.mapIndexed((p, i) => moveOf(g, fn, p, x[i])))
       a.m.system(a)
     }
+    "__call_c__" => {
+      const at = [T0, A0, A1, T2, A4, A2, A3]
+      moveAll(a, at.mapIndexed((p, i) => moveOf(g, fn, p, x[i])))
+      callOf(a, outsideOf(g).call, 0)
+    }
+    "__start_loader__" => {
+      const at = [T0, A0, A3]
+      moveAll(a, at.mapIndexed((p, i) => moveOf(g, fn, p, x[i])))
+      callOf(a, outsideOf(g).start, 0)
+    }
     "__bytes_address__" => bytesAddress(g, fn, r)
     "__memory_address__" => {
       // A program without raw memory has no position to ask for.
@@ -85,6 +126,7 @@ export function systemCall(
     }
     "__byte_at__" => a.m.read(a, "i8", memAt(inReg(g, fn, x[0], T0), 0), 0, T0)
     "__start_address__" => mov(a, T0, memAt(THREAD, START_AT))
+    "__way_back__" => movImm(a, T0, WAY_BACK)
     "__send_prints__" => callOf(a, g.runtime.flush, 0)
     "__send_all__" => callOf(a, g.runtime.sendAll, 0)
     "__start_program__" => {
@@ -195,4 +237,53 @@ export function writeStartProgram(g: Gen) {
   system(a, a.m.calls.exit)
   // The call never comes back.
   does(a, "stop", NONE, NONE, 0)
+}
+
+// ── C libraries ──────────────────────────────────────────────────────────────
+
+function outsideOf(g: Gen): Outside {
+  const had = g.outside
+  if had != null { return had }
+  const o = { call: newLabel(g.a), start: newLabel(g.a), back: newLabel(g.a) }
+  g.outside = o
+  return o
+}
+
+// What the program counts on behind a call, and C or the loader may change. The stack's own register goes by itself.
+const KEPT = [...SAVES.saved, ...SAVES.always].filter((r) => r != STACK)
+
+// How far below the beginning of C's stack the way back stands. `tls.vl:load` lays out that stack by it.
+const WAY_BACK = 1179648
+
+// Writes the code of `Gen.outside` if the program uses it. `A3` is a stack for C, which checks no limit, so it isn't the program's. The
+// loader changes every register and knows only its stack, so the way back to the program's stands at a fixed distance from it, past
+// the guard that C runs into: what runs on that stack neither sees nor reaches it.
+export function writeOutside(g: Gen) {
+  const o = g.outside
+  if o == null { return }
+  const a = g.a
+  for isCall in [false, true] {
+    enter(
+      a,
+      if isCall { o.call } else { o.start },
+      if isCall { "__call_c__" } else { "__start_loader__" },
+    )
+    if !isCall {
+      a.m.labelAddress(a, T1, o.back)
+      mov(a, memAt(A0, 0), T1)
+    }
+    for r in KEPT {
+      if r >= F0 { a.m.move(a, T1, r, "f64") }
+      a.m.push(a, if r >= F0 { T1 } else { r })
+    }
+    mov(a, memAt(A3, -WAY_BACK), STACK)
+    a.m.leaveTo(a, isCall)
+  }
+  bind(a, o.back)
+  a.m.comeBack(a, WAY_BACK)
+  for r in KEPT.reversed() {
+    a.m.pop(a, if r >= F0 { T1 } else { r })
+    if r >= F0 { a.m.move(a, r, T1, "f64") }
+  }
+  a.m.giveBack(a)
 }
