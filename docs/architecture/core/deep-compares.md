@@ -4,8 +4,9 @@
 
 **Status:** partial: the gaps name what is done without taking from the count.
 
-**Invariant.** Each compare, hash and type test of a value that can hold its own type has one count or memory of its own,
-which says when it begins to keep what it meets, or when a hash stops, and which no other one that runs inside it changes.
+**Invariant.** Each compare, hash and type test of a value that can hold its own type has one count or memory, which says
+when it begins to keep what it meets, or when a hash stops. One that runs inside it puts back all that it wrote, and takes
+at most `KEY_TAKES` calls from a compare's count.
 
 So all end for every value, in a stack that doesn't grow with it, and equal keys have one hash.
 
@@ -125,6 +126,8 @@ compare goes through the list and every hash is cut.
 
 - Where a part may pass in several ways, objects that look alike share a bucket too: a test takes two seconds for 3,000
   with two links each, and over half a minute for 10,000.
+- Each such part that fails has the parts that passed since asked again, so a graph with many of them takes more than the
+  square of its size: 4 seconds for 4,000 records, 16 for 6,000.
 - Objects whose plain fields and sizes are all alike share a bucket, in a ring or not, so a compare takes time that
   grows with the number of links times the number of such objects: about 70 ms for 3,000 with three links each, a second
   for 10,000, and half a minute for 1,000 lists of 1,000 links each.
