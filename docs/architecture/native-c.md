@@ -2,10 +2,10 @@
 
 [Architecture](README.md) › `native-c`
 
-**Status:** partial. Built in `compiler/native/c.vl`, `mac_c.vl`, `tls.vl`, `sqlite.vl` and `system.vl:writeOutside`, and in `std/secure.vl`,
-`std/client.vl` and `std/sqlite.vl`; the gaps are below.
+**Status:** partial. Built in `compiler/native/c.vl`, `mac_c.vl`, `tls.vl`, `sqlite.vl`, `library.vl` and `system.vl:writeOutside`, and in `std/secure.vl`,
+`std/client.vl`, `std/sqlite.vl` and `std/c.vl`; the gaps are below.
 
-**Spec:** `docs/spec/std.md`, for `fetch` of `std:http` and for `std:sqlite`.
+**Spec:** `docs/spec/std.md`, for `fetch` of `std:http` for `std:sqlite` and for `std:c`.
 
 **Invariant.** No C code that the program calls runs on the program's stack or holds the address of an object after its call,
 and every register that the program counts on is as it was when C comes back.
@@ -23,7 +23,7 @@ one list `homes.vl:SAVES`.
 - **Libraries.** `compiler/native/c.vl`, or `mac_c.vl` on macOS ([`native-macos`](native-macos.md)), is the module `std:native/c`, which alone loads and calls C. Each module of
   `check_intrinsics.vl:LIBRARY_MODULES` serves the rows of one prefix of the [host floor](host-floor.md) with one library: `tls.vl`
   the `__tls_*` rows with OpenSSL, or LibreSSL on macOS, and `sqlite.vl` the `__sqlite_*` rows with SQLite. Above the rows there are numbers and bytes, never
-  an address, so what a program passes to a row can't reach memory that isn't the library's. The file stays static and starts
+  an address, so what a program passes to a row can't reach memory that isn't the library's. `std:c` is the exception (below). The file stays static and starts
   without a C library, and a program that never uses one needs none.
 - **The system's loader,** on Linux. The first use maps it into the program and has it load a program of 1 KiB from
   memory, which needs the C library and has `dlopen`, `dlsym` and `dlerror` put where vl code finds them (`c.vl:load`).
@@ -37,6 +37,15 @@ one list `homes.vl:SAVES`.
   the registers of `homes.vl:SAVES` are put aside (`asm.vl:Machine.leaveTo`, `comeBack`). Where the program's own stack
   stands is kept behind that guard, so neither the loader nor a library that it brings along gets to see it. `system.vl:WAY_BACK` says
   where, and `c.vl:load` and `mac_c.vl:newStack` ask for it to lay out the stack.
+- **Libraries of the program's own.** `openLibrary<T>` of `std:c` makes a function of vl for each field of `T`, by matching on the
+  field's type, so what C has no form for is refused where the program opens the library. `library.vl` opens the file and finds
+  the addresses. A call is `__c_call__`, which `core/floor.vl:callOfC` turns into a host function with a letter for each argument in its name:
+  `b`, `h`, `w` and `l` for whole numbers of 1, 2, 4 and 8 bytes, `s` and `d` for floats, `p` for a list. From the letters alone
+  `system.vl:callWith` puts each argument where C looks for it: in a register of its kind, or on C's stack, where macOS packs them.
+  Only the last step takes the address of a list, and no object is made between that and C's first instruction.
+- **What the types can't show.** The program declares C's functions, and C can write anywhere. `core/flat.vl:unlikeC` refuses a `flat type`
+  whose fields stand elsewhere than in C. `std/c.vl` stops the program where C gives null that isn't declared, or an address inside a text or list that it
+  had for one call. C writes only to a `Buf`, which is raw memory and never moves.
 - **Floats.** C takes an `f64` in a register of its own, so `writeOutside` puts the bits of the third argument there too, and keeps
   what is in that register when C comes back behind the way back, for `c.vl:floatGiven`.
 - **Addresses.** C gets no address of an object but of bytes for one call, and never calls the program, so the collector
@@ -62,11 +71,14 @@ foreign and for another name, answers that break the rules, limits and cancellin
 there. Its first `https:` request holds numbers in the kept float registers. The program runs in a system without a loader as well, in
 one where the loader has no C library, and where the loader is asked only to report. The same file runs `tests/vl-seed/sqlite/sqlite.vl`:
 values of each kind there and back, floats kept in registers over calls, every kind of error, transactions, locks and time limits. `tests/vl-seed/net/wss.vl` opens WebSockets through the first server, natively alone.
+`tests/vl-seed/c/calls.vl` calls a library of its own, `calls.c`, with each kind of argument and result, sixteen of mixed sizes at once, and the mistakes
+that only a call shows; `tests/cases/std/c-refused.vl` has those that the compiler refuses.
 Two stand-ins for SQLite, an older one and one that crashes, give errors. `tests/vl/native/machine.test.vl` has the check on addresses.
 
 ## Gaps
 
-- No test makes an ARM program that calls C. None has objects that move; `scripts/native.vl -- --moves build` makes such a program.
+- No test makes an ARM program that calls C unless it runs on ARM. None has objects that move; `scripts/native.vl -- --moves build` makes such a program.
+- C can't call the program, and `std:c` has no whole structs as arguments or results, no functions with any number of arguments and no `errno`.
 - Only the thread that the loader ran on may call C.
 - A library that the loader brings along, as by `LD_PRELOAD`, may set a handler for a signal, which then runs on the
   program's stack, or start a thread.
