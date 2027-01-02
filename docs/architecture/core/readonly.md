@@ -19,6 +19,9 @@ reads it.
 | the same for a test (`is`, `match`, `as?`) | `compiler/core/fits.vl:readsAs` | `fits.vl:fieldsTest`, `looks.vl:layoutLook` |
 | whether a record may be of two types that read a field as numbers of two types | `compiler/core/fits.vl:readsOther` | `tests.vl:untold`, `listed_bounds.vl:staysAs` |
 | whether places have records that read a number as two types, whatever more the records hold | `compiler/core/fits.vl:areReadApart` | `joins.vl:recordIs`, `fits.vl:isReadApart`, `into_places.vl:comesAs` |
+| whether code that gets what a field holds may write to a list, a map or a set | `compiler/core/types.vl:mayFill` | `records.vl:readField`, which logs the read by `into_places.vl:lends`, and `into_places.vl:useLent` |
+| whether a use of that read only reads it | `compiler/core/into_places.vl:useLent`, closed by `writesOfWalk` | `into_places.vl:deliveredNow`, `exprs.vl:element`, `partOf`, `binary`, `choices.vl:isNothing`, `matches.vl:isTest`, `stmts.vl:iterated`, `build_lists.vl:partsOf`, `calls.vl:methodOf` |
+| whether the program puts a record there whose own type only reads that | `compiler/core/writes.vl:lentFrom` | `writes.vl:broken` |
 | which records the program makes | `compiler/core/records.vl:newRecord`, by `storage.vl:makesOne` | `writes.vl:broken` |
 | as which member a record comes to a place | `compiler/core/storage.vl:pairsFresh`, and `into_places.vl:comesAs` past a test | `writes.vl:readTwice` |
 | the code of such a read | `compiler/core/unit.vl:partOf`, `compiler/core/boxes.vl:crossed` | every read of a field of several layouts |
@@ -48,6 +51,16 @@ reads it.
   both. `tests.vl:untold` refuses it, but not of a value of a type that the test names, which is one. A `readonly` field
   never proves that a writable one stores its type: the layout does. So a failed test that asks to write a `readonly`
   field says nothing of any field (`nulls.vl:onlyField`).
+- **Lists, maps and sets.** A test may find a record to have a list to write where its own type only reads it. So every read
+  of such a field of a record from a place, which may hold one of another type, is logged as lent to code that writes
+  (`into_places.vl:lends`), and each use of its value is noted (`useLent`).
+  When the walk ends, `writesOfWalk` drops a read only where a use is known to only read it and no use may write: one value may
+  go to several places, as where either of two functions runs. A use is a delivery (`deliveredNow`), which has the type of
+  the place or of the function's parameter, or an index, a loop, a spread, a comparison, an `is`, a `length` or a built-in
+  method that doesn't write. A use that takes out what is inside tells nothing where that may be written. An assignment whose
+  value is used gives back what it stores, so what goes to its place counts as written (`Walk.givesBack`).
+  `writes.vl:lentFrom` refuses what is left where the program puts a record in that place whose own type has the list, or one
+  inside it, as `readonly`.
 - **Unions.** Where a field is read as numbers of two types, the read first tests which member the value is
   (`records.vl:memberAsked`), so a field that tells the members apart, such as a literal tag, is needed. A record that
   fits both members has no answer. So the walk logs the read (`into_places.vl:readsBy`), and `writes.vl:readTwice` refuses
@@ -105,6 +118,10 @@ reads it.
   apart, and so a read of that field in a union of the two.
 - A test for an `i32[]` of a value known only as a `readonly f64[]` holds for a list that is seen as one, and its elements
   are still read as `f64`.
+- Refused, though nothing is written, where a test finds a record whose list is `readonly`: `const l = u.l`; a function
+  without a type or with a parameter of type `T` (`self: T`), or a record for a generic one (`put({ v: u.l })` for
+  `{ v: readonly T[] }`), that gets `u.l`; `match u.l`; `(u.l ?? []).length`, `u?.l ?? []`, and the same with an `if`; `z = u.l` as a value;
+  and a loop, an index or a method that takes lists out of a list of lists. The list as `readonly` in the tested type works.
 - `match` on a `readonly` field read as a union, of a record that stores one member, says that it is no union; `is` works.
 - A getter meets a bound's `readonly` field, but a test for a record with that field doesn't take the getter as one.
 
