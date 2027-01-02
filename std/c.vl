@@ -10,6 +10,7 @@ import {
   loadRow,
   rowSize,
 } from "std:buffer"
+import { join } from "std:str"
 import { decodeUtf8Lossy } from "std:utf8"
 import { f32fromBits, f64fromBits } from "std:math"
 export { keptBuffer } from "std:buffer"
@@ -32,6 +33,9 @@ let next = 0
 
 // Opens the first of `files` that is there and gives its functions as a `T`, as described above.
 export function openLibrary<T>(files: readonly string[]): T | CError {
+  if files.length == 0 {
+    return { msg: "`openLibrary` needs the name of a library's file, such as `libSDL3.so.0`" }
+  }
   let names = ""
   for f in files {
     if f == "" || f.includes("/") || f.includes("\\") || f.includes("\0") {
@@ -53,7 +57,7 @@ export function openLibrary<T>(files: readonly string[]): T | CError {
   }
   if missing.length > 0 {
     return {
-      msg: "the library \{files.join(" or ")} has no `\{missing.join("`, `")}`",
+      msg: "the library `\{files.join("` or `")}` has no `\{missing.join("`, `")}`",
     }
   }
   return finish r ?? __trap__("std:c: no function")
@@ -323,15 +327,26 @@ function toC<A>(x: A) {
   return match A {
     string => text(x)
     Buf => addressOf(x) as i64
-    (infer U) | null => if x == null { 0 as i64 } else { addressIn<U>(x) }
+    (infer U) | null => match U {
+      (infer E)[] => numbers<E, A>(x)
+      _ => if x == null { 0 as i64 } else { addressIn<U>(x) }
+    }
     (infer E)[] => numbers<E, A>(x)
-    _ => x
+    union => refuse "C takes one type: of a choice, only an address that may be null"
+    record => refuse "a C function takes numbers, booleans, `string`, `Buf`, `Address`, types made from it and `readonly` lists of numbers"
+    _ => {
+      __c_fits__(x)
+      x
+    }
   }
 }
 
 function numbers<E, A>(x: A): A {
   return match E {
-    u8 | i8 | u16 | i16 | i32 | u32 | i64 | u64 | f32 | f64 => x
+    u8 | i8 | u16 | i16 | i32 | u32 | i64 | u64 | f32 | f64 => {
+      __c_fits__(x)
+      x
+    }
     _ => refuse "a list for C holds numbers of one type; put records in a `Buf`, with `storeRows` of `std:buffer`"
   }
 }
@@ -341,7 +356,8 @@ function addressIn<A>(x: A): i64 {
   return match A {
     string => text(x)
     Buf => addressOf(x) as i64
-    Address => x as i64
+    u8 | i8 | u16 | i16 | i32 | u32 | i64 | u64 | f32 | f64 | boolean => refuse "C has no null but that of an address"
+    record => refuse "a C function takes numbers, booleans, `string`, `Buf`, `Address`, types made from it and `readonly` lists of numbers"
     _ => x as i64
   }
 }
@@ -385,7 +401,19 @@ function end<R>(f: Found, m: i32, got: i64): R {
   }
 }
 
+// Refuses a result that is no address.
+function isAddress<R>() {
+  match R {
+    i32 | i64 | u8 | i8 | u16 | i16 | u32 | u64 | f32 | f64 | boolean => refuse "C has no null but that of an address"
+    record => refuse "a C function gives a number, a boolean or an address: read what is at an address with `readAt`"
+    union => refuse "a C function gives a number, a boolean or an address: read what is at an address with `readAt`"
+    (infer _E)[] => refuse "a C function gives a number, a boolean or an address: read what is at an address with `readAt`"
+    _ => {}
+  }
+}
+
 function given<R>(f: Found, m: i32, got: i64): R {
+  isAddress<R>()
   if got == 0 {
     __trap__("std:c: `\{f.name}` gave null: declare its result with `| null`")
   }
@@ -421,6 +449,7 @@ export function readAt<T>(self: Address): T {
   const b = Buffer(rowSize<T>())
   __library_copy__(self as i64, b.base, b.length)
   const v = b.loadRow<T>(0)
+  __c_fits__(v)
   bufferRelease(m)
   return v
 }
