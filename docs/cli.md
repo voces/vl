@@ -62,7 +62,7 @@ Both refuse the same calls, also those that `-O` would remove. The module is the
 where it was written on Windows or copied without its rights, `chmod +x app` first.
 
 `--target=macos-arm64` writes one for Macs with Apple silicon, macOS 11 or later. It asks `https:` and `wss:`
-addresses by the LibreSSL that comes with macOS, which was tried on macOS 15 and 26. Names of hosts that end in `.local` or that only a VPN knows are not found yet. The file carries an
+addresses by the LibreSSL that comes with macOS, which was tried on macOS 15 and 26, and `std:sqlite` uses its SQLite. Names of hosts that end in `.local` or that only a VPN knows are not found yet. The file carries an
 ad-hoc signature, which macOS needs to start it. One that a browser downloaded is held back until `xattr -d com.apple.quarantine app`.
 
 A file for Linux names its functions and source lines, so gdb, LLDB, `perf` and editors that use them can stop at a line, step and show

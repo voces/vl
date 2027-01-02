@@ -484,9 +484,38 @@ it("a program calls a C library of its own", () => {
     expect(r.code != 0).toEqual(true)
     expect(text(r).includes(s[1])).toEqual(true)
   }
+  // One that crashes as it opens is tried in a copy of the program first, which macOS doesn't do.
+  if IS_MAC { return }
+  writeIn(
+    dir,
+    "falls.c",
+    "__attribute__((constructor)) static void f(void) { __builtin_trap(); }\nint one(void) { return 1; }\n",
+  )
+  writeIn(
+    dir,
+    "falls.vl",
+    "import { CError, openLibrary } from \"std:c\"\n"
+      + "const lib = openLibrary<{ one: () => i32 }>([\"libfalls.so\"])\n"
+      + "print(if lib is CError { lib.msg } else { \"opened\" })\n",
+  )
+  const falls = runIn(
+    dir,
+    ["cc", "-shared", "-fPIC", "-o", "libfalls.so", "falls.c"],
+  )
+  expect(text(falls)).toEqual("0 ")
+  expect(text(ran(["build", "falls.vl", TARGET, "-o", "falls"])).slice(0, 2)).toEqual(
+    "0 ",
+  )
+  expect(
+    text(runIn(dir, ["timeout", "60", "./falls"])).includes(
+      "can't load: it crashes",
+    ),
+  ).toEqual(
+    true,
+  )
 })
 
-notOnMac("a program keeps data in SQLite, and hears what goes wrong", () => {
+it("a program keeps data in SQLite, and hears what goes wrong", () => {
   const build = ran(
     [
       "build",
@@ -499,23 +528,27 @@ notOnMac("a program keeps data in SQLite, and hears what goes wrong", () => {
   expect(text(build).slice(0, 2)).toEqual("0 ")
   const want = readTextFile("\{root}/tests/vl-seed/sqlite/sqlite.out")
   if want is IoError { fail(want.msg) }
-  expect(text(runIn(dir, ["timeout", "60", "./sqlite", "data.db"]))).toEqual(
+  const said = text(runIn(dir, ["timeout", "60", "./sqlite", "data.db"]))
+  expect(said.replaceAll("/usr/lib/libsqlite3.dylib", "libsqlite3.so.0")).toEqual(
     "0 " + want,
   )
-  // Two libraries that stand before the system's: an older one, and one that crashes once it is used.
+  // Two libraries that stand before the system's: an older one, and one that crashes once it is used. Without a copy that
+  // tries it, macOS ends the program for that.
+  const flags = if IS_MAC { "-dynamiclib" } else { "-shared -fPIC -Wl,--no-as-needed" }
+  const own = if IS_MAC { "-lsqlite3" } else { "-l:libsqlite3.so.0" }
   writeIn(
     dir,
     "libs.sh",
     "echo 'int sqlite3_libversion_number(void) { return 3019003; }' > old.c\n"
       + "echo 'int sqlite3_exec(void) { __builtin_trap(); }' > crash.c\n"
-      + "for l in old crash; do cc -w -shared -fPIC -Wl,--no-as-needed -o $l.so $l.c -l:libsqlite3.so.0 || exit 1; done\n",
+      + "for l in old crash; do cc -w \{flags} -o $l.so $l.c \{own} || exit 1; done\n",
   )
   expect(text(runIn(dir, ["sh", "libs.sh"]))).toEqual("0 ")
   writeIn(
     dir,
     "libs.vl",
     "import { SqlError, openDatabaseSync } from \"std:sqlite\"\n"
-      + "for l in [\"./old.so\", \"./crash.so\", \"libsqlite3.so.0\"] {\n"
+      + "for l in [\"./old.so\", \{if IS_MAC { "" } else { "\"./crash.so\", " }}null] {\n"
       + "  const db = openDatabaseSync(\":memory:\", library: l)\n"
       + "  print(if db is SqlError { db.msg } else { \"opened\" })\n}\n",
   )
@@ -526,8 +559,10 @@ notOnMac("a program keeps data in SQLite, and hears what goes wrong", () => {
   expect(libs[0]).toEqual(
     "0 `std:sqlite` needs SQLite 3.20 or later, and `./old.so` is 3.19",
   )
-  expect(libs[1].endsWith("can't load: it crashes")).toEqual(true)
-  expect(libs[2]).toEqual("opened")
+  if !IS_MAC {
+    expect(libs[1].endsWith("can't load: it crashes")).toEqual(true)
+  }
+  expect(libs[if IS_MAC { 1 } else { 2 }]).toEqual("opened")
   // Nobody can wait for a task while the file is locked.
   writeIn(
     dir,
