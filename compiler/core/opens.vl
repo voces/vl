@@ -43,7 +43,7 @@ import {
   untyped,
 } from "./shapes"
 import { deliver, mayGo } from "./deliver"
-import { split, withLeft } from "./joins"
+import { fieldOf, split, withLeft } from "./joins"
 import { settled } from "./made"
 import { isInnerName } from "./bytes_io"
 import { touches } from "./self_held"
@@ -56,6 +56,7 @@ import {
   NOTHING,
   NULL,
   Remade,
+  TypeNode,
   Types,
   UNKNOWN,
   VOID,
@@ -132,11 +133,8 @@ export type Opens = {
   // Whether no use says more, so that a part with no type has no value, and whether the walk went past a test for one.
   firm: boolean,
   skips: boolean,
-  // Whether the walk stands where only some runs of the function come, whether one before it may have ended the function,
-  // and whether the call being walked runs one of several functions.
-  isArm: boolean,
-  mayEnd: boolean,
-  isOneOf: boolean,
+  // The tests that the walk noted so far.
+  noted: { of: OpenType, test: Tested }[],
   // What is known where the walk stands.
   facts: () => Fact[],
 }
@@ -941,9 +939,7 @@ export function keptBy(x: Opens, h: Instance, t: i32): i32 {
     facts: x.facts,
     firm: x.firm,
     skips: false,
-    isArm: false,
-    mayEnd: false,
-    isOneOf: false,
+    noted: [],
   }
   return withOpens(
     x,
@@ -1584,26 +1580,24 @@ export function testSays(x: Opens, yes: i32, node: i32) {
         x,
         o,
         {
-          // What a caller left open is tested in the call, before any test that the caller has.
-          at: if isAround(x, o) { 0 } else { node },
+          // What a caller left open is tested in the call, as the next one may ask for another type.
+          at: if isAround(x, o) || isTypeParameter(x, o) { 0 } else { node },
           by: node,
           says: says[i],
           ty: n.kids[1],
-          order: node,
           sure,
-          met: !x.isArm && !x.mayEnd,
         },
       )
     }
   }
 }
 
-// Walks with `walk` what only some runs of the function come to, unless it `isAll` that is left.
-export function sometimes(x: Opens, isAll: boolean, walk: () => void) {
-  const was = x.isArm
-  if !isAll { x.isArm = true }
-  walk()
-  x.isArm = was
+// Takes back the tests that the walk noted after the first `had`: the types rule out the rest of their condition.
+export function takeBack(x: Opens, had: i32) {
+  for n in x.noted.slice(had, x.noted.length) {
+    n.of.tests = n.of.tests.filter((t) => t != n.test)
+  }
+  x.noted = x.noted.slice(0, had)
 }
 
 function meetsTest(x: Opens, o: OpenType, t: Tested) {
@@ -1611,9 +1605,8 @@ function meetsTest(x: Opens, o: OpenType, t: Tested) {
     return
   }
   if o.reader == "module" && !x.tested.includes(o) { x.tested.push(o) }
-  const after = o.tests.findIndex(
-    (had) => had.at > t.at || had.at == t.at && had.order > t.order,
-  )
+  x.noted.push({ of: o, test: t })
+  const after = o.tests.findIndex((had) => had.at > t.at)
   if after < 0 {
     o.tests.push(t)
   } else {
@@ -1623,6 +1616,22 @@ function meetsTest(x: Opens, o: OpenType, t: Tested) {
       ...o.tests.slice(after, o.tests.length),
     ]
   }
+}
+
+// Whether a test shows `t`, a record, whose field `name` holds what no test decides.
+export function isPartApart(x: Opens, t: i32, name: string): boolean {
+  const n = typeAt(x.ts, t)
+  if n.form != "proved" && n.form != "seen" { return false }
+  const f = fieldOf(x.ts, n.kids[0], name)
+  return f >= 0 && holdsApart(x, f)
+}
+
+// Whether a value of type `t` has a part that no test decides.
+export function holdsApart(x: Opens, t: i32): boolean {
+  return openIn(x, t).some((k) => {
+    const o = x.all[k]
+    return o != null && isApart(x, rootOf(x, o))
+  })
 }
 
 // Notes that part `name` is tested in what the call at `node` runs, as `t` says. -1 stands for a function here that has the
@@ -1640,9 +1649,7 @@ function passes(x: Opens, name: i32, t: Tested, node: i32) {
     by: t.by,
     says: t.says,
     ty: t.ty,
-    order: if node < 0 { t.order } else { t.at },
-    sure: t.sure && (node < 0 || t.met) && !x.isOneOf,
-    met: !x.isArm && !x.mayEnd,
+    sure: t.sure,
   }
   meetsTest(x, o, met)
   tellsNext(x, o, met)
@@ -1708,11 +1715,12 @@ function shownBy(x: Opens, t: i32, o: OpenType): i32 {
 export function inArms(x: Opens, decl: i32) {
   const all: i32[] = (x.arms[x.i.decl] ?? []).slice(0)
   for f in x.facts() {
-    const isOfModule = partsShown(x, f.ty).some((name) => {
+    const isLasting = partsShown(x, f.ty).some((name) => {
       const o = x.all[name]
-      return o != null && rootOf(x, o).reader == "module"
+      return o != null
+        && (rootOf(x, o).reader == "module" || isApart(x, rootOf(x, o)))
     })
-    if isOfModule { all.push(f.ty) }
+    if isLasting { all.push(f.ty) }
   }
   if all.length > 0 { x.arms[decl] = all }
 }
@@ -1764,10 +1772,15 @@ export function readHere(x: Opens, t: i32): i32 {
     return if o == null { k } else { shownHere(x, rootOf(x, o)) }
   })
   if kids.some((k) => k < 0 || k == NOTHING) { return -1 }
+  return readingOf(x.ts, n, kids)
+}
+
+// The `readonly` type of containers like `n` that hold `kids`.
+export function readingOf(ts: Types, n: TypeNode, kids: i32[]): i32 {
   return match n.form {
-    "list" => listOf(x.ts, kids[0], true)
-    "map" => mapOf(x.ts, kids[0], kids[1], true, n.name)
-    _ => setOf(x.ts, kids[0], true, n.name)
+    "list" => listOf(ts, kids[0], true)
+    "map" => mapOf(ts, kids[0], kids[1], true, n.name)
+    _ => setOf(ts, kids[0], true, n.name)
   }
 }
 
@@ -1776,7 +1789,7 @@ export function keepsApart(x: Opens, all: OpenType[]): boolean {
   const more = all.filter(
     (o) => o.ty < 0
       && o.tests.length > 0
-      && firstOf(x.ts, o.tests) == null
+      && agreed(x.ts, o.tests) == null
       && !x.apart.has(o.name),
   )
   for o in more { x.apart.add(o.name) }
@@ -1805,51 +1818,64 @@ export function isKept(
     && partsOf(x.ts, t).some((k) => isKept(x, k, o, isIn: isFunc))
 }
 
-// The test of `all`, those of one part, that it passes first: no other field and no condition before one can change which
-// that is. Or null where one can.
-function firstOf(ts: Types, all: Tested[]): Tested | null {
-  for t, i in all {
-    if !t.sure && i < all.length - 1 { continue }
-    const fits = (b: Tested) => split(ts, all[0].says, b.says).yes != NEVER
-    return if all.slice(0, i + 1).every(fits) { all[0] } else { null }
-  }
-  return null
+// The test of `all`, those of one part, whose type passes them all, or null where they ask for different types. Beside a
+// mistake it is the one that the mistake names.
+function agreed(ts: Types, all: Tested[]): Tested | null {
+  return all.find((t) => all.every((b) => passesBoth(ts, t, b)))
+    ?? apartIn(ts, all)?.first
 }
 
-// Once no use says more: gives the parts among `all` that passed a test the type that the first one says. Whether any did.
+// The first of `all` that stands at the part itself, and one that does too and that no container passes with it, or null.
+function apartIn(
+  ts: Types,
+  all: Tested[],
+): { first: Tested, then: Tested } | null {
+  const own = all.filter((t) => t.at == t.by && t.sure)
+  const then = own.find((t) => !passesBoth(ts, own[0], t))
+  return if then == null { null } else { { first: own[0], then } }
+}
+
+// Whether an empty container of the type that test `t` asks for passes test `b` too.
+function passesBoth(ts: Types, t: Tested, b: Tested): boolean {
+  return split(ts, t.says, b.says).yes != NEVER
+}
+
+// Once no use says more: gives the parts among `all` whose tests agree the type that they ask for, those that are tested
+// first before the others. Whether any got one.
 export function decides(ts: Types, all: OpenType[]): boolean {
-  const open = all.filter((o) => o.ty < 0 && firstOf(ts, o.tests) != null)
+  const open = all.filter((o) => o.ty < 0 && agreed(ts, o.tests) != null)
   let first = -1
   for o in open {
     if first < 0 || o.tests[0].at < first { first = o.tests[0].at }
   }
   for o in open {
-    if o.tests[0].at == first {
-      o.ty = o.tests[0].says
+    const t = if o.tests[0].at == first { agreed(ts, o.tests) } else { null }
+    if t != null {
+      o.ty = t.says
       o.by = "test"
     }
   }
   return first >= 0
 }
 
-// The mistake of a later test of `o`, or of a later call that tests it, which an empty container of the type that its first
-// test gave it never passes (T6.1a). A call is none if it passes one of those that it makes.
+// The mistake of a test that stands beside another of the same variable, where no empty container passes both (T6.1a).
 export function clashOf(
   ts: Types,
   o: OpenType,
 ): { at: i32, asks: AskedArms } | null {
-  if o.tests.length == 0 || o.ty >= 0 && o.by != "test" { return null }
-  const first = if o.ty >= 0 { o.tests[0] } else { o.tests.find((t) => t.sure) }
-  if first == null { return null }
-  const passed: Set<i32> = Set()
-  for t in o.tests {
-    if split(ts, first.says, t.says).yes != NEVER { passed.add(t.at) }
-  }
-  const t = o.tests.find((t) => !passed.has(t.at) && (o.ty >= 0 || t.sure))
-  if t == null { return null }
+  if o.ty >= 0 && o.by != "test" { return null }
+  const two = apartIn(ts, o.tests)
+  if two == null { return null }
+  const { first, then } = two
   return {
-    at: t.at,
-    asks: { q: "decided", first: first.by, from: first.ty, by: t.by, to: t.ty },
+    at: then.at,
+    asks: {
+      q: "decided",
+      first: first.by,
+      from: first.ty,
+      by: then.by,
+      to: then.ty,
+    },
   }
 }
 
@@ -1867,6 +1893,8 @@ export function rise(x: Opens, name: i32, of: i32, how: OpenBy) {
   const o = rootOf(x, at)
   const goes = x.goes || by == "place" && x.i.stands != null
   if goes && isAround(x, o) { return }
+  // Nothing else gave it a type before its tests were asked.
+  if x.apart.has(o.name) { return }
   // Once its module is closed, only the walk that it belongs to gives a part its type.
   const own = o.reader != "module" && o.owner == ownerOf(x.i)
   if o.home != "" && o.home != x.open && !own { return }
@@ -2069,13 +2097,17 @@ export function rise(x: Opens, name: i32, of: i32, how: OpenBy) {
 function isAround(x: Opens, o: OpenType): boolean {
   return o.home != ""
     && o.owner != ownerOf(x.i)
-    && (x.i.stands != null
-    || x.i.types
+    && (x.i.stands != null || isTypeParameter(x, o))
+}
+
+// Whether `o` is what a type parameter of the function at hand, or of one around it, is so far.
+function isTypeParameter(x: Opens, o: OpenType): boolean {
+  return x.i.types
     .values()
     .some((t) => {
       const p = x.all[t]
       return p != null && rootOf(x, p) === o
-    }))
+    })
 }
 
 // Notes that part `o` has `t` out of what a function gives whose result may still rise.
@@ -2241,9 +2273,7 @@ export function openText(
     facts: () => [],
     firm: true,
     skips: false,
-    isArm: false,
-    mayEnd: false,
-    isOneOf: false,
+    noted: [],
   }
   const met: i32[] = []
   let s = ""

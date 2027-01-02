@@ -298,7 +298,7 @@ print(n is u8[]) // refused: can never match a value of type i32[]
 type of the variable. It fits `K[]` in either of these cases:
 - Some value could belong to both that type and `K`. So an empty `i32[]` is a `K[]` above, and an
   empty `string[]` is not.
-- Nothing has decided its element type yet. This test then may ([records.md
+- Nothing else decides its element type. Its tests then may ([records.md
   §T6.1a](records.md#t6-1a)).
 
 **A map** typed `Map<K, V1>` fits `Map<K, V2>`, where `V2` is narrower than `V1`, when every value in it

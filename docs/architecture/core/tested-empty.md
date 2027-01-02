@@ -5,26 +5,26 @@
 **Status:** partial. Lists, maps, sets and `new` types whose argument a call left open, also in fields, elements and
 functions. Gaps lists the rest.
 
-**Invariant.** An empty container that no use gives a type has the type of the first test that it passes, if which one that is
-depends on nothing but the container ([T6.1a](../../spec/records.md#t6-1a)). A later test of the same variable that it can
-never pass is refused. If something else settles which is first, and the tests ask for different types, it has no type: it
-passes each, and nothing is put in it.
+**Invariant.** An empty container that no use gives a type has the type that all its tests ask for, and where they ask for
+different ones it has none and nothing is ever put in it ([T6.1a](../../spec/records.md#t6-1a)).
 
 ## Interface
 
 - `OpenType.tests`: the tests that an open part passed while nothing said its type, by place. A `Tested` has the place, the test
   itself (another node where a call runs it) and what the test says of the part. It is `sure` where a part of that type always
-  passes, and `met` where each run of its function comes to it.
+  passes: `{ k: "b", v: [] }` may fail a test for `{ k: "a", v: i32[] }` whatever its list is.
 - `opens.vl:testSays`: notes a test, for each open part in what was tested.
 - `opens.vl:toldBy`: ends a call. Each open part of an argument, or of what the function has from around it, gets the tests
   that the function's own part passed, at the place of the call.
-- `opens.vl:decides`: gives the parts that have a first test (`firstOf`) the type that it says.
-- `opens.vl:keepsApart`, `Run.apart`: the parts whose tests disagree with none first for certain.
-- `build_lists.vl:asEmpty`: a value with such a part, as the arm of a test reads it.
+- `opens.vl:takeBack`: drops the tests of an `a` in `a && b` where the types rule `b` out.
+- `opens.vl:decides`: gives the parts whose tests agree (`agreed`) the type that they ask for.
+- `opens.vl:keepsApart`, `Run.apart`: the parts whose tests disagree.
+- `build_lists.vl:asEmpty`, `records.vl:readApart`: a value with such a part, and a field that may hold one, as the arm of a test
+  reads them. `Value.unsaid` marks both.
 - `Run.passed`: by part, the tests that it passed before this round of the module.
-- `opens.vl:clashOf`: the mistake of a later test, or null.
+- `opens.vl:clashOf`: the mistake of two tests of the variable itself, or null.
 - `opens.vl:shownHere`, `opens.vl:asHere`: what the tests around a place show of a part, and a type with that in it.
-- `opens.vl:inArms`, `Run.arms`: the same for a function that is declared there, for parts of the module.
+- `opens.vl:inArms`, `Run.arms`: the same for a function that is declared there, for parts of the module and those with no type.
 - `Opens.firm`, `Opens.skips`: whether code past a test that leaves no value is skipped, and whether this round would have.
 
 ## The problem
@@ -43,33 +43,31 @@ arm, and give the length of `y`.
    is what a function made there captures (`closures.vl:newFunction`). So whatever a value in the arm meets, it meets as the
    tested type.
 3. **Uses outside come first.** A function is walked in rounds until no use says more. Only then `decides` gives the
-   parts that the first test passed their type, and the function is walked again. A part of the module waits for all of the
+   parts whose tests agree their type, and the function is walked again. A part of the module waits for all of the
    module's functions (`module.vl:settleModule`).
 4. **Calls.** A parameter's part belongs to the caller. The function's own walk decides nothing for it: `toldBy` hands its tests to
-   the caller's part, where all of them have the place of the call, in the order of the function. The first one decides there, and
-   the function is then walked for that type, so its later arms are skipped for this call.
-5. **Which test is first.** `testSays` asks whether a value with a part of the tested type would pass for certain: `{ k: "b", v: [] }`
-   may fail a test for `{ k: "a", v: i32[] }` whatever its list is. `Opens.isArm` and `Opens.mayEnd` say that a run of the function may
-   not come to where the walk stands, and `Opens.isOneOf` that a call runs one of several functions. A test that comes out of a
-   call is sure only without all of these. In the code of the variable itself a condition before a test changes nothing.
-6. **No test is first.** `keepsApart` has the part keep no type, once nothing else decides. In the arm of a test its container is
-   read as a new empty one of the tested type that is `readonly` (`asEmpty`). So loops, spreads and calls that read take it, and each
-   place that may write refuses it. A write straight into it is refused by `into_places.vl:wrote`.
-7. **Parts that outlive their walk.** Where a function that a walk gives back holds a part (`isKept`), the module's round decides it, once
+   the caller's part, at the place of the call. Nothing asks in which order a function makes them, or whether a run comes to one:
+   an early `return`, a loop or the choice of a function may change both.
+5. **Tests that disagree.** `keepsApart` has the part keep no type, once nothing else decides, and no later use gives it one
+   (`rise`). In the arm of a test its container is read as a new empty one of the tested type that is `readonly`. So loops,
+   spreads and calls that read take it, and each place that may write refuses it. A write straight into it is refused by
+   `into_places.vl:wrote`. A parameter of a type that may be written takes an empty one of that type if the function writes
+   nothing (`Instance.ends`) and its result has no parts, so nobody can tell that it is another.
+6. **Parts that outlive their walk.** Where a function that a walk gives back holds a part (`isKept`), the module decides it, once
    it has seen what calls of that function test. The type and the tests go into the next round by `Run.filled` and `Run.passed`, so
-   the walk that made the part still finds a later test that is a mistake.
-8. **The mistake.** `clashOf` compares what the first place says with each later place. A place is no mistake where one of its tests
-   can pass, so a call of a function with an arm for the type is fine. A parameter's part never has the mistake itself, since its
-   function is called with other types too.
-9. **Values that no code gives.** An open element or a `T | null` past `!= null` may have no value at all, and code that is
+   the walk that made the part still finds two tests that are a mistake.
+7. **The mistake.** `clashOf` looks at the tests of the variable itself alone, those with the place of the test, and only at sure
+   ones. The first one decides then, so that the mistake is the only thing that is told. A parameter's part never has the mistake,
+   since its function is called with other types too.
+8. **Values that no code gives.** An open element or a `T | null` past `!= null` may have no value at all, and code that is
    given none is skipped. That code may also be what says the type, so it is walked until no use says more (`Opens.skips`), and
    skipped from then on (`Opens.firm`). A parameter's part is always skipped.
-10. **Past the arm.** Where two paths meet, what a test on one of them showed stays, as far as both know it, but for the open
+9. **Past the arm.** Where two paths meet, what a test on one of them showed stays, as far as both know it, but for the open
    parts: each is open again (`opens.vl:untold`).
-11. **A generic `new` type.** `mk()` for `type N<T> = new { v: T[] }` and `mk<T>(): N<T>` gives an `N` whose argument nothing
+10. **A generic `new` type.** `mk()` for `type N<T> = new { v: T[] }` and `mk<T>(): N<T>` gives an `N` whose argument nothing
    decided. It passes a test for an `N` with another argument if some value of that does (`fits.vl:isUndecidedOf`). An argument
    that the stored form lacks, as in `type Id<T> = new i32`, is told by no use, so `mk() is Id<string>` is false.
-12. **What `==` makes of it.** An empty list passes every test of its elements, so such a test says nothing of how it was made, and
+11. **What `==` makes of it.** An empty list passes every test of its elements, so such a test says nothing of how it was made, and
    `equality.vl:asMade` leaves it out. Two sides that only tests tell apart (`areTold`) are compared as members of the types
    of their places ([containers](containers.md)).
 
@@ -78,9 +76,8 @@ arm, and give the length of `y`.
 - An empty container that leaves an arm at a type other than the tested one: every expression in the arm gives the tested type,
   and no use in it reaches the part.
 - A use that counts in the arm and not in a function there: both ask `shownHere`.
-- A later test of the same variable that is false without a word, but for the ways that Gaps names.
-- A type taken from a test that another field, a condition or the choice of a function makes false: only a sure test decides
-  against another.
+- A test that is false without a word since another one came first: no test does, as one type passes all or each passes.
+- A type taken from a test that a run never comes to, against another: only tests that all agree decide.
 - A write that an open container loses: where no test decides, every reader gets a `readonly` one.
 - A test of one field that is taken for one of another field: what is told is what `saidOf` finds at the part.
 
@@ -115,9 +112,11 @@ programs with lists, maps and sets, alone, in records and in lists, are compared
 - A `Map<T, T | null>` in a list fails the test for a `Map<string, string>`, since its shape leaves out the open member
   (`shapes.vl:partShape`), and so does a `new` type whose argument holds such a union in a list or a record. The step that
   removes both: the shape of every container and record keeps the open members of its parts.
-- An open container of another module has no type in any module that imports it: two of them may test it for different types, and
-  past `if other is { l: string[] }` for an imported `const other = { l: [] }`, `other.l.push("t")` is refused. The step that
-  removes it: a test in a module that imports the container tells the open part of the module that declares it.
+- A function that gives back such a container as it is, beside one with a type, can't be called where nothing tells which it is
+  (`sets.vl:callOneOf` refuses it): `if x is i32[] { () => x } else { () => [1] }`. The step that removes it: what a function made in
+  an arm gives is read as that arm reads it, wherever it is called.
+- A function without written types that writes such a container, `put(x)` past `x is i32[]`, is refused as a write to a `readonly`
+  list, which says nothing of the cause. The step that removes it: the call tells that its argument is `unsaid`.
 - A record past a test that no test decides is passed on as it is, so a place of the tested type refuses it, also one that only
   reads: `show(r)` for `show(r: Ok)` past `r is Ok`. The step that removes it: `asEmpty` makes the record anew for such a place.
 - An alias that holds a `new` type with the open argument in its name alone, `type N<T> = { v: T[], next: Id<T> }`, fails the

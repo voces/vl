@@ -9,7 +9,9 @@ import {
   givenAlone,
   givenSoFar,
   isOpen,
+  isPartApart,
   openFunctions,
+  readingOf,
 } from "./opens"
 import {
   ArrayLit,
@@ -38,6 +40,7 @@ import { numbersOfRecord } from "./written_numbers"
 import {
   assignedValue,
   builtAt,
+  emptyOf,
   heldIn,
   inOrder,
   intoPart,
@@ -108,6 +111,7 @@ import {
   UNKNOWN,
   VOID,
   intText,
+  isContainer,
   keyedNamed,
   sortOf,
   typeAt,
@@ -157,6 +161,7 @@ import {
 } from "./values"
 import {
   comesOut,
+  deliverTo,
   isGivenInPlace,
   isTied,
   lends,
@@ -1267,7 +1272,7 @@ export function readField(
   node: i32,
 ): Value {
   const had = w.lentReads.length
-  const v = readFieldIn(w, from, name, node)
+  const v = readApart(w, from, name, node) ?? readFieldIn(w, from, name, node)
   // A walk of the fields reads each at the same place. What has no place in the text writes nothing.
   if node >= 0 && w.lentAt.length > 0 { w.lentAt.delete(bare(node)) }
   if node >= 0 && !isGone(v.ty) && mayFill(w.ts, v.ty, false, []) {
@@ -1293,6 +1298,43 @@ export function readField(
   if others.length == 0 { return v }
   const all = unionOf(w.ts, others.concat([v.ty]))
   return plain(all, w.run.restored(w, v.op, v.ty, all))
+}
+
+// Field `name` of `from`, which may be a record whose field no test decides and another record as well, or null where it is
+// not: an empty container for the one, and for both one that may only be read.
+function readApart(
+  w: Walk,
+  from: Value,
+  name: string,
+  node: i32,
+): Value | null {
+  const ms = membersOf(w.ts, from.ty)
+  const open = ms.filter((m) => isPartApart(w.opens, m, name))
+  if open.length == 0 || open.length == ms.length { return null }
+  const part = unionOf(w.ts, open)
+  const rest = unionOf(w.ts, ms.filter((m) => !open.includes(m)))
+  const n = kindOf(w.ts, fieldOf(w.ts, rest, name))
+  if !isContainer(n) {
+    return unbuilt(
+      w,
+      node,
+      "a read of `"
+        + name
+        + "` where nothing says what the empty value in it holds: write its type where it is made",
+    )
+  }
+  const to = readingOf(w.ts, n, n.kids)
+  const o = lasting(w, from.op)
+  const isPart = lasting(w, testOf(w, o, from.ty, part))
+  const all = plain(
+    to,
+    choice(w, to, isPart, () => emptyOf(w, to), () => {
+      const other = plain(rest, narrowedTo(w, o, from.ty, rest))
+      return deliverTo(w, readFieldIn(w, other, name, node), to, node)
+    }),
+  )
+  all.unsaid = true
+  return all
 }
 
 function readFieldIn(w: Walk, from: Value, name: string, node: i32): Value {

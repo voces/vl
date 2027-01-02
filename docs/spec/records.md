@@ -884,10 +884,10 @@ print(isStrings([])) // prints true
 print(isStrings(pick(true))) // prints false
 ```
 
-**A type test decides last.** If none of the uses above decides, the first `is` or pattern in the file that
-the list passes gives it the tested type. What counts is the place in the file, also for a function that
-runs later or never. An open `Map()` or `Set()` works the same way ([T7.2](#t7-2)), and so does an empty
-list, map or set in a field:
+**A type test decides last.** The uses above come first, even further down. If there are none, the tests of
+the list decide, and a call counts as the tests that the function makes of it. If all tests ask for one type,
+the list has that type. If they ask for different ones, it has none: it passes each test, and it can be read,
+but nothing can be put in it. Two tests for different types on the same variable in the same code are refused:
 
 ```vl
 const s = Set()
@@ -895,59 +895,35 @@ if s is Set<string> { s.add("a") }
 print(s.length) // prints 1
 ```
 
-**A later test that the list can never pass is refused**, because it asks for a second type:
-
-```vl
-const xs = []
-if xs is string[] { print("strings") }
-if xs is i32[] { print("numbers") } // refused: this empty value is no i32[]
-```
-
-**A call counts as a test** if the function tests the list that you pass. The first test in the function
-decides, and later tests of that parameter are false for this call. A later call is refused if the list can
-pass none of its tests:
-
 ```vl
 function describe(x) {
   if x is string[] { return "strings" }
   if x is i32[] { return "numbers" }
   return "other"
 }
-function isNumbers(x) { return x is i32[] }
-const xs = []
-print(describe(xs)) // prints strings
+print(describe([])) // prints strings
 print(describe([1])) // prints numbers
-print(isNumbers(xs)) // refused: this empty value is no i32[]
-```
 
-**Sometimes no test is first for certain:** another field can make a test fail, a condition in the called
-function can skip it, or the call runs one of several functions. If such tests ask for different types, they
-give the list none. It then passes each of them, can be read, and cannot be written. A test for a union of
-several list types gives none either.
-
-```vl
-type Ok = { ok: true, errors: string[] }
-type Bad = { ok: false, errors: i32[] }
-function describe(r) {
-  if r is Ok { return "ok \{r.errors.length}" }
-  if r is Bad { return "bad \{r.errors.length}" }
-  return "unknown"
-}
-print(describe({ ok: false, errors: [] })) // prints bad 0
-```
-
-**Uses where no test of the list holds come first**, even if they are further down. The list has that type
-from the start, so a test for another type is false:
-
-```vl
 const xs = []
-if xs is string[] { print(xs.length) } // the write below fixes `xs` first, so this arm never runs
-xs.push(1)
-print(xs.length) // prints 1
+if xs is string[] { print("strings") }
+if xs is i32[] { print("numbers") } // refused: this empty value is no i32[]
 ```
+
+```vl
+function add(x, n: i32) {
+  if x is string[] { x.push("\{n}") }
+  if x is i32[] { x.push(n) }
+}
+add([], 1) // refused: nothing says the type of this empty value
+```
+
+A test counts also if its code runs later or never. It does not count if it is a union of several list types,
+or if the types rule out the rest of its `&&` condition. Maps, sets, and empty lists, maps and sets in a field
+follow the same rule ([T7.2](#t7-2)). A function that takes an `i32[]` and only reads it also takes a list
+that has no type, in the block of a test for `i32[]`.
 
 A list that a function gives back, or that another module exports, comes with the type that the code there
-gave it.
+gave it. A test in another module never gives it one ([modules.md §M7.1](modules.md#m7-1)).
 
 **Reading an element of an open list** adds nothing where values meet. Below, `ys` has no type, so
 `xs` gets its type as if you had written `xs[0] = 5`:
@@ -960,14 +936,13 @@ xs[0] = if c { ys[0] } else { 5 }
 print(xs[0]) // prints 5
 ```
 
-> Why: The code that tests a list says what it expects the list to be, so no annotation is needed. Two tests
-> that ask for different types have no one answer, and a silent `false` would hide that. Inside one
-> function the later tests of a parameter are there for other calls, so they are no mistake. Uses come
-> before tests so that a test which only asks never changes what the rest of the program stores.
+> Why: The code that tests a list says what it expects the list to be, so no annotation is needed. Where tests
+> disagree, no answer is right for all, and taking the first would lose what another arm writes. An empty list
+> read at any type is still empty, so reading it is never wrong.
 
 > Status: partial: `??` between an open list and a list that has a type gives the open list no type. Two
-> tests for different types are not always refused if the list is in a record inside another record, or if two
-> other modules import it. A use after a block that returns does not always come first.
+> tests for different types are not always refused if the list is in a record inside another record, or may be
+> `null`. A use after a block that returns does not always come first.
 
 > Open question: the type of an empty list joined with lists of two element types
 > ([Q27](OPEN-QUESTIONS.md#q27)). Today it takes the first one's.
