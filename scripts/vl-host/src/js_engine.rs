@@ -184,6 +184,10 @@ fn deno_permissions(rows: &[String]) -> Vec<&'static str> {
         "__fs_unlink__",
         "__fs_rename__",
         "__proc_spawn__",
+        "__proc_begin__",
+        "__proc_end__",
+        "__proc_apart__",
+        "__proc_signal__",
     ]);
     if reads && !out.contains(&"--allow-read") {
         out.push("--allow-read");
@@ -206,7 +210,7 @@ fn deno_permissions(rows: &[String]) -> Vec<&'static str> {
     }
     // Deno's `child_process.spawnSync` reads the environment it hands the child, so a spawn
     // needs `--allow-env` as well as `--allow-run`. A temporary directory reads `$TMPDIR`.
-    let spawns = any(&["__proc_spawn__"]);
+    let spawns = any(&["__proc_spawn__", "__proc_begin__", "__proc_apart__", "__proc_signal__"]);
     if any(&["__env_get__", "__fs_temp_dir__"]) || spawns {
         out.push("--allow-env");
     }
@@ -277,7 +281,7 @@ pub(crate) fn run(engine: &JsEngine, bytes: &[u8]) -> Result<()> {
     if let Some(t) = l.trap {
         eprint!("{t}");
         std::io::stdout().flush().ok();
-        std::process::exit(EXIT_FAILED);
+        std::process::exit(EXIT_TRAPPED);
     }
     if l.code != 0 {
         std::io::stdout().flush().ok();

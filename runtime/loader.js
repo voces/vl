@@ -63,6 +63,7 @@ export class VlLoadError extends Error {
  *   u8In(bytes: Uint8Array): unknown,
  *   u8Out(list: unknown): Uint8Array,
  *   readonly quiet: boolean,
+ *   waitFor(end: () => void): () => void,
  * }} Handle
  *   What an extern or a host import reaches the module through; it is live from instantiation,
  *   before the program body runs. `u8In` builds a `u8[]` through the module's own helpers and
@@ -1738,9 +1739,9 @@ function hostJobs(to, module, memory, options) {
 
 // A host-floor row's prefix and the std module it belongs to (host-floor's prefix convention), so a
 // refusal names the module the program imported, not a row it never wrote (STD2.7).
-const FLOOR_MODULE = { fs: "std:fs", args: "std:args", env: "std:env", proc: "std:process", io: "std:io", wasm: "std:wasm", net: "std:net", timer: "std:timer", thread: "std:thread", websocket: "std:websocket", http: "std:http" };
+const FLOOR_MODULE = { fs: "std:fs", args: "std:args", env: "std:env", proc: "std:process", io: "std:io", wasm: "std:wasm", net: "std:net", timer: "std:timer", thread: "std:thread", websocket: "std:websocket", http: "std:http", tls: "std:http" };
 // Those that only a native program has.
-const FLOOR_NATIVE = ["net"];
+const FLOOR_NATIVE = ["net", "tls"];
 const FLOOR = new RegExp(`^__(${Object.keys(FLOOR_MODULE).join("|")})_`);
 
 /**
@@ -1875,8 +1876,18 @@ export async function load(source, options = {}) {
   };
   const sockets = hostSockets(toProgram);
   const requests = hostRequests(toProgram);
-  /** @type {{ open: Map<number, unknown>, begin: () => void, drop: () => void }[]} */
-  const things = [sockets, requests];
+  // What the host's own rows have open: for each, what ends it.
+  /** @type {Map<object, () => void>} */
+  const waited = new Map();
+  /** @type {{ open: Map<any, unknown>, begin: () => void, drop: () => void }[]} */
+  const things = [sockets, requests, {
+    open: waited,
+    begin() {},
+    drop() {
+      for (const end of waited.values()) end();
+      waited.clear();
+    },
+  }];
   /** @type {Record<string, Function>} */
   const thingRows = { ...sockets.rows, ...requests.rows };
   const prints = printImports(sink, trapWith, write);
@@ -2003,6 +2014,14 @@ export async function load(source, options = {}) {
     u8Out: (l) => cx.fromU8(l),
     get quiet() {
       return quietSend;
+    },
+    waitFor: (end) => {
+      const key = {};
+      waited.set(key, end);
+      toProgram.opened();
+      return () => {
+        if (waited.delete(key)) toProgram.arrived();
+      };
     },
   };
   const supplied = typeof options.externs === "function" ? options.externs(handle) : options.externs;

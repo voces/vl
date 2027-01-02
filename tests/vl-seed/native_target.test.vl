@@ -8,6 +8,12 @@ import { IoError, ProcessOutput } from "std:process"
 import { endsWith, includes, startsWith } from "std:str"
 import { decodeUtf8Lossy } from "std:utf8"
 import { env, runIn, scratchDir, writeIn } from "../vl/support/harness"
+import {
+  checkBeside,
+  checkDetached,
+  checkNative,
+  checkStubborn,
+} from "../vl/support/processes"
 import { writeNativeEntry } from "../../scripts/lib/native_entry"
 
 const root = env("VL_STD").slice(0, env("VL_STD").length - 4)
@@ -108,12 +114,16 @@ it("a program that runs can be built again, and a device stays one", () => {
   expect(said.includes("device")).toEqual(true)
 })
 
-it("a program that stops says where, and ends with exit code 1", () => {
+it("a program that stops says where, and ends with exit code 134", () => {
   writeIn(dir, "stops.vl", "const xs = [1]\nlet i = 5\nprint(xs[i])\n")
   expect(ran(["build", "stops.vl", TARGET, "-o", "other"]).code).toEqual(0)
   const r = runIn(dir, ["./other"])
-  expect(r.code).toEqual(1)
+  expect(r.code).toEqual(134)
   expect(decodeUtf8Lossy(r.stderr).includes("stops.vl:3:")).toEqual(true)
+  // What it can't write is no crash.
+  writeIn(dir, "says.vl", "print(1)\n")
+  expect(ran(["build", "says.vl", TARGET, "-o", "says"]).code).toEqual(0)
+  expect(runIn(dir, ["sh", "-c", "./says > /dev/full"]).code).toEqual(1)
 })
 
 it("pauses are short unless `--gc=throughput` asks for the other", () => {
@@ -156,12 +166,8 @@ it("what only a host can give is refused by name, and leaves no file", () => {
     "import { compileWasm } from \"std:wasm\"\nconst r = compileWasm([0])\nprint(\"x\")\n",
     "`std:wasm` runs modules on the engine of a host",
   )
-  refuses(
-    "import { fetch } from \"std:http\"\nfetch(\"http://a/\").detach()\n",
-    "`fetch` of `std:http` isn't there in a native program yet",
-  )
   refuses("extern let __size: i32\nprint(__size)\n", "`__size` is `extern`")
-  for m in ["linux", "floats", "floats_colored", "tests"] {
+  for m in ["linux", "floats", "floats_colored", "tests", "tls"] {
     for target in [TARGET, "--target=macos-arm64"] {
       refuses(
         "import { x } from \"std:native/\{m}\"\nprint(1)\n",
@@ -197,6 +203,26 @@ function net(name: string): string {
   return text(runIn(dir, ["timeout", "60", "./" + name]))
 }
 
+it("programs run beside this one, or outlive it", () => {
+  for name in ["beside", "detached", "tied", "stubborn", "held"] {
+    const built = ran(
+      [
+        "build",
+        "\{root}/tests/vl/support/processes/\{name}.vl",
+        TARGET,
+        "-o",
+        name,
+      ],
+    )
+    if built.code != 0 { fail(text(built)) }
+  }
+  const run = (name: string, args: readonly string[], at: string) => runIn(at, ["\{dir}/\{name}", ...args])
+  checkDetached("native", run)
+  checkBeside("native", run)
+  checkStubborn("native", run)
+  checkNative(run)
+})
+
 it("connections and timers are called after the top level, in order", () => {
   expect(net("order")).toEqual(
     "0 top level ends\nsoon\nopen\ndrained 0\nhello you\nclosed true 0\nserver had 9 true\n"
@@ -210,7 +236,7 @@ it("connections and timers are called after the top level, in order", () => {
   )
   expect(net("times")).toEqual("0 now\ninner\n30 true\ntrue 0 true\n")
   const r = net("stops")
-  expect(r.startsWith("1 first\na\nb\nindex 2 is out of range")).toEqual(true)
+  expect(r.startsWith("134 first\na\nb\nindex 2 is out of range")).toEqual(true)
   expect(r.includes("stops.vl:6:")).toEqual(true)
 })
 
@@ -267,6 +293,48 @@ it("an HTTP server answers or refuses whatever it gets, and ends", () => {
   expect(ran(["build", "taken.vl", TARGET]).code).toEqual(0)
   const r = text(runIn(dir, ["timeout", "10", "./taken"]))
   expect(r.startsWith("1 port ") && r.endsWith(" is already in use\n")).toEqual(
+    true,
+  )
+})
+
+it("a program asks servers as Node does, and checks their certificates", () => {
+  const r = runIn(
+    root,
+    [
+      "bash",
+      "tests/vl-seed/net/fetch.sh",
+      "\{dir}/fetch",
+      env("VL_BIN"),
+      compiler,
+    ],
+  )
+  const want = readTextFile("\{root}/tests/vl-seed/net/fetch.out")
+  if want is IoError { fail(want.msg) }
+  expect(text(r)).toEqual("0 " + want)
+  // Without the system's loader there is no TLS, and all else goes on. Not every system lets a user have another root folder.
+  if runIn(dir, ["unshare", "-r", "true"]).code != 0 { return }
+  const bare = "unshare -r chroot bare /fetch 1 1 1 1 1 1 1 1"
+  expect(
+    text(
+      runIn(dir, ["bash", "-c", "mkdir bare && cp fetch/fetch bare && \{bare}"]),
+    ).includes(
+      "secure: 29 `https:` needs the system's C library and OpenSSL, which aren't here\n",
+    ),
+  ).toEqual(
+    true,
+  )
+  // A loader that has no C library to load ends the program that it runs in, which isn't this one.
+  const loader = "/lib64/ld-linux-x86-64.so.2"
+  expect(
+    text(
+      runIn(
+        dir,
+        ["bash", "-c", "mkdir bare/lib64 && cp \{loader} bare/lib64 && \{bare}"],
+      ),
+    ).includes(
+      "secure: 29 `https:` needs the system's C library and OpenSSL, which `\{loader}` can't load: /fetch: error while loading shared libraries: libc.so.6",
+    ),
+  ).toEqual(
     true,
   )
 })

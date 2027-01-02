@@ -58,7 +58,7 @@ Both refuse the same calls, also those that `-O` would remove. The module is the
 ## Native programs
 
 `vl build app.vl --target=linux-x64 -o app` writes a program for Linux on x86-64 instead of a WebAssembly module, and
-`--target=linux-arm64` one for Linux on 64-bit ARM: one file that needs nothing else installed. It works from every system that runs `vl`. Copy the file to the machine and run it;
+`--target=linux-arm64` one for Linux on 64-bit ARM: one file that needs nothing else installed, but for the system's OpenSSL where it asks an `https:` address. It works from every system that runs `vl`. Copy the file to the machine and run it;
 where it was written on Windows or copied without its rights, `chmod +x app` first.
 
 `--target=macos-arm64` writes one for Macs with Apple silicon, macOS 11 or later. Such a program can calculate and `print`. It can't
@@ -125,10 +125,14 @@ loads.
 | code | meaning |
 |---|---|
 | `0` | success: the program ran, the module was written, the file is clean |
-| `1` | your program failed: a compile diagnostic, a runtime trap, a failing test, `fmt --check` drift |
+| `1` | your program failed: a compile diagnostic, output that cannot be written, a failing test, `fmt --check` drift; or, in a native program, a port that is in use |
 | `2` | usage: an unparseable command line, an unreadable input, an unknown flag |
 | `3` | `vl fmt` only: an internal formatter bug (the formatted output failed to re-parse) |
 | `70` | a vl bug, not your program's: the compiler crashed, refused a program `vl check` accepts, or wrote a module the engine refuses |
+| `134` | your program crashed: a runtime trap, such as an index out of range, or no memory left |
+
+A native program ends with `0`, `1` and `134` in the same cases. A script that starts your program again after a crash can go by `134`; `1` is a
+failure that the program or `vl` itself has reported.
 
 A wasm trap looks the same whichever module raised it, so a crash inside the compiler could
 look like your own out-of-range index. Exit `70` and a banner say which it is:
