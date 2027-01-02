@@ -164,10 +164,7 @@ export function ringsIn(
   below: boolean,
   isIn: (key: string) => boolean,
 ): string[][] {
-  const s: Search = { next, at: Map(), open: [], round: [] }
-  for key in next.keys() {
-    if !s.at.has(key) { searchFrom(s, key) }
-  }
+  const round = keysInRings(next)
   const back: Map<string, string[]> = Map()
   for key, to in next {
     for x in to {
@@ -176,7 +173,7 @@ export function ringsIn(
       back[x] = from
     }
   }
-  const above = reachedFrom(s.round, (key) => back[key] ?? [])
+  const above = reachedFrom(round, (key) => back[key] ?? [])
   const all = if below { reachedFrom(above.values(), (key) => next[key] ?? []) } else { above }
   const isOne = (key: string) => all.has(key) && isIn(key)
   const done: Set<string> = Set()
@@ -191,6 +188,15 @@ export function ringsIn(
     out.push(next.keys().filter((x) => group.has(x)))
   }
   return out
+}
+
+// The keys that `next` leads back to themselves.
+export function keysInRings(next: Map<string, string[]>): string[] {
+  const s: Search = { next, at: Map(), open: [], round: [] }
+  for key in next.keys() {
+    if !s.at.has(key) { searchFrom(s, key) }
+  }
+  return s.round
 }
 
 // `from` and all keys that `next` leads to from there.
@@ -368,6 +374,13 @@ function waits(w: Walk, r: Ring, key: string, vals: Opnd[]) {
   give(w, let_(w.b, BOOL, call(w.b, to, [imm(I32, k), vals[0], vals[1]])))
 }
 
+// A new item of `vals`: the number of a kind, and two objects.
+export function itemOf(w: Walk, r: Ring, vals: Opnd[]): Opnd {
+  const names = kindOf(w.ts, r.item).names
+  const own = names.map((n) => vals[[KIND, ONE, OTHER].indexOf(n)])
+  return lasting(w, madeOf(w, r.item, own))
+}
+
 // The function that puts a pair in the list, by the number of its kind.
 export function waitsFunction(run: Run, r: Ring, by: Instance): Instance {
   const i = newReader(WAITS, by, [I32, r.any, r.any], BOOL)
@@ -375,15 +388,7 @@ export function waitsFunction(run: Run, r: Ring, by: Instance): Instance {
   const vals = i.params.map((t): Opnd => ovOf(param(w.b, t)))
   const left = readGlobal(w.b, LEFT, I32)
   writeGlobal(w.b, LEFT, I32, calc(w, "sub", left, imm(I32, DEFERRED)))
-  const names = kindOf(w.ts, r.item).names
-  const x = lasting(
-    w,
-    madeOf(
-      w,
-      r.item,
-      names.map((n) => vals[[KIND, ONE, OTHER].indexOf(n)]),
-    ),
-  )
+  const x = itemOf(w, r, vals)
   const later = lasting(w, readGlobal(w.b, LATER, r.state))
   const none = isNull(w, later, r.state)
   const outer = openBody(w.b)
@@ -399,7 +404,7 @@ export function waitsFunction(run: Run, r: Ring, by: Instance): Instance {
 }
 
 // Object `o` of a slot for any as kind `kind` takes its value `j`.
-function asTaken(w: Walk, kind: Kind, j: i32, o: Opnd): Opnd {
+export function asTaken(w: Walk, kind: Kind, j: i32, o: Opnd): Opnd {
   const t = kind.takes[j]
   return lasting(
     w,
@@ -541,9 +546,14 @@ export function compareFromOutside(
   const i = newReader(kind.key, by, kind.takes, BOOL)
   const w = newWalk(run, i)
   const args = kind.takes.map((t): Opnd => ovOf(param(w.b, t)))
-  const to = callee(ALL, [I32, r.any, r.any], BOOL)
-  give(w, let_(w.b, BOOL, call(w.b, to, [imm(I32, k), args[0], args[1]])))
+  give(w, asksAll(w, r, k, args))
   return written(w, i)
+}
+
+// What the kind numbered `k` says of `args`, asked from the beginning.
+export function asksAll(w: Walk, r: Ring, k: i32, args: Opnd[]): Opnd {
+  const to = callee(ALL, [I32, r.any, r.any], BOOL)
+  return let_(w.b, BOOL, call(w.b, to, [imm(I32, k), args[0], args[1]]))
 }
 
 // The function that does a compare from its beginning, by the number of its kind. It may be asked for a key while another
