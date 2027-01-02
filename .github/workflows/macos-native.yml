@@ -1,0 +1,46 @@
+name: macOS native (trial)
+on:
+  push:
+    branches: [claude/project-thread-2rh4i9]
+permissions:
+  contents: read
+jobs:
+  make:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          scripts/fetch-host.sh && scripts/fetch-seed.sh
+          vl=scripts/vl-host/target/release/vl
+          $vl run scripts/gen-std.vl
+          $vl build scripts/native.vl -o t.wasm --no-validate
+          $vl run t.wasm -- build scripts/native.vl tool
+          mkdir mt; cp -r compiler tools std mt/
+          $vl run .github/trial/mactext.vl
+          sed -i 's/X64\b/ARM64_MAC/g; s#native/x64_machine"#native/arm64_mac"#' mt/tools/vl/native.vl
+          (cd mt; ../tool --macos build tools/vl/native.vl ../vl-mac)
+          ls -la vl-mac
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: programs
+          path: vl-mac
+          retention-days: 1
+  run:
+    needs: make
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: programs
+      - run: |
+          chmod +x vl-mac
+          perl -e 'alarm 2000; exec @ARGV' bash .github/trial/vl.sh 2>&1
