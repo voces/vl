@@ -53,11 +53,10 @@ walk notes each call it made of a function that still waits (`Instance.leans`), 
 it asked after (`Instance.relied`). Where writes alone grew in a round, `spread` hands them along those calls, and the
 ring is walked again only if a walk had relied on a name that a call turns out to write.
 
-**Returns of nothing.** What a `return` without a value gives in a function with no written result is one fact of the
-instance: null if another `return` names a value (`Instance.names`), and else nothing. `stmts.vl:givesNulls` decides it once at
-the end of each round, and the result tells the next one. A value whose type no one knows yet counts, and so does one in an
-arm that the types of the call rule out. A call of `f` whose type isn't known counts only if `f` names a value itself, and
-an `if` of such calls as they do. So a result is never nothing or null by which function of a ring was walked first.
+**Returns of nothing.** What a `return` without a value gives in a function with no written result is decided once at the end
+of each round (`stmts.vl:givesNulls`): null if another `return` has a value, and else nothing. The result tells the next round.
+Beside a value it is refused, unless the function is a lambda whose place has a function type (`functions.vl:isWrittenPlaced`). In
+such a lambda a call of which no one knows yet what it gives counts as a value.
 
 **Results that hold themselves.** The result type of a function is the same whichever function of its ring is asked
 first, and a type that closes over its own records is told by its shape. In `function chain(n) { … return { n, next:
@@ -289,8 +288,6 @@ what they do. It also builds one program again and again in processes of their o
 
 ## Gaps
 
-- A `return` of a call that gives nothing counts as a value in an arm that the types of the call rule out, which has no walk, so
-  at that type argument the function gives null and not nothing.
 - A shared `let` that begins as `null` and is stored a new value made of a variable that a test showed to be `null`, where
   another function stores something else in that one: after `if a != null { panic("x") }`, `let b = a`, `let c = null` and
   `c = box(b)` with `() => { b = "z" }` is refused. `let c: { v: string | null } | null = null` works.

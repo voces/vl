@@ -134,8 +134,6 @@ function g(a: i32) { print(a) }
 const x = g(1) // refused: `g(…)` returns no value (`void`), so it cannot initialize `x`
 ```
 
-> Status: partial: after `if a == 0 { return 0 }`, `return make(a)` gives `null`, and an error about that `null` does not name `make`.
-
 > Why: The errors show up at the callers, often many of them and far from the function. The one mistake is in
 > the function, so each error must say where.
 

@@ -1940,7 +1940,7 @@ print(h(false)) // prints null
 ```
 
 If a function without a return type returns a value on some paths and reaches its end on others, it
-returns `T | null`. A plain `return` counts as its end ([statements.md §S8.1](statements.md#s8-1)).
+returns `T | null`.
 
 **A lambda without braces** gives its expression. After `=>`, a `{` starts a record if valid fields
 follow, and otherwise a block. After a function's signature it always starts a block.
