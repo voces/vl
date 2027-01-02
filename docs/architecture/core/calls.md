@@ -79,7 +79,7 @@ that is refused after such a walk (`Module.begun`) is asked once more with those
 
 **A test that looked at fields** (`u is A`, told by `k: "a"`) stands on trust over a call whose type the walk is given as
 writing such a field (`Fact.rests`, `mayRest`). The instance notes the type at the read (`Instance.trusts`), and every assignment to a field
-and every new key of a map or element of a set notes its name and the type of its value once (`into_places.vl:logStore`,
+and every new key of a map or element of a set notes its name and the type of its value once (`values.vl:logStore`,
 `Instance.stores`). Once the program is walked, `writes.vl:brokenTrusts` finds
 the places that such a test looked at where a store of that name fails it, in whatever record. The functions that trusted one
 are then walked again as above, with those places doubted (`Foreknown.doubted`): what a test showed by looking at one ends at a call by its names, as any

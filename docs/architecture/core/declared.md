@@ -46,7 +46,7 @@ keeps the note beside the value (`Given.left`). Whatever differs from an argumen
   one, takes the type that the body needs ([T9.5a](../../spec/functions.md#t9-5a), `calls.vl:isNumberSaid`). The
   answer that a kept build compares says it too (`reuse.vl:defaultText`).
 - It says too whether a nominal type takes the default, as it does a literal but no name of a constant
-  ([T10.2](../../spec/functions.md#t10-2)): `into_places.vl:deliverFrom` asks for the literal, `tops.vl:defaultOf` for the name.
+  ([T10.2](../../spec/functions.md#t10-2)): `values.vl:deliverFrom` asks for the literal, `tops.vl:defaultOf` for the name.
 - All calls share that text, so that it stays an `i32` in one of them is noted by the call, the parameter and what is
   called. A literal written in the call has the same note, since one call may run several functions (`Instance.shorts`).
 - What binds a type parameter asks the text what it says (`calls.vl:textsAt`). The scope of the call doesn't know the

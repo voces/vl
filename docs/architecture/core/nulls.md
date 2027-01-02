@@ -14,7 +14,7 @@ every write since put there, and is void as soon as something has run that does 
 
 `compiler/core/nulls.vl` holds what a value that may be null adds. Such a value is stored
 another way than what it is when it isn't, so the walk writes a step wherever one becomes the other
-(`into_places.vl:heldAs`): at a delivery, and at a read that a test allows. `unit.vl:restored` writes the
+(`values.vl:heldAs`): at a delivery, and at a read that a test allows. `unit.vl:restored` writes the
 step for the storage at hand. A written type that only `null` fits, also through a name, is the type `null` itself (`annotations.vl:atOnce`), so a
 null value is known by its handle. A reference is null itself. A number or a boolean is in an object of
 its own, and the reference to that is null. A variable of one function whose number only tests, reads
@@ -26,12 +26,12 @@ A test against `null` or a type shows what a variable is (`shownBy`), through `!
 field also shows which types of a union the record that has it can be (`showSplit`), an element or an entry too (`typeOf`). The fact holds
 in the arm that the test guards. After an `if`, a variable is known as what both arms know of it
 (`knowBoth`), or as what the one arm that comes out knows; an `if` that gives a value joins its
-arms the same way (`choices.vl:ifValue`). It names the variable
+arms the same way (`exprs.vl:ifValue`). It names the variable
 and how often it had been written, so the next write ends it, and the write starts another: the
 variable holds what was written. A test counts when it reads the variable (`sawTest`), so a write
 later in the same condition leaves nothing shown. Each arm of an `if` starts from what held before
 it, since the other arm's writes are not on its path. What the right side of `??` or the
-links after `?.` come to know ends with them (`choices.vl:armWith`), since they run only sometimes.
+links after `?.` come to know ends with them (`exprs.vl:armWith`), since they run only sometimes.
 A variable of a module that no function assigns (`Module.set`, the names on the left of an
 assignment in a function), that no other module reaches and that is not the host's is ended by
 no call (`Binding.still`). Past `a || b`, `a && b` and `a ?? b` two paths meet as after an `if` (`knowPast`): the one that
@@ -83,7 +83,7 @@ what the test showed. Where it meets others, in a choice, a loop or several resu
 they are together. A function inside takes it at its nominal type, with what the test showed as a
 fact beside it (`functions.vl:keepsWhole`). A string takes it as what the test
 left, so a `toString` can write its own `self`. A field that a test of its record took at the base of its nominal type has its
-name there too, but a variable takes the base from it (`into_places.vl:isOfSeveral`).
+name there too, but a variable takes the base from it (`values.vl:isOfSeveral`).
 
 What follows `?.` in one chain, its calls, reads and indexes, runs only where the value before it is
 one (T5.2a). `exprs.vl:guardOf` finds the first `?.` of a chain, and `optional` tests its receiver once
@@ -140,7 +140,7 @@ or an entry with no parts of its own says its own type (`bumpElement`). What a t
 says its elements' type before its statements are counted (`mayWrite`): a map's method says an entry of its own
 type, which reads as that or null; a set's says any type. A loop in which only the count of storing statements ended it, and that calls nothing, says none (`takenInto`). A store into a container of the part's own type (`End.into`) that fails the test ends the fact in the language too, so a refusal there is the program's. `asKnown` notes the read (`lapsedAt`,
 `Walk.lapsed`) where a test showed the part as more than its type and as other than null, nothing
-wrote the variable since, and no end since reaches a part of the read's type. `walk_state.vl:fault` then says the name for a mistake at such a read or at the
+wrote the variable since, and no end since reaches a part of the read's type. `values.vl:fault` then says the name for a mistake at such a read or at the
 expression it is an operand of.
 
 A `const` of a block in a function that a record literal begins is a record that its name alone reaches, where
@@ -215,8 +215,8 @@ that reads a variable of the module or at an element of a list, `begunAs` puts t
 mistake there is said not to be built.
 
 A number that may be null goes to a wider number that may be null by a test
-(`into_places.vl:eachOrNull`). A record that may be null is read as another record only where the
-other's fields lead its own (`into_places.vl:otherOrNull`); any other pair is refused, since only a
+(`values.vl:eachOrNull`). A record that may be null is read as another record only where the
+other's fields lead its own (`values.vl:otherOrNull`); any other pair is refused, since only a
 record that is there is made again.
 
 **In a function value.** A function value keeps what a test showed of a constant, or of a variable that nothing

@@ -24,7 +24,7 @@ reached the function first, but for what Gaps says of variables that functions s
 | whether a use needs an `i32` of what a call or a variable gives | `Instance.narrow` (`compiler/core/values.vl:narrowed`) | `calls.vl:nearest`, `exprs.vl:store` |
 | which numbers of a call stay `i32`s, since what runs refuses an `i64` | `Instance.shorts` | `calls.vl:nearest` |
 | which numbers of the calls in a ring are `i64`s, and which stay `i32`s | `Solve.firm` (`compiler/core/solve.vl:asksFirm`) | `calls.vl:nearest` |
-| the instances that calls ask for from here on | `compiler/core/walk_state.vl:askAmong` | `calls.vl:searched`, `stmts.vl:walkInstance`, `module.vl:newRun`, `reuse.vl:answerNow` |
+| the instances that calls ask for from here on | `compiler/core/values.vl:askAmong` | `calls.vl:searched`, `stmts.vl:walkInstance`, `module.vl:newRun`, `reuse.vl:answerNow` |
 
 ## How it works
 
@@ -69,7 +69,7 @@ the numbers that it kept `i32`s, since it noted those before the ring had settle
 The search goes through **near** instances (`Instance.near`): the same functions walked with calls that look no further
 than the function called, and that ask for near ones only (`Instances.near`). They stand in a list of their own, which
 only that search reads: what goes through the program's instances never meets one, and no record keeps one.
-`walk_state.vl:askAmong` is the one switch between the two, and drops the answers about types that rest on either.
+`values.vl:askAmong` is the one switch between the two, and drops the answers about types that rest on either.
 `calls.vl:searched` runs a search and lets go of the calls that it wrote. A near walk leaves no type in what other walks
 read: a variable that functions share, or an open part of another instance (`values.vl:mayTell`, `opens.vl:mayTell`).
 Nor does it count there how often functions are made ([Functions made from what a place held](self-made.md),

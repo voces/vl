@@ -28,7 +28,7 @@ leaves no field unset makes no second record.
 
 A `readonly` field may be written until the record may be made (`building.vl:putsReadonly`). `Building.full` in
 `Walk.unset` stands for that. Every place where paths meet keeps it if one path that ends there has it
-(`walk_state.vl:meetUnset`). A way out of a loop may follow any number of its turns, so where the walk leaves the
+(`values.vl:meetUnset`). A way out of a loop may follow any number of its turns, so where the walk leaves the
 loop, `stmts.vl:afterLoop` gives what the turns add to each way out, also to those that go to a loop around it.
 Then `turnsDone` refuses a write in the loop that may follow such a turn.
 

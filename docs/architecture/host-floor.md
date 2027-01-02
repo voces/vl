@@ -146,7 +146,7 @@ The rows of one prefix are all marked `native` or none is, since the loader tell
   `std/websocket.vl:takeEvents`, `std/http.vl:takeAnswers` and `std/process.vl:whenOver`, the calls for a host's sockets, requests and programs; `__proc_heard__`, by `linux.vl:proc_heard` and the shim's `onStop`, for
   `std/process.vl:onStop`;
   `runtime/loader.js:waitFor`, by which a host's own rows keep the program open and have `turn` called;
-  `compiler/core/walk_state.vl:isForNative`, whether a program is a native one, for `__is_native__` and the choice between `run` and `begin`.
+  `compiler/core/values.vl:isForNative`, whether a program is a native one, for `__is_native__` and the choice between `run` and `begin`.
 - **Readers:** the checker and the emitter through `fsIntrinsic*`; `scripts/vl-host/build.rs` and
   `main.rs:register_fs_imports`; `runtime/loader.js`; `engine_shim.mjs`; `compiler/core/program.vl`, which writes the export;
   `compiler/core/unit.vl:importsOf` and `compiler/core/host_calls.vl:lackingCalls`, by `floorSlot`.

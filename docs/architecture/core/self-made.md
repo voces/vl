@@ -17,7 +17,7 @@ one type of its functions, written or else that of their calls, or is refused by
   `bind.vl` ask.
 - `types.vl:asMet`: whether the type of functions that meet comes from calls: only where all of theirs do. `types.vl:oneFunc`
   and `joins.vl:joinGroup` ask it.
-- `types.vl:oneFunc`: the one type of functions that meet, written or from calls. `into_places.vl:oneOf` and
+- `types.vl:oneFunc`: the one type of functions that meet, written or from calls. `values.vl:oneOf` and
   `self_made.vl:oneWritten` ask it.
 - `known_funcs.vl:isPast`: whether the same code makes another function in place of this one by now.
 - `values.vl:noteFrom`: says what a function or a shared variable was made from. `closures.vl:newFunction` and
@@ -99,7 +99,7 @@ without a type is never what another begins with.
 A function that captured a list, map or record goes when a use has given that its type, in the walk that asks
 (`known_funcs.vl:isPast`). The part begins the next round with the type then: such a function may run before its maker ends,
 and the walk that finds the new function in the place runs nothing that gives the type again. So rounds go on until one ends with
-what it began with (`module.vl:settleModule`), and a type that a round began with asks for no other (`into_places.vl:noteRises`). A
+what it began with (`module.vl:settleModule`), and a type that a round began with asks for no other (`values.vl:noteRises`). A
 module may begin as many rounds with something new as four for each part that has a type to begin with or takes functions made
 from its own, and four more. One that needs more is refused as types that don't settle.
 

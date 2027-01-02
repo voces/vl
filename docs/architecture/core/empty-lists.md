@@ -10,7 +10,7 @@
 
 - `compiler/core/opens.vl`: `openAt`, `rise` and `toldBy` give an empty list its type.
 - `compiler/core/opens.vl:typeNow` alone puts an open part beside null, and `besideNulls` does so before each walk.
-  `opens.vl:isNullSoFar` and `hasRest` say it to `lists.vl:elementAt`, `into_places.vl:meets` and `into_places.vl:remade`.
+  `opens.vl:isNullSoFar` and `hasRest` say it to `lists.vl:elementAt`, `values.vl:meets` and `values.vl:remade`.
 - `compiler/core/opens.vl:partsOf` says where the open parts of a type are, and `withParts` puts others in their place.
 - `compiler/core/opens.vl:toldMembers` says which members of a union a use tells whole, and `opens.vl:pairedWith` which
   member of the other type tells one of several records.
@@ -59,7 +59,7 @@ What a name took out of a new record or list that a place then makes again at an
 before the next walk, since later uses in this one still read the type that is no more (`Opens.remakes`). An open part
 of a result that a caller asks for keeps its key from the first walk on (`opens.vl:adopted`): counted anew, it would
 take that of another part which has a type since. A new value that goes as it
-is to a place with a part beside null is not made again while another walk is due (`into_places.vl:remade`): two lists that
+is to a place with a part beside null is not made again while another walk is due (`values.vl:remade`): two lists that
 fill each other would be made at each other's part in turn.
 
 A test shows the elements of such a list at the type that it asks for. The name takes that type where the list goes to a
@@ -76,7 +76,7 @@ result written with a type parameter that a call leaves open is of the written t
 function has for its type parameters (`stmts.vl:functionBody`), so each value in a `return` meets the number types that
 are written, as in a function without type parameters. That holds inside a function type. A union keeps an open member
 by its name beside the others (`shapes.vl:unionFresh`, `untyped`): `T | null` has the shape of a null until a use says
-`T`, and is `string | null` after `"a"`. Compared before that, it is a null (`equality.vl:equal`). `shapes.vl:allMembers`
+`T`, and is `string | null` after `"a"`. Compared before that, it is a null (`exprs.vl:equal`). `shapes.vl:allMembers`
 gives those members too, and what asks for a value's representation asks its shape. A lambda there takes the type
 parameter as if it were written `(x: T)` (`functions.vl:isOfParameters`). A call through the function type tells it as a
 value put in a list does, by the table above, so `f(1)` and then `f(2.5)` give an `f64`, and `f([])` says that it is a
@@ -97,7 +97,7 @@ says the `T` of a `T | null` or a `T | string`, a test for the rest, `is`, a `ma
 of `T` (`opens.vl:hasNoValue`), so the code behind it is not reached, as for a `never`. An empty list that goes to a `(T
 | null)[]` is of that type, since the elements of a list have the type of its place. Where no use says it, no value has
 the type of such a parameter `x`. Nothing calls that function, so it is checked and has no code
-(`walk_state.vl:isUncallable`). Of what a use gives an open part beside other members of a union, as in `T | f64`, it takes
+(`values.vl:isUncallable`). Of what a use gives an open part beside other members of a union, as in `T | f64`, it takes
 what none of those does (`opens.vl:leftFor`).
 
 **A record that no value can be yet.** `succeed("a", [])` for `succeed<T, E>(v: T, errs: E[]): Ok<T> | Err<E>` leaves
@@ -124,7 +124,7 @@ The one type of two values has the records that each is written with, in its par
 of one shape can differ in what they leave out, so none may simply stand for the other. An `if` with a plain `null` in
 one arm and such a null in the other is still an `Err<E> | null`, and so is the field of two records that meet. Of two
 types that hold themselves one stays as it is. Open parts that meet are merged so too (`opens.vl:rise`). Two calls that
-leave a like record open say it once (`choices.vl:withoutAlike`). A `let` that begins as such a null keeps its type, and
+leave a like record open say it once (`exprs.vl:withoutAlike`). A `let` that begins as such a null keeps its type, and
 each store says what `E` is by the table above, where a `let` that begins as a plain `null` takes the type of its first
 value (`exprs.vl:fills`). Whether a value may be null is read off the shape: what a map or `.pop()` gives may be, and a
 `!` on a value that is only null so far stops there.
@@ -261,18 +261,18 @@ that type and becomes what gave it.
 - A `const` of the module that holds a function which captured one with an open type parameter is refused where
   another function calls it: `const w = wrap(id())` for `function wrap(f) { return (x) => f(x) }`, with `w(2)` in a
   function. The variable has the function by two types, one from before the call told the part. The step that
-  removes it: both are compared at what uses gave the part (`into_places.vl:deliveredNow`).
+  removes it: both are compared at what uses gave the part (`values.vl:deliveredNow`).
 - A cell that began with null takes no other such cell, `b.set(cell(null))` for `const b = cell(null)`: the open `T` of
   the one in it is refused beside its own. The step that removes it: a part that an argument brings in keeps a name of
   its own where the other has none (`opens.vl:toldBy`).
-- Nothing checks that code calls no function that `walk_state.vl:isUncallable` leaves without code, or that no value comes
+- Nothing checks that code calls no function that `values.vl:isUncallable` leaves without code, or that no value comes
   to a part that `opens.vl:hasNoValue` says has none; only that every use reaches
   the part keeps it so. The step that removes it: a call of one is a fault.
 - Null alone in a part that came in with an argument stays the whole type past the walk that heard it, since `typeNow`
   leaves those as they are, so `rise` says beside null in that walk too. The step that removes it: a caller is told of
   the part beside null as of any other (`opens.vl:toldBy`).
 - Some places ask the shape of a type for a part of no type yet: `joins.vl:filledAs` by `fits.vl:holdsAny`, which looks
-  through types that hold themselves, and `made.vl:madeFor`, `stmts.vl:literalsOf`, `choices.vl:severalOf`, `beside.vl`,
+  through types that hold themselves, and `made.vl:madeFor`, `stmts.vl:literalsOf`, `exprs.vl:severalOf`, `beside.vl`,
   `functions.vl:isSaid` and `stands.vl` by `shapes.vl:hasPart`, which doesn't. The step that removes them: they ask
   `partsOf` before the names are taken off.
 - A type that holds the next one twice, `{ l: x, r: x }` for `x` the next list, doubles with each: a row of 20 takes more

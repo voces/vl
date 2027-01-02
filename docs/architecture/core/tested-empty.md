@@ -11,14 +11,14 @@ test whose arm has no use decides nothing.
 
 ## Interface
 
-- `into_places.vl:goesOn`: the value of an expression is used here, so what a test shows its containers to be is their type.
+- `values.vl:goesOn`: the value of an expression is used here, so what a test shows its containers to be is their type.
 - `Walk.looks`: the expression that the code around it only looks at. That code names it before it asks for the value.
 - `Walk.looked`: the innermost of those, while its own value is made.
 - `Walk.drawn`, `Walk.drawnAt`: the expression that the code around it takes values out of, and the way to each that it
   uses. `Walk.waysOut` is the same for what is walked.
 - `Walk.lent`: the last expression whose value is good for a look alone.
 - `free_names.vl:lookedAtBy`: the expression that a node only looks at.
-- `into_places.vl:goesAlong`: the same as `goesOn` for what is at one such way. Nothing beside it is told.
+- `values.vl:goesAlong`: the same as `goesOn` for what is at one such way. Nothing beside it is told.
 - `receivers.vl:ASKED`: the way to the subject of `is` and `match`.
 - `calls.vl:usesByMethod`: what a call of a built-in method uses of its receiver. `calls.vl:usesByReader` is the same for a
   function of std that only reads.
@@ -52,8 +52,8 @@ test whose arm has no use decides nothing.
   and a use of it is one of what the code uses of that field alone (`lookOf`). `asUsed` makes the whole record ready for any other read.
 - `tested_fields.vl:besideOpen`: the record for a write to a field, which says nothing of what is open beside it. Of a
   record whose own type lacks the field, the test's word for that field alone is kept.
-- `into_places.vl:yieldOf`: what a built-in method hands out of its container. One without an entry uses all.
-- `into_places.vl:isWriter`: whether a built-in method of a list, a map or a set writes. The methods themselves, `methodOf` and
+- `values.vl:yieldOf`: what a built-in method hands out of its container. One without an entry uses all.
+- `values.vl:isWriter`: whether a built-in method of a list, a map or a set writes. The methods themselves, `methodOf` and
   the checks of a write through a type parameter ask it.
 - `calls.vl:methodOf`: which function a method call means, and with it whether the receiver is used (`isReader`, `isWriter`).
 - `generics.vl:toldByBounds`: what the bounds of a function say of the open parts of its arguments.
@@ -88,11 +88,11 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
    where the whole is (`free_names.vl:assertedIn`). What a function does with its argument is not
    asked: passing it is a use, as T6.1a says, and so is the receiver of one of the program's own functions
    (`calls.vl:callTo`). A built-in method that writes (`isWriter`) is a use as well. For `push` the value that goes in
-   decides. To stand beside null or a value made of another kind is no use (`into_places.vl:used`): they say no type. The
+   decides. To stand beside null or a value made of another kind is no use (`values.vl:used`): they say no type. The
    object of a field that is itself only looked at is a look too, at any depth: `b.p.v.length` uses neither `b` nor
    `b.p`. The receiver of a method is walked as a look (`receiverAt`). Each way in which `methodOf` finds what the call
    means then says whether that is one. A record is used by every method. What a built-in method hands out of a receiver
-   that is good for a look alone is good for no more (`into_places.vl:yieldOf`), so `b.p.filter(f)[0].push(1)` uses `b.p`, and
+   that is good for a look alone is good for no more (`values.vl:yieldOf`), so `b.p.filter(f)[0].push(1)` uses `b.p`, and
    `b.p.slice(0).push(1)` doesn't. What a function does with its parameter or with what it captured goes by the same table
    (`receivers.vl:rootOf`, which finds in `Walk.yields` what each call gave).
    `x.f()` for a field `f` that holds a function is no method: it reads the field, as `(x.f)()` does
@@ -118,7 +118,7 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
    what is read of it may be given another function.
 5. **Uses elsewhere come first.** `OpenType.arm` says that only arms decided, and `OpenType.outside` that a use
    elsewhere does, which drops what the arms gave (`opens.vl:usedOutside`). A write by a key, `m[k] = e` or `m.set(k, e)`,
-   notes itself before `e` is read at the type of the entries (`into_places.vl:fills`).
+   notes itself before `e` is read at the type of the entries (`values.vl:fills`).
 6. **Which part a test is about.** `opens.vl:saidOf` walks the value's type and the tested type side by side. A test of
    one field of a record says nothing of the others, and neither does a use that meets nothing at a part: a record
    without the field, or a text or a number beside an open nominal type. A bound is such a use of an argument where
@@ -149,10 +149,10 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
    lacks, as in `type Id<T> = new i32`, is told by no use, so there `mk() is Id<string>` is false, as a place for an
    `Id<string>` refuses it. Where another part says it, as in `new { v: T[], next: Id<T> }`, it goes by that part.
 10. **What `==` makes of it.** An empty list passes every test of its elements, so such a test says nothing of how it was
-    made, and `equality.vl:asMade` leaves it out. Two sides that only tests tell apart (`areTold`) are compared as members of
+    made, and `exprs.vl:asMade` leaves it out. Two sides that only tests tell apart (`areTold`) are compared as members of
     the types of their places ([containers](containers.md)), and are never equal only where no two such members are
     (`areNeverLinked`). A `[]` beside several list types (`beside.vl:undecided`), or in a variable that no other use gave
-    a type (`equality.vl:isOpenBeside`), has none, and equals every empty one.
+    a type (`exprs.vl:isOpenBeside`), has none, and equals every empty one.
 
 ## Prevents by construction
 
@@ -167,7 +167,7 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
   (`fits.vl:tests`).
 - A use that meets none of a record's open fields, and decides one of them: what is told is what `saidOf` finds at the part.
 - A call of a built-in method that counts otherwise in a loop or in what another method takes: one table says what it uses
-  (`into_places.vl:yieldOf`, `isWriter`, `calls.vl:usesByMethod`).
+  (`values.vl:yieldOf`, `isWriter`, `calls.vl:usesByMethod`).
 - A use that counts in the arm and not in a function there, or the other way round: nothing but the walk of the code that
   runs says what is used.
 - A walk that goes by what a dropped one learnt: what a receiver is used for is known before the walk that counts begins.
@@ -181,7 +181,7 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
   and `meetOpens` counts those that `tellIn` then tells, so a record that goes to another member of a union is none.
   What the first of several records takes as no use says which one is meant (`opens.vl:tellsFirst`) doesn't count: any other
   use decides before it.
-- An open part that loses its name where its record meets others: a join goes by shapes, and `choices.vl:severalOf` takes each
+- An open part that loses its name where its record meets others: a join goes by shapes, and `exprs.vl:severalOf` takes each
   member that it keeps from the types that met.
 - Two arms that agree and are refused, since their tests name the part through different holders.
 
@@ -195,7 +195,7 @@ types. Random programs with lists, maps and sets, alone and in records, are comp
 - A record with an open list that met one without that field, `if q { { v: [], n: 2, k: true } } else { { n: 3, k: true } }`,
   has the type of the other, so nothing names its list. Beside a third record with the field, `{ v: [], n: 1 }` before
   them, a test finds the list and no use in the arm gives it a type, so a later test for another type passes. The step that
-  removes it: `choices.vl:severalOf` keeps the record beside the other.
+  removes it: `exprs.vl:severalOf` keeps the record beside the other.
 - Past an arm that returns, or in its `else`, a value is one of the other types alone, so a use there says nothing of the
   list: `if b is { v: i32[] } { print(7); return }` and then `take(b)`, for a parameter `{ v: string[] } | { k: string }`
   and a `b` that is `{ v: [] }` or `{ k: "s" }`, prints 7. A place in the arm

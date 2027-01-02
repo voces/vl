@@ -48,8 +48,8 @@ Read before changing how arguments bind type parameters, bounds, methods on unio
 
 - What a function value does is in the name of its type, since the type is all that goes with it everywhere (`lent.vl:namedIn`). Never guess from the text of a name: use `bytes_io.vl:isInnerName`.
 - Function types of one shape are one type. A number says which function it is, not as which type it came.
-- Written function types that meet are never merged (`joins.vl:meets`, `into_places.vl:oneOf`). Every caller goes through one type, `into_places.vl:calledAs`. To add null use `nullable`, never `join([t, NULL])`.
-- A plain type at a place claims to be the value's own, so its writes aren't asked of the program. Use `held` types (`into_places.vl:isAt`, `heldWithWritten`).
+- Written function types that meet are never merged (`joins.vl:meets`, `values.vl:oneOf`). Every caller goes through one type, `values.vl:calledAs`. To add null use `nullable`, never `join([t, NULL])`.
+- A plain type at a place claims to be the value's own, so its writes aren't asked of the program. Use `held` types (`values.vl:isAt`, `heldWithWritten`).
 - A function type taken from calls is not a written one; the mark is in the type (`types.vl:isByCalls`).
 - A place takes the functions of all callers. Test makers at `i32` and `f64` with `/ 2`, in both orders, with callers of one type plus a callback, and with one caller: each repair tends to break one of the three. Test the maker in an imported module too.
 - A variable that takes a function which uses it is found by its type, not by a list of spellings.
