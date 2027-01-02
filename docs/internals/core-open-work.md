@@ -14,7 +14,6 @@ in a join are in the last table of this page.
 | Kind | What | Example | What to write |
 |---|---|---|---|
 | ordinary code | a whole number stays an `i32`, and may wrap, where the function stores it in an unannotated variable, list, map or field that holds an `i32`, also one that it has from this number itself, though the function puts it in an `i64` ([T9.5a](../spec/functions.md#t9-5a)) | `const l = [0]`, `l.push(x)`, `const b: i64 = x` in a function called with 2147483647: `l[1] + 1` is -2147483648. So is `x + 1` with `g = x` for a `let g = null` of the module, or `g.push({ v: x })` for a `const g = []` | `const l: i64[] = [0]` |
-| ordinary code | `==` of a record written out where a member with fewer fields takes a number or a record in it as it is, and the one that has all of its fields takes it at another type ([E3.1](../spec/expressions.md#e3-1)) | `{ v: 1, n: "a" } == m` is false for `const m: U = { v: 1, n: "a" }` and `type U = { v: i32 } \| { v: f64, n: string }`. So with an `i64` or a `new` record in the larger one, and in an arm of a choice in a list: `[if c { … } else { … }] == [m]` | `const o: U = { v: 1, n: "a" }`, `o == m` |
 | rare | after a test for one of two records, a test for the other is false, though the value fits both ([T4.9](../spec/records.md#t4-9)) | `if x is A { if x is B { print(1) } }` prints nothing for `type A = { readonly n: i64, a: i32 }`, `type B = { readonly n: f64, b: i32 }`, `const v = { n: 3, a: 1, b: 2 }` and `const w: B = v`, given `w` | `const isB = x is B` before the first test |
 | rare | a `match` with an arm for each of two records runs none for a record with the fields of both, where a test found it to be one of them and it went to a place that may be `null` ([T4.9](../spec/records.md#t4-9)) | `type A = { readonly n: i32 \| null, a: i32 }`, `type B = { readonly n: f64 \| null, b: i32 }`: `if x is A { r(x) }`, and in `r(x: A \| B \| null)`, past a test for `null`, `match x { A => …, B => … }` | a field with a literal of its own in each, as `kind: "a"` |
 | rare | `==` of a choice is false where an arm has a field that no member of the other side has, as a misspelled one; alone that record is refused ([E3.1](../spec/expressions.md#e3-1)) | `x == (if c { { w: [1], z: null } } else { { w: "b", z: null } })` for an `x: { w: string } \| { w: i32[], z: i32 \| null }` that holds `{ w: "b", z: null }` | `const y: U = if …`, `y == x` |
@@ -254,6 +253,16 @@ With another message:
 
 - A record literal in a variable can have another number type in a union than one written there: `const l = { v: 1, n: 2 }` at a
   `{ v: i32 } | { v: i64, n: i32 }` has an `i32` in `v`, the literal itself an `i64` ([T3.1a](../spec/types.md#t3-1a)).
+- So can one taken out of a new record or list, `{ a: { v: 1, n: 2 } }.a` or `[{ v: 1, n: 2 }].pop()!` as an argument of a generic
+  function; one that a function gives from an `if` with another, as `f() == u` for `function f() { return if c { { v: 1, n: 2 } } else { { v: 2 } } }`, or whose
+  written result has a record beside a type parameter; and one for a union with a name of its own, `new (A | B)`.
+- So can one that a generic function hands on through another call, a variable, or a captured or rest parameter, and one beside
+  an argument that isn't new or only has the type in it: `p({ v: 1, n: "a" }, q)` for `function p<T>(a: T, b: T): T { return a }`
+  and a variable `q`, also with an `if` of two literals in place of the first.
+- `insert` of an `if` of two literals with unlike fields, into a list that `map` gave, can be refused: the list then takes the
+  type of the two and no longer fits its union.
+- The compiler traps in place of an error where `includes` of a list without a type gets a literal with a function:
+  `q.includes({ v: s, n: [{ x: 1, y: "q" }, { x: 2 }], k: (i) => i })` for `const q = [{ v: s }, u]`, with `k` in one member of `u`'s type.
 - `vl check` doesn't end on an exported value with a function in a record or list that makes the value again at a larger type:
   `export const s = mk(1)` for `function mk<T>(x: T) { return { f: () => mk([x]) } }`. The host's view of `s` has each function at a
   written type, whose result is a record with the next (`stands.vl:standsAt`). Without the `export`, or with the function alone, it ends.

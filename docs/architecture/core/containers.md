@@ -19,8 +19,9 @@ A record literal is made at a member of its place that declares every field it g
 - `compiler/core/build_lists.vl`: `listLiteral`, `partsOf` and `builtOf` make lists;
   `compiler/core/list_methods.vl:listMethod` is a method call on one, or on one of several stored as one.
 - `compiler/core/records.vl:recordLiteral` makes a record, `walks.vl:walkedRecord` one that walks a type's fields, and
-  `build_records.vl:newOf` one built field by field. `declaring` leaves out the members of a literal's place that lack
-  a field that it, or a literal inside it, gives. Where all do, those that lack one deepest stay. `checkFields` tells it.
+  `build_records.vl:newOf` one built field by field. `declaring` leaves out the members of a literal's place that lack a
+  field it gives, and `checkFields` tells one that all lack. `into_places.vl:madeWhole` has one that meets its place later
+  made there. Literals that share a type are made there together, or none is: an argument that isn't new keeps them as they are.
 - `compiler/core/maps.vl`: `newMap` makes a map or a set, `readEntry` and `writeEntry` are `m[k]`, `mapMethod` is a
   method call on one, and `walked` and `keyAt` are what a walk reads.
 - `compiler/core/overlaps.vl`: `overlap` answers whether two types have a value in common. For two places, `haveOtherNames`
@@ -298,7 +299,8 @@ directly. Random values of one type are compared, and used as keys, where the an
 - `has`, `add` and `delete` on one of several sets of records are refused as not built.
 - A record literal for a parameter with type parameters is made before its place is known, and keeps a field that its member
   lacks where `checkFields` can't see it: at a field left out, or at what a variable or a call gives. Making it later ends this.
-- So does a literal inside one that several members can be, where their types for the field differ, or in a lambda there.
+- So does one in one of several members that differ there, in a lambda there, or read out of a new record. Others that are
+  made before they meet their place are listed in [core-open-work.md](../../internals/core-open-work.md#faults).
 - A test of a record or a list that holds a container of a nominal type, as `{ m: N | B }` for `{ m: B }`, takes it for a
   `B`. A read of it can then trap, and a write put in what `N` does not hold.
 - A write to or `delete` on `Map<string, C> | Map<string, C | null>` out of a slot is refused, as not built or for a null
@@ -316,7 +318,7 @@ directly. Random values of one type are compared, and used as keys, where the an
   returned, and by the name of a choice or a list that it is in.
 - An empty `[]` as the argument leaves a type parameter open and not `never`: `g([])` for `g<A>(v: A[]): A[]` takes the
   type of the first value put in.
-- A read of a field of a slot with several layouts costs a test per layout, and a write a call as well.
+- A read of a field of a slot with several layouts costs a test per layout, and a write a call too.
 - Refused: a key with a `readonly` number that a view reads as another type, or a `new` union with a number beside a literal one.
 - The variable of a range is of a literal type only where it goes to one as it is: not by another name, in a lambda or beside another type.
 - A call not known to be calm (`compiler/ir_effect.vl:irIsCalm`) ends what is known of a list's length in any case.
