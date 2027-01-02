@@ -118,6 +118,9 @@ echo 'print("hello, \{6 * 7}")' > hello.vl
 ./vl run hello.vl
 ```
 
+On an ARM machine take `vl-aarch64-unknown-linux-gnu`. Each Linux file has a second one with `-rust` at the end of its name, which
+runs programs in a WebAssembly engine; `vl run --profile=lines` needs that one.
+
 To build it from source you need Rust 1.98 or newer:
 
 ```sh

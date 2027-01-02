@@ -1500,7 +1500,8 @@ function f(): i32 { return } // refused: this function gives i32, so `return` ne
 The exception is a return type that allows `null`, or, for a function with an `await`, a `Task` of one
 ([expressions.md §E18.2](expressions.md#e18-2)). Reaching the end then returns `null`, and so does a plain `return`.
 
-**If the function has no return type**, a plain `return` is refused if another `return` in the function has a value:
+**If the function has no return type**, a plain `return` is refused if another `return` in the function has a value,
+and so is reaching the end ([expressions.md §E13.1](expressions.md#e13-1)):
 
 ```vl
 function half(n: i32) {
@@ -1510,9 +1511,9 @@ function half(n: i32) {
 print(half(8))
 ```
 
-**In a lambda whose place has a function type**, such as an argument, a plain `return` gives `null` if the result type there
-allows `null`, or is a type parameter that nothing else makes a type without `null`. Another `return` in the lambda may
-then have a value:
+**In a lambda whose place has a function type**, such as an argument, a plain `return` or reaching the end gives
+`null` if the result type there allows `null`, or is a type parameter that nothing else makes a type without `null`.
+A parameter without a type is no such place. Another `return` in the lambda may then have a value:
 
 ```vl
 function call(f: () => i32 | null): i32 | null { return f() }
@@ -1527,8 +1528,8 @@ print(halves[1]) // prints null
 If no `return` in it has a value, such a lambda returns nothing where the result type is a type parameter, alone or
 in a union ([types.md §T1.4](types.md#t1-4)).
 
-In a function with an `await`, a plain `return` is also allowed if every other `return` gives only `null`, as the awaited
-result of a function that returns nothing.
+In a function with an `await`, a plain `return` or reaching the end is also allowed if every other `return` gives only
+`null`, as the awaited result of a function that returns nothing.
 
 ```vl
 import { Task } from "std:task"
@@ -1562,8 +1563,9 @@ function find(n: i32): i32 | null {
 }
 ```
 
-> Why: A plain `return` can be a mistake where others return a value, and so can a call that was thought to have a
-> result. A result type with `null`, or a place that takes `null`, says that it is meant.
+> Why: A plain `return`, or a path that reaches the end, can be a mistake where others return a value, and so can a
+> call that was thought to have a result. A result type with `null`, or a place that takes `null`, says that it is
+> meant.
 
 In a body with braces, only `return` gives a value ([expressions.md §E13.1](expressions.md#e13-1)).
 
@@ -1578,8 +1580,8 @@ print(f()) // prints 1
 ```
 
 > Status: partial: `return f()` of nothing is not refused in a function with an `await` whose result is a
-> `Task<i32 | null>`, if no other `return` gives a value but `null`. A plain `return` beside a value is refused in a lambda
-> that another lambda returns, if the function type of its place has a type parameter.
+> `Task<i32 | null>`, if no other `return` gives a value but `null`. A plain `return` or reaching the end beside a
+> value is refused in a lambda that another lambda returns, if the function type of its place has a type parameter.
 
 ### <a id="s8-2"></a>**S8.2** Code that never returns
 
