@@ -127,7 +127,9 @@ through the same bytes (`record.vl:Saved`).
 - **How a function inside another was made is in no file, but which instance made it is** (`Instance.makes`). Where
   something asks for it in a module that was taken, that instance is walked once more on a copy
   (`reuse.vl:remadeOf`): all it asks has settled, so it says what it said. One that is itself inside another first
-  needs what is around it, which a walk of what calls it gives (`tops.vl:remade`). An instance is walked
+  needs what is around it, which a walk of what calls it gives (`tops.vl:remade`). Its callers are tried in turn until one
+  does, as one that it calls itself needs it first. What a failed try lacked isn't in `Run.lost`: that walk was of a copy,
+  and a function that it did make is found only under a name with the types of all that it captured. An instance is walked
   so once at a time, since what calls it may ask for the same function. Where nothing tells, the build starts
   again from nothing (`Run.lost`) and leaves no file of that module. What values may hold asks for such functions
   after the last walk, so `compileCore` looks at its end too.

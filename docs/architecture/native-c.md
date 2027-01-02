@@ -38,8 +38,8 @@ one list `homes.vl:SAVES`.
   stands is kept behind that guard, so neither the loader nor a library that it brings along gets to see it. `system.vl:WAY_BACK` says
   where, and `c.vl:load` and `mac_c.vl:newStack` ask for it to lay out the stack.
 - **Libraries of the program's own.** `openLibrary<T>` of `std:c` makes a function of vl for each field of `T`, by matching on the
-  field's type, so what C has no form for is refused where the program opens the library. `library.vl` opens the file and finds
-  the addresses. A call is `__c_call__`, which `core/floor.vl:callOfC` turns into a host function with a letter for each argument in its name:
+  field's type, so what C has no form for is refused where the program opens the library. `library.vl` opens the file, at the
+  places that `c.vl:placesOf` gives, and finds the addresses. A call is `__c_call__`, which `core/floor.vl:callOfC` turns into a host function with a letter for each argument in its name:
   `b`, `h`, `w` and `l` for whole numbers of 1, 2, 4 and 8 bytes, `s` and `d` for floats, `p` for a list. From the letters alone
   `system.vl:callWith` puts each argument where C looks for it: in a register of its kind, or on C's stack, where macOS packs them.
   A type made by `new` counts as what it was made from, on the way in (`cKind`) and out (`std/c.vl:result`, which refuses one that it has no arm for): std alone may ask for that by the
@@ -92,7 +92,7 @@ Two stand-ins for SQLite, an older one and, on Linux, one that crashes, give err
   system module keeps what such a call gives.
 - Where the system lets the program make no copy of itself, as with a limit on processes, no library can be used. Where it has no
   `pidfd_open`, as before Linux 5.3, the copy has no limit of time. What goes well in the copy and wrong afterwards isn't
-  caught, nor is a library that crashes as it opens while the program has other threads. A library of `LD_PRELOAD` starts in the copy too, so twice.
+  caught, nor, once C runs, is a library that crashes as it opens while the program has other threads, even if they are only idle ones of `std:thread`. A library of `LD_PRELOAD` starts in the copy too, so twice.
 - One step of SQLite's can take longer than a limit of time, which then is only missed.
 - An OpenSSL built for a C library other than that of the system's shell isn't found.
 - While OpenSSL runs, a debugger and a profile see its functions without names and no callers, and an error in its code
