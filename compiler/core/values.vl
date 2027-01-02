@@ -88,6 +88,7 @@ import {
   Instance,
   Instances,
   Kept,
+  Lent,
   Module,
   OpenBy,
   OpenType,
@@ -712,8 +713,9 @@ export type Walk = {
   looks: i32,
   // The innermost of those around what is walked, where its value is asked for.
   looked: i32,
-  // By read of a list, a map or a set that is logged as lent: how many `writes` there were before (`lends`).
-  lentAt: Map<i32, i32>,
+  // The reads of a list, a map or a set in a field, and the last one at each expression (`lends`).
+  lentReads: Lent[],
+  lentAt: Map<i32, Lent>,
   // Whether what is walked is an assignment whose value is used, which gives back what it stores.
   givesBack: boolean,
   // The expression that the code around it only looks at and takes values out of to use them, the way to each, and the same
@@ -1281,6 +1283,7 @@ function madeWalk(run: Run, i: Instance): Walk {
     passed: -1,
     looks: -1,
     looked: -1,
+    lentReads: [],
     lentAt: Map(),
     givesBack: false,
     drawn: -1,
@@ -2930,12 +2933,7 @@ function deliveredNow(
     endAside(w.b, at)
   }
   if isGone(v.ty) || isGone(to) { return v.op }
-  if w.lentAt.length > 0
-    && !w.givesBack
-    && text >= 0
-    && !mayFill(w.ts, to, false, []) {
-    unlends(w, text, false)
-  }
+  if text >= 0 { useLent(w, text, to, false) }
   // In a walk of the text, something unknown goes to any place, as a call may have what fits there.
   if w.i.asText && holdsMark(w.ts, v.ty) { return v.op }
   const e = w.run.exact
@@ -3727,43 +3725,48 @@ export function readsBy(w: Walk, t: i32, name: string, one: i32, node: i32) {
   )
 }
 
-// Logs that code which may write to what field `name` of a value of type `t` holds, a `value`, gets it. It stays so until
-// `unlends` is told what the code does.
+// Logs that read `node` of field `name` of a value of type `t` gives code a `value` that it may write to. Only a record that
+// is read from a place may come from elsewhere. `useLent` says what the code does.
 export function lends(w: Walk, t: i32, name: string, value: i32, node: i32) {
-  w.lentAt[bare(node)] = w.writes.length
+  const asks: Write[] = []
   for m in membersOf(w.ts, t) {
-    w.writes.push(
-      {
-        to: given(w.opens, m),
-        name,
-        value: given(w.opens, value),
-        node,
-        kind: "lent",
-      },
-    )
+    const to = given(w.opens, m)
+    if sortOf(w.ts, to) != "held" { continue }
+    asks.push({ to, name, value: given(w.opens, value), node, kind: "lent" })
   }
+  if asks.length == 0 { return }
+  const l: Lent = { asks, reads: false, writes: false }
+  w.lentReads.push(l)
+  w.lentAt[bare(node)] = l
 }
 
-// Forgets that `node` is lent, where the code that gets its value writes nothing to it. `isPart`: the code gets what is inside.
-export function unlends(w: Walk, node: i32, isPart: boolean) {
+// A use of what read `node` gives, which goes to a place of type `to`, or that the code only reads where that is -1. `isPart`:
+// it gets what is inside.
+export function useLent(w: Walk, node: i32, to: i32, isPart: boolean) {
+  if w.lentAt.length == 0 { return }
   const at = bare(node)
-  const n = nodeAt(at)
-  // An element is part of what it is taken out of.
-  if !isPart && n is Index { unlends(w, n.idxArr, false) }
-  const from = w.lentAt[at]
-  if from == null { return }
-  // What only reads all of it settles it.
-  if !isPart { w.lentAt.delete(at) }
-  const left: Write[] = []
-  while w.writes.length > from {
-    const x = w.writes.pop()
-    if x == null { break }
-    const isRead = x.kind == "lent"
-      && bare(x.node) == at
-      && !(isPart && mayFill(w.ts, x.value, true, []))
-    if !isRead { left.push(x) }
+  const l = w.lentAt[at]
+  if l == null {
+    const n = nodeAt(at)
+    // An element is part of what it is taken out of.
+    if !isPart && n is Index { useLent(w, n.idxArr, to, false) }
+    return
   }
-  w.writes.push(...left.reversed())
+  if to >= 0 && (w.givesBack || mayFill(w.ts, to, false, [])) {
+    l.writes = true
+    return
+  }
+  // What may be written in turn, the use of the part tells.
+  if !isPart || !mayFill(w.ts, l.asks[0].value, true, []) { l.reads = true }
+}
+
+// What the walk wrote, with each read that a use may write through and each whose use nothing tells.
+export function writesOfWalk(w: Walk): Write[] {
+  const out = w.writes.slice(0)
+  for l in w.lentReads {
+    if l.writes || !l.reads { out.push(...l.asks) }
+  }
+  return out
 }
 
 // Logs that a value of type `ty` went to field `name` of a record, `NEVER` where that isn't told.

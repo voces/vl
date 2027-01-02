@@ -349,7 +349,7 @@ import {
   toSlot,
   twinsMeet,
   unbuilt,
-  unlends,
+  useLent,
   widen,
   widerOf,
   writtenLike,
@@ -662,7 +662,7 @@ function valued(w: Walk, node: i32, want: i32): Value {
     Ident => readName(w, n, node)
     Unary => unary(w, n, node)
     BinExpr => binary(w, n, node, want)
-    Call => callOf(w, n, node, want)
+    Call => calledIn(w, n, node, want)
     IfStmt => ifValue(w, n, node, want)
     StrLit => literalText(n.strText)
     CharLit => character(n)
@@ -1229,6 +1229,15 @@ function isPlace(w: Walk, n: BinExpr, at: i32): boolean {
   return false
 }
 
+// What a call is given isn't what it gives back.
+function calledIn(w: Walk, n: Call, node: i32, want: i32): Value {
+  const around = w.givesBack
+  w.givesBack = false
+  const v = callOf(w, n, node, want)
+  w.givesBack = around
+  return v
+}
+
 // `used` says that something reads the value of the assignment. A step adds what its field or element held to
 // `held`.
 function assignment(
@@ -1485,7 +1494,7 @@ function element(w: Walk, n: Index, node: i32): Value {
   if isStr(w, o.ty) || w.i.types.length > 0 {
     finds(w, node, isStr(w, o.ty), plainly("reads byte", STR, node, ""))
   }
-  unlends(w, n.idxArr, true)
+  useLent(w, n.idxArr, -1, true)
   const p = placeOf(w, n, asOne(w, lookedAt(w, o, -1)), false)
   w.ready.delete(n.idxIndex)
   if p == null { return noValue() }
@@ -1549,10 +1558,10 @@ function partOf(w: Walk, x: Value, name: string, of: i32, node: i32): Value {
   } else if isStr(w, v.ty) && name == "length" {
     return lengthOf(w, v)
   } else if isListy(w, v.ty) {
-    unlends(w, of, false)
+    useLent(w, of, -1, false)
     return listField(w, v, name, node)
   } else if isKeyed(w, v.ty) || isMaps(w, v.ty) {
-    unlends(w, of, false)
+    useLent(w, of, -1, false)
     return mapField(w, v, name, node)
   } else {
     return fieldRead(w, v, name, of, node)
@@ -1725,8 +1734,8 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
   w.b.node = node
   const none = if l.ty == VOID { n.binLeft } else if r.ty == VOID { n.binRight } else { -1 }
   if compares || n.binIdent != 0 {
-    unlends(w, n.binLeft, false)
-    unlends(w, n.binRight, false)
+    useLent(w, n.binLeft, -1, false)
+    useLent(w, n.binRight, -1, false)
   }
   if n.binIdent != 0 {
     if none >= 0 { return valueless(w, none) }
@@ -3557,6 +3566,7 @@ function isNothing(w: Walk, n: BinExpr, at: i32, node: i32): Value {
     && !hasIdentity(w, v.ty) {
     return noIdentity(w, own.ty, n, node)
   }
+  useLent(w, at, -1, false)
   const m = v.maybe
   if mayBeAny(w, v) { return unbuilt(w, node, ANY_TEST) }
   if !isGone(v.ty) || m != null {
