@@ -36,6 +36,7 @@ import {
   NOTHING,
   NULL,
   STR,
+  TypeNode,
   Types,
   U32,
   U64,
@@ -69,6 +70,7 @@ import {
 import {
   areReadApart,
   functionsIn,
+  holdsChoice,
   holdsFunc,
   isAny,
   isKnown,
@@ -83,6 +85,7 @@ import {
 } from "./fits"
 import {
   fill,
+  forgetNumber,
   given,
   givenShown,
   hasRest,
@@ -91,6 +94,7 @@ import {
   isShown,
   meetOpens,
   namesOpen,
+  openIn,
   ownerOf,
   usedIn,
 } from "./opens"
@@ -144,6 +148,7 @@ import {
   isGone,
   moreFields,
   twinsMeet,
+  withSmalls,
 } from "./walk_state"
 import {
   KEPT_ANY,
@@ -195,8 +200,212 @@ export function remade(w: Walk, v: Value, to: i32): boolean {
     return true
   }
   // Only a literal where it is written may leave a field out (T4.4).
-  return !(v.read != null && leavesOut(w.ts, m.ty, split(w.ts, to, NULL).no))
-    && madeAgain(w, m, v.ty, to)
+  if v.read != null && leavesOut(w.ts, m.ty, split(w.ts, to, NULL).no)
+    || !madeAgain(w, m, v.ty, to) {
+    return false
+  }
+  if v.read == null
+    && mayLack(w.ts, to, ownType(w, m), Set())
+    && hasFieldsOf(w.ts, to, ownType(w, m), true, Map()) {
+    inPlace(w, m)
+  }
+  return true
+}
+
+// Notes that `m` has its type from where it is written.
+function inPlace(w: Walk, m: Made) {
+  for k in m.at {
+    const h = holderOf(w, k)
+    const t = h.raised[k] ?? NEVER
+    if t != NEVER
+      && mayTell(w, h)
+      && !(h.compared[besideFact(k)] ?? []).includes(t) {
+      noteCompared(h, besideFact(k), [NEVER, t])
+    }
+  }
+}
+
+// Whether the literal at `node` has its type from where it is written, by `==` or by its place, and not by uses of a
+// variable. Each record in it goes to a member with all of its fields then (T4.4).
+export function isGivenInPlace(w: Walk, node: i32): boolean {
+  const t = w.i.raised[factAt(w, node)]
+  return t != null
+    && (w.i.compared[besideFact(factAt(w, node))] ?? []).includes(t)
+}
+
+// Whether that type is also that of other literals, which one call took beside this one: it is of the whole type then.
+export function isTied(w: Walk, node: i32): boolean {
+  return (w.i.compared[besideFact(factAt(w, node))] ?? []).length > 2
+}
+
+// Whether each record in a `have` has a member of `to` that declares all of its fields and takes them as they are, or for
+// `isNew` as those of a literal. `seen` has the answers so far.
+function hasFieldsOf(
+  ts: Types,
+  to: i32,
+  have: i32,
+  isNew: boolean,
+  seen: Map<i64, boolean>,
+): boolean {
+  if same(ts, have, to) { return true }
+  const here = pairKey(have, to)
+  const had = seen[here]
+  if had != null { return had }
+  // A type inside itself goes where its own pair does.
+  seen[here] = true
+  const ks = membersOf(ts, to).map(
+    (k) => kindOf(ts, rootOf(ts, knownAs(ts, k))),
+  )
+  const all = membersOf(ts, have).every((m) => {
+    const n = kindOf(ts, m)
+    if n.form == "list" {
+      return ks.some(
+        (k) => k.form == "list" && hasFieldsOf(ts, k.kids[0], n.kids[0], isNew, seen),
+      )
+    }
+    if n.form != "record" {
+      const how = deliver(ts, m, to, isNew).how
+      return how == "asIs" || isNew && how != "refused"
+    }
+    return ks.some((k) => k.form == "record" && declares(ts, k, n, isNew, seen))
+  })
+  seen[here] = all
+  return all
+}
+
+// The same of one record `n` for member `k`, which has no other field that needs a value.
+function declares(
+  ts: Types,
+  k: TypeNode,
+  n: TypeNode,
+  isNew: boolean,
+  seen: Map<i64, boolean>,
+): boolean {
+  for name, i in n.names {
+    const at = k.names.indexOf(name)
+    if at < 0 || !hasFieldsOf(ts, k.kids[at], n.kids[i], isNew, seen) {
+      return false
+    }
+  }
+  return !k.names
+    .mapIndexed((name, i) => n.names.includes(name) || mayBeNull(ts, k.kids[i]))
+    .includes(false)
+}
+
+// Whether a member of `to`, or of a type in it, lacks a field of a record in a `have` that may go there.
+function mayLack(ts: Types, to: i32, have: i32, seen: Set<i64>): boolean {
+  const here = pairKey(have, to)
+  if same(ts, have, to) || seen.has(here) { return false }
+  seen.add(here)
+  const ks = membersOf(ts, to).map(
+    (k) => kindOf(ts, rootOf(ts, knownAs(ts, k))),
+  )
+  return membersOf(ts, have).some((m) => {
+    const n = kindOf(ts, m)
+    return ks.some(
+      (k) => k.form == n.form
+        && (n.form == "list" && mayLack(ts, k.kids[0], n.kids[0], seen)
+        || n.form == "record" && lacksOne(ts, k, n, seen)),
+    )
+  })
+}
+
+function lacksOne(
+  ts: Types,
+  k: TypeNode,
+  n: TypeNode,
+  seen: Set<i64>,
+): boolean {
+  for name, i in n.names {
+    const at = k.names.indexOf(name)
+    if at < 0 || mayLack(ts, k.kids[at], n.kids[i], seen) { return true }
+  }
+  return false
+}
+
+// Whether the literals in `v`, which meet a union only once they are made, are made for `place` from the next round on, as
+// where the place is known from the start: each goes to the member that `records.vl:declaring` picks. Those that share a type,
+// as the arms of a choice or the arguments of one type parameter, are all made there, or none.
+export function madeWhole(w: Walk, v: Value, place: i32): boolean {
+  const arms = v.arms
+  if v.read != null
+    || arms == null && v.made == null
+    || same(w.ts, v.ty, place)
+    || !holdsChoice(w.ts, place) {
+    return false
+  }
+  const own = arms ?? (if v.made == null { [] } else { [v.made] })
+  const all = if w.tied.length == 0 { own } else { withTied(w, own) }
+  // One of a member's own type, with no field less than what is written, is made there.
+  const isThere = (m: Made) => kindOf(w.ts, v.ty).names.length == kindOf(w.ts, m.ty).names.length
+    && membersOf(w.ts, place).some((k) => same(w.ts, k, v.ty))
+  if all.every((m) => m.lists.length == 0 && isThere(m))
+    || !all.some((m) => mayLack(w.ts, place, ownType(w, m), Set()))
+    || all.every((m) => hasFieldsOf(w.ts, v.ty, ownType(w, m), true, Map()))
+      && hasFieldsOf(w.ts, place, v.ty, false, Map())
+    || !all.every((m) => goesWhole(w, m, place)) {
+    return false
+  }
+  for m in all { raiseWhole(w, m, place) }
+  if all.length > own.length {
+    for m in all {
+      for k in m.at {
+        noteCompared(holderOf(w, k), besideFact(k), [NEVER, place, place])
+      }
+    }
+  }
+  return true
+}
+
+// `all`, and what calls took beside one of them (`Walk.tied`).
+function withTied(w: Walk, all: Made[]): Made[] {
+  const out = all.slice(0, all.length)
+  for m in all {
+    for k in m.at { out.push(...(w.tied[k] ?? [])) }
+  }
+  return out
+}
+
+// Whether `m` can be made for `place`, with all of its fields.
+function goesWhole(w: Walk, m: Made, place: i32): boolean {
+  const ts = w.ts
+  // One that a new list hands out is made with that.
+  if m.lists.length > 0 {
+    return m.at.length == 0
+      && m.lists.every(
+      (l) => goesWhole(w, l.made, withElement(ts, l.ty, place)),
+    )
+  }
+  return m.at.length > 0
+    && hasFieldsOf(ts, place, ownType(w, m), true, Map())
+    && m.at.every((k) => {
+    const h = holderOf(w, k)
+    // What the arms of a choice said of each other gives way, once.
+    return canChange(w, h)
+      && mayTell(w, h)
+      && (h.raised[k] == null || !m.named && !h.compared.has(besideFact(k)))
+  })
+    && membersOf(ts, place).some(
+    (k) => m.held.every((h) => staysAt(ts, h, k)),
+  )
+}
+
+// The type of new `m`, with what is known of each number and text in it.
+function ownType(w: Walk, m: Made): i32 {
+  return withSmalls(w, m) ?? m.exact ?? m.ty
+}
+
+function raiseWhole(w: Walk, m: Made, place: i32) {
+  for l in m.lists { raiseWhole(w, l.made, withElement(w.ts, l.ty, place)) }
+  for k in m.at {
+    const h = holderOf(w, k)
+    // What is written in it has its own place then.
+    if h === w.i && w.copies.length == 0 { forget(w, k) }
+    h.raised[k] = place
+    changed(w, h)
+    if h === w.i { w.opens.remakes = true }
+  }
+  inPlace(w, m)
 }
 
 // Whether `node` only names or calls for `v`, which is made elsewhere.
@@ -309,6 +518,22 @@ function madeAgain(w: Walk, m: Made, have: i32, to: i32): boolean {
   return true
 }
 
+// Takes back what earlier rounds gave the parts of the expression at `node`.
+function forget(w: Walk, node: i32) {
+  const last = factAt(w, node)
+  const first = last - (node - firstNode(node))
+  for k in w.i.raised.keys() {
+    const at = if k < -1 { besideFact(k) } else { k }
+    if at >= first && at <= last { w.i.raised.delete(k) }
+  }
+  if w.i.compared.length > 0 {
+    for k in w.i.compared.keys() {
+      const at = if k < -1 { besideFact(k) } else { k }
+      if at >= first && at <= last { w.i.compared.delete(k) }
+    }
+  }
+}
+
 // Makes each `m` of `all`, which the expression at `node` makes, at its `t` in the next round, or says that nothing
 // changes. What an earlier round gave the parts of the expression, where nothing asked for a type, is found anew. Only `==`
 // asks, and `isTold` says so of each `m` in the next rounds.
@@ -325,18 +550,7 @@ export function madeInstead(
   if go.every((x) => x.m.at.every((k) => holderOf(w, k).raised[k] == x.t)) {
     return false
   }
-  const last = factAt(w, node)
-  const first = last - (node - firstNode(node))
-  for k in w.i.raised.keys() {
-    const at = if k < -1 { besideFact(k) } else { k }
-    if at >= first && at <= last { w.i.raised.delete(k) }
-  }
-  if w.i.compared.length > 0 {
-    for k in w.i.compared.keys() {
-      const at = if k < -1 { besideFact(k) } else { k }
-      if at >= first && at <= last { w.i.compared.delete(k) }
-    }
-  }
+  forget(w, node)
   for x in go {
     for k in x.m.at {
       const h = holderOf(w, k)
@@ -398,7 +612,10 @@ function findMade(
     if !canChange(w, h)
       || had != null
         && deliver(w.ts, had, t, true).how == "refused"
-        && !becomesNamed(w.ts, had, t) {
+        && !becomesNamed(w.ts, had, t)
+        // Of a whole place, one type in it may say more.
+        && !((h.compared[besideFact(k)] ?? []).includes(had)
+        && deliver(w.ts, t, had, false).how != "refused") {
       return false
     }
     all.push({ at: k, ty: t })
@@ -492,9 +709,31 @@ export function noteRises(w: Walk) {
   if w.opens.shared { w.run.stale = true }
 }
 
+// Has the open parts of place `slot` take no type from a number written out in this round, nor from a look at them: the
+// next one finds the type of a value that goes there (`outdated.vl:isForNow`).
+export function leavesOpen(w: Walk, slot: i32) {
+  for p in openIn(w.opens, slot) {
+    forgetNumber(w.opens, p)
+    w.run.unsure.add(partName(w, p))
+  }
+}
+
+function partName(w: Walk, p: i32): string {
+  return "part " + intText(given(w.opens, p))
+}
+
 // A value of type `have` goes to a place of type `want`, or meets one there: each says what the parts
 // of the other are that no use gave a type yet.
 export function meets(w: Walk, have: i32, want: i32, by: OpenBy, node: i32) {
+  // Code that is dead in this round may be so only because such a variable is still null.
+  if w.run.unsure.length > 0
+    && (by == "number" || by == "view")
+    && (!w.live
+      || openIn(w.opens, have)
+      .concat(openIn(w.opens, want))
+      .some((p) => w.run.unsure.has(partName(w, p)))) {
+    return
+  }
   if by != "view" && node >= 0 {
     // What goes to a place is used there, also where the place tells it nothing.
     if isOpen(w.opens, have) {
@@ -827,6 +1066,7 @@ function deliveredNow(
     fault(w, node, torn)
     return v.op
   }
+  if madeWhole(w, v, to) { return v.op }
   const isElse = v.made != null && v.made.parts == null
   const d = arrive(
     w.ts,

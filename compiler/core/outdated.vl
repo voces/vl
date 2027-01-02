@@ -1,0 +1,46 @@
+// What a round says of a variable that begins as null and gets its first value in the same round (numbers.md).
+
+import { Ident } from "../ast"
+import { Instance } from "./record"
+import { isNullAlone } from "./shapes"
+import { NULL, intText } from "./table"
+import { sharedNamed } from "./tops"
+import { nodeAt, nodeChildren } from "./tree"
+import { factIn, keeperOf } from "./values"
+import { Binding, Value, Walk, bindingOf, sizesOf } from "./walk_state"
+
+// Whether `b` is known as null alone here and holds more from the next round on.
+function isOutdated(w: Walk, b: Binding): boolean {
+  if b.written || b.fixed || b.node < 0 || !isNullAlone(w.ts, b.ty) {
+    return false
+  }
+  const h = keeperOf(w, b, b.node)
+  const next = h.raised[factIn(w, h, b.node)] ?? NULL
+  return !isNullAlone(w.ts, next) || w.run.unsure.has(unsureName(h, b.node))
+}
+
+// Whether `v`, a number written out at `node`, stands beside a variable that holds more from the next round on, as the 0 in
+// `b ?? 0`: then it says nothing of the place that it goes to.
+export function isForNow(w: Walk, v: Value, node: i32): boolean {
+  return v.tree != null && readsOutdated(w, node)
+}
+
+function readsOutdated(w: Walk, node: i32): boolean {
+  // A part that is left out, as a type that is not written.
+  if node < 0 { return false }
+  const n = nodeAt(node)
+  if n is Ident {
+    const b = bindingOf(w, n.identName) ?? sharedNamed(w, n.identName)
+    return b != null && isOutdated(w, b)
+  }
+  return nodeChildren(node).some((k) => readsOutdated(w, k))
+}
+
+// Notes that `b`, null alone so far, gets a number that `isForNow`.
+export function noteUnsure(w: Walk, b: Binding) {
+  w.run.unsure.add(unsureName(keeperOf(w, b, b.node), b.node))
+}
+
+function unsureName(h: Instance, node: i32): string {
+  return sizesOf(h) + " " + intText(node)
+}
