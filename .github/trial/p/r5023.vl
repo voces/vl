@@ -1,0 +1,147 @@
+import { background } from "std:thread"
+import { cancel } from "std:task"
+import { every } from "std:timer"
+import { parallel, parallelInto } from "std:thread"
+import { panic } from "std:panic"
+import { Buffer, bufferMark, bufferPeak, bufferRelease } from "std:buffer"
+let size = 0
+function traces(): i32 {
+  size += 1000
+  const mark = bufferMark()
+  const b = Buffer(size * 8)
+  let h = bufferPeak()
+  for i in 0 until size { h = mix(h, b.loadI32(i * 8)) }
+  for i in 0 until size { b.storeI32(i * 8, 0x1234567) }
+  bufferRelease(mark)
+  return h
+}
+type Rng = { v: i32 }
+function next(r: Rng): i32 {
+  r.v = (r.v * 1103515245 + 12345) & 0x7fffffff
+  return r.v ~/ 4096
+}
+function mix(a: i32, b: i32): i32 { return (a * 31 + b) ^ (a >>> 7) }
+function textHash(s: string): i32 {
+  let h = 9
+  for b in s.bytes() { h = mix(h, b as i32) }
+  return h
+}
+type T1 = u32
+function mk1(r: Rng): T1 { return (next(r) as% u32) * 2 }
+function h1(x: T1): i32 { return x as% i32 }
+type T2 = f32
+function mk2(r: Rng): T2 { return ((next(r) % 1000) as f32) / 3.0 }
+function h2(x: T2): i32 { return textHash("\{x}") }
+type T3 = u8
+function mk3(r: Rng): T3 { return next(r) as% u8 }
+function h3(x: T3): i32 { return x as i32 }
+type T4 = u8
+function mk4(r: Rng): T4 { return next(r) as% u8 }
+function h4(x: T4): i32 { return x as i32 }
+type T0 = { f0: T1, f1: T2, f2: T3, f3: T4 }
+function mk0(r: Rng): T0 { return { f0: mk1(r), f1: mk2(r), f2: mk3(r), f3: mk4(r) } }
+function h0(x: T0): i32 {
+  let h = 4
+  h = mix(h, h1(x.f0))
+  h = mix(h, h2(x.f1))
+  h = mix(h, h3(x.f2))
+  h = mix(h, h4(x.f3))
+  return h
+}
+type T6 = u32
+function mk6(r: Rng): T6 { return (next(r) as% u32) * 2 }
+function h6(x: T6): i32 { return x as% i32 }
+type T7 = u8
+function mk7(r: Rng): T7 { return next(r) as% u8 }
+function h7(x: T7): i32 { return x as i32 }
+type T8 = u32
+function mk8(r: Rng): T8 { return (next(r) as% u32) * 2 }
+function h8(x: T8): i32 { return x as% i32 }
+type T9 = f64
+function mk9(r: Rng): T9 { return (next(r) as f64) / 7.0 }
+function h9(x: T9): i32 { return textHash("\{x}") }
+type T5 = { f0: T6, f1: T7, f2: T8, f3: T9 }
+function mk5(r: Rng): T5 { return { f0: mk6(r), f1: mk7(r), f2: mk8(r), f3: mk9(r) } }
+function h5(x: T5): i32 {
+  let h = 4
+  h = mix(h, h6(x.f0))
+  h = mix(h, h7(x.f1))
+  h = mix(h, h8(x.f2))
+  h = mix(h, h9(x.f3))
+  return h
+}
+type Input = { x: T0, stop: i32, work: i32 }
+function job(q: Input, i: i32): T5 {
+  let h = h0(q.x)
+  for k in 0 until q.work { h = mix(h, k ^ i) }
+  if q.stop > 0 && i % q.stop == q.stop - 1 { panic("stopped at \{i} with \{h}") }
+  return mk5({ v: (h ^ i) & 0xffffff })
+}
+export function run(s: i32, n: i32, stop: i32, work: i32): i32 {
+  const q: Input = { x: mk0({ v: s }), stop, work }
+  let h = 1
+  for v in parallel(n, q, job) { h = mix(h, h5(v)) }
+  return mix(h, traces())
+}
+type World = { q: Input, items: readonly T5[] }
+const items: T5[] = []
+function job2(w: World, i: i32): T5 {
+  let h = h0(w.q.x)
+  for k in 0 until w.q.work { h = mix(h, k ^ i) }
+  h = mix(h, h5(w.items[(i + 1) % w.items.length]))
+  if w.q.stop > 0 && i % w.q.stop == w.q.stop - 1 { panic("stopped at \{i} with \{h}") }
+  return mk5({ v: (h ^ i) & 0xffffff })
+}
+export function into(s: i32, n: i32, stop: i32, work: i32): i32 {
+  while items.length > 0 { items.pop() }
+  for i in 0 until n { items.push(mk5({ v: s + i })) }
+  parallelInto(items, { q: { x: mk0({ v: s }), stop, work }, items }, job2)
+  return mix(state(), traces())
+}
+export function state(): i32 {
+  let h = 1
+  for v in items { h = mix(h, h5(v)) }
+  return h
+}
+type BI = { q: Input, i: i32 }
+function bjob(w: BI): T5 { return job(w.q, w.i) }
+const got: Map<i32, i32> = Map()
+const toCancel: (() => void)[] = []
+let left = 0
+let wrong = 0
+function endAll() {
+  let h = 7
+  for k in 0 until 60 { h = mix(h, got[k] ?? -5) }
+  print(h)
+  print(traces())
+  print(wrong)
+  background(bjob, { q: { x: mk0({ v: 5023 }), stop: 2, work: 50 }, i: 1 }).onDone((v) => { print("no stop") })
+}
+function one(k: i32) {
+  const t = background(bjob, { q: { x: mk0({ v: 5023 + k }), stop: 0, work: (k % 5) * 3000 }, i: k })
+  if k % 7 == 3 {
+    let isOff = false
+    t.onDone((_v) => { if isOff { wrong += 1 } })
+    toCancel.push(() => { isOff = true
+      t.cancel() })
+    return
+  }
+  left += 1
+  t.onDone((v) => {
+    got[k] = h5(v)
+    left -= 1
+    if left == 0 && k >= 0 && all { endAll() }
+  })
+}
+let all = false
+let at = 0
+every(1, (t) => {
+  while toCancel.length > 0 { const f = toCancel.pop()
+    if f != null { f() } }
+  for _ in 0 until 6 { one(at)
+    at += 1 }
+  if at == 60 { all = true
+    t.cancel()
+    while toCancel.length > 0 { const f = toCancel.pop()
+      if f != null { f() } } }
+})

@@ -1,0 +1,51 @@
+
+import { panic } from "std:panic"
+import { background } from "std:thread"
+import { cancel } from "std:task"
+import { every } from "std:timer"
+type In = { k: i32, name: string, stop: boolean }
+type Out = { k: i32, all: string[] }
+function job(q: In): Out {
+  const all: string[] = []
+  let k = q.k
+  for j in 0 until 3000 {
+    k = (k * 31 + j) & 0xffffff
+    if j % 30 == 0 { all.push("\{q.name}-\{k}") }
+  }
+  if q.stop { panic("stopped at \{k}") }
+  return { k, all }
+}
+let left = 0
+let wrong = 0
+let made = 0
+let ends: (() => void)[] = []
+function one(k: i32) {
+  const task = background(job, { k, name: "job \{k}", stop: false })
+  if k % 4 == 3 {
+    let isOff = false
+    task.onDone((_r) => { if isOff { wrong += 1 } })
+    const end = () => { isOff = true
+      task.cancel() }
+    if k % 8 == 3 { end() } else { ends.push(end) }
+    return
+  }
+  left += 1
+  task.onDone((r) => {
+    left -= 1
+    const want = job({ k, name: "job \{k}", stop: false })
+    if r.k != want.k || r.all.length != 100 || r.all[99] != want.all[99] { wrong += 1 }
+    if left == 0 && made == 400 {
+      print("wrong: \{wrong}")
+      background(job, { k: 1, name: "", stop: true }).onDone((_r) => { print("no stop") })
+    }
+  })
+}
+every(1, (t) => {
+  for end in ends { end() }
+  ends = []
+  for _ in 0 until 20 {
+    made += 1
+    one(made)
+  }
+  if made == 400 { t.cancel() }
+})
