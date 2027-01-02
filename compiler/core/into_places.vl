@@ -18,6 +18,7 @@ import {
 } from "./code"
 import {
   Binding,
+  Lent,
   OpenBy,
   SETTLED,
   Write,
@@ -122,6 +123,7 @@ import {
   heldAt,
   holdsMark,
   isView,
+  mayFill,
   oneFunc,
   openedType,
   provedAs,
@@ -446,7 +448,8 @@ function usedAt(w: Walk, t: i32, with_: i32, node: i32, hears: boolean) {
   )
 }
 
-// Whether the built-in method `name` of a list, a map or a set writes to it.
+// Whether the built-in method `name` of a list, a map or a set writes to it. One that does and isn't here could change a
+// `readonly` list that a test found (`useLent`).
 export function isWriter(name: string): boolean {
   return ["push", "pop", "clear", "set", "add", "delete"].includes(name)
 }
@@ -738,6 +741,7 @@ function deliveredNow(
     endAside(w.b, at)
   }
   if isGone(v.ty) || isGone(to) { return v.op }
+  if text >= 0 { useLent(w, text, to, false) }
   // In a walk of the text, something unknown goes to any place, as a call may have what fits there.
   if w.i.asText && holdsMark(w.ts, v.ty) { return v.op }
   const e = w.run.exact
@@ -1479,7 +1483,7 @@ export function wrote(w: Walk, to: i32, name: string, v: Value, node: i32) {
         name,
         value: given(w.opens, v.ty),
         node,
-        isRead: false,
+        kind: "write",
       },
     )
   }
@@ -1502,7 +1506,7 @@ export function comesAs(w: Walk, t: i32, x: i32, node: i32) {
 export function readAsOne(w: Walk, node: i32, had: i32) {
   if w.writes.length == had { return }
   const at = bare(node)
-  const asks = (x: Write) => !x.isRead
+  const asks = (x: Write) => x.kind != "read"
     || x.node != at
     || membersOf(w.ts, x.to).some((m) => isNew(w.ts, slotType(w.ts, m)))
   const left = w.writes.slice(had, w.writes.length).filter(asks)
@@ -1526,9 +1530,67 @@ export function readsBy(w: Walk, t: i32, name: string, one: i32, node: i32) {
       name,
       value: given(w.opens, one),
       node,
-      isRead: true,
+      kind: "read",
     },
   )
+}
+
+// Logs that read `node` of field `name` of a value of type `t` gives code a `value` that it may write to. Only a record that
+// is read from a place may come from elsewhere. `useLent` says what the code does.
+export function lends(w: Walk, t: i32, name: string, value: i32, node: i32) {
+  const asks: Write[] = []
+  for m in membersOf(w.ts, t) {
+    const to = given(w.opens, m)
+    if sortOf(w.ts, to) != "held" { continue }
+    asks.push({ to, name, value: given(w.opens, value), node, kind: "lent" })
+  }
+  if asks.length == 0 { return }
+  const l: Lent = { asks, reads: false, writes: false }
+  w.lentReads.push(l)
+  w.lentAt[bare(node)] = l
+}
+
+// Makes one of the reads at `node` that are logged after the first `had`: one for each type that the record may have.
+export function lendsOnce(w: Walk, node: i32, had: i32) {
+  if w.lentReads.length <= had + 1 { return }
+  const all = w.lentReads.slice(had, w.lentReads.length)
+  const asks: Write[] = []
+  for l in all { asks.push(...l.asks) }
+  const one: Lent = { asks, reads: false, writes: false }
+  w.lentReads = w.lentReads.slice(0, had)
+  w.lentReads.push(one)
+  w.lentAt[bare(node)] = one
+}
+
+// A use of what read `node` gives, which goes to a place of type `to`, or that the code only reads where that is -1. `isPart`:
+// it gets what is inside.
+export function useLent(w: Walk, node: i32, to: i32, isPart: boolean) {
+  if w.lentAt.length == 0 { return }
+  const at = bare(node)
+  const l = w.lentAt[at]
+  if l == null {
+    const n = nodeAt(bare(node))
+    // An element is part of what it is taken out of.
+    if !isPart && n is Index { useLent(w, n.idxArr, to, false) }
+    return
+  }
+  if to >= 0 && (w.givesBack || mayFill(w.ts, to, false, [])) {
+    l.writes = true
+    return
+  }
+  // What may be written in turn, the use of the part tells.
+  if !isPart || !l.asks.some((x) => mayFill(w.ts, x.value, true, [])) {
+    l.reads = true
+  }
+}
+
+// What the walk wrote, with each read that a use may write through and each whose use nothing tells.
+export function writesOfWalk(w: Walk): Write[] {
+  const out = w.writes.slice(0)
+  for l in w.lentReads {
+    if l.writes || !l.reads { out.push(...l.asks) }
+  }
+  return out
 }
 
 // Logs that a value of type `ty` went to field `name` of a record, `NEVER` where that isn't told.
