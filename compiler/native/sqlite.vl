@@ -45,6 +45,7 @@ const names = [
   "sqlite3_malloc",
   "sqlite3_free",
   "memcpy",
+  "sqlite3_libversion_number",
 ]
 const OPEN = 0
 const CLOSE = 1
@@ -78,10 +79,15 @@ const SCRIPT = 31
 const TAKE = 32
 const GIVE = 33
 const COPY = 34
+const VERSION = 35
 
 const IS_ROW = 100
 const IS_DONE = 101
 const IS_TEXT = 3
+// The number of a call that was stopped, as `isLate` has SQLite do.
+const IS_STOPPED = 9
+// The first version that says when it has made a statement anew.
+const OLDEST = 3020000
 // Has SQLite copy a value before its call ends.
 const COPIES: i64 = -1
 // After how many of its steps SQLite asks whether it is late.
@@ -98,10 +104,14 @@ let late: i64 = 0
 type Table = { at: i64[], free: i32[] }
 const databases: Table = { at: [], free: [] }
 const statements: Table = { at: [], free: [] }
-// The database of each statement and whether it is a pragma, and how many nanoseconds a call of each database may take, 0 for any.
+// The database of each statement and whether it is a pragma.
 const owners: i64[] = []
 const pragmas: boolean[] = []
+// How many nanoseconds a call of each database may take, 0 for any, and how many milliseconds it may wait for a lock.
 const limits: i64[] = []
+const waits: i64[] = []
+// By when the running call has to end, as `late` says it.
+let ends: i64 = 0
 
 let code = 0
 let fault = ""
@@ -133,6 +143,20 @@ function lacks(why: string): i32 {
   return -1
 }
 
+// Uses each part of SQLite once, in the copy of the program that tries it.
+function tries(f: readonly i64[]) {
+  const path = ":memory:\0".bytes()
+  const sql = "create table t(x); insert into t values (1); select x + 1 from t\0".bytes()
+  const at = call(f[TAKE], 8)
+  if at == 0
+    || call(f[OPEN], __bytes_address__(path), at, 0x8006) as% i32 != 0 {
+    return
+  }
+  const db = longAt(at)
+  call(f[SCRIPT], db, __bytes_address__(sql))
+  call(f[CLOSE], db)
+}
+
 function load(file: string): boolean {
   if found.length > 0 {
     if file == from { return true }
@@ -147,10 +171,17 @@ function load(file: string): boolean {
       hint: "install it, for example with `apt-get install libsqlite3-0` or `apk add sqlite-libs`",
       functions: names,
     },
-    (f) => { call(f[TAKE], 8) },
+    tries,
   )
   if all is string {
     lacks(all)
+    return false
+  }
+  const version = call(all[VERSION]) as% i32
+  if version < OLDEST {
+    lacks(
+      "`std:sqlite` needs SQLite 3.20 or later, and `\{file}` is \{version ~/ 1000000}.\{version ~/ 1000 % 1000}",
+    )
     return false
   }
   out = call(all[TAKE], 24)
@@ -182,7 +213,10 @@ export function sqlite_open(
     return -1
   }
   const id = add(databases, db)
-  if id == limits.length { limits.push(0) }
+  if id == limits.length {
+    limits.push(0)
+    waits.push(0)
+  }
   limits[id] = 0
   return id
 }
@@ -200,6 +234,7 @@ export function sqlite_close(id: i32): i32 {
 export function sqlite_limits(id: i32, wait: i32, limit: i32): i32 {
   const db = atOf(databases, id)
   call(found[PATIENCE], db, wait as i64)
+  waits[id] = wait as i64
   limits[id] = limit as i64 * 1000000
   if limit > 0 {
     call(found[WATCH], db, STEPS, __late_check__(), late)
@@ -209,12 +244,27 @@ export function sqlite_limits(id: i32, wait: i32, limit: i32): i32 {
   return 0
 }
 
-export function sqlite_begin(id: i32): i32 {
-  if limits[id] > 0 {
+// Stops the running call if its time is over.
+function onTime(id: i32): i32 {
+  if limits[id] == 0 || steadyNanos() < ends { return 0 }
+  code = IS_STOPPED
+  return -1
+}
+
+export function sqlite_begin(id: i32, isNew: i32): i32 {
+  if limits[id] == 0 { return 0 }
+  const now = steadyNanos()
+  if isNew != 0 {
+    ends = now + limits[id]
     const b = zeros(8)
-    putLong(b, 0, steadyNanos() + limits[id])
+    putLong(b, 0, ends)
     call(found[COPY], late, __bytes_address__(b), 8)
+  } else if now >= ends {
+    return onTime(id)
   }
+  const left = (ends - now) ~/ 1000000
+  const wait = if left < waits[id] { left } else { waits[id] }
+  call(found[PATIENCE], atOf(databases, id), wait)
   return 0
 }
 
@@ -222,7 +272,7 @@ export function sqlite_begin(id: i32): i32 {
 export function sqlite_script(id: i32, sql: readonly u8[], isOurs: i32): i32 {
   const db = atOf(databases, id)
   if isOurs == 0 {
-    return walk(db, sql, (s, _) => {
+    return walk(db, sql, false, (s, _) => {
       if call(found[ABOUT], s) as% i32 != 0 {
         call(found[FINALIZE], s)
         return -5
@@ -231,7 +281,7 @@ export function sqlite_script(id: i32, sql: readonly u8[], isOurs: i32): i32 {
       while r == IS_ROW { r = call(found[STEP], s) as% i32 }
       const gives = if r == IS_DONE { 0 } else { failed(db) }
       call(found[FINALIZE], s)
-      return gives
+      return if gives == 0 { onTime(id) } else { gives }
     })
   }
   const b: u8[] = [...sql, 0]
@@ -245,34 +295,82 @@ export function sqlite_count(id: i32, what: i32): i32 {
 // The statements that begin or end a transaction, which `std:sqlite` does itself.
 const OWN = ["begin", "commit", "end", "rollback", "savepoint", "release"]
 
-// The first word at `from` in the SQL `b`, in small letters, behind what SQLite skips: spaces, comments and the mark 0xfeff.
-function firstWord(b: readonly u8[], from: i32): string {
-  const at = (i: i32) => if i < b.length { b[i] as i32 } else { 0 }
+function byteAt(b: readonly u8[], i: i32): i32 {
+  return if i < b.length { b[i] as i32 } else { 0 }
+}
+
+// Where the comment at `i` in the SQL `b` ends, or `i` if there is none.
+function pastComment(b: readonly u8[], i: i32): i32 {
+  let to = i
+  if byteAt(b, i) == '-' && byteAt(b, i + 1) == '-' {
+    while to < b.length && byteAt(b, to) != '\n' { to += 1 }
+  } else if byteAt(b, i) == '/' && byteAt(b, i + 1) == '*' {
+    to += 3
+    while to < b.length && !(byteAt(b, to - 1) == '*' && byteAt(b, to) == '/') {
+      to += 1
+    }
+    to += 1
+  }
+  return to
+}
+
+// Where the next word begins at `from` or later, behind what SQLite skips: spaces, comments, empty statements and the mark 0xfeff.
+function pastBlank(b: readonly u8[], from: i32): i32 {
   let i = from
   while i < b.length {
-    if at(i) > 0 && at(i) <= ' ' || at(i) == ';' {
-      i += 1
-    } else if at(i) == 0xef && at(i + 1) == 0xbb && at(i + 2) == 0xbf {
-      i += 3
-    } else if at(i) == '-' && at(i + 1) == '-' {
-      while i < b.length && at(i) != '\n' { i += 1 }
-    } else if at(i) == '/' && at(i + 1) == '*' {
-      i += 3
-      while i < b.length && !(at(i - 1) == '*' && at(i) == '/') { i += 1 }
-      i += 1
-    } else {
-      break
-    }
+    const c = byteAt(b, i)
+    const isMark = c == 0xef
+      && byteAt(b, i + 1) == 0xbb
+      && byteAt(b, i + 2) == 0xbf
+    const to = if c > 0 && c <= ' ' || c == ';' { i + 1 } else if isMark { i + 3 } else { pastComment(b, i) }
+    if to == i { break }
+    i = to
   }
-  let end = i
-  while (at(end) | 32) >= 'a' && (at(end) | 32) <= 'z' { end += 1 }
-  return decodeUtf8Lossy(b.slice(i, end)).toLowerAscii()
+  return i
+}
+
+function pastWord(b: readonly u8[], from: i32): i32 {
+  let i = from
+  while (byteAt(b, i) | 32) >= 'a' && (byteAt(b, i) | 32) <= 'z' { i += 1 }
+  return i
+}
+
+// The first word at `from` or later, in small letters.
+function firstWord(b: readonly u8[], from: i32): string {
+  const i = pastBlank(b, from)
+  return decodeUtf8Lossy(b.slice(i, pastWord(b, i))).toLowerAscii()
+}
+
+// Whether `b` begins with a pragma, also one to explain, and goes on behind it. SQLite runs many pragmas as soon as it reads them,
+// so they have to be refused before.
+function hasMoreThanPragma(b: readonly u8[]): boolean {
+  let i = pastBlank(b, 0)
+  while ["explain", "query", "plan"].includes(firstWord(b, i)) {
+    i = pastBlank(b, pastWord(b, i))
+  }
+  if firstWord(b, i) != "pragma" { return false }
+  while i < b.length && byteAt(b, i) != ';' {
+    const c = byteAt(b, i)
+    const close = if c == '[' { ']' as i32 } else if c == '\'' || c == '"' || c == '`' { c } else { 0 }
+    if close != 0 {
+      i += 1
+      while i < b.length && byteAt(b, i) != close { i += 1 }
+    }
+    const to = pastComment(b, i)
+    i = if to == i { i + 1 } else { to }
+  }
+  return pastBlank(b, i) < b.length
 }
 
 // Hands each statement of `sql`, with its first word, to `use`, which finalizes it and gives 0 to go on. Any other number ends this
-// and is what it gives: -1 for an error of SQLite's, and -4 for a statement of `OWN`. SQLite gives the address where the next one
-// begins, so the text stands in C's memory.
-function walk(db: i64, sql: readonly u8[], use: (i64, string) => i32): i32 {
+// and is what it gives: -1 for an error of SQLite's, and -4 for a statement of `OWN`. Where there `isOne` only, -3 tells that more
+// follows, which SQLite then never reads. SQLite gives the address where the next one begins, so the text stands in C's memory.
+function walk(
+  db: i64,
+  sql: readonly u8[],
+  isOne: boolean,
+  use: (i64, string) => i32,
+): i32 {
   const b: u8[] = [...sql, 0]
   const size = b.length as i64
   const text = call(found[TAKE], size)
@@ -293,7 +391,9 @@ function walk(db: i64, sql: readonly u8[], use: (i64, string) => i32): i32 {
     }
     at = longAt(out + 8) - text
     const one = longAt(out)
-    if one != 0 { r = use(one, word) }
+    if one == 0 { continue }
+    r = use(one, word)
+    if isOne && r == 0 && pastBlank(sql, at as% i32) < sql.length { r = -3 }
   }
   call(found[GIVE], text)
   return r
@@ -302,23 +402,19 @@ function walk(db: i64, sql: readonly u8[], use: (i64, string) => i32): i32 {
 // The one statement of `sql`, or a number below 0: what `walk` gives, -2 if there is none and -3 if there are more.
 export function sqlite_prepare(id: i32, sql: readonly u8[]): i32 {
   const db = atOf(databases, id)
+  if hasMoreThanPragma(sql) { return -3 }
   let made: i64 = 0
   let isPragma = false
-  const r = walk(db, sql, (s, word) => {
-    if made != 0 {
-      call(found[FINALIZE], s)
-      return -3
-    }
+  const r = walk(db, sql, true, (s, word) => {
     made = s
     isPragma = word == "pragma"
     return 0
   })
-  if r != 0 || made == 0 {
-    if made == 0 { return if r == 0 { -2 } else { r } }
-    call(found[FINALIZE], made)
-    // What follows may rest on what the first would do.
-    return -3
+  if r != 0 {
+    if made != 0 { call(found[FINALIZE], made) }
+    return r
   }
+  if made == 0 { return -2 }
   const s = add(statements, made)
   if s == owners.length {
     owners.push(db)

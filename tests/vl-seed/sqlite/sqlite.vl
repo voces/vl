@@ -58,6 +58,23 @@ say(
   "second wrong",
   db.run("insert into items values ('sneaky', 1); selec broken"),
 )
+// SQLite runs such a pragma when it reads it, so what is refused here it never reads.
+const keys = "pragma foreign_keys = off"
+for sql in [
+  "select 1; \{keys}",
+  "\{keys}; select 1",
+  "/* ; */ \{keys} /* ; */; select 1",
+  "explain query plan \{keys}; \{keys}",
+  ";;\{keys} ;-- x\n selec",
+] {
+  say("refused", db.run(sql as Sql))
+  say("  keys", db.first<i32>("pragma foreign_keys"))
+}
+say("one pragma", db.first<i32>("pragma foreign_keys ; -- one\n ; /* ; */"))
+say(
+  "one with a `;` in it",
+  db.all<{ name: string }>("pragma table_info('no;ne') ; "),
+)
 say("second", db.run("insert into items values ('sneaky', 1); select 1"))
 say("empty tail", db.run("insert into items values ('ok', 1);  ; -- done\n"))
 say("none", db.run(" -- nothing"))
@@ -264,6 +281,13 @@ const steps: Sql[] = [
 say("one", db.migrate(steps.slice(0, 1)))
 say("two", db.migrate(steps))
 say("again", db.migrate(steps))
+say(
+  "again, while another writes",
+  b.transaction(() => {
+    b.run("update items set n = n")
+    return db.migrate(steps)
+  }),
+)
 say("older program", db.migrate(steps.slice(0, 1)))
 say("broken", db.migrate([...steps, "create table k(x); oops" as Sql]))
 say("k", db.first<i64>("select count(*) from sqlite_master where name = 'k'"))
@@ -340,6 +364,15 @@ say(
   }),
 )
 say("n", lim.all<f64>("select distinct n from items"))
+const many = "insert into items select 'm' || count(*), 1 from items;".repeat(
+  20000,
+)
+t = monotonicNanos()
+say("limit in a script", lim.runScript(many as Sql))
+say("  in time", took(100, t))
+say("  limit in a step", lim.migrate([...steps, many as Sql]))
+say("  keys", lim.first<i32>("pragma foreign_keys"))
+say("  kept", lim.first<i32>("select count(*) from items where name like 'm%'"))
 say(
   "held",
   db.transaction(() => {

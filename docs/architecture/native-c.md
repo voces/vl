@@ -30,7 +30,7 @@ one list `homes.vl:SAVES`.
   The loader goes on at that program's first code, which is the program's own way back.
 - **Errors of loading.** A loader that finds something missing or wrong ends the program that it runs in, and a library can do
   that too. So a copy of the program first loads and starts each library (`c.vl:tried`), for 5 seconds at most, and what the
-  loader says there, or that the copy crashes or hangs, is an error that the program gets. No failure is kept: each later use tries again,
+  loader says there, or that the copy crashes, hangs or can't be made, is an error that the program gets. No failure is kept: each later use tries again,
   in which time the program does nothing else.
 - **Calls.** `__call_c__` calls an address with five whole numbers and `__start_loader__` starts the loader; only system
   modules have them. C checks no stack limit and keeps other registers, so it runs on a stack of 1 MiB with a guard, and
@@ -42,7 +42,12 @@ one list `homes.vl:SAVES`.
 - **Addresses.** C gets no address of an object but of bytes for one call, and never calls the program, so the collector
   neither runs during a call nor leaves C an address that is out of date.
 - **Time limits.** SQLite asks a function between its steps whether to stop. That is `asm.vl:Machine.isLate`, a few instructions that
-  read the clock and are no code of the program's, so the line above holds.
+  read the clock and are no code of the program's, so the line above holds. Where the system refuses to tell the time, it is late.
+  Between the statements of a script `sqlite.vl:onTime` asks the same, and the wait for a lock is no longer than the time left.
+- **One statement.** SQLite runs many a `pragma` as soon as it reads it. So `sqlite.vl` itself finds that more follows a statement,
+  before SQLite reads that, and for a pragma before SQLite reads anything.
+- **Versions.** SQLite swaps nothing in silence from version 3.20 on, where it tells that it has made a statement anew, and
+  `sqlite.vl:load` refuses an older one.
 - **Waiting.** SQLite waits for its files, and the program with it. OpenSSL reads and writes only in memory (`BIO_s_mem`), and `std/secure.vl` moves those bytes over
   `std:net`, so many connections go at once. `connect` of `std:websocket` is over it too.
 - **Requests.** `std/client.vl` is HTTP/1.1 over `std/secure.vl`, and shares what it reads with `serve` through
@@ -56,7 +61,7 @@ foreign and for another name, answers that break the rules, limits and cancellin
 there. Its first `https:` request holds numbers in the kept float registers. The program runs in a system without a loader as well, in
 one where the loader has no C library, and where the loader is asked only to report. The same file runs `tests/vl-seed/sqlite/sqlite.vl`:
 values of each kind there and back, floats kept in registers over calls, every kind of error, transactions, locks and time limits. `tests/vl-seed/net/wss.vl` opens WebSockets through the first server, natively alone.
-`tests/vl/native/machine.test.vl` has the check on addresses.
+Two stand-ins for SQLite, an older one and one that crashes, give errors. `tests/vl/native/machine.test.vl` has the check on addresses.
 
 ## Gaps
 
@@ -64,9 +69,12 @@ values of each kind there and back, floats kept in registers over calls, every k
 - Only the thread that the loader ran on may call C.
 - A library that the loader brings along, as by `LD_PRELOAD`, may set a handler for a signal, which then runs on the
   program's stack, or start a thread.
-- Where the system lets the program make no copy of itself, as with a limit on processes, the loader isn't tried first, and
-  ends the program where it gives up. Where it has no `pidfd_open`, as before Linux 5.3, the copy has no limit of time. What
-  goes well in the copy and wrong afterwards isn't caught. A library of `LD_PRELOAD` starts in the copy too, so twice.
+- The check on addresses doesn't follow one through a function that makes no object and gives it back, as C's `memcpy` does. No
+  system module keeps what such a call gives.
+- Where the system lets the program make no copy of itself, as with a limit on processes, no library can be used. Where it has no
+  `pidfd_open`, as before Linux 5.3, the copy has no limit of time. What goes well in the copy and wrong afterwards isn't
+  caught. A library of `LD_PRELOAD` starts in the copy too, so twice.
+- One step of SQLite's can take longer than a limit of time, which then is only missed.
 - An OpenSSL built for a C library other than that of the system's shell isn't found.
 - While OpenSSL runs, a debugger and a profile see its functions without names and no callers, and an error in its code
   ends the program by a signal without a report.

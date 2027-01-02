@@ -370,6 +370,32 @@ it("a program keeps data in SQLite, and hears what goes wrong", () => {
   expect(text(runIn(dir, ["timeout", "60", "./sqlite", "data.db"]))).toEqual(
     "0 " + want,
   )
+  // Two libraries that stand before the system's: an older one, and one that crashes once it is used.
+  writeIn(
+    dir,
+    "libs.sh",
+    "echo 'int sqlite3_libversion_number(void) { return 3019003; }' > old.c\n"
+      + "echo 'int sqlite3_exec(void) { __builtin_trap(); }' > crash.c\n"
+      + "for l in old crash; do cc -w -shared -fPIC -Wl,--no-as-needed -o $l.so $l.c -l:libsqlite3.so.0 || exit 1; done\n",
+  )
+  expect(text(runIn(dir, ["sh", "libs.sh"]))).toEqual("0 ")
+  writeIn(
+    dir,
+    "libs.vl",
+    "import { SqlError, openDatabase } from \"std:sqlite\"\n"
+      + "for l in [\"./old.so\", \"./crash.so\", \"libsqlite3.so.0\"] {\n"
+      + "  const db = openDatabase(\":memory:\", library: l)\n"
+      + "  print(if db is SqlError { db.msg } else { \"opened\" })\n}\n",
+  )
+  expect(text(ran(["build", "libs.vl", TARGET, "-o", "libs"])).slice(0, 2)).toEqual(
+    "0 ",
+  )
+  const libs = text(runIn(dir, ["timeout", "60", "./libs"])).split("\n")
+  expect(libs[0]).toEqual(
+    "0 `std:sqlite` needs SQLite 3.20 or later, and `./old.so` is 3.19",
+  )
+  expect(libs[1].endsWith("can't load: it crashes")).toEqual(true)
+  expect(libs[2]).toEqual("opened")
   // Nobody can wait for a task while the file is locked.
   writeIn(
     dir,

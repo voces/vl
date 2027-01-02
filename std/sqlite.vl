@@ -79,9 +79,10 @@ function textOf(b: u8[]): string | null {
 //   and `game.db-shm` belong to the database while it is open. On a network drive, pass `wal: false`, which also ends it for a
 //   file that has it, and is `busy` while another program has that file open.
 // - **`lockWait`** is how many milliseconds a call waits for another program's lock.
-// - **`limit`** is how many milliseconds a call may take, with the wait for a lock, or `null` for any. What the call has
-//   written is undone. It is looked at between SQLite's steps, so a slow disk can make a call take longer. Each call in a
-//   transaction has the whole time anew.
+// - **`limit`** is how many milliseconds a call may take, with the wait for a lock, or `null` for any. What a call that is
+//   stopped has written is undone. SQLite looks at the clock between its steps, and a script between its statements. So a call can
+//   take longer, and then still succeed: one step may be to write or to make a large value, to count a large table, or to
+//   wait for a slow disk. Each call in a transaction has the whole time anew, and so has the commit.
 // - **`library`** is the file of SQLite, of version 3.20 or later, which the system looks for as for any program. A program
 //   uses one for as long as it runs. `returning` needs 3.35.
 //
@@ -110,6 +111,8 @@ export type Database = new {
   // Whether a transaction runs, and the error that will undo it.
   isInside: boolean,
   failed: SqlError | null,
+  // Whether what runs now is a part of one call, whose time goes on.
+  isPart: boolean,
 }
 
 // Opens the database in the file at `path`, as described above.
@@ -137,16 +140,42 @@ export function openDatabase(
   if id < 0 { return told().at(path) }
   const kept: Map<string, Statement> = Map()
   const failed: SqlError | null = null
-  const db = { id, kept, uses: 0 as i64, isInside: false, failed } as Database
+  const db = {
+    id,
+    kept,
+    uses: 0 as i64,
+    isInside: false,
+    failed,
+    isPart: false,
+  } as Database
   const wait = if limit != null && limit < lockWait { limit } else { lockWait }
   __sqlite_limits__(id, wait, limit ?? 0)
   const e = db.script(
     "pragma foreign_keys = on; pragma trusted_schema = off; pragma synchronous = full",
   )
-    ?? if readOnly { null } else { db.script("pragma journal_mode = \{if wal { "wal" } else { "delete" }}") }
+    ?? db.checksKeys()
+    ?? if readOnly { null } else { db.writesBy(if wal { "wal" } else { "delete" }, path) }
   if e == null { return db }
   db.close()
   return e.at(path)
+}
+
+// SQLite ignores a pragma that it was built without.
+function checksKeys(self: Database): SqlError | null {
+  const r = self.first<boolean>("pragma foreign_keys")
+  if r is SqlError { return r }
+  return if r ?? false { null } else { wrong("library", "this SQLite can't check foreign keys") }
+}
+
+// Has the file written by `mode`. SQLite keeps another one where it can't.
+function writesBy(self: Database, mode: string, path: string): SqlError | null {
+  const r = self.first<string>("pragma journal_mode = \{mode}" as Sql)
+  if r is SqlError { return r }
+  if r == mode || path == ":memory:" { return null }
+  return wrong(
+    "file",
+    "SQLite can't use the mode `\{mode}` for this file: pass `wal: \{mode != "wal"}`",
+  )
 }
 
 // Closes the database. Any later call gives an error, and closing it again does nothing.
@@ -243,9 +272,11 @@ export function run<P>(
   return if __sqlite_count__(self.id, ALL_CHANGES) == before { 0 } else { __sqlite_count__(self.id, CHANGES) }
 }
 
-// Runs all statements of `sql`, or none of them if one fails.
+// Runs all statements of `sql`, or none of them if one fails. What a `pragma` set stays set.
 export function runScript(self: Database, sql: Sql): SqlError | null {
-  return self.transaction(() => self.script(sql as string, false))
+  return self.asOne<SqlError | null>(
+    () => self.transaction<SqlError | null>(() => self.script(sql as string, false)),
+  )
 }
 
 // ── transactions ───────────────────────────────────────────────────────────
@@ -281,8 +312,10 @@ export function runScript(self: Database, sql: Sql): SqlError | null {
 //
 // - **The first error undoes everything**, whether the function looks at it or not: no later statement runs, and
 //   `transaction` gives that error.
-// - **What is undone is only the database.** Variables that the function wrote keep their values.
-// - **A transaction inside another** is a part of it, so an error in it undoes both.
+// - **What is undone is only the database.** Variables that the function wrote keep their values, and so do settings that a
+//   `pragma` changed for the open database.
+// - **A transaction inside another** is a part of it, so an error in it undoes both, and what it wrote stays only if the
+//   outer one succeeds.
 // - The function can't wait for a `Task`, as the file is locked while it runs. SQL that says `begin` or `commit` is an error
 //   anywhere, and SQLite ignores `pragma foreign_keys` in a transaction.
 
@@ -311,6 +344,7 @@ export function transaction<R>(self: Database, f: () => R): R | SqlError {
   why = why ?? self.script("commit")
   if why == null { return r }
   // SQLite undoes all by itself after some errors. Where it can't, closing the file does.
+  self.isPart = false
   if !self.isOutside() { self.script("rollback") }
   if !self.isOutside() { self.close() }
   return why
@@ -333,13 +367,35 @@ export function migrate(
     return self.failed
       ?? self.fail(wrong("other", "`migrate` can't run in a transaction"))
   }
+  // Most often there is nothing to do, which takes no lock.
+  const had = self.stepsHad(steps.length)
+  if had is SqlError { return had }
+  if had == steps.length { return null }
   const isChecked = self.first<boolean>("pragma foreign_keys")
   if isChecked is SqlError { return isChecked }
   const off = self.script("pragma foreign_keys = off")
   if off != null { return off }
-  const e = self.transaction(() => self.runSteps(steps, isChecked ?? false))
-  const on = if isChecked ?? false { self.script("pragma foreign_keys = on") } else { null }
+  const e = self.asOne<SqlError | null>(
+    () => self.transaction<SqlError | null>(
+      () => self.runSteps(steps, isChecked ?? false),
+    ),
+  )
+  const on = if isChecked ?? false { self.script("pragma foreign_keys = on") ?? self.checksKeys() } else { null }
+  // Nothing may be written without them.
+  if on != null { self.close() }
   return e ?? on
+}
+
+// How many steps the file has had, which are no more than `most`.
+function stepsHad(self: Database, most: i32): i32 | SqlError {
+  const had = self.first<i32>("pragma user_version")
+  if had is SqlError { return had }
+  const n = had ?? 0
+  if n >= 0 && n <= most { return n }
+  return wrong(
+    "file",
+    "the file has had \{n} steps, and this program knows only \{most}",
+  )
 }
 
 function runSteps(
@@ -347,15 +403,9 @@ function runSteps(
   steps: readonly Sql[],
   isChecked: boolean,
 ): SqlError | null {
-  const had = self.first<i32>("pragma user_version")
-  if had is SqlError { return had }
-  const n = had ?? 0
-  if n < 0 || n > steps.length {
-    return wrong(
-      "file",
-      "the file has had \{n} steps, and this program knows only \{steps.length}",
-    )
-  }
+  // Another program may have run them meanwhile.
+  const n = self.stepsHad(steps.length)
+  if n is SqlError { return n }
   if n == steps.length { return null }
   for i in n until steps.length {
     const e = self.script(steps[i] as string, false)
@@ -375,6 +425,22 @@ function runSteps(
   }
   const e = self.run("pragma user_version = \{steps.length}" as Sql)
   return if e is SqlError { e } else { null }
+}
+
+// Runs `f`, whose calls take their time out of that of one.
+function asOne<R>(self: Database, f: () => R): R | SqlError {
+  if self.id < 0 { return closed() }
+  __sqlite_begin__(self.id, 1)
+  self.isPart = true
+  const r = f()
+  self.isPart = false
+  return r
+}
+
+// Begins the time of a call, or goes on with it in a part of one.
+function begins(self: Database): SqlError | null {
+  const isNew = if self.isPart { 0 } else { 1 }
+  return if __sqlite_begin__(self.id, isNew) < 0 { told() } else { null }
 }
 
 // A function that gives a task is refused here, as nobody would wait for it.
@@ -416,8 +482,8 @@ function script(
 ): SqlError | null {
   if self.id < 0 { return closed() }
   if hasZero(sql) { return wrong("statement", "this SQL has a 0 in it") }
-  __sqlite_begin__(self.id)
-  return unmade(
+  return self.begins()
+    ?? unmade(
     __sqlite_script__(self.id, sql.bytes(), if isOurs { 1 } else { 0 }),
   )
 }
@@ -437,7 +503,8 @@ function unmade(r: i32): SqlError | null {
 // The statement `sql`, made once and kept.
 function prepared(self: Database, sql: string): Statement | SqlError {
   if self.id < 0 { return closed() }
-  __sqlite_begin__(self.id)
+  const late = self.begins()
+  if late != null { return late }
   self.uses += 1
   const had = self.kept[sql]
   if had != null {
@@ -666,8 +733,8 @@ function rows<T, P>(
   if s is SqlError { return self.fail(s) }
   // So a row that doesn't fit undoes what was written.
   if !s.isReading && !s.isPragma && !self.isInside {
-    return self.transaction<T[] | SqlError>(
-      () => self.rows<T, P>(sql, values, most),
+    return self.asOne<T[] | SqlError>(
+      () => self.transaction<T[] | SqlError>(() => self.rows<T, P>(sql, values, most)),
     )
   }
   const r = read<T, P>(s, values, most)
