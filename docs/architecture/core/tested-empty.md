@@ -35,6 +35,7 @@ test whose arm has no use decides nothing.
 - `Local.before`: the variables around a function of which only a test past its declaration showed something.
 - `opens.vl:usesOpen`: whether such a way leads to something with an open part, or that had one before a use gave it a type.
 - `opens.vl:usedIn`: notes a use, with the arm that it stands in or as one outside every arm.
+- `opens.vl:meetOpens`: decides which parts a use outside every arm counts for.
 - `opens.vl:untold`: what a test on one of two paths leaves known where they meet.
 - `receivers.vl:receiverAt`, `receivers.vl:usesOut`: the walk of what a method is called on, a loop goes over or a field is
   written in, before the code around it knows whether it uses the value. Where it does, the walk is given up:
@@ -178,6 +179,8 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
 - A use past the arms that counts as one and gives no type: once no test shows a part, what decides it outside is told to it
   (`opens.vl:tellIn`). Where another value comes to a place that is open, `usedIn` names the parts that it may be a use of,
   and `meetOpens` counts those that `tellIn` then tells, so a record that goes to another member of a union is none.
+  What the first of several records takes as no use says which one is meant (`opens.vl:tellsFirst`) doesn't count: any other
+  use decides before it.
 - An open part that loses its name where its record meets others: a join goes by shapes, and `exprs.vl:severalOf` takes each
   member that it keeps from the types that met.
 - Two arms that agree and are refused, since their tests name the part through different holders.
@@ -195,8 +198,9 @@ types. Random programs with lists, maps and sets, alone and in records, are comp
   removes it: `exprs.vl:severalOf` keeps the record beside the other.
 - Past an arm that returns, or in its `else`, a value is one of the other types alone, so a use there says nothing of the
   list: `if b is { v: i32[] } { print(7); return }` and then `take(b)`, for a parameter `{ v: string[] } | { k: string }`
-  and a `b` that is `{ v: [] }` or `{ k: "s" }`, prints 7. The step that removes it: a place tells the members that a test
-  took out of a value, too.
+  and a `b` that is `{ v: [] }` or `{ k: "s" }`, prints 7. A place in the arm
+  that asks for another type is then refused: `if b is { v: (string | null)[] } { take(b) } else { take(b) }`. The step
+  that removes it: a place tells the members that a test took out of a value, too.
 - A method that takes the record of a field decides its undecided parts only where the test shows each. Past
   `if b is { r: { w: string[] } } { const a = b.r.w }` and in `if b is { r: { v: string[] } } { b.r.up() }`, for a `b`
   that is `{ r: { v: [], w: [] } }` and an `up(self: { v: string[], w: i32[] })`, the call is refused. The step that
