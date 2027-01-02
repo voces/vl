@@ -91,9 +91,10 @@ once the program's instances are filled.
 
 ## Gaps
 
-- A whole number stays an `i32` where the function stores it in a list, a map or a field that began with an `i32`. So it
-  does in a variable of the module that began with `null`, and in a new record or list that goes into an empty one from
-  outside the function: the walk at an `i32` gave these their type, and the try at an `i64` meets it. And where a lambda in the same call shares its type parameter: `ap(2147483647, (v) => v)`.
+- A whole number stays an `i32` where the function stores it in a list, a map or a field that began with an `i32`. So
+  it does in a variable of the module that began with `null`, and in a new record or list that goes into an empty one
+  from outside the function: the walk at an `i32` gave these their type, and the try at an `i64` meets it. So it does
+  where a lambda in the same call shares its type parameter: `ap(2147483647, (v) => v)`.
 - Where a use needs the result of a call as an `i32`, an unannotated variable that the function stored the
   number in stays an `i64`.
 - What a try of a literal at another type calls through a function type counts as run in the check of what a start reads
