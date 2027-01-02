@@ -5,7 +5,7 @@
 import { expect, fail, it, toEqual } from "std:test"
 import { ensureDir, readFile, readTextFile, realPath, stat } from "std:fs"
 import { IoError, ProcessOutput } from "std:process"
-import { endsWith, includes, startsWith } from "std:str"
+import { endsWith, includes, replaceAll, startsWith } from "std:str"
 import { decodeUtf8Lossy } from "std:utf8"
 import {
   IS_NATIVE,
@@ -27,7 +27,8 @@ import { writeNativeEntry } from "../../scripts/lib/native_entry"
 const root = env("VL_STD").slice(0, env("VL_STD").length - 4)
 const TARGET = ownTarget()
 const dir = scratchDir("native-target")
-const compiler = dir + "/compiler.wasm"
+// Outside `dir`, which is emptied where a test fails: the tests after it start this file anew.
+const compiler = env("VL_TEST_TMP") + "/native-target.wasm"
 // The native `vl` holds that compiler itself.
 const WITH = if IS_NATIVE { [] } else { ["--compiler", compiler] }
 
@@ -120,7 +121,7 @@ it("a program that runs can be built again, and a device stays one", () => {
     "waits.vl",
     "import { readLine, stdin } from \"std:io\"\nprint(stdin.readLine() ?? \"\")\n",
   )
-  const with = if IS_NATIVE { "" } else { " --compiler compiler.wasm" }
+  const with = if IS_NATIVE { "" } else { " --compiler \{compiler}" }
   const build = "\"$0\" build waits.vl \{TARGET}\{with} -o"
   const line = "\{build} waits; sleep 3 | ./waits & sleep 1; \{build} waits; wait; \{build} /dev/null; [ -c /dev/null ] && [ ! -x /dev/null ] && echo device"
   const said = text(runIn(dir, ["bash", "-c", line, env("VL_BIN")]))
@@ -341,7 +342,12 @@ it("a program asks servers as Node does, and checks their certificates", () => {
   )
   const want = readTextFile("\{root}/tests/vl-seed/net/fetch.out")
   if want is IoError { fail(want.msg) }
-  expect(text(r)).toEqual("0 " + want)
+  // What OpenSSL says of an answer that isn't TLS depends on its version.
+  const said = text(r).replaceAll(
+    "TLS failed: packet length too long",
+    "TLS failed: wrong version number",
+  )
+  expect(said).toEqual("0 " + want)
   // Without the system's loader there is no TLS, and all else goes on. Not every system lets a user have another root folder.
   if runIn(dir, ["unshare", "-r", "true"]).code != 0 { return }
   const bare = "unshare -r chroot bare /fetch 1 1 1 1 1 1 1 1"

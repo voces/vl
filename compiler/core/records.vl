@@ -24,6 +24,7 @@ import {
   Node,
   ObjLit,
   OptMember,
+  Spread,
 } from "../ast"
 import { srcmapSingle } from "../srcmap"
 import { Opnd, RMakeRec, ovOf } from "../ir"
@@ -57,6 +58,7 @@ import {
   erased,
   isBox,
   isNew,
+  isVacant,
   leftOut,
   literalBase,
   membersOf,
@@ -219,8 +221,18 @@ function firstArgText(node: i32): string {
 // The record that literal `n` makes, for a place of type `want` or -1.
 export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
   loosen(w, node)
-  const place = raisedTo(w, node) ?? want
+  const raised = raisedTo(w, node)
+  const loose = w.loose.includes(node)
+  // It is made at a member that declares all of its fields, or refused there (T4.4).
+  const place = raised ?? (if loose { want } else { declaring(w, want, node) })
   const alone = builtAt(w, place, "record")
+  const told = !loose
+    && raised == null
+    && (alone < 0 || place != want)
+    && place >= 0
+    && !mayTake(w, place, node, Map())
+    && !checkFields(w, node, want, want, [], alone >= 0)
+  let known = !told
   const one = if alone < 0 { onlyOne(w, n, place, ["asIs", "made", "wider"]) } else { alone }
   // Once that is refused, it is one of the member that takes it when uses have said what is open there.
   const taker = if one == NEVER { onlyOne(w, n, place, ["open", "wider"]) } else { NEVER }
@@ -232,8 +244,6 @@ export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
   const nodes: i32[] = []
   const vs: Value[] = []
   const marks: i32[] = []
-  let known = true
-  const loose = w.loose.includes(node)
   const moved = isMoved(n, goal)
   for f in n.objFields {
     const init = nodeAt(f)
@@ -244,20 +254,19 @@ export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
       continue
     }
     const at = if goal == null { -1 } else { goal.names.indexOf(name) }
-    if !loose
-      && (if goal != null { at < 0 } else { isUnknown(w, want, name) }) {
-      fault(
-        w,
-        node,
-        { q: "extra", on: if goal == null { want } else { to }, name },
-      )
+    if !told && !loose && goal != null && at < 0 {
+      fault(w, node, { q: "extra", on: to, name })
       known = false
     }
+    const shared = if goal == null { sharedAt(w, place, name, init.fiValue) } else { null }
+    const faults = w.faults.length
     const v = w.run.expr(
       w,
       init.fiValue,
-      if goal == null { textAsked(w, want, name, init.fiValue) } else if at < 0 { -1 } else { goal.kids[at] },
+      if goal == null { shared ?? textAsked(w, want, name, init.fiValue) } else if at < 0 { -1 } else { goal.kids[at] },
     )
+    // A fault in it is told at its place: this record isn't made at what it holds.
+    if shared != null && w.faults.length > faults { known = false }
     if v.ty == VOID { fault(w, init.fiValue, { q: "novalue" }) }
     if v.ty == VOID || v.ty == NEVER { known = false }
     if goal == null { asTaken(w, v, init.fiValue, true) }
@@ -291,6 +300,7 @@ export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
       (name, i) => ({
         name,
         ty: declaredAt(goal, name)
+          ?? sharedAt(w, place, name, nodes[i])
           ?? tagAt(w, vs[i], names, name)
           ?? openFunctions(w.opens, placeName(w, nodes[i]) + " function", vs[i].ty),
         readonly_: false,
@@ -328,7 +338,15 @@ export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
       ),
     ) },
   }
-  return v
+  if goal != null || place == want || raised != null { return v }
+  return placed(w, v, place, node)
+}
+
+// New value `v`, made at `node`, as one of type `place`, where that is less than its own place takes.
+export function placed(w: Walk, v: Value, place: i32, node: i32): Value {
+  const wrong = w.faults.length
+  const o = intoSlot(w, v, place, node)
+  return if w.faults.length > wrong { noValue() } else { plain(heldAt(w.ts, place), o) }
 }
 
 // `tags.vl:tagOf`, or null.
@@ -700,63 +718,206 @@ function recordsIn(w: Walk, t: i32): i32[] {
   return if t < 0 { [] } else { allMembers(w.ts, t).filter((m) => recordNode(w, m) != null) }
 }
 
-// Whether `t` has records in it, none of which has field `name`.
-function isUnknown(w: Walk, t: i32, name: string): boolean {
-  const all = recordsIn(w, t)
-  return all.length > 0 && all.every((m) => fieldOf(w.ts, m, name) < 0)
+// The fields that `n` gives, and the node of each.
+function fieldNodes(n: ObjLit): Map<string, i32> {
+  const out: Map<string, i32> = Map()
+  for f in n.objFields {
+    const init = nodeAt(f)
+    if init is FieldInit { out[init.fiName] = init.fiValue }
+  }
+  return out
 }
 
-// Tells of each field that the literal at `node` sets and `written`, the type of a parameter with type
-// parameters `holes` in it, does not have. `t` is that type as the call binds it. A type parameter declares
-// no field, so a literal at one keeps all of its own.
+// `t` without the members that lack a field that the literal at `node` gives, or that one inside it does. Where that leaves
+// none, those stay that lack one at the deepest level, so that the mistake is told there. It is `t` where no value yet says
+// what one left is.
+export function declaring(w: Walk, t: i32, node: i32): i32 {
+  const all = if t < 0 { [] } else { allMembers(w.ts, t) }
+  const fit = (of: i32[]) => of.filter((m) => mayBe(w, m, node)).length
+  if all.length < 2 { return t }
+  const upTo = (deep: i32) => {
+    const kept: Map<i64, boolean> = Map()
+    const left = all.filter((m) => !lacks(w, m, node, deep, kept))
+    return if fit(left) > 0 { left } else { [] }
+  }
+  let left = upTo(0)
+  const whole = if fit(left) > 1 { upTo(1000000) } else { left }
+  let deep = 1
+  let next = if whole.length > 0 { whole } else if left.length > 0 { upTo(deep) } else { [] }
+  while next.length > 0 {
+    left = next
+    deep += 1
+    next = if whole.length > 0 { [] } else { upTo(deep) }
+  }
+  return if left.length == 0
+    || left.length == all.length
+    || left.some((m) => isVacant(w.ts, m)) { t } else { unionOf(w.ts, left) }
+}
+
+// Whether record or list `t` lacks a field that the literal at `node` gives, or that one up to `deep` records inside it
+// does. `kept` has the answers of `lackAll` so far.
+function lacks(
+  w: Walk,
+  t: i32,
+  node: i32,
+  deep: i32,
+  kept: Map<i64, boolean>,
+): boolean {
+  const n = nodeAt(bare(node))
+  if n is ArrayLit {
+    const e = elementOf(w.ts, t)
+    return e >= 0 && elementsOf(n).some((x) => lackAll(w, e, x, deep, kept))
+  }
+  const r = if n is ObjLit { recordNode(w, t) } else { null }
+  if !(n is ObjLit) || r == null { return false }
+  for at in n.objFields {
+    const init = nodeAt(at)
+    if !(init is FieldInit) { continue }
+    const f = r.names.indexOf(init.fiName)
+    if f < 0
+      || deep > 0 && lackAll(w, r.kids[f], init.fiValue, deep - 1, kept) {
+      return true
+    }
+  }
+  return false
+}
+
+// Whether `t`, one member of a type, may be what `node` makes, if that is a list or a record.
+function mayBe(w: Walk, t: i32, node: i32): boolean {
+  const n = nodeAt(bare(node))
+  const form = if n is ArrayLit { "list" } else { "record" }
+  return !(n is ArrayLit || n is ObjLit)
+    || isOpen(w.opens, t)
+    || madeAs(w, t).form == form
+}
+
+// Whether no member of `t` has all the fields of a literal that `node` may be.
+function lackAll(
+  w: Walk,
+  t: i32,
+  node: i32,
+  deep: i32,
+  kept: Map<i64, boolean>,
+): boolean {
+  const key = (node as i64) * 4294967296 + (t as i64)
+  const had = kept[key]
+  if had != null { return had }
+  const all = choices(node).some(
+    (x) => allMembers(w.ts, t).every((m) => !mayBe(w, m, x) || lacks(w, m, x, deep, kept)),
+  )
+  kept[key] = all
+  return all
+}
+
+// What `node` chooses between, each of them no choice itself.
+function choices(node: i32): i32[] {
+  if node < 0 { return [] }
+  const n = nodeAt(bare(node))
+  const all = if n is Block { n.blkStmts.slice(-1) } else if n is BinExpr && n.binOp == "??" { [n.binLeft, n.binRight] } else { waysOf(n) }
+  if all.length == 0 { return [bare(node)] }
+  const out: i32[] = []
+  for x in all { out.push(...choices(x)) }
+  return out
+}
+
+// Whether `node` writes out a record or a list.
+function isMade(node: i32): boolean {
+  return nodeAt(node) is ObjLit || nodeAt(node) is ArrayLit
+}
+
+// The elements of `n`, with those of a list written out in a spread.
+function elementsOf(n: ArrayLit): i32[] {
+  const out: i32[] = []
+  for x in n.arrElems {
+    const s = nodeAt(x)
+    for c in (if s is Spread { choices(s.spdArg) } else { [x] }) {
+      const of = nodeAt(c)
+      if s is Spread && of is ArrayLit {
+        out.push(...elementsOf(of))
+      } else {
+        out.push(c)
+      }
+    }
+  }
+  return out
+}
+
+// Whether no record of `t` has to be told to lack a field that the literal at `node` gives (T4.4): none declares them
+// all, or those that do can't take what is written out in a field that another has too. `written` is `t` before the
+// call put types for its type parameters `holes`: one of these declares no field, so a literal at one keeps all of its
+// own. With `placing`, what is in a literal that one member can be gets a place of its own, and is told there.
 export function checkFields(
   w: Walk,
   node: i32,
   t: i32,
   written: i32,
   holes: i32[],
-) {
-  if t < 0
+  placing: boolean = false,
+): boolean {
+  if node < 0
+    || t < 0
     || written < 0
     || membersOf(w.ts, written).some((m) => holes.includes(m)) {
-    return
+    return true
   }
   const n = nodeAt(bare(node))
-  if n is ArrayLit {
-    const e = elementOf(w.ts, written)
-    if e >= 0 {
-      for x in n.arrElems { checkFields(w, x, elementOf(w.ts, t), e, holes) }
-    }
+  const arms = choices(node)
+  if arms.length != 1 || arms[0] != bare(node) {
+    return !arms
+      .map((at) => checkFields(w, at, t, written, holes))
+      .includes(false)
   }
-  if !(n is ObjLit) { return }
-  const all = recordsIn(w, written)
-  if all.length == 0 { return }
-  const bound = recordsIn(w, t)
-  for f in n.objFields {
-    const init = nodeAt(f)
-    if !(init is FieldInit) { continue }
-    const has = all.filter((m) => fieldOf(w.ts, m, init.fiName) >= 0)
-    if has.length == 0 {
+  const either = (all: i32[]) => if all.length == 0 { -1 } else { unionOf(w.ts, all) }
+  if n is ArrayLit {
+    const each = (of: i32) => either(
+      allMembers(w.ts, of).map((m) => elementOf(w.ts, m)).filter((e) => e >= 0),
+    )
+    return !elementsOf(n)
+      .map((x) => checkFields(w, x, each(t), each(written), holes))
+      .includes(false)
+  }
+  if !(n is ObjLit) { return true }
+  const all = recordsIn(w, t)
+  if all.length == 0 { return true }
+  const gives = fieldNodes(n)
+  const names = gives.keys()
+  const lacks = (m: i32, name: string) => fieldOf(w.ts, m, name) < 0
+  const has = (m: i32) => !names.some((name) => lacks(m, name))
+  const kept: Map<i64, boolean> = Map()
+  const takes = (m: i32, name: string) => mayTake(w, fieldOf(w.ts, m, name), gives[name] ?? -1, kept)
+  const full = all.filter(has)
+  // What is wrong in a field that they share, as a tag, says that another is meant.
+  const less = if full.some((f) => names.every((name) => takes(f, name))) { null } else { all.find((m) => {
+    const own = names.filter((name) => !lacks(m, name))
+    return own.length < names.length
+      && own.every((name) => takes(m, name))
+      && full.every((f) => own.some((name) => !takes(f, name)))
+  }) }
+  if full.length == 0 || less != null {
+    const none = names.filter((name) => all.every((m) => lacks(m, name)))
+    const on = less ?? all[0]
+    for name in (if none.length > 0 { none } else { names.filter((x) => lacks(on, x)).slice(0, 1) }) {
       fault(
         w,
         bare(node),
         {
           q: "extra",
-          on: if bound.length == 1 { bound[0] } else { t },
-          name: init.fiName,
+          on: if none.length > 0 && all.length > 1 { t } else { on },
+          name,
         },
       )
-    } else if has.length == 1 {
-      const to = bound.find((m) => fieldOf(w.ts, m, init.fiName) >= 0)
-      checkFields(
-        w,
-        init.fiValue,
-        if to == null { -1 } else { fieldOf(w.ts, to, init.fiName) },
-        fieldOf(w.ts, has[0], init.fiName),
-        holes,
-      )
     }
+    return false
   }
+  if full.length == 1 && placing { return true }
+  const said = recordsIn(w, written).filter(has)
+  const part = (of: i32[], name: string) => either(of.map((m) => fieldOf(w.ts, m, name)))
+  return !names
+    .filter((name) => choices(gives[name] ?? -1).some(isMade))
+    .map(
+      (name) => checkFields(w, gives[name] ?? -1, part(full, name), part(said, name), holes),
+    )
+    .includes(false)
 }
 
 // The member of union `t` that the fields of `n` and the literals among them leave as the only one, so that
@@ -821,8 +982,16 @@ function mayTake(w: Walk, t: i32, node: i32, kept: Map<i64, boolean>): boolean {
   const had = kept[key]
   if had != null { return had }
   const n = nodeAt(bare(node))
-  const ways = waysOf(n)
-  const may = if ways.length > 0 { ways.every((at) => mayTake(w, t, at, kept)) } else if n is ArrayLit || n is ObjLit { membersOf(w.ts, t).some((m) => mayBuild(w, m, node, kept)) } else { mayLand(w, t, saidAt(w, node)) }
+  const may = if n is ArrayLit || n is ObjLit {
+    membersOf(w.ts, t).some((m) => mayBuild(w, m, node, kept))
+  } else {
+    const ways = choices(node)
+    if ways.length == 1 && ways[0] == bare(node) {
+      mayLand(w, t, saidAt(w, node))
+    } else {
+      ways.every((at) => mayTake(w, t, at, kept))
+    }
+  }
   kept[key] = may
   return may
 }
@@ -846,7 +1015,7 @@ function mayBuild(
   }
   if n is ArrayLit {
     return of.form == "list"
-      && n.arrElems.every((at) => mayTake(w, of.kids[0], at, kept))
+      && elementsOf(n).every((at) => mayTake(w, of.kids[0], at, kept))
   }
   return n is ObjLit
     && of.form == "record"
@@ -954,6 +1123,14 @@ function textAsked(w: Walk, t: i32, name: string, node: i32): i32 {
     (f) => shapeOf(w.ts, f) != STR && stands(w.ts, said, f, "value") != NO,
   )
   return if just { said } else { unionOf(w.ts, all) }
+}
+
+// The one type that the several records of `t` have for field `name`, where `node` writes out a list or a record for it.
+function sharedAt(w: Walk, t: i32, name: string, node: i32): i32 | null {
+  if t < 0 || !choices(node).some(isMade) { return null }
+  const all = allMembers(w.ts, t).filter((m) => recordNode(w, m) != null)
+  const f = if all.length < 2 { -1 } else { fieldOf(w.ts, all[0], name) }
+  return if f >= 0 && all.every((m) => fieldOf(w.ts, m, name) == f) { f } else { null }
 }
 
 function declaredAt(n: TypeNode | null, name: string): i32 | null {
