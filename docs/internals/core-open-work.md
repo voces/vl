@@ -337,6 +337,21 @@ With another message:
   the build of the compiler this takes 40 modules twice, 28% of all expressions walked.
 - A choice with a constant in one arm and a typed number in the other takes its function one more walk
   (`exprs.vl:addNumbers`, 9% there).
+- A check that finds an error is done a second time (`program.vl:compileCore`), since what a dropped walk asked for may have
+  refused what is right. The compiler with one error in it costs 2.5 times what it does without.
+- A check of the compiler after an edit takes nothing from the build before: its records are 160 MB, and a build holds 64
+  (`core_build.vl:GIVEN_MOST`). With room for them it takes all that stand, and then walks everything again, as it counts
+  something as broken (`program.vl:restedOn`) that a build from nothing doesn't.
+- A module is walked again after each edit of another one where `functionOf` is asked for the variable that holds a function
+  which names itself (`common_records.vl:commonSelf`), and counts it as lost: `ir_helper.vl:search`.
+- So is one whose function calls one inside it, or returns it in a record, that calls itself in a lambda: `return c(p)` for
+  `const c = (k: P): boolean => k.ok || k.all.some((x) => c(x))`. So are two that call each other so.
+- So is one with a record of functions that two lambdas read, one by way of the other: `const m = { kb: () => n }`,
+  `const at = () => m.kb()`, `const live = () => if n > 2 { at() } else { null }`.
+- After a build with an error, the file that has it is walked again though nothing changed, where it uses a function with one
+  inside that calls itself in a lambda.
+- `typed_numbers.vl:typedNumbers` is a third of the check of std:fmt and a quarter of that of std:json, and
+  `readings.vl:notesCast` and `readingsAt` close to a third of the latter.
 
 ## Slow programs
 
