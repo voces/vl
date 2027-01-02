@@ -40,6 +40,7 @@ taste.
 | **where a list operation has both forms, the plain verb works in place and answers nothing, and the "-ed" form returns a copy** | `sort`/`sorted`, `reverse`/`reversed`. `map`, `filter`, `slice` and `concat` return new lists |
 | **the module header names what the module does NOT do** | `base64.vl`: *"The URL-safe alphabet is not here; when it arrives it gets its own name rather than a boolean parameter."* |
 | **a width-suffixed family stays uniform** | `loadI8/loadU8/loadI16/loadU16/loadI32/loadI64/loadF32/loadF64` |
+| **options are parameters with defaults, which a call names, never one record of them.** A record is for a value that programs keep, list or give back, or for a choice between shapes | `fetch(url, requestSeconds: 5)`, `serve(app, port: 8080, maxConnections: 50)`; records: `Handlers`, `Address` |
 
 **The name must be self-sufficient in a flat namespace.** VL has **no namespace import**,
 so `fs.read(p)` is unspellable and a bare `read` collides with every other reader. That is why

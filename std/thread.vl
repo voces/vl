@@ -5,9 +5,9 @@
 //
 // What they call is a job: it only calculates, from its input. It can't write to its input, use a variable that changes, print,
 // read a clock, ask the host for anything, or ask by `===` or an identity map whether an object of the input is one in a constant.
-// The JavaScript loader has helpers that run jobs (runtime/README.md); elsewhere one thread runs all. `background` needs a host
-// that calls later, as `std:timer` does, so not plain `vl run` or `vl test`. It has the job first, as in `job(input)`; the loops
-// have it last, and only `parallelInto` is a method. NOT here: a job that calls a function it was handed.
+// The JavaScript loader has helpers that run jobs (runtime/README.md), and a native program on Linux has some for the loops;
+// elsewhere one thread runs all. `background` needs a host that calls later, as `std:timer` does, so not plain `vl run` or `vl test`.
+// It has the job first, as in `job(input)`; the loops have it last, and only `parallelInto` is a method. NOT here: a job that calls a function it was handed.
 
 import { bufferPeak } from "std:buffer"
 import { clone } from "std:copy"
@@ -65,8 +65,8 @@ import { panic } from "std:panic"
 // - With an `n` of 0 or less, `job` isn't called, and the list is empty.
 // - When the program runs out of stack or memory isn't fixed. Copies and more threads can make that happen sooner.
 //
-// Not yet: more than one thread in `vl run` and in a native program. In Node, Bun and a page that allows it there are more,
-// but not for every job. An input or a result that `clone` can't copy is refused with an error that points into `std`, and
+// Not yet: more than one thread in `vl run` and in a native program for macOS. In Node, Bun, a page that allows it and a native
+// program on Linux there are more, but not for every job. An input or a result that `clone` can't copy is refused with an error that points into `std`, and
 // so is a job that gives no value.
 
 // The results of `job(input, i)` for each `i` from 0 until `n`, in that order, and none for an `n` below 1. The input counts
@@ -124,8 +124,8 @@ function copies<I, R>(
 // ── helpers ──────────────────────────────────────────────────────────────────
 
 // What the host is asked for, by `__thread_jobs__(what, a, b, c, d)` (docs/architecture/core/jobs.md).
-// Whether helpers are to serve entry `a` for `b` items: 0 for no, 1 for yes, and 2 for a call that the host times without them,
-// until it is over.
+// Whether helpers are to serve entry `a` for `b` items: 0 for no, 1 for yes, 2 for a call that the host times without them, until it
+// is over, and 3 for one that it times as the plain loop.
 const ASK = 8
 // To begin: entry `a`, and the input's bytes, `c` of them from `b`, for `d` items. Gives the number of parts, 0 for no help.
 const BEGIN = 0
@@ -135,7 +135,10 @@ const DONE = 1
 const FETCH = 2
 // The call is over.
 const FINISH = 3
-// The host holds the results of part `a` until the call is over: `c` bytes from address `b` on. Below 0 they aren't bytes.
+// In a call of 3: whether helpers are to have part in the rest of it, after its first `a` items. `BEGIN` is then for that rest.
+const LATE = 15
+// The host holds the results of part `a` until the call is over: `c` bytes from address `b` on, or none below 0, where they aren't
+// bytes. Gives a number below 0 where it has no room for them.
 const KEEP = 9
 // The size of the results that it has for part `a` and 1, or 0.
 const KEPT = 10
@@ -219,26 +222,46 @@ function sent<I, R>(
 ): R[] {
   const entry = __job_entry__(job)
   const how = if n < 2 { 0 } else { __thread_jobs__(ASK, entry, n, 0, 0) }
-  const parts = if how == 1 { begin(entry, n, input, asksLinks(job, input, out)) } else { 0 }
+  const from = if how == 3 { unaided(n, input, job, out) } else { 0 }
+  const rest = n - from
+  const parts = if how == 1 || from > 0 && rest > 0 { begin(entry, rest, input, asksLinks(job, input, out)) } else { 0 }
   for p in 0 until parts {
     const size = __thread_jobs__(DONE, p, 0, 0, 0) - 1
     const at = if size < 0 { -1 } else { scratch(size) }
+    const start = from + startOf(p, parts, rest)
+    const end = from + startOf(p + 1, parts, rest)
     if at < 0 {
-      each(startOf(p, parts, n), startOf(p + 1, parts, n), input, job, out)
+      each(start, end, input, job, out)
     } else {
       __thread_jobs__(FETCH, p, at, 0, 0)
       openParcel(at, at + size)
-      for _ in startOf(p, parts, n) until startOf(p + 1, parts, n) {
-        out.push(getLinked<R>())
-      }
+      for _ in start until end { out.push(getLinked<R>()) }
       wipe(at, size)
     }
   }
-  if parts == 0 { each(0, n, input, job, out) }
+  if parts == 0 { each(from, n, input, job, out) }
   if how > 0 { __thread_jobs__(FINISH, 0, 0, 0, 0) }
   // No call comes here: it has the compiler keep what the entry calls.
   if entry < 0 { serve<I, R>(job) }
   return out
+}
+
+// The plain loop until the host wants helpers for the rest: how many items it did. It asks after 1 item, 3, 7 and so on, and
+// at least after each of `PARTS`.
+function unaided<I, R>(
+  n: i32,
+  input: I,
+  job: (input: I, i: i32) => R,
+  out: R[],
+): i32 {
+  let done = 0
+  while done < n {
+    const end = min(n, done + min(done + 1, n ~/ PARTS + 1))
+    each(done, end, input, job, out)
+    done = end
+    if done < n && __thread_jobs__(LATE, done, 0, 0, 0) > 0 { break }
+  }
+  return done
 }
 
 // The same for results that go into the items. Until all are there the host holds them as bytes, so that no objects of theirs are
@@ -253,23 +276,33 @@ function sentInto<T, I, R>(
   if entry < 0 { serve<I, R>(job) }
   const n = self.length
   const how = if n < 2 { 0 } else { __thread_jobs__(ASK, entry, n, 0, 0) }
-  if how == 0 {
-    each(0, n, input, job, out)
+  if how == 0 { each(0, n, input, job, out) }
+  const from = if how == 0 { n } else if how == 3 { unaided(n, input, job, out) } else { 0 }
+  if from == n {
     storeAll(self, out)
+    if how > 0 { __thread_jobs__(FINISH, 0, 0, 0, 0) }
     return
   }
-  const shared = if how == 1 { begin(entry, n, input, asksLinks(job, input, out)) } else { 0 }
-  const parts = if shared > 0 { shared } else { min(n, PARTS) }
+  const rest = n - from
+  const shared = if how == 2 { 0 } else { begin(entry, rest, input, asksLinks(job, input, out)) }
+  const parts = if shared > 0 { shared } else { min(rest, PARTS) }
   for p in 0 until parts {
     const size = if shared > 0 { __thread_jobs__(DONE, p, 0, 0, 0) - 1 } else { -1 }
     if size >= 0 && scratch(size) >= 0 { continue }
     const some: R[] = []
-    each(startOf(p, parts, n), startOf(p + 1, parts, n), input, job, some)
+    each(
+      from + startOf(p, parts, rest),
+      from + startOf(p + 1, parts, rest),
+      input,
+      job,
+      some,
+    )
     if !keep(p, some) {
       for r in some { out.push(r) }
     }
   }
-  let next = 0
+  for i in 0 until from { store(self, i, out[i]) }
+  let next = from
   for p in 0 until parts {
     const size = __thread_jobs__(KEPT, p, 0, 0, 0) - 1
     const at = if size < 0 { -1 } else { scratch(size) }
@@ -277,7 +310,7 @@ function sentInto<T, I, R>(
       __thread_jobs__(FETCH, p, at, 0, 0)
       openParcel(at, at + size)
     }
-    for i in startOf(p, parts, n) until startOf(p + 1, parts, n) {
+    for i in from + startOf(p, parts, rest) until from + startOf(p + 1, parts, rest) {
       if at < 0 {
         store(self, i, out[next])
         next += 1
@@ -299,9 +332,10 @@ function keep<R>(p: i32, all: R[]): boolean {
     for r in all { putLinked<R>(r) }
     const size = parcelEnd() - at
     if size >= 0 {
-      __thread_jobs__(KEEP, p, at, size, 0)
+      const isKept = __thread_jobs__(KEEP, p, at, size, 0) >= 0
       wipe(at, size)
-      return true
+      if isKept { return true }
+      break
     }
     if isParcelStuck() {
       wipe(at, room)
