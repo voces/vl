@@ -2000,8 +2000,23 @@ print(h(true)) // prints 1
 print(h(false)) // prints null
 ```
 
-If a function without a return type returns a value on some paths and reaches its end on others, it
-returns `T | null`.
+If a function without a return type returns a value on some paths and reaches its end on others, it is
+refused. A lambda whose place has a function type gives `null` there, if the place allows it
+([statements.md §S8.1](statements.md#s8-1)):
+
+```vl
+function sign(n: i32) { // refused: this function gives a value on some paths and reaches its end on others
+  if n > 0 { return 1 }
+}
+print(sign(2))
+```
+
+```vl
+const halves = [8, 3].map((n) => {
+  if n % 2 == 0 { return n ~/ 2 }
+})
+print(halves[1]) // prints null
+```
 
 **A lambda without braces** gives its expression. After `=>`, a `{` starts a record if valid fields
 follow, and otherwise a block. After a function's signature it always starts a block.
@@ -2048,11 +2063,11 @@ print(cut(7))
 ```vl
 const xs = [1, 2]
 let n = 0
-function trim(k: i32) {
+function trim(k: i32): i32 | null {
   if k < 0 { return k }
   const _ = xs.pop()
 }
-function count(k: i32) {
+function count(k: i32): i32 | null {
   if k < 0 { return k }
   n += 1
 }
@@ -2073,9 +2088,9 @@ function f(x: i32) {
 f(1)
 ```
 
-> Why: A last expression that is there by accident cannot change what a function returns. It does not
-> become the result, and it cannot be dropped in silence either, since the function would then return
-> `T | null`. A call is refused like any other value, so that `h(k)` and `h(k) + 1` are treated alike.
+> Why: A last expression that is there by accident cannot change what a function returns. It does not become the
+> result, and it cannot be dropped in silence either: most often a `return` was forgotten. A call is refused like any
+> other value, so that `h(k)` and `h(k) + 1` are treated alike.
 
 > Status: partial: a value at the end of a labelled block is dropped, and so is one at the end of only some branches where
 > the return type is written and allows `null`.
