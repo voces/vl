@@ -104,7 +104,8 @@ export function metBySaid(
               told: false,
               said: i < nodes.length && saysItself(nodes[i]),
               // For a `T | T[]`, what a list holds needn't be a `T`.
-              exact: if last { null } else { writtenAs(w, vs[i]) },
+              exact: smallsIn(w, vs[i])
+                ?? (if last { null } else { writtenAs(w, vs[i]) }),
             },
             hole,
             found,
@@ -119,6 +120,14 @@ export function metBySaid(
       .filter((m) => m.asked != true)
       .concat(found.filter((m) => m.asked == true)) } else { found }
   })
+}
+
+// The type of argument `v` with the small integers in what it writes out, or null where there are none.
+function smallsIn(w: Walk, v: Value): i32 | null {
+  const arms = v.arms
+  if v.read != null || w.smalls.length == 0 { return null }
+  if arms == null || arms.length == 0 { return withSmalls(w, v.made) }
+  return if arms.some((m) => withSmalls(w, m) != null) { unionOf(w.ts, arms.map((m) => withSmalls(w, m) ?? m.exact ?? m.ty)) } else { null }
 }
 
 // The type of argument `v` with each number and text that the call writes in it as that literal, or null where a name
@@ -430,14 +439,14 @@ function isNamed(m: Made): boolean {
 }
 
 // Those of the members `ms` of a union that a new value of type `t` may be made at: not a record that lacks a field of it or
-// can't take one, where another has them all (T4.4). `exact` is the type of a literal with each value in it as it is
-// written.
-function declaringAll(w: Walk, ms: i32[], t: i32, exact: i32 | null): i32[] {
+// can't take one, where another has them all (T4.4). `own` is its type with the numbers that are written in it still open,
+// or -1.
+function declaringAll(w: Walk, ms: i32[], t: i32, own: i32): i32[] {
   const ts = w.ts
   // One that is made at the union already has its members.
   const all = membersOf(
     ts,
-    if membersOf(ts, t).length == 1 { exact ?? t } else { t },
+    if own >= 0 && membersOf(ts, t).length == 1 { own } else { t },
   )
   const has = all.map((x) => kindOf(ts, x)).filter((x) => x.form == "record")
   if has.length == 0 { return ms }
@@ -449,10 +458,11 @@ function declaringAll(w: Walk, ms: i32[], t: i32, exact: i32 | null): i32[] {
     && kindOf(ts, rootOf(ts, knownAs(ts, m))).names.every(
     (name) => x.names.includes(name) || mayBeNull(ts, fieldOf(ts, m, name)),
   )
-  for is_ in [takes, isWhole] {
-    if has.every((x) => ms.some((m) => is_(m, x))) {
+  const isAt = (m: i32, x: TypeNode, whole: boolean) => if whole { isWhole(m, x) } else { takes(m, x) }
+  for whole in [false, true] {
+    if has.every((x) => ms.some((m) => isAt(m, x, whole))) {
       return ms.filter(
-        (m) => if kindOf(ts, m).form == "record" { has.some((x) => is_(m, x)) } else { m != NULL || has.length < all.length },
+        (m) => if kindOf(ts, m).form == "record" { has.some((x) => isAt(m, x, whole)) } else { m != NULL || has.length < all.length },
       )
     }
   }
@@ -527,7 +537,7 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], shared: Shared) {
   const isNew = m.fresh
     ?? (v.read == null
     && (v.arms != null || v.made != null && !isNamed(v.made)))
-  const ms = if isNew && every_.length > 1 { declaringAll(w, every_, v.ty, withSmalls(w, v.made) ?? m.exact) } else { every_ }
+  const ms = if isNew && every_.length > 1 { declaringAll(w, every_, v.ty, m.exact ?? m.made) } else { every_ }
   if ms.length == 1 && every_.length > 1 {
     // It may be closer than one that would take the value without a field.
     const near = closest(
