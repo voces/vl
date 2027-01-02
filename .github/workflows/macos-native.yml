@@ -1,0 +1,66 @@
+name: macOS native (trial)
+on:
+  push:
+    branches: [claude/project-thread-2rh4i9]
+permissions:
+  contents: read
+jobs:
+  make:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          scripts/fetch-host.sh && scripts/fetch-seed.sh
+          vl=scripts/vl-host/target/release/vl
+          bash scripts/refresh-compiler.sh --quick
+          $vl run --compiler build/vl-compiler.wasm scripts/build-native.vl -- --macos
+          mv build/vl-native-macos vl-mac
+          ls -la vl-mac
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: programs
+          path: |
+            vl-mac
+            build/vl-compiler.wasm
+          retention-days: 1
+  run:
+    needs: make
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest]
+        part: [a, b, all]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: programs
+      - run: |
+          chmod +x vl-mac
+          perl -e 'alarm 600; exec @ARGV' bash .github/trial/vl.sh 2>&1
+      - timeout-minutes: 22
+        run: |
+          brew install coreutils findutils bash gawk util-linux binutils gnu-time binaryen wasm-tools >/dev/null 2>&1 || true
+          B=$(brew --prefix)
+          export PATH=$B/opt/coreutils/libexec/gnubin:$B/opt/findutils/libexec/gnubin:$B/opt/gawk/libexec/gnubin:$B/opt/util-linux/bin:$B/opt/binutils/bin:$B/bin:$PATH
+          mkdir -p build /private/tmp/t; cp vl-mac build/vl-native; export TMPDIR=/private/tmp/t VL_GNU_TIME=gtime
+          export VL_NATIVE=$PWD/build/vl-native VL_BINARYEN=$B/bin VL_WASM_TOOLS=$B/bin/wasm-tools
+          (while sleep 30; do echo "== after $SECONDS s, free: $(sysctl -n kern.memorystatus_level) of 100"; sysctl vm.swapusage; vm_stat | grep 'compressor\|throttled\|free'; ps axo pid,ppid,stat,etime,time,rss,command | grep 'vl compile\|vl test\|vl-native' | grep -v grep | cut -c1-150; done) > stuck.txt 2>&1 &
+          case ${{ matrix.part }} in
+            a) f="tests/vl/compiler_trap_banner.test.vl tests/vl/core/annotations.test.vl tests/vl/core/fits.test.vl tests/vl/core/linked_values.test.vl tests/vl/core/self_held.test.vl tests/vl/core/storage.test.vl tests/vl/diag_position.test.vl tests/vl/engine_fail_offset.test.vl";;
+            b) bash scripts/vl-test.sh $PWD/scripts/native-vl.sh build/vl-compiler.wasm tests/vl/check_dir.test.vl tests/vl/cli_args_entry.test.vl > two.txt 2>&1 < /dev/null || true
+               grep -a -A60 '^  FAIL' two.txt | head -150
+               f="tests/vl/compile_gc.test.vl tests/vl/core/linked.test.vl tests/vl/core/shapes.test.vl tests/vl/dfe.test.vl";;
+            all) f=tests/vl;;
+          esac
+          (sleep 70; for k in 1 2 3; do p=$(pgrep -f 'vl compile' | head -1); echo "-- sample $k of $p"; /usr/bin/sample $p 5 2>/dev/null | sed -n '/Sort by top of stack/,/Binary Images/p' | head -25; sleep 40; done) > sample.txt 2>&1 &
+          /usr/bin/time -l bash scripts/vl-test.sh $PWD/scripts/native-vl.sh build/vl-compiler.wasm $f > out.txt 2>&1 < /dev/null || true
+          echo "done after $SECONDS s"
+      - if: always()
+        run: |
+          grep -a '^  FAIL' out.txt | sort -u; tail -n 25 out.txt; cat sample.txt; tail -n 700 stuck.txt
