@@ -36,8 +36,11 @@ import {
   newLabel,
   whenIs,
 } from "../../../compiler/native/asm"
-import { textFor } from "../../../compiler/native/system"
+import { moduleText, textFor } from "../../../compiler/native/system"
 import { ARM64 } from "../../../compiler/native/arm64_machine"
+import { ARM64_MAC } from "../../../compiler/native/arm64_mac"
+import { Machine } from "../../../compiler/native/asm"
+import { SYSTEM_MODULE } from "../../../compiler/check_intrinsics"
 
 const SAVES: Saves = {
   saved: [S0, S1, FRAME],
@@ -208,31 +211,67 @@ it(
   },
 )
 
-it("each number of the system that depends on the processor is ARM's", () => {
-  const text = readTextFile("compiler/native/linux.vl")
-  if !(text is string) { fail(text.msg) }
-  const own = (ARM64.linux ?? __trap__()).map((c) => c.name)
-  const from = text.indexOf("\nexport const READ = ")
-  const calls = text
-    .slice(from, text.indexOf("\n\n", from))
-    .trim()
+// The names of the constants in `text` from `from` up to an empty line.
+function namesFrom(text: string, from: string): string[] {
+  const at = text.indexOf(from)
+  return text
+    .slice(at, text.indexOf("\n\n", at + 1))
     .replaceAll("export ", "")
     .split("\n")
-  for l in calls {
-    const name = l.slice("const ".length, l.indexOf(" = "))
-    // The newest calls have one number everywhere.
-    if name != "PIDFD_OPEN" && !own.includes(name) {
-      fail("\{name} has no number for ARM")
-    }
+    .filter((l) => l.startsWith("const "))
+    .map((l) => l.slice("const ".length, l.indexOf(" = ")))
+}
+
+it("each number of the system that depends on the processor is its own", () => {
+  const read = (name: string) => {
+    const text = readTextFile("compiler/native/\{name}.vl")
+    return if text is string { text } else { fail(text.msg) }
   }
-  // The compiler imports the file by its path.
-  for key in ["std:native/linux", "compiler/native/linux.vl"] {
-    const made = textFor(ARM64)(key, text)
-    expect(made.includes("\nexport const READ = 63\n")).toEqual(true)
-    expect(made.split("\n").length).toEqual(text.split("\n").length)
-  }
-  // Another program may have a file of that name.
+  const text = read("linux")
+  const shared = namesFrom(text, "\nexport const READ = ")
+  const ownToLinux = namesFrom(text, "\nexport const CLONE = ")
+  const ownToMac = namesFrom(read("mac"), "\nconst WHY = ")
+  expect([shared, ownToLinux, ownToMac].every((l) => l.length > 15)).toEqual(
+    true,
+  )
+  const lacks = (m: Machine, names: string[]) => names.filter((n) => !m.constants.some((c) => c.name == n))
+  // The newest calls have one number everywhere.
+  expect(lacks(ARM64, [...shared, ...ownToLinux])).toEqual(["PIDFD_OPEN"])
+  expect(lacks(ARM64_MAC, [...shared, ...ownToMac])).toEqual([])
+  // Each other number in the part that both have is macOS's too: the system's own, or one of WASI's or ours.
+  const alike = [
+    "O_WRONLY", "O_RDWR", "L_ENOENT", "L_ESRCH", "L_EINTR", "L_EEXIST",
+    "L_ENOTDIR", "L_EINVAL", "STAT_BYTES", "AT_INODE", "USED_BYTES", "INET",
+    "MOST", "EBADF", "EFAULT", "EFBIG", "EILSEQ", "EINVAL", "EIO", "EISDIR",
+    "ENAMETOOLONG", "ENOENT", "ENOTDIR", "EPIPE", "PAUSED",
+  ]
+  const numbers = text
+    .slice(0, text.indexOf("// ── Linux alone"))
+    .split("\n")
+    .map(
+      (l) => if l.startsWith("export ") { l.slice("export ".length, l.length) } else { l },
+    )
+    .filter(
+      (l) => l.startsWith("const ")
+        && l.includes(" = ")
+        && "-0123456789".includes(l.slice(l.indexOf(" = ") + 3, l.indexOf(" = ") + 4)),
+    )
+    .map((l) => l.slice("const ".length, l.indexOf(" = ")))
+  expect(numbers.length > 80).toEqual(true)
+  expect(lacks(ARM64_MAC, numbers).filter((n) => !alike.includes(n))).toEqual(
+    [],
+  )
+  const made = moduleText(ARM64, SYSTEM_MODULE, read)
+  expect(made.includes("\nexport const READ = 63\n")).toEqual(true)
+  expect(made.split("\n").length).toEqual(text.split("\n").length)
+  const mac = moduleText(ARM64_MAC, SYSTEM_MODULE, read)
+  expect(mac.includes("kqueue")).toEqual(true)
+  expect(mac.includes("Linux alone")).toEqual(false)
+  // The compiler imports the file by its path, and another program may have one of that name.
+  const path = "compiler/native/linux.vl"
   const other = "export const READ = 0\n"
-  expect(textFor(ARM64)("compiler/native/linux.vl", other)).toEqual(other)
-  expect(textFor(ARM64)("std:fs", text)).toEqual(text)
+  expect(textFor(ARM64, read)(path, text)).toEqual(made)
+  expect(textFor(ARM64_MAC, read)(path, text)).toEqual(mac)
+  expect(textFor(ARM64, read)(path, other)).toEqual(other)
+  expect(textFor(ARM64, read)("std:fs", text)).toEqual(text)
 })

@@ -82,7 +82,7 @@ A host signals the process of such a program only until it has asked the system 
 after that. What the program started may hold its output open longer, so the end of the process and the end of its output are two facts in each host.
 
 **Signals that the program hears.** `onStop` of `std:process` is over `__proc_heard__`, which std asks in each turn and once more before the
-program ends (`std/loop.vl:takeIn`). In a native program the system calls a few instructions of our own for a signal (`compiler/native/system.vl:writeSignalled`), which
+program ends (`std/loop.vl:takeIn`). In a native program for Linux ([macOS](native-macos.md) has its own way) the system calls a few instructions of our own for a signal (`compiler/native/system.vl:writeSignalled`), which
 have it do the usual for the next one, also while the program is busy, and mark the action of the one that came. They write only where
 the system tells of the signal, since C may have the stack's register just then ([native-c](native-c.md)). So the system
 itself keeps which came, and `compiler/native/linux.vl:heard` asks for it. While the loop looks and begins to wait, `net_wait` holds both signals back, so

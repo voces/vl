@@ -6,7 +6,6 @@ import { join } from "std:str"
 import { NoProgram, setNativeTarget } from "../../compiler/cli_build"
 import { closedProgram, keepClosed } from "../../compiler/core_build"
 import { Extern } from "../../compiler/core/closed"
-import { SERVED_EXTERNS } from "../../compiler/core/served"
 import { setHostModules, setOptimized } from "../../compiler/driver"
 import { LOW_LATENCY, PLAIN, Shape } from "../../compiler/native/collect"
 import { ARM64 } from "../../compiler/native/arm64_machine"
@@ -14,7 +13,7 @@ import { ARM64_MAC } from "../../compiler/native/arm64_mac"
 import { Machine } from "../../compiler/native/asm"
 import { Given, NOTHING } from "../../compiler/native/gen"
 import { Native, nativeFile } from "../../compiler/native/program"
-import { servedFor, textFor } from "../../compiler/native/system"
+import { SERVED, moduleText, textFor } from "../../compiler/native/system"
 import { X64 } from "../../compiler/native/x64_machine"
 import { Wrong } from "./externs"
 import { carriedNative } from "./native_carried"
@@ -50,11 +49,6 @@ export function machineCode(
 function ofNoHost(externs: readonly Extern[]): Given | Wrong {
   if externs.length == 0 { return NOTHING }
   const name = externs[0].name
-  if machine.linux == null && SERVED_EXTERNS.includes(name) {
-    return {
-      why: "it needs `\{name}`, which native programs for macOS don't have yet",
-    }
-  }
   return {
     why: "`\{name}` is `extern`, so a host gives it, and a native program has none",
   }
@@ -64,14 +58,15 @@ function ofNoHost(externs: readonly Extern[]): Given | Wrong {
 let machine = X64
 let forThroughput = false
 
-// The texts of `servedFor` for it, and of no other module, since no program may import what is given here.
+function carried(name: string): string {
+  const own = carriedNative.find((m) => m.name == "native/" + name)
+  return own?.src ?? __trap__()
+}
+
+// The texts of `SERVED` for it, and of no other module, since no program may import what is given here.
 function modules(): Map<string, string> {
   const all: Map<string, string> = Map()
-  const served = servedFor(machine)
-  for m in carriedNative {
-    const key = "std:" + m.name
-    if served.some((h) => h.key == key) { all[key] = m.src }
-  }
+  for h in SERVED { all[h.key] = moduleText(machine, h.key, carried) }
   return all
 }
 
@@ -87,7 +82,7 @@ setNativeTarget(
       }
       setOptimized(1)
       keepClosed()
-      setHostModules(servedFor(machine), textFor(machine))
+      setHostModules([...SERVED], textFor(machine, carried))
       return modules()
     },
     program: (folder) => {
