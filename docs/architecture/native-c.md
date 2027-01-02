@@ -42,7 +42,7 @@ one list `homes.vl:SAVES`.
 - **Addresses.** C gets no address of an object but of bytes for one call, and never calls the program, so the collector
   neither runs during a call nor leaves C an address that is out of date.
 - **Time limits.** SQLite asks a function between its steps whether to stop. That is `asm.vl:Machine.isLate`, a few instructions that
-  read the clock and are no code of the program's, so the line above holds. Where the system refuses to tell the time, it is late.
+  have the system read the clock and are no code of the program's, so the line above holds. Where the system refuses to tell the time, it is late.
   Between the statements of a script `sqlite.vl:onTime` asks the same, and the wait for a lock is no longer than the time left.
 - **One statement.** SQLite runs many a `pragma` as soon as it reads it. So `sqlite.vl` itself finds that more follows a statement,
   before SQLite reads that, and for a pragma before SQLite reads anything. A lone pragma that gives an error, or stands behind
@@ -66,7 +66,7 @@ Two stand-ins for SQLite, an older one and one that crashes, give errors. `tests
 
 ## Gaps
 
-- No test makes an ARM program that calls C. None has objects that move; `scripts/native.vl -- --moves build` makes such a program.
+- No test that calls C has objects that move; `scripts/native.vl -- --moves build` makes such a program.
 - Only the thread that the loader ran on may call C.
 - A library that the loader brings along, as by `LD_PRELOAD`, may set a handler for a signal, which then runs on the
   program's stack, or start a thread.

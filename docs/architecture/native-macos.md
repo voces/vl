@@ -39,7 +39,7 @@ listed as the same on both.
   so the program is a file in the temporary folder for a moment, and a shell removes it as soon as the program stands in the place of `vl` (`mac.vl:become`).
 - **Other libraries** ([`native-c`](native-c.md)): `compiler/native/mac_c.vl` stands in for `c.vl`. Every program has `dlopen` there, which
   says what is wrong with a library in place of ending the program, so none is tried in a copy first. C runs on a stack of 1 MiB with a guard,
-  as on Linux, and the processor's stack pointer is the system's again when it comes back. `tls.vl` is the same file for both, and calls `/usr/lib/libssl.48.dylib` or its successor.
+  as on Linux, and the processor's stack pointer is the system's again when it comes back. `tls.vl` and `sqlite.vl` are the same files for both, and call `/usr/lib/libssl.48.dylib` or its successor and `/usr/lib/libsqlite3.dylib`.
 - **The library's stack** is the one that the system gave, by the processor's own stack pointer, which vl code
   never uses. The first code leaves itself 1 KB there, until the program has made its own (`checkProcessor`). x18, which belongs to
   macOS, is never used.
@@ -67,7 +67,7 @@ and the exit code of the x86-64 one, to compare on a Mac; with `--moves` every o
   the moment between the program's end and that of its shell, the shell could end another one with the same number.
 - `vl` starts its copies from the file at its own path. Where that is another `vl` by then, as after a build in the middle of `vl test`,
   the copies are that one.
-- `openDatabaseSync` of `std:sqlite` fails with an error that says so (`compiler/native/mac_sqlite.vl`).
+- A library that crashes ends the program, where on Linux a copy of the program tries it first (`mac_c.vl:functionsOf`).
 - A program's own file at the path `compiler/native/linux.vl` may make system calls (`check_intrinsics.vl:isSystemModule`), and one that
   declares `PROCESSOR` is taken for ours (`system.vl:textFor`).
 - A server drops a client that reads too slowly later than on Linux, since macOS goes on taking bytes for it.
