@@ -1,7 +1,7 @@
 // The programs of `processes/`, each run as a host runs it.
 
 import { expect, fail } from "std:test"
-import { ProcessOutput, isRunning, runProgram } from "std:process"
+import { IoError, ProcessOutput, isRunning, runProgram } from "std:process"
 import { parseI32 } from "std:fmt"
 import { decodeUtf8Lossy } from "std:utf8"
 import { readOrFail, scratchDir } from "./harness"
@@ -52,6 +52,85 @@ export function checkBeside(host: string, run: Run) {
       if isRunning(id) { runProgram("sleep", ["0.01"]) }
     }
     if isRunning(id) { fail("\{host}: it still runs") }
+  }
+}
+
+// `onStop`. Under an engine a program that is busy hears no signal, so only a native one is asked for `busy` and `stuck`.
+export function checkStopped(host: string, run: Run, hearsBusy: boolean) {
+  const dir = scratchDir("processes-stopped-\{host}")
+  const top = "top level ends\n"
+  const asked = (signal: string) => "\{top}first \{signal}\nsecond\nlate \{signal}\n"
+  const want = (how: string) => match how {
+    "none" => "\{top}0\n"
+    "idle" | "last" | "twice" => "\{asked("SIGTERM")}waited\n0\n"
+    "stuck" => "143\n"
+    "again" | "busy" => "\{asked("SIGINT")}143\n"
+    _ => "\{asked("SIGINT")}waited\n0\n"
+  }
+  for how in ["", "none", "idle", "last", "twice", "again", "busy", "stuck"] {
+    if ["busy", "stuck"].includes(how) && !hearsBusy { continue }
+    expect("\{host} \{how}\n\{text(run("stopped", [how], dir))}").toEqual(
+      "\{host} \{how}\n\{want(how)}",
+    )
+  }
+  const crashed = run("stopped", ["crash"], dir)
+  expect("\{host}\n\{crashed.stdout.decodeUtf8Lossy()}\{crashed.code}").toEqual(
+    "\{host}\n\{top}first SIGINT\n134",
+  )
+}
+
+// That a signal to `vl run`, which starts the engine, is the program's, once, and that a second one ends it. `vl` is the command and the
+// flags that it needs.
+export function checkPassed(engine: string, vl: readonly string[]) {
+  const dir = scratchDir("processes-passed-\{engine}")
+  const program = (then: string) => "import { onStop, processId } from \"std:process\"\nimport { writeTextFile } from \"std:fs\"\n"
+    + "import { after, cancel, every } from \"std:timer\"\nconst t = every(60000, (_) => {})\n"
+    + "onStop((s) => {\n  print(s)\n  \{then}\n})\nwriteTextFile(\"up\", \"\\{processId()}\")\n"
+  const ends = program("t.cancel()")
+  const stays = program("after(600, (_) => { t.cancel() })")
+  const busy = program(
+    "after(1, (_) => {\n    let n = 0\n    while true { n = (n + 1) % 1000 }\n  })",
+  )
+  // A group is `vl` and the engine, so the engine gets the signal twice. Where `vl` is stopped for a moment, the second is late.
+  const late = "kill -STOP $p; kill -TERM 0; sleep 0.3; kill -CONT $p"
+  for c in [
+    { how: "kill -TERM $p", program: ends, want: 0 },
+    { how: "kill -TERM 0", program: ends, want: 0 },
+    { how: late, program: ends, want: 0 },
+    { how: late, program: stays, want: 0 },
+    { how: "kill -TERM 0; \{late}", program: stays, want: 0 },
+    { how: "kill -TERM $p; sleep 0.2; kill -TERM $p", program: busy, want: 143 },
+    {
+      how: "kill -TERM $(cat up); sleep 0.2; kill -TERM $(cat up)",
+      program: stays,
+      want: 143,
+    },
+  ] {
+    // `timeout` stays outside the group: some versions end with 143 after a signal of their own, whatever the program's code is.
+    const script = "trap '' TERM; rm -f up; (trap - TERM; exec \"$@\") & p=$!; while [ ! -s up ] && kill -0 $p; do sleep 0.01; done; \{c.how}; wait $p 2>/dev/null"
+    const r = runProgram(
+      "timeout",
+      [
+        "-s",
+        "KILL",
+        "60",
+        "setsid",
+        "-w",
+        "sh",
+        "-c",
+        script,
+        "sh",
+        ...vl,
+        "--engine=\{engine}",
+        "-e",
+        c.program,
+      ],
+      cwd: dir,
+    )
+    if r is IoError { fail(r.msg) }
+    expect("\{engine} \{c.how}\n\{text(r)}").toEqual(
+      "\{engine} \{c.how}\nSIGTERM\n\{c.want}\n",
+    )
   }
 }
 
