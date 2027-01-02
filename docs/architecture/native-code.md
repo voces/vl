@@ -269,7 +269,7 @@ made, or that a call of one of those made, is still open.
   the driver could look or the system lets nobody look. The
   program is the same one as without `--profile`; the collector counts its runs in the thread's block (`collect.vl:DONE_AT`)
   in every program, and the driver reads that before the program ends.
-- **The system.** `compiler/native/linux.vl` is the module `std:native/linux`, vl code that does what a host does for
+- **The system.** `compiler/native/linux.vl`, in part replaced for [macOS](native-macos.md), is the module `std:native/linux`, vl code that does what a host does for
   std: files, programs, arguments, environment, streams, clocks, random bytes, sockets and the wait for them and for
   timers, with WASI's numbers for errors. `driver.vl:setHostModules` adds it to each program that names one of these. `core/served.vl:servedHere` alone turns a
   call of the host's function into one of this module's function of that name and those types, where a part that is only
@@ -328,7 +328,7 @@ made, or that a call of one of those made, is still open.
 
 ## Status and gaps
 
-Programs are made for Linux on x86-64 and on 64-bit ARM, and for macOS on 64-bit ARM ([`native-macos`](native-macos.md)). `system.vl:forProcessor` gives `linux.vl` the numbers of its
+Programs are made for Linux on x86-64 and on 64-bit ARM, and for macOS on 64-bit ARM ([`native-macos`](native-macos.md)). `system.vl:moduleText` gives `linux.vl` the numbers of its
 processor (`Machine.linux`). `vl run --profile` reads x86-64 alone (`tools/vl/profile.vl`).
 
 It compiles numbers, vectors, booleans, control flow, calls between known functions, module variables, records, boxes, values of
