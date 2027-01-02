@@ -90,7 +90,7 @@ npm ci
 | Task | What it does |
 |---|---|
 | `bash scripts/vl-test.sh "" "" tests/vl-oracle` | Run the corpus oracle over `tests/cases/` (each root under `tests/vl*` runs the same way). |
-| `vl run --compiler build/vl-compiler.wasm scripts/build-native.vl` | Build the native `vl` of this tree, `build/vl-native`. `VL_NATIVE=build/vl-native bash scripts/vl-test.sh` then runs the tests with it. |
+| `vl run --compiler build/vl-compiler.wasm scripts/build-native.vl` | Build the native `vl` of this tree, `build/vl-native`. `VL_NATIVE=build/vl-native bash scripts/vl-test.sh` then runs the tests with it, and `VL=$PWD/scripts/native-vl.sh scripts/gate.sh --row "lint-self + fmt"` a row of the gate. |
 | `npm run playground` | Build the in-browser playground (Monaco and a client-side LSP) and serve it. |
 | `npm run playground:build` / `playground:verify` | Build or verify just the playground bundle. |
 

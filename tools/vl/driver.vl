@@ -3,6 +3,7 @@
 // files; a program is run only by a build that is told how (`Programs`). It keeps no seed, so `vl seed --path` says
 // `embedded`, and carries `std`, which `$VL_STD` replaces.
 
+import { setTestCompilerTrap } from "../../compiler/trap_site"
 import { getEnv } from "std:env"
 import { extend, findIndex, includes } from "std:array"
 import { i64le } from "std:bytes"
@@ -44,9 +45,9 @@ import {
   writeLine,
 } from "std:io"
 import { min } from "std:math"
-import { dirname, joinPath } from "std:path"
+import { basename, dirname, joinPath } from "std:path"
 import { EnvOverride, currentDir, exit, runProgram } from "std:process"
-import { endsWith, join, split, startsWith, trim } from "std:str"
+import { endsWith, join, replaceAll, split, startsWith, trim } from "std:str"
 import { decodeUtf8, decodeUtf8Lossy } from "std:utf8"
 import {
   CliAsk,
@@ -70,6 +71,7 @@ import {
   modRootCommit,
   modRootDirPush,
   modRootKeyPush,
+  setEmitNames,
   vlRootCommit,
   vlRootPush,
 } from "../../compiler/driver"
@@ -373,7 +375,7 @@ function answerText(key: string) {
   }
   cliAnswer(
     false,
-    if text is IoError { osError(text) } else { "fs.readTextFile \{path}: \{text.msg}" },
+    if text is IoError { osError(text) } else { "not UTF-8 (first invalid byte at offset \{text.at})" },
     [],
   )
 }
@@ -521,18 +523,32 @@ function answerVerdictOn(module: u8[], bytes: u8[]) {
   cliAnswer(true, "", bytes)
 }
 
-// A build's module and the steps of its `-O` chain (`of` names who judges) come with the question. A check asks about
-// the module that it compiled.
-function answerVerdict(of: string, module: u8[]) {
-  const isCheck = of != "engine" && of != "parser"
-  if isCheck && getEnv("VL_CHECK_KEEP_MODULES") != null {
-    stop(
-      "$VL_CHECK_KEEP_MODULES is not served by this build of the compiler",
-      2,
-    )
+// A build's module and the steps of its `-O` chain (`ask.data` names who judges) come with the question. A check asks
+// about the module that it compiled.
+function answerVerdict(ask: CliAsk) {
+  if ["engine", "parser"].includes(ask.data) {
+    answerVerdictOn(ask.bytes, [])
+    return
   }
-  const asked = if !isCheck { module } else { withFault(builtModule()) }
-  answerVerdictOn(asked, [])
+  const module = withFault(builtModule())
+  answerVerdictOn(module, [])
+  if keepsModulesIn != "" && verdictOn(module) == null {
+    putFile(keepsModulesIn.joinPath(keptName(ask.path) + ".wasm"), module)
+  }
+}
+
+// `$VL_CHECK_KEEP_MODULES`: the directory where a `vl check --codegen` leaves each valid module, with names, for a test
+// to look at or run.
+const keepsModulesIn = envOr("VL_CHECK_KEEP_MODULES", "")
+
+// The name of `path`'s module there: that of the file, or under `$VL_CHECK_KEEP_MODULES_KEY=path` the whole path.
+function keptName(path: string): string {
+  const key = envOr("VL_CHECK_KEEP_MODULES_KEY", "name")
+  return match key {
+    "name" => path.basename()
+    "path" => path.replaceAll("/", "__")
+    _ => stop("$VL_CHECK_KEEP_MODULES_KEY=\{key}: want `name` or `path`")
+  }
 }
 
 // What `$VL_FAULT_INJECT` names, "" for nothing: a fault to plant in each compiled module, so that tests see what a command
@@ -644,7 +660,7 @@ function serve(cmd: i32) {
     }
     5 => warn(ask.data)
     6 => answerStdin()
-    10 => answerVerdict(ask.data, ask.bytes)
+    10 => answerVerdict(ask)
     7 | 8 | 9 | 11 | 12 | 13 | 14 | 15 | 19 | 28 => {
       if programs == null {
         stop("this build of the compiler runs no programs", 2)
@@ -938,11 +954,16 @@ function chainFacts(): string {
 }
 
 // Tells the compiler what only the environment says: the faults of `$VL_TEST_FAULT` (`compiler/test_fault.vl`), and that
-// a build must import nothing.
+// a build must import nothing, or a check keep its modules.
 function armCompiler() {
   for b in envOr("VL_TEST_FAULT", "").bytes() { testFaultByte(b as i32) }
   testFaultByte(0)
+  if isSwitchedOn("VL_TEST_COMPILER_TRAP") { setTestCompilerTrap(1) }
   if isBuild && isSwitchedOn("VL_NO_HOST_IMPORTS") { setNoHostImports(1) }
+  if !isBuild && keepsModulesIn != "" {
+    setEmitNames(1)
+    must(ensureDir(keepsModulesIn))
+  }
 }
 
 // What `compiler/cli_build.vl:buildStd` is told.
