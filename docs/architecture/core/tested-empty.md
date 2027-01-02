@@ -186,11 +186,10 @@ types. Random programs with lists, maps and sets, alone and in records, are comp
 
 ## Gaps
 
-- Of three records, two with an open list that share the tested fields and one without them, no use in the arm gives the
-  lists a type: for `{ v: [], n: 1 }`, `{ v: [], n: 5, k: true }` or `{ z: "z" }`, `b is { v: string[] }` is true past
-  `if b is { v: i32[] } { const c: i32[] = b.v; c.push(1) }`, and what reads the list as strings then gets numbers or
-  stops. `b.v.push(1)` is "not built yet". The step that removes it: records that share the tested fields are told apart
-  before one is read.
+- A record with an open list that met one without that field, `if q { { v: [], n: 2, k: true } } else { { n: 3, k: true } }`,
+  has the type of the other, so nothing names its list. Beside a third record with the field, `{ v: [], n: 1 }` before
+  them, a test finds the list and no use in the arm gives it a type, so a later test for another type passes. The step that
+  removes it: `exprs.vl:severalOf` keeps the record beside the other.
 - Past an arm that returns, or in its `else`, a value is one of the other types alone, so a use there says nothing of the
   list: `if b is { v: i32[] } { print(7); return }` and then `take(b)`, for a parameter `{ v: string[] } | { k: string }`
   and a `b` that is `{ v: [] }` or `{ k: "s" }`, prints 7. The step that removes it: a place tells the members that a test

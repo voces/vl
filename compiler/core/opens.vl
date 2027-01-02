@@ -24,6 +24,7 @@ import {
   givenKey,
 } from "./record"
 import { LetDecl } from "../ast"
+import { clone } from "std:copy"
 import { join, startsWith } from "std:str"
 import {
   isKnown,
@@ -1322,7 +1323,8 @@ export function isTaken(x: Opens, t: i32): boolean {
 
 // Whether a test shows of what type an open part of `t` is, which no use has made it yet.
 export function isShown(x: Opens, t: i32): boolean {
-  return membersOf(x.ts, t).some((m) => {
+  return isOpen(x, t)
+    && membersOf(x.ts, t).some((m) => {
     const n = typeAt(x.ts, m)
     if n.form != "proved" && n.form != "seen" { return false }
     return openIn(x, n.kids[0]).some((name) => {
@@ -1429,7 +1431,10 @@ export function usedIn(
     const had = x.all[name]
     if had == null { continue }
     const o = rootOf(x, had)
-    if with_ != UNKNOWN && saidOf(x, mine, with_, o) < 0 { continue }
+    // Once a use outside every arm decides, no other says more.
+    if o.outside || with_ != UNKNOWN && saidOf(x, mine, with_, o) < 0 {
+      continue
+    }
     let at = -1
     let says = -1
     let needs = -1
@@ -1447,11 +1452,23 @@ export function usedIn(
     }
     if !mayTell(x, o) { continue }
     if at < 0 {
-      usedOutside(x, o)
+      if with_ == UNKNOWN || isToldOf(x, mine, with_, o) { usedOutside(x, o) }
     } else {
       usedInArm(x, o, at, says, needs, node)
     }
   }
+}
+
+// Whether `tellIn` has `with_` tell one of the members of `mine` that `o` is in: of several records, each only what none of
+// the others may be.
+function isToldOf(x: Opens, mine: i32, with_: i32, o: OpenType): boolean {
+  const parts = allMembers(x.ts, mine)
+  const told = toldMembers(x.ts, parts)
+  return told.length == parts.length
+    || parts.some(
+    (m) => openIn(x, m).some((name) => isPartOf(x, name, o))
+      && (told.includes(m) || x.all.has(m) || pairedWith(x, m, parts, with_) >= 0),
+  )
 }
 
 // Notes that arm `at` uses `o`, at `node`: its test says the part is `says`, and what holds it there is `needs`.
@@ -1613,25 +1630,7 @@ function isPlain(x: Opens, t: i32, met: Set<i32>): boolean {
 // Whether the walk may say something of `o`: one that is `Instance.near` doesn't where other walks read it.
 function mayTell(x: Opens, o: OpenType): boolean {
   if x.paused || x.i.near && !o.near { return false }
-  if !x.had.has(o.name) {
-    x.had[o.name] = {
-      name: o.name,
-      ty: o.ty,
-      by: o.by,
-      reader: o.reader,
-      home: o.home,
-      owner: o.owner,
-      near: o.near,
-      arm: o.arm,
-      armSays: o.armSays,
-      armTy: o.armTy,
-      apart: o.apart,
-      outside: o.outside,
-      isLeft: o.isLeft,
-      isRest: o.isRest,
-      tested: o.tested,
-    }
-  }
+  if !x.had.has(o.name) { x.had[o.name] = o.clone() }
   return true
 }
 
