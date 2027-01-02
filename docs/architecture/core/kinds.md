@@ -14,9 +14,9 @@ calls a type parameter whose bound lists nothing has no type, so every arm is re
 
 | Asks | Of | Read by |
 |---|---|---|
-| the arm or branch that the instance takes, with the names it binds | `compiler/core/kinds.vl:armFor`, `branchFor` | `matches.vl`, `exprs.vl`, `stmts.vl` |
+| the arm or branch that the instance takes, with the names it binds | `compiler/core/kinds.vl:armFor`, `branchFor` | `matches.vl`, `choices.vl`, `stmts.vl` |
 | code in which those names mean their types | `compiler/core/kinds.vl:within` | the same, and `walks.vl` |
-| whether nothing calls the function, and a walk of each of its arms | `Instance.alone`, set by `compiler/core/module.vl:walkUnknown`; `idle.vl:isIdle`, `eachArm`, `eachValue` | `matches.vl`, `exprs.vl`, `stmts.vl`, `walks.vl` |
+| whether nothing calls the function, and a walk of each of its arms | `Instance.alone`, set by `compiler/core/module.vl:walkUnknown`; `idle.vl:isIdle`, `eachArm`, `eachValue` | `matches.vl`, `choices.vl`, `stmts.vl`, `walks.vl` |
 | whether a pattern with `infer` is one of the forms that may have it | `compiler/core/kinds.vl:namesParts` | `kind_forms.vl:pattern`, `kinds.vl:fits` |
 | what is wrong with the form alone | `compiler/core/kind_forms.vl:formFaults` | `names.vl`, once for a module |
 | the union that a bound writes or names, also through other names and modules | `compiler/core/kind_forms.vl:unionAt` | `kind_forms.vl`, `listed_bounds.vl` |
@@ -26,7 +26,7 @@ calls a type parameter whose bound lists nothing has no type, so every arm is re
 | the changes of a call of `std:copy`, and the record of what a copy remembers | `compiler/core/records.vl:changesFor`, `changesOf`, `noCopies`, over `repeats.vl:repeatedParts` | `calls.vl`, `std/copy.vl` |
 | the field of that record which is for a type | `compiler/core/records.vl:copiesOf`, over `repeats.vl:partKey` | `calls.vl`, `std/copy.vl` |
 | the field that a write of `x.[f]` names | `compiler/core/walks.vl:walkedPlace` | `exprs.vl` |
-| the copy, and so the field, that a walk's variable means | `compiler/core/values.vl:copyFor` | `walks.vl`, `nulls.vl:partName`, `tops.vl:partType` |
+| the copy, and so the field, that a walk's variable means | `compiler/core/walk_state.vl:copyFor` | `walks.vl`, `nulls.vl:partName`, `tops.vl:partType` |
 | whether a variable passed a test for the record walked, and that still holds | `compiler/core/nulls.vl:hasPassed` | `walks.vl:walkedField` |
 
 ## How it works
@@ -95,7 +95,7 @@ once for each of `shapes.vl:membersOf`, which has them in the order of their con
 that every path leaves is the last. Where nothing calls the function and a path of the one turn walked leaves the
 walk, whether the code after it is reached is open, and its value is of no known type. `values.vl:endsPath` ends each such
 path and says how far out it goes (`Walk.left`). What an instance keeps about a syntax node
-(what a literal was raised to, what a choice met) would be shared by those copies. `values.vl:factAt` therefore
+(what a literal was raised to, what a choice met) would be shared by those copies. `walk_state.vl:factAt` therefore
 gives a node in a copy a number of its own, and every such table is read and written through it.
 `Instance.copies` numbers the copies the same way in every round. `r.[f] = v` and
 `r.[f]` name the field of the copy (`walkedPlace`), so a record under construction ([its page](building.md))
