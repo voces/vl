@@ -31,7 +31,7 @@ one list `homes.vl:SAVES`.
 - **Errors of loading,** on Linux. A loader that finds something missing or wrong ends the program that it runs in, and a library can do
   that too. So a copy of the program first loads and starts each library (`c.vl:tried`), for 5 seconds at most, and what the
   loader says there, or that the copy crashes, hangs or can't be made, is an error that the program gets. No failure is kept: each later use tries again,
-  in which time the program does nothing else.
+  in which time the program does nothing else. Once C runs and the program has more than one thread, no copy is made, since a lock that another thread holds would stay shut in it.
 - **Calls.** `__call_c__` calls an address with five whole numbers and `__start_loader__` starts the loader; only system
   modules have them. C checks no stack limit and keeps other registers, so it runs on a stack of 8 MiB with a guard, and
   the registers of `homes.vl:SAVES` are put aside (`asm.vl:Machine.leaveTo`, `comeBack`). Where the program's own stack
@@ -49,7 +49,7 @@ one list `homes.vl:SAVES`.
 - **What the types can't show.** The program declares C's functions, and C can write anywhere. `readAt` refuses a `flat type`
   whose fields stand elsewhere than in C (`core/flat.vl:unlikeC`); what goes through a `Buf` isn't checked. `std/c.vl` stops the program where C gives null that isn't
   declared, or an address in a list, or behind the last `Buf` in raw memory, where only texts for calls have been. Those begin 8 bytes further on, as C may give the end of a `Buf`.
-  It isn't refused once a new `Buf` lies there, or where C leaves it in a struct. C writes only to a `Buf`, which is raw memory and never moves.
+  It isn't refused once a new `Buf` lies or ends there, or where C leaves it in a struct. C writes only to a `Buf`, which is raw memory and never moves.
 - **Floats.** C takes an `f64` in a register of its own, so `writeOutside` puts the bits of the third argument there too, and keeps
   what is in that register when C comes back behind the way back, for `c.vl:floatGiven`.
 - **Addresses.** C gets no address of an object but of bytes for one call, and never calls the program, so the collector
@@ -92,7 +92,7 @@ Two stand-ins for SQLite, an older one and, on Linux, one that crashes, give err
   system module keeps what such a call gives.
 - Where the system lets the program make no copy of itself, as with a limit on processes, no library can be used. Where it has no
   `pidfd_open`, as before Linux 5.3, the copy has no limit of time. What goes well in the copy and wrong afterwards isn't
-  caught. A library of `LD_PRELOAD` starts in the copy too, so twice.
+  caught, nor is a library that crashes as it opens while the program has other threads. A library of `LD_PRELOAD` starts in the copy too, so twice.
 - One step of SQLite's can take longer than a limit of time, which then is only missed.
 - An OpenSSL built for a C library other than that of the system's shell isn't found.
 - While OpenSSL runs, a debugger and a profile see its functions without names and no callers, and an error in its code

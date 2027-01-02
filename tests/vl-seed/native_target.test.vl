@@ -513,6 +513,37 @@ it("a program calls a C library of its own", () => {
   ).toEqual(
     true,
   )
+  // A copy of a program would wait for ever for a lock that another thread holds.
+  writeIn(
+    dir,
+    "holds.c",
+    "#include <dlfcn.h>\n#include <pthread.h>\n"
+      + "static void *run(void *x) { for (;;) { void *h = dlopen(\"./libcalls.so\", 2); if (h) dlclose(h); } }\n"
+      + "int start(void) { pthread_t t; return pthread_create(&t, 0, run, 0); }\n",
+  )
+  writeIn(
+    dir,
+    "holds.vl",
+    "import { CError, openLibrary } from \"std:c\"\n"
+      + "const a = openLibrary<{ start: () => i32 }>([\"libholds.so\"])\n"
+      + "if a is CError { print(a.msg) } else { print(a.start()) }\n"
+      + "const b = openLibrary<{ count: () => i32 }>([\"libcalls.so\"])\n"
+      + "print(if b is CError { b.msg } else { \"opened\" })\n",
+  )
+  const holds = runIn(
+    dir,
+    [
+      "cc", "-w", "-shared", "-fPIC", "-o", "libholds.so", "holds.c",
+      "-lpthread", "-ldl",
+    ],
+  )
+  expect(text(holds)).toEqual("0 ")
+  expect(text(ran(["build", "holds.vl", TARGET, "-o", "holds"])).slice(0, 2)).toEqual(
+    "0 ",
+  )
+  expect(text(runIn(dir, ["timeout", "60", "./holds"]))).toEqual(
+    "0 0\nopened\n",
+  )
 })
 
 it("a program keeps data in SQLite, and hears what goes wrong", () => {
