@@ -223,20 +223,52 @@ test("std:thread: which jobs may go to a helper", { skip: SKIP }, async () => {
     // A record that the program makes may hold the list itself, and a test for a type may let code write it there.
     [false, "const T: readonly i32[] = [1, 2].map((x) => x + 1)\nconst R: readonly { readonly of: readonly i32[] }[] = T.map((_n) => ({ of: T }))", "0", "T[q] + R[i % 2].of[0]"],
     [true, P, "[p, p]", "q[i % 2].x"],
-    // The bytes make two records of one.
-    [false, P, "[p, p]", "q[0] === q[1]"],
-    [false, P, "[p, p]", "{ const s = IdentitySet<P>()\ns.add(q[0])\nreturn s.has(q[1]) }"],
-    [false, "type N = { next: N | null, v: i32 }\nconst n: N = { next: null, v: 1 }", "n", "q.v + i"],
-    // One record of a result could stand in it twice.
-    [false, P, "p", "({ a: { x: q.x }, b: { x: q.x } })"],
-    // A clone finds the one list that stands in two places.
-    [false, 'import { clone } from "std:copy"\ntype T = { a: i32[], b: i32[] }\nconst l: i32[] = [1]\nconst t: T = { a: l, b: l }', "t", "{ const c = q.clone()\nc.a[0] = 9\nreturn c.b[0] }"],
+    // The bytes say which objects are one.
+    [true, P, "[p, p]", "q[0] === q[1]"],
+    [true, P, "[p, p]", "{ const s = IdentitySet<P>()\ns.add(q[0])\nreturn s.has(q[1]) }"],
+    [true, "type N = { next: N | null, v: i32 }\nconst n: N = { next: null, v: 1 }", "n", "q.v + i"],
+    [true, P, "p", "({ a: { x: q.x }, b: { x: q.x } })"],
+    [true, 'import { clone } from "std:copy"\ntype T = { a: i32[], b: i32[] }\nconst l: i32[] = [1]\nconst t: T = { a: l, b: l }', "t", "{ const c = q.clone()\nc.a[0] = 9\nreturn c.b[0] }"],
     // A helper makes the constants for itself, but not one that rests on a variable.
     [true, "const T: readonly i32[] = [1, 2]", "1", "T[(q + i) % 2]"],
     [false, "let n = 1\nconst T: readonly i32[] = [1, n]\nn = 2", "1", "T[(q + i) % 2]"],
   ] as [boolean, string, string, string][]) {
     const module = new WebAssembly.Module(await build(program(top, input, body)) as BufferSource);
     assertEq(WebAssembly.Module.exports(module).some((e) => e.name === "__vl_job0__"), isSent, `${input}: ${body}`);
+  }
+});
+
+// A job that has an object both by its input and by a constant. Each part has to say the same of it.
+const TWICE = `
+import { parallel } from "std:thread"
+import { clone } from "std:copy"
+type P = { readonly x: i32 }
+type Q = { readonly p: P, readonly l: readonly P[] }
+const ORIGIN: P = { x: 1 }
+const q: Q = { p: ORIGIN, l: [ORIGIN] }
+function spin(n: i32): i32 {
+  let h = n
+  for k in 0 until 100000 { h = (h * 31 + k) ^ (h >>> 7) }
+  return h & 7
+}
+function given(q: Q, i: i32): { a: P, b: P, n: i32 } { return { a: q.p, b: ORIGIN, n: spin(i) } }
+function asked(q: Q, i: i32): i32 {
+  const c = clone([q.l[0], ORIGIN])
+  return if spin(i) < 9 && c[0] === c[1] { 1 } else { 0 }
+}
+export function run() {
+  print(parallel(32, q, given).map((r) => if r.a === r.b { "1" } else { "0" }).join(""))
+  print(parallel(32, q, asked).map((n) => "\\{n}").join(""))
+}
+`;
+
+test("std:thread: an object of the input that a constant has too", { skip: SKIP }, async () => {
+  const module = await build(TWICE);
+  for (const helpers of [0, { count: 3, always: true }]) {
+    const out: string[] = [];
+    const vl = await load(module, { helpers, print: (l: string) => out.push(l) });
+    for (let k = 0; k < 4; k++) vl.exports.run();
+    assertEq(out.join(""), "0".repeat(256), JSON.stringify(helpers));
   }
 });
 

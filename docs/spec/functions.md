@@ -938,14 +938,33 @@ const n: i32 = 7
 print(last(0.5, n)) // prints 7
 ```
 
-**Arguments with different number types.** If one type converts to the other without loss
-([types.md §T2.6](types.md#t2-6)), the wider one is used, whatever the order of the arguments. In `last(0.5, n)`, `T`
-is `f64`. The result of a function argument counts too:
+**Arguments with different types.** `T` is the one of their types that all the others convert to, whatever the order of
+the arguments. In `last(0.5, n)`, `T` is `f64` ([types.md §T2.6](types.md#t2-6)). With a union, it is the same
+([types.md §T3.1](types.md#t3-1)):
+
+```vl
+function last<T>(_a: T, b: T): T { return b }
+const ages: (i32 | null)[] = [41, null]
+const n: i32 = 7
+print(last(ages[1], n) ?? 0) // prints 7
+print(last(n, ages[1]) ?? 0) // prints 0
+```
+
+The result of a function argument counts too:
 
 ```vl
 function f<T>(x: T, g: (i32) => T) { return g(2) }
 const two: i32 = 2
 print(f(two, (i) => i * 1.5)) // prints 3
+```
+
+What the function takes counts only if nothing else in the call says `T`, as a function takes a narrower value too:
+
+```vl
+function tap<T>(x: T, g: (T) => void): T { g(x); return x }
+function show(v: i32 | null) { print(v ?? 0) }
+const two: i32 = 2
+print(tap(two, show) + 1) // prints 2, then 3
 ```
 
 If the function has no written result, a list or record that is made in what it returns is built at the type that the
@@ -958,12 +977,29 @@ print(make(() => [3], half)[0] + 0.5) // prints 3.5
 make(() => { const xs = [3]; return xs }, half) // refused: argument 1: expected () => f64[], got () => i32[]
 ```
 
-If neither converts, the call is refused:
+If none of the types takes all the others, the call is refused:
 
 ```vl
 function f<T>(x: T, y: T) { return y }
 const a: i64 = 2
 print(f(a, 1.5)) // refused: constant 1.5 is a float, so i64 cannot hold it
+```
+
+A call never makes a union for `T`, although a list literal would. So an `i32` can't go with a `string`, nor with a bare
+`null`. Write the union as the type argument, or at the place of the result ([T9.6b](#t9-6b)):
+
+```vl
+function pair<T>(a: T, b: T): T[] { return [a, b] }
+const n: i32 = 2
+const names: (string | null)[] = ["Ann"]
+const xs = pair("Bob", names[0]) // a (string | null)[]
+xs.push(null)
+print(xs.length) // prints 3
+print(pair<i32 | null>(n, null).length) // prints 2
+const ys: (i32 | null)[] = pair(n, null)
+print(ys.length) // prints 2
+pair(n, "Bob") // refused: argument 2: expected i32, got "Bob"
+pair(n, null) // refused: argument 2: expected i32, got null
 ```
 
 **Literal arguments.** A literal may first take a type from the body ([T9.5](#t9-5),
@@ -1078,12 +1114,21 @@ print(fs[0]("a")) // prints a
 
 > Why: Using the first argument's type would make the order of the parameters matter. A type
 > parameter comes from what the program says, never from a guess, and where a function is read from
-> does not change what runs.
+> does not change what runs. A union that nobody wrote would hide a wrong argument.
 
 > Status: partial: a call that leaves a type parameter open is accepted where nothing expects its
 > result at another type, as `G(5)` alone is for `function G<A>(v: A | i32): A`. The refusal of two
 > conflicting uses does not name the use that decided the parameter. A literal list argument does not
-> take the type that the others need beside a function's own list: `make(() => [3], [0.5])` is refused.
+> take the type that the others need beside a function's own list: `make(() => [3], [0.5])` is refused. Of two
+> types that convert to each other, as `P` and `P | Q` where each `Q` is a `P`, the first is used. Of two functions that
+> only take a `T`, the first decides, or the one that takes a wider number, a record with fewer fields, or the `string`
+> of a literal type. The call is refused if the other takes less. Beside a value, what a function takes still makes `T`
+> wider in those cases, if the function comes first, or if the value comes only from a function without a written
+> result, as in `made(() => 2, show)` for `made<T>(x: () => T, g: (T) => void)`. A small integer beside a union
+> counts as an `i32` ([types.md §T1.3b](types.md#t1-3b)), so an `i32` after a `u8 | null` makes `T` an `i32 | null`,
+> which no argument has. In the other order the call is refused. A lambda whose result follows a type parameter keeps
+> that of the first type tried: for `dep<A, B>(a: A, b: A, f: (A) => B): B` and an `m: i32 | null`, `dep(n, m, (x) => x)`
+> is refused, and `dep(m, n, (x) => x)` is not.
 
 ### <a id="t9-6a"></a>**T9.6a** A literal beside a list of literal types
 
@@ -1220,8 +1265,8 @@ place. For an `i64` `l`, `l + last(1, 0xFFFFFFFF)` is `l - 1`. Write `last<i64>(
 > `(f64 | null)[]`, an `i32` variable `k` becomes an `f64`. A hexadecimal number that only a lambda gives,
 > as in `run(() => 0xFFFFFFFF)`, or that stands beside a named generic function, as in `ap(0xFFFFFFFF, keep)`
 > for `function ap<T>(a: T, f: (x: T) => T): T { return f(a) }`, is read as if no type were asked for.
-> Two arguments whose types only the place's union takes are refused: an `i64` and a `string` passed to
-> `last`, for an `i64 | string`.
+> Two arguments whose types only the place's union takes are refused where the result is a `T` itself: an `i64` and a
+> `string` passed to `last`, for an `i64 | string`, or `last(n, null)` for an `i32 | null`.
 
 ### <a id="t9-6c"></a>**T9.6c** When a parameter's type is a union
 
@@ -1338,7 +1383,7 @@ print(G(5)) // prints 5
 > is refused at `T | T[]`. Where the first member says an `i32`, and a literal such as `0.5`, or the place for an
 > argument whose type is written, needs an `f64`, the call is refused, and the next member isn't tried. If members of
 > the same step, or two arguments, say an `i64` and an `f64`, `T` is one of the two, where the call should be refused.
-> If they say a type and the same one with `null`, their order decides. The error of a refused call names one member,
+> If members say a type and the same one with `null`, their order decides. The error of a refused call names one member,
 > and not that there is a choice.
 
 ### <a id="t9-7"></a>**T9.7** What a body asks of its type parameters

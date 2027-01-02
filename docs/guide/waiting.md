@@ -151,6 +151,49 @@ export function limit(t: Task<string>, ms: i32) {
 }
 ```
 
+## Other programs
+
+`startProgram` of `std:process` runs a program beside yours, and its task gives what the program printed and its exit code. A server can go on
+answering meanwhile:
+
+```vl
+import { IoError, ProcessOutput, startProgram } from "std:process"
+import { Request, Response, text } from "std:http"
+import { Task } from "std:task"
+
+let work: Task<ProcessOutput | IoError> | null = null
+
+export function app(q: Request): Response {
+  const isBusy = work != null
+  if q.path != "/work" { return text(if isBusy { "busy" } else { "idle" }) }
+  if isBusy { return text("busy already", status: 409) }
+  const t = startProgram("bin/work", ["--all"])
+  work = t
+  t.onEnd(() => { work = null })
+  t.onDone((r) => {
+    if r is IoError { print(r.msg) }
+  })
+  return text("started", status: 202)
+}
+```
+
+A program that can't be started is a task that has ended already, and `onEnd` then calls its function at once. So set `work` first.
+
+- **`cancel()` ends the program** and all that it started. They are asked to end, and a program that is still there after 5 seconds is ended by force.
+  This doesn't reach what has lost its starter, as where a shell has ended and left something running.
+- **The program ends with yours**, also when yours crashes. What the program started in turn can survive a crash.
+- **To have it outlive yours,** use `startDetached`. It gives a process id, for `isRunning` and `sendSignal`:
+
+```vl
+import { IoError, isRunning, sendSignal, startDetached } from "std:process"
+
+const id = startDetached("bin/work", ["--all"], output: "work.log")
+if id is IoError { print(id.msg) } else if isRunning(id) { sendSignal(id) }
+```
+
+`runProgram` waits for the program, and nothing else of yours runs until then. A VL program that crashed ends with the exit code 134,
+and one that stopped by itself, as where its port is taken, with 1. Of any other that a signal ended, the code is 128 and the signal's number.
+
 ## One task for many
 
 Several functions can wait for one task, and each gets the answer. So a cache keeps tasks, not answers, and nothing is loaded twice:
