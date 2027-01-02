@@ -99,6 +99,10 @@ export type Opens = {
   rose: boolean,
   // Whether the rest of the walk tells no part anything, as the walk took a value that is used for one only looked at.
   paused: boolean,
+  // The parts that the use being noted says something of outside every arm, if it tells them, and whether the walk of its
+  // types finds which ones it tells.
+  beside: OpenType[],
+  marks: boolean,
   // By name, a copy of each part that the walk may have told something, made before it did.
   had: Map<i32, OpenType>,
   // The key of the module that may still change its variables, or "", and whether a use here did.
@@ -976,17 +980,7 @@ export function givenAlone(x: Opens, t: i32): i32 {
 // `t` at the types that uses gave the parts that a test shows. The others keep their names, since a use of those may be
 // outside every arm that tests them.
 export function givenShown(x: Opens, t: i32): i32 {
-  const shown: i32[] = []
-  for m in membersOf(x.ts, t) {
-    const n = typeAt(x.ts, m)
-    if n.form != "proved" && n.form != "seen" { continue }
-    for name in openIn(x, n.kids[0]) {
-      const o = x.all[name]
-      if o != null && saidOf(x, n.kids[0], n.kids[1], rootOf(x, o)) >= 0 {
-        shown.push(name)
-      }
-    }
-  }
+  const shown = partsShown(x, t)
   return if shown.length == 0 { t } else { rebuilt(x, t, (p) => if shown.includes(p) { given(x, p) } else { p }) }
 }
 
@@ -1042,6 +1036,8 @@ export function keptBy(x: Opens, h: Instance, t: i32): i32 {
     all: x.all,
     rose: false,
     paused: x.paused,
+    beside: [],
+    marks: false,
     had: x.had,
     open: x.open,
     shared: false,
@@ -1309,8 +1305,7 @@ function isPartOf(x: Opens, t: i32, o: OpenType): boolean {
 
 // Whether a test shows of what type an open part of `t` is that the arm of another test gave one.
 export function isTaken(x: Opens, t: i32): boolean {
-  return isShown(x, t)
-    && openIn(x, t).some((name) => {
+  return partsShown(x, t).some((name) => {
     const had = x.all[name]
     const o = if had == null { null } else { rootOf(x, had) }
     return o != null
@@ -1323,15 +1318,23 @@ export function isTaken(x: Opens, t: i32): boolean {
 
 // Whether a test shows of what type an open part of `t` is, which no use has made it yet.
 export function isShown(x: Opens, t: i32): boolean {
-  return isOpen(x, t)
-    && membersOf(x.ts, t).some((m) => {
+  return isOpen(x, t) && partsShown(x, t).length > 0
+}
+
+// The open parts of `t`, by name, of which a test shows what type they are.
+function partsShown(x: Opens, t: i32): i32[] {
+  const out: i32[] = []
+  for m in membersOf(x.ts, t) {
     const n = typeAt(x.ts, m)
-    if n.form != "proved" && n.form != "seen" { return false }
-    return openIn(x, n.kids[0]).some((name) => {
+    if n.form != "proved" && n.form != "seen" { continue }
+    for name in openIn(x, n.kids[0]) {
       const o = x.all[name]
-      return o != null && saidOf(x, n.kids[0], n.kids[1], rootOf(x, o)) >= 0
-    })
-  })
+      if o != null && saidOf(x, n.kids[0], n.kids[1], rootOf(x, o)) >= 0 {
+        out.push(name)
+      }
+    }
+  }
+  return out
 }
 
 // The members of `t`, known on one of two paths, as they are past the place where the paths meet; `t` itself where
@@ -1413,12 +1416,15 @@ function saysOnlyOpen(x: Opens, own: i32, known: i32): boolean {
 
 // Notes a use at `node` of a value of type `t` that meets a `with_`, `UNKNOWN` where it says no more: of each open part in it
 // that this says something of, the arm among `shown` that the use stands in, where its test does so too.
+// `hears` says that `with_` comes to a `t`: outside every arm, it then counts for the parts that it tells alone
+// (`meetOpens`).
 export function usedIn(
   x: Opens,
   t: i32,
   with_: i32,
   shown: Shows[],
   node: i32,
+  hears: boolean,
 ) {
   const mine = unionOf(
     x.ts,
@@ -1451,24 +1457,10 @@ export function usedIn(
       }
     }
     if !mayTell(x, o) { continue }
-    if at < 0 {
-      if with_ == UNKNOWN || isToldOf(x, mine, with_, o) { usedOutside(x, o) }
-    } else {
-      usedInArm(x, o, at, says, needs, node)
-    }
+    if at < 0 && hears { x.beside.push(o) }
+    else if at < 0 { usedOutside(x, o) }
+    else { usedInArm(x, o, at, says, needs, node) }
   }
-}
-
-// Whether `tellIn` has `with_` tell one of the members of `mine` that `o` is in: of several records, each only what none of
-// the others may be.
-function isToldOf(x: Opens, mine: i32, with_: i32, o: OpenType): boolean {
-  const parts = allMembers(x.ts, mine)
-  const told = toldMembers(x.ts, parts)
-  return told.length == parts.length
-    || parts.some(
-    (m) => openIn(x, m).some((name) => isPartOf(x, name, o))
-      && (told.includes(m) || x.all.has(m) || pairedWith(x, m, parts, with_) >= 0),
-  )
 }
 
 // Notes that arm `at` uses `o`, at `node`: its test says the part is `says`, and what holds it there is `needs`.
@@ -1672,6 +1664,13 @@ function rootOf(x: Opens, o: OpenType): OpenType {
 // A value of type `have` goes to a place of type `want`, or meets one there: each says what the
 // open parts of the other are.
 export function meetOpens(x: Opens, have: i32, want: i32, by: OpenBy) {
+  // Those that it tells outside every arm are known before any is told: what arms said of them goes first.
+  if x.beside.length > 0 && !x.marks {
+    x.marks = true
+    meetOpens(x, have, want, by)
+    x.marks = false
+    x.beside = []
+  }
   if isOpen(x, have) {
     x.goes = by == "place"
     x.isValue = by == "place"
@@ -2036,7 +2035,7 @@ export function rise(x: Opens, name: i32, of: i32, how: OpenBy) {
   if met != null && met.home == "" { return }
   const other = if met == null { null } else { rootOf(x, met) }
   if other != null && by != "view" {
-    if other === o { return }
+    if other === o || x.marks { return }
     // One of them is inside the other, in what a call of the function that is being walked gives.
     const there = given(x, other.name)
     const here = given(x, o.name)
@@ -2079,6 +2078,10 @@ export function rise(x: Opens, name: i32, of: i32, how: OpenBy) {
     return
   }
   if !mayTell(x, o) { return }
+  if x.marks {
+    if x.beside.includes(o) { usedOutside(x, o) }
+    return
+  }
   const parts = given(x, slotType(x.ts, t))
   const to = settled(x.ts, parts)
   // The open parts in it stay named, so that a place which says more of `o` says it of them.
@@ -2350,6 +2353,8 @@ export function openText(
     all,
     rose: false,
     paused: false,
+    beside: [],
+    marks: false,
     had: Map(),
     open: "",
     shared: false,

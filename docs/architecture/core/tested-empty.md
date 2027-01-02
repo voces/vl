@@ -176,8 +176,8 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
 - An arm that hides a use outside the arms for another part: a use fills in only the parts that its own test shows
   (`opens.vl:givenShown`).
 - A use past the arms that counts as one and gives no type: once no test shows a part, what decides it outside is told to it
-  (`opens.vl:tellIn`), and a value beside several records counts for one only where `tellIn` tells that one
-  (`opens.vl:isToldOf`).
+  (`opens.vl:tellIn`). Where another value comes to a place that is open, `usedIn` names the parts that it may be a use of,
+  and `meetOpens` counts those that `tellIn` then tells, so a record that goes to another member of a union is none.
 - An open part that loses its name where its record meets others: a join goes by shapes, and `exprs.vl:severalOf` takes each
   member that it keeps from the types that met.
 - Two arms that agree and are refused, since their tests name the part through different holders.
@@ -300,9 +300,3 @@ types. Random programs with lists, maps and sets, alone and in records, are comp
 - In one of several records, a use of a field that holds functions gives every open field that the test named its type:
   `const c = b.f` past `b is { v: i32[], f: N<i32> }` decides `b.v`. The step that removes it: `lookOf` tells records with
   functions apart.
-- Of records that meet where one of them is open and two others have the field, one of them typed, the join counts as a
-  use outside every arm and gives no type, so what an arm says is lost: for
-  `b = if k == 0 { { v: [], n: 1 } } else { x }` and an `x: { v: i32[], t: boolean } | { z: string }`,
-  `if b is { v: i32[], n: i32 } { b.v } else { ["p", "q"] }` gives the second list, and `b.v.push(1)` there is "not built
-  yet: a method of one of several lists". The step that removes it: `opens.vl:usedIn` counts a use as one outside where
-  `opens.vl:tellIn` gives the part a type.

@@ -1285,6 +1285,8 @@ function madeWalk(run: Run, i: Instance): Walk {
       all: run.opens,
       rose: false,
       paused: false,
+      beside: [],
+      marks: false,
       had: Map(),
       open: run.open,
       shared: false,
@@ -2588,7 +2590,7 @@ function findMade(
 }
 
 // Notes that the open parts of `t` meet a `with_` at `node`, and in the arm of which test.
-function used(w: Walk, t: i32, with_: i32, node: i32) {
+function used(w: Walk, t: i32, with_: i32, node: i32, hears: boolean) {
   if isGone(with_) || with_ == NOTHING || namesOpen(w.opens, with_) { return }
   const n = kindOf(w.ts, t)
   const others = membersOf(w.ts, with_)
@@ -2603,10 +2605,10 @@ function used(w: Walk, t: i32, with_: i32, node: i32) {
     (m) => isOpen(w.opens, m)
       && (w.opens.all.has(m) || kinds.some((k) => isOneForm(k, madeKind(w.ts, m)))),
   )
-  if isTold || with_ == UNKNOWN { usedAt(w, t, with_, node) }
+  if isTold || with_ == UNKNOWN { usedAt(w, t, with_, node, hears) }
 }
 
-function usedAt(w: Walk, t: i32, with_: i32, node: i32) {
+function usedAt(w: Walk, t: i32, with_: i32, node: i32, hears: boolean) {
   // What a caller's test shows is told at the function.
   const here = if w.i.decl < 0 { w.m.root } else { w.i.decl }
   usedIn(
@@ -2617,6 +2619,7 @@ function usedAt(w: Walk, t: i32, with_: i32, node: i32) {
       .filter((f) => isShown(w.opens, f.ty))
       .map((f) => ({ at: if f.by < 0 { here } else { f.by }, ty: f.ty })),
     node,
+    hears,
   )
 }
 
@@ -2637,7 +2640,7 @@ export function yieldOf(name: string): "none" | "one" | "each" | "all" {
 // before the value is read at that type. It says nothing of an empty container that `v` holds.
 export function fills(w: Walk, v: Value, node: i32) {
   if !kindOf(w.ts, v.ty).kids.some((k) => w.opens.all.has(k)) { return }
-  usedAt(w, v.ty, UNKNOWN, node)
+  usedAt(w, v.ty, UNKNOWN, node, false)
   noteRises(w)
 }
 
@@ -2667,8 +2670,8 @@ export function noteRises(w: Walk) {
 // of the other are that no use gave a type yet.
 export function meets(w: Walk, have: i32, want: i32, by: OpenBy, node: i32) {
   if by != "view" && node >= 0 {
-    if isOpen(w.opens, have) { used(w, have, want, node) }
-    if isOpen(w.opens, want) { used(w, want, have, node) }
+    if isOpen(w.opens, have) { used(w, have, want, node, false) }
+    if isOpen(w.opens, want) { used(w, want, have, node, true) }
   }
   // A value that is only null so far tells its place that alone, and hears nothing from it.
   const of = (t: i32) => if isNullSoFar(w.opens, t) { NULL } else { t }
@@ -2967,7 +2970,11 @@ function deliveredNow(
     }
     return operand(w, v, node)
   }
-  if !slot { meets(w, v.ty, to, "place", node) }
+  if !slot {
+    // A result of a written type that knows what the value is asks for that type.
+    const asks = if isOpen(w.opens, to) { shownIn(w, to) } else { to }
+    meets(w, v.ty, asks, "place", node)
+  }
   w.run.tellsFunctions(w, v.ty, to, node)
   if isLeftOf(w.ts, v.ty, to) { return heldAs(w, v.op, v.ty, to) }
   // A number that goes where null may be too takes the width of the number there.
