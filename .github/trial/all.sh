@@ -10,6 +10,7 @@ for how in none exit TERM KILL; do
   mkdir tied-$how; (cd tied-$how; t 60 $b/tied $([ $how = none ] || echo $how); echo "code $?"
   sleep 1; if kill -0 $(cat id) 2>/dev/null; then echo "still runs"; else echo gone; fi) > $o/tied-$how 2>&1
 done
+(t 20 $b/ticks; $b/ticks) > $o/ticks 2>&1; for k in 1 2 3; do (t 60 $b/times) >> $o/times-alone; done; node -e "let n=0,b=performance.now();const t=setInterval(()=>{if(++n==30){clearInterval(t);console.log(\"node\",performance.now()-b)}},10)" >> $o/ticks 2>&1
 mkdir r; (cd r; t 60 $b/reader > $o/reader 2>&1)
 for n in order late background times stops slow unread mesh http hostile addr unix dial websocket; do
   mkdir net-$n; (cd net-$n; t 90 $b/$n; echo "code $?") > $o/net-$n 2>&1 &
