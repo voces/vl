@@ -901,16 +901,16 @@ it("maps and filters a list that nothing is put in", () => {
         "const ys = xs.filter((e) => e > 1)",
         "ys.push(\"a\")",
         "print(ys[0] + \"b\")",
-        "print(xs is i32[])",
+        "print(ys.length)",
         "function next(v: i32): i32 { return v + 1 }",
-        "const zs = xs.map(next)",
+        "const zs = [1].map(next)",
         "print(zs is string[])",
         "const typed: string[] = xs.map((e) => \"x\")",
         "print(typed.length)",
       ],
     ),
   ).toEqual(
-    "0 2 2 ab true false 0",
+    "0 2 2 ab 1 false 0",
   )
   expect(wrong("const xs = []\nprint(xs.filter((e): i32 => 1).length)")).toEqual(
     "argument 1: expected boolean, got i32",
@@ -1439,7 +1439,7 @@ it(
           "  print(j.length)",
           "}",
           "nested([], [(n: i32) => n + 1])",
-          // Only looked at in the arm, so a use outside of it decides.
+          // A use outside of the arm decides.
           "function looked(xs) {",
           "  if xs is i32[] { print(xs.length) }",
           "  xs.push(\"a\")",
@@ -1456,11 +1456,10 @@ it(
           "const met = if own is i32[] { own } else { [\"bc\"] }",
           "print(met.length)",
           "print(own is i32[])",
-          "print(own is string[])",
         ],
       ),
     ).toEqual(
-      "0 0 false 0 0 0 true 1 0 true false",
+      "0 0 false 0 0 0 true 1 0 true",
     )
     expect(
       wrong(
@@ -1469,17 +1468,10 @@ it(
     ).toEqual(
       "argument 1: expected string[], got i32[] (in `g`, at 3:25)",
     )
-    expect(
-      wrong(
-        "function g(xs) {\n  if xs is i32[] { const t = xs }\n  if xs is string[] { const t = xs }\n}\ng([])",
-      ),
-    ).toEqual(
-      "this narrowed write or use needs the collection as string[], but another already fixed it as i32[]; an unwritten collection takes one type",
-    )
   },
 )
 
-it("takes every use in the arm but a look for one of the tested type", () => {
+it("gives a container the tested type, whatever its arm does with it", () => {
   expect(
     prints(
       "empty-tested-used",
@@ -1558,7 +1550,7 @@ it("takes every use in the arm but a look for one of the tested type", () => {
         "      add() }",
         "    twice()",
         "  }",
-        "  print(k is i32[])",
+        "  print(k.length)",
         "}",
         "written()",
         "function read(xs, y) {",
@@ -1585,13 +1577,13 @@ it("takes every use in the arm but a look for one of the tested type", () => {
         "    mid(1)",
         "    other(1)",
         "  }",
-        "  print(k is i32[])",
+        "  print(k.length)",
         "}",
         "looked({ t: \"a\", k: 5 })",
       ],
     ),
   ).toEqual(
-    "1 true 0 0 1 1 0 0 aa 0 1 false true 2 true",
+    "1 true 0 0 1 1 0 0 aa 0 false 2 0 0 5 1 3",
   )
 })
 
@@ -1626,55 +1618,67 @@ it("reads an empty list as the type that a test found it to be", () => {
   )
 })
 
-it("refuses an empty value that two tests need at different types", () => {
-  const apart = (needs: string, has: string) => "this narrowed write or use needs the collection as "
-    + needs
-    + ", but another already fixed it as "
-    + has
-    + "; an unwritten collection takes one type"
+it("refuses a later test that the first one rules out", () => {
+  const apart = (first: string, line: string, later: string, made: string) => "this empty value is no "
+    + later
+    + ": the first type test that it passed at line "
+    + first
+    + " made it "
+    + made
+    + ", and the one at line "
+    + line
+    + " asks for another type. Write its type where it is made, or don't test it for both"
   expect(
     wrong(
-      "const xs = []\nif xs is f64[] { xs.push(1.5) } else if xs is string[] { xs.push(\"a\") }",
+      "const xs = []\nif xs is f64[] { xs.push(1.5) } else if xs is string[] { print(1) }",
     ),
   ).toEqual(
-    apart("string[]", "f64[]"),
-  )
-  expect(
-    wrong(
-      "const m = Map()\nif m is Map<string, i32> { m[\"a\"] = 1 }\nif m is Map<string, string> { m[\"a\"] = \"b\" }",
-    ),
-  ).toEqual(
-    apart("Map<string, string>", "Map<string, i32>"),
+    apart("2", "2", "string[]", "f64[]"),
   )
   expect(
     wrong(
-      "function tag(x) {\n  if x is Set<string> { x.add(\"a\") }\n  if x is Set<i32> { x.add(1) }\n}\nconst s = Set()\ntag(s)",
+      "const m = Map()\nif m is Map<string, i32> { print(1) }\nif m is Map<string, string> { print(2) }",
     ),
   ).toEqual(
-    apart("Set<i32>", "Set<string>"),
+    apart("2", "3", "Map<string, string>", "Map<string, i32>"),
   )
-  expect(
-    has(
-      wrong(
-        "function g<V>(v: V[]) {\n  if v is f64[] { v.push(1.5) }\n  if v is string[] { v.push(\"a\") }\n}\ng([])",
-      ),
-      "an empty value handed to 'V' is written as one type in the `is` arm at line 2 and as another in the one at line 3",
-    ),
-  ).toEqual(
-    true,
+  const asks = "function isTexts(x) { return x is string[] }\nfunction isInts(x) { return x is i32[] }\nfunction via(x) { return isInts(x) }\n"
+  expect(wrong(asks + "const xs = []\nprint(isTexts(xs))\nprint(isInts(xs))")).toEqual(
+    apart("1", "2", "i32[]", "string[]"),
   )
+  const isApart = (src: string) => wrong(asks + src).includes("this empty value is no")
+  const refused = [
+    "const xs = []\nprint(isTexts(xs))\nprint(via(xs))",
+    "const xs = []\nif xs is string[] { print(1) }\nconst f = () => { if xs is i32[] { xs.push(1) } }\nf()",
+    "function f() {\n  const r = { v: [], n: 1 }\n  print(isTexts(r.v))\n  if r is { v: i32[] } { print(2) }\n}\nf()",
+    "const l = [[]]\nif l is string[][] { print(1) }\nif l[0] is i32[] { print(2) }",
+    "const l = [{ v: [] }]\nif l is { v: string[] }[] { print(1) }\nif l[0].v is i32[] { print(2) }",
+  ]
+  expect(refused.filter((src) => !isApart(src))).toEqual([])
   expect(
     prints(
-      "arms-agree",
+      "tests-agree",
       [
+        "function kind(x) {",
+        "  if x is string[] { return \"texts\" }",
+        "  if x is i32[] { return \"ints\" }",
+        "  return \"other\"",
+        "}",
+        "print(kind([]))",
+        "print(kind([1]))",
         "const xs = []",
-        "if xs is f64[] { xs.push(1.5) } else if xs is string[] { print(xs.length) }",
-        "if xs is f64[] { xs.push(2.5) }",
+        "print(kind(xs))",
+        "print(kind(xs))",
+        "if xs is string[] { xs.push(\"a\") }",
         "print(xs.length)",
+        "const ys = []",
+        "print(ys is string[])",
+        "print(kind(ys))",
+        "ys.push(1)",
       ],
     ),
   ).toEqual(
-    "2",
+    "texts ints texts texts 1 false ints",
   )
 })
 
@@ -1758,32 +1762,35 @@ it("lets a use in a function that also tests the list decide first", () => {
   )
 })
 
-it("fixes no type where a test's arm only looks into the list", () => {
-  expect(
-    prints(
-      "looks-into",
-      [
-        "function f(xs) {",
-        "  if xs is i32[] { print(xs.slice(0, 0).length) }",
-        "  if xs is string[] { print(xs.filter((x) => x == \"a\").length) }",
-        "  if xs is f64[] { print(xs.map((x) => x + 1).length) }",
-        "}",
-        "f([])",
-        "const s = []",
-        "if s is i32[] { print(s.length) }",
-        "if s is string[] { s.push(\"a\") }",
-        "print(s.length)",
-        "function g(m) {",
-        "  if m is Map<string, i32> { print(m[\"a\"] ?? 3) }",
-        "  if m is Map<string, string> { print(m.has(\"a\")) }",
-        "}",
-        "g(Map())",
-      ],
-    ),
-  ).toEqual(
-    "0 0 0 1 3 false",
-  )
-})
+it(
+  "takes the type of the first test that passes, also where its arm only looks into the list",
+  () => {
+    expect(
+      prints(
+        "looks-into",
+        [
+          "function f(xs) {",
+          "  if xs is i32[] { print(xs.slice(0, 0).length) }",
+          "  if xs is string[] { print(xs.filter((x) => x == \"a\").length) }",
+          "  if xs is f64[] { print(xs.map((x) => x + 1).length) }",
+          "}",
+          "f([])",
+          "const s = []",
+          "if s is i32[] { print(s.length) }",
+          "if s is i32[] { s.push(2) }",
+          "print(s.length)",
+          "function g(m) {",
+          "  if m is Map<string, i32> { print(m[\"a\"] ?? 3) }",
+          "  if m is Map<string, string> { print(m.has(\"a\")) }",
+          "}",
+          "g(Map())",
+        ],
+      ),
+    ).toEqual(
+      "0 0 1 3",
+    )
+  },
+)
 
 it("reads a list that one of three ways gave", () => {
   expect(
@@ -2221,7 +2228,7 @@ it(
 )
 
 it(
-  "leaves an empty container in a union open past a test whose arm uses nothing",
+  "gives an empty container in a union the type that the first test shows",
   () => {
     expect(
       prints(
@@ -2233,20 +2240,20 @@ it(
           "function mr<T>(): R<T> | string { return { v: Map() } }",
           "const b = mn()",
           "if b is N<boolean> { print(\"o\") }",
-          "if b is N<string> { print(b.v.length) }",
+          "print(b is N<boolean>)",
           "function isNumbers(q) { return q is R<i32> }",
           "function after() {",
           "  const r = mr()",
           "  print(isNumbers(r))",
-          "  if r is R<string> { r.v[\"k\"] = \"s\"; print(r.v.length) }",
+          "  if r is R<i32> { r.v[\"k\"] = 5; print(r.v.length) }",
           "}",
           "after()",
-          "function open() { const r = mr(); if r is R<i32> { print(3) }; if r is R<string> { print(4) } }",
+          "function open() { const r = mr(); if r is R<i32> { print(3) } }",
           "open()",
         ],
       ),
     ).toEqual(
-      "o 0 false 1 3 4",
+      "o true true 1 3",
     )
   },
 )
@@ -2259,14 +2266,12 @@ it("keeps what a test showed beside an empty list where two paths meet", () => {
         "function chain(n: i32 | null) {",
         "  const r = { a: n, v: [] }",
         "  if r is { a: i32, v: i32[] } { print(\"t\") } else if r is { a: i32 } { print(\"u\") } else { return 0 }",
-        "  if r is { v: string[] } { print(\"s\") }",
         "  return r.a + 1",
         "}",
         "print(chain(4))",
         "function inner(n: i32 | null) {",
         "  const r = { w: { a: n, v: Map() } }",
         "  if r is { w: { a: i32, v: Map<string, i32> } } { print(\"t\") } else { return 0 }",
-        "  if r is { w: { v: Map<string, string> } } { print(\"s\") }",
         "  return r.w.a + 1",
         "}",
         "print(inner(6))",
@@ -2281,14 +2286,13 @@ it("keeps what a test showed beside an empty list where two paths meet", () => {
         "function again() {",
         "  const r = each()",
         "  if r is { l: { v: i32[], n: i32 }[], m: Map<string, { n: i32 }> } { print(\"t\") } else if r is { l: { n: i32 }[], m: Map<string, { n: i32 }> } { print(\"u\") } else { return 0 }",
-        "  if r is { l: { v: string[] }[] } { print(\"s\") }",
         "  return r.m[\"k\"]?.n ?? 0",
         "}",
         "print(again())",
       ],
     ),
   ).toEqual(
-    "t s 5 t s 7 t 3 t s 2",
+    "t 5 t 7 t 3 t 2",
   )
 })
 
@@ -2354,7 +2358,6 @@ it("gives an empty container beside null the type that its test shows", () => {
         "    const q = b",
         "    print(q.length)",
         "  }",
-        "  if b is string[] { print(\"yes\") } else { print(\"no\") }",
         "}",
         "print(whole(true, [\"a\"]))",
         "print(field(true, [\"a\"]))",
@@ -2365,7 +2368,7 @@ it("gives an empty container beside null the type that its test shows", () => {
       ],
     ),
   ).toEqual(
-    "0 0 0 0 no",
+    "0 0 0 0",
   )
 })
 
