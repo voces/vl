@@ -43,6 +43,7 @@ import {
   hasPart,
   isSmall,
   membersOf,
+  rootOf,
   same,
   shapeOf,
   structure,
@@ -62,7 +63,7 @@ import {
 } from "./table"
 import { functionOf } from "./tops"
 import { Value, Walk } from "./walk_state"
-import { isConstant, isNum, plain, writtenLike } from "./values"
+import { isConstant, isNum, mayBeNull, plain, writtenLike } from "./values"
 import { calledAs, isFunction, meets, widestOf } from "./into_places"
 import { annTsOf, fnTpBoundOf, nodeAt, nodeChildren } from "./tree"
 import { isByCalls, slotType } from "./types"
@@ -179,6 +180,8 @@ export type Near = {
   // Whether a type parameter by itself is another member, and whether a function there gives what no walk knows yet.
   beside: boolean | null,
   waits: boolean | null,
+  // Whether no other member takes it: only what a function in it gives is asked for there.
+  alone: boolean | null,
 }
 
 // The one member that says the type parameters of a part of an argument, by the `key` of its `Near`.
@@ -224,36 +227,43 @@ function saysSame(a: Met, b: Met): boolean {
 }
 
 // The members `held` of a union that say the type parameters of a value of type `t`, which may pass the test for each at
-// some types. `own` is the type of one that is written out there, with each literal as it is, or -1. Of those, where a member `free` takes it, the ones whose values may be of that member too, but not the
-// reverse.
-function closest(w: Walk, held: i32[], free: i32[], t: i32, own: i32): Near {
+// some types. `isNew`: it is written out there, and may leave out a field that may be null. Of those, where a member `free`
+// takes it, the ones whose values may be of that member too, but not the reverse.
+function closest(
+  w: Walk,
+  held: i32[],
+  free: i32[],
+  t: i32,
+  isNew: boolean,
+): Near {
   const takes = free.filter((x) => deliver(w.ts, t, x, false).how != "refused")
   // One alone has no other to be told from.
-  const isOne = takes.length == 0 && held.length == 1
-  if isOne && own < 0 { return { from: t, at: held, closest: false, key: 0 } }
+  if takes.length == 0 && held.length == 1 {
+    return { from: t, at: held, closest: false, key: 0 }
+  }
   const is_ = (a: i32, b: i32) => testsAtSome(w.ts, a, b)
   const at = held.filter((h) => {
     const any = atUnknown(w.opens, h)
     if takes.length == 0 && (any == UNKNOWN || isOfOne(w.ts, t, h)) {
       return true
     }
-    return is_(t, any) != NEVER_FITS
+    return (is_(t, any) != NEVER_FITS || isNew && fitsLess(w.ts, t, any))
       && (takes.length == 0
       || takes.some((x) => is_(any, x) != NEVER_FITS && is_(x, any) != FITS))
   })
-  // Numbers and texts that are written out may be made for a member without a type parameter, where none takes them as they are.
-  if takes.length == 0
-    && at.length == 0
-    && own >= 0
-    && free.some((x) => deliver(w.ts, own, x, true).how != "refused") {
-    return { from: t, at, closest: true, key: 0 }
-  }
-  return {
-    from: t,
-    at: if isOne { held } else { at },
-    closest: takes.length > 0,
-    key: 0,
-  }
+  return { from: t, at, closest: takes.length > 0, key: 0 }
+}
+
+// Whether a record of type `t` passes the test for an `any` once it has the fields that a literal may leave out.
+function fitsLess(ts: Types, t: i32, any: i32): boolean {
+  const n = kindOf(ts, t)
+  const k = kindOf(ts, any)
+  return n.form == "record"
+    && declaresAll(ts, any, n.names)
+    && k.names.every((name) => {
+    const own = fieldOf(ts, t, name)
+    return if own < 0 { mayBeNull(ts, fieldOf(ts, any, name)) } else { testsAtSome(ts, own, fieldOf(ts, any, name)) != NEVER_FITS }
+  })
 }
 
 // Whether `t` and `h` are types of one `new` declaration, whatever their type arguments.
@@ -272,6 +282,7 @@ export function nearAt(x: Near, at: i32[]): Near {
     key: x.key,
     beside: x.beside,
     waits: x.waits,
+    alone: x.alone,
   }
 }
 
@@ -418,18 +429,45 @@ function isNamed(m: Made): boolean {
   return if m.lists.length > 0 { m.lists.some((l) => isNamed(l.made)) } else { m.named }
 }
 
-// Those of the members `ms` of a union that a new value of type `t` may be made at: not a record without a field of it,
-// where another has them all (T4.4).
-function declaringAll(ts: Types, ms: i32[], t: i32): i32[] {
-  const has = membersOf(ts, t)
-    .map((x) => kindOf(ts, x))
-    .filter((x) => x.form == "record")
+// Those of the members `ms` of a union that a new value of type `t` may be made at: not a record that lacks a field of it or
+// can't take one, where another has them all (T4.4). `exact` is the type of a literal with each value in it as it is written.
+function declaringAll(w: Walk, ms: i32[], t: i32, exact: i32 | null): i32[] {
+  const ts = w.ts
+  // One that is made at the union already has its members.
+  const all = membersOf(
+    ts,
+    if membersOf(ts, t).length == 1 { exact ?? t } else { t },
+  )
+  const has = all.map((x) => kindOf(ts, x)).filter((x) => x.form == "record")
   if has.length == 0 { return ms }
   const isWhole = (m: i32, x: TypeNode) => declaresAll(ts, m, x.names)
-  if !has.every((x) => ms.some((m) => isWhole(m, x))) { return ms }
-  return ms.filter(
-    (m) => kindOf(ts, m).form != "record" || has.some((x) => isWhole(m, x)),
+  const takes = (m: i32, x: TypeNode) => isWhole(m, x)
+    && x.names
+    .mapIndexed((name, i) => mayHold(w, fieldOf(ts, m, name), x.kids[i]))
+    .every((y) => y)
+    && kindOf(ts, rootOf(ts, knownAs(ts, m))).names.every(
+    (name) => x.names.includes(name) || mayBeNull(ts, fieldOf(ts, m, name)),
   )
+  for is_ in [takes, isWhole] {
+    if has.every((x) => ms.some((m) => is_(m, x))) {
+      return ms.filter(
+        (m) => if kindOf(ts, m).form == "record" { has.some((x) => is_(m, x)) } else { m != NULL || has.length < all.length },
+      )
+    }
+  }
+  return ms
+}
+
+// Whether a field of type `to`, at some types for the type parameters in it, may take a new `from`, as far as its kind says.
+function mayHold(w: Walk, to: i32, from: i32): boolean {
+  const ts = w.ts
+  if isOpen(w.opens, to) || isOpen(w.opens, from) { return true }
+  const ks = membersOf(ts, to)
+  if ks.some((k) => ts.params.has(k)) { return true }
+  return membersOf(ts, from).every((m) => {
+    const n = kindOf(ts, m)
+    return if n.kids.length > 0 { ks.some((k) => isOneForm(kindOf(ts, k), n)) } else { deliver(ts, m, to, true).how != "refused" }
+  })
 }
 
 // `addMet` in the walk that has `shared`.
@@ -488,7 +526,7 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], shared: Shared) {
   const isNew = m.fresh
     ?? (v.read == null
     && (v.arms != null || v.made != null && !isNamed(v.made)))
-  const ms = if isNew && every_.length > 1 { declaringAll(w.ts, every_, v.ty) } else { every_ }
+  const ms = if isNew && every_.length > 1 { declaringAll(w, every_, v.ty, m.exact) } else { every_ }
   if ms.length == 1 && every_.length > 1 {
     // It may be closer than one that would take the value without a field.
     const near = closest(
@@ -496,11 +534,12 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], shared: Shared) {
       ms.filter((x) => hasParam(w.ts, x)),
       every_.filter((x) => !ms.includes(x) && !hasParam(w.ts, x)),
       slotType(w.ts, v.ty),
-      m.exact ?? v.ty,
+      true,
     )
     near.key = pairKey(p, near.from)
     near.beside = shared.beside
-    if near.closest && near.at.length > 0 { shared.near.push(near) }
+    near.alone = !near.closest
+    if near.at.length > 0 { shared.near.push(near) }
     const found: Met[] = []
     addIn(w, ms[0], m, hole, found, shared)
     met.push(...(if near.closest { typesFrom(found, 0) } else { found }))
@@ -519,13 +558,7 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], shared: Shared) {
     for part in all {
       // What a test showed of the value is not what its place holds.
       const t = slotType(w.ts, part)
-      const near = closest(
-        w,
-        held,
-        free,
-        t,
-        if isNew && all.length == 1 { m.exact ?? t } else { -1 },
-      )
+      const near = closest(w, held, free, t, isNew)
       near.key = pairKey(p, t)
       near.beside = shared.beside
       const one = if all.length == 1 { m } else { partOf(m, t) }
