@@ -1,4 +1,4 @@
-# Nightly fuzzing, full 8-shard capability matrix, seed cache and recovery tests, native programs and tests, Cachegrind trend, and weekly branch sweep.
+# Nightly fuzzing, full 8-shard capability matrix, seed cache and recovery tests, native programs and tests, those of 64-bit ARM on such a machine, Cachegrind trend, and weekly branch sweep.
 name: Nightly
 
 on:
@@ -80,7 +80,8 @@ jobs:
       - run: ./scripts/seed-cache-trim.sh
       - name: Pack toolchain artifact
         run: |
-          mkdir -p side && cp scripts/vl-host/target/release/vl side/vl && cp build/vl-compiler.wasm side/
+          scripts/vl-host/target/release/vl run scripts/build-native.vl --compiler build/vl-compiler.wasm -- --arm64
+          mkdir -p side && cp scripts/vl-host/target/release/vl build/vl-compiler.wasm build/vl-native-arm64 side/
           for f in $(scripts/vl-host/target/release/vl seed --cache-files --compiler build/vl-compiler.wasm 2>/dev/null); do [ -f "$f" ] && cp "$f" side/; done
           tar -I 'zstd -T0 -3' -cf side.tar.zst side
       - uses: actions/upload-artifact@v7
@@ -106,10 +107,7 @@ jobs:
           name: nightly-side
       - name: Unpack toolchain and run fuzz sweep
         run: |
-          mkdir -p side scripts/vl-host/target/release build "$VL_SEED_CACHE_DIR"
-          tar -I zstd -xf side.tar.zst -C side --strip-components=1
-          cp side/vl scripts/vl-host/target/release/vl && cp side/vl-compiler.wasm build/
-          cp side/seed-*.cwasm "$VL_SEED_CACHE_DIR"/ 2>/dev/null || true
+          scripts/unpack-side.sh
           scripts/vl-host/target/release/vl run scripts/fuzz-sweep.vl -- \
             --seeds "${{ inputs.seeds || '50' }}" --count "${{ inputs.count || '200' }}" \
             --depths "${{ inputs.depths || '4 5 6' }}" --jobs 4 --gate-all \
@@ -149,9 +147,7 @@ jobs:
           name: nightly-side
       - name: Matrix shard pair ${{ matrix.pair }}
         run: |
-          mkdir -p side scripts/vl-host/target/release build summary
-          tar -I zstd -xf side.tar.zst -C side --strip-components=1
-          cp side/vl scripts/vl-host/target/release/vl && cp side/vl-compiler.wasm build/
+          scripts/unpack-side.sh && mkdir -p summary
           worst=0
           for n in ${{ matrix.pair }} $((${{ matrix.pair }} + 4)); do
             set +e
@@ -215,11 +211,26 @@ jobs:
       - run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends time
       - name: ${{ matrix.row }}
         run: |
-          mkdir -p side scripts/vl-host/target/release build "$VL_SEED_CACHE_DIR"
-          tar -I zstd -xf side.tar.zst -C side --strip-components=1
-          cp side/vl scripts/vl-host/target/release/vl && cp side/vl-compiler.wasm build/
-          cp side/seed-*.cwasm "$VL_SEED_CACHE_DIR"/ 2>/dev/null || true
+          scripts/unpack-side.sh
           scripts/gate.sh --row "${{ matrix.row }}"
+
+  native-arm64:
+    needs: seed
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v8
+        with:
+          name: nightly-side
+      - name: The native vl's tests on 64-bit ARM
+        run: |
+          scripts/unpack-side.sh
+          VL_NATIVE=build/vl-native-arm64 bash scripts/vl-test.sh "$PWD/scripts/native-vl.sh" build/vl-compiler.wasm \
+            tests/vl-opt tests/vl-scripts tests/vl-seed/native_target.test.vl $(find tests/vl -name '*.test.vl' ! -path tests/vl/core/storage.test.vl ! -path 'tests/vl/ir_unit*' ! -path tests/vl/native/elf.test.vl | sort)
 
   cache-trend:
     needs: seed
@@ -235,10 +246,7 @@ jobs:
       - run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends valgrind
       - name: Cachegrind reading (compiler/parser.vl)
         run: |
-          mkdir -p side scripts/vl-host/target/release build "$VL_SEED_CACHE_DIR"
-          tar -I zstd -xf side.tar.zst -C side --strip-components=1
-          cp side/vl scripts/vl-host/target/release/vl && cp side/vl-compiler.wasm build/
-          cp side/seed-*.cwasm "$VL_SEED_CACHE_DIR"/ 2>/dev/null || true
+          scripts/unpack-side.sh
           VL_STD=$PWD/std scripts/vl-host/target/release/vl run scripts/perf/cache-reading.vl --compiler build/vl-compiler.wasm -- --compiler build/vl-compiler.wasm compiler/parser.vl
 
   branch-sweep:
