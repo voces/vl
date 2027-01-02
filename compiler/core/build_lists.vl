@@ -2,7 +2,7 @@
 // the arguments that a rest parameter takes. Everything is evaluated first and put together after, so
 // a list that a later part grows is copied grown.
 
-import { loosen } from "./records"
+import { checkFields, declaring, loosen, placed } from "./records"
 import { deliver } from "./deliver"
 import { atOdds, elementOf, withLeft } from "./joins"
 import { ArrayLit, Ident, NullLit, NumLit, Param, Spread } from "../ast"
@@ -166,10 +166,14 @@ export function listLiteral(
   meet: Meet,
 ): Value {
   loosen(w, node)
-  const to = builtAt(w, raisedTo(w, node) ?? want, "list")
+  const raised = raisedTo(w, node)
+  const place = raised ?? declaring(w, want, node)
+  const to = builtAt(w, place, "list")
+  // An element of one list is checked at its own place (T4.4).
+  let known = to >= 0 || raised != null || checkFields(w, node, want, want, [])
   if n.arrElems.length > AT_ONCE || n.arrElems.some(isSpread) {
     const p = partsOf(w, n.arrElems, to)
-    if p == null { return noValue() }
+    if p == null || !known { return noValue() }
     const all = if to >= 0 { to } else { typeOfParts(w, p, meet) }
     if all < 0 { return noValue() }
     const ty = if to >= 0 { all } else { takesFunctions(w, all, node) }
@@ -185,12 +189,11 @@ export function listLiteral(
     const v = plain(ty, builtOf(w, p, ty, true, give))
     v.made = listMade(w, p.vs, node, slotOf(w, ty))
     v.numbers = p.numbers ?? TYPED
-    return v
+    return if to >= 0 || place == want || raised != null { v } else { placed(w, v, place, node) }
   }
   const read = if to < 0 { -1 } else { readOf(w, to) }
   const vs: Value[] = []
   const marks: i32[] = []
-  let known = true
   for e in n.arrElems {
     const v = armValue(w, e, read)
     if v.ty == VOID { fault(w, e, { q: "novalue" }) }
@@ -218,7 +221,7 @@ export function listLiteral(
   }
   const all = if to >= 0 { to } else if vs.length == 0 { listOf(w.ts, openAt(w.opens, placeName(w, node), "walk"), false) } else { typeOfAll(w, vs, n.arrElems, meet) }
   if all < 0 { return noValue() }
-  const small = if to >= 0 { -1 } else { smallIn(w, raisedTo(w, node) ?? want, all, vs) }
+  const small = if to >= 0 { -1 } else { smallIn(w, raised ?? want, all, vs) }
   const ty = if to >= 0 || vs.length == 0 { all } else if small >= 0 { small } else { takesFunctions(w, all, node) }
   const slot = slotOf(w, ty)
   const others = numbersOf(w, if to >= 0 { vs } else { [] })
@@ -240,7 +243,7 @@ export function listLiteral(
   )
   v.made = listMade(w, vs, node, slot)
   v.numbers = numbers
-  return v
+  return if to >= 0 || place == want || raised != null { v } else { placed(w, v, place, node) }
 }
 
 // The one list of small integers in `want` for a new list `t` of `i32`s with elements `vs`, where no other list in it

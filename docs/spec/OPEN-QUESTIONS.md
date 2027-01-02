@@ -159,14 +159,15 @@ any program; (c) is refused either way.
 
 Raised by [types.md §T3.4](types.md#t3-4).
 
-**Today.** Record types are structural and open: a value with extra fields is accepted wherever
-fewer are asked for, and `x is A` holds of a record with extra fields. Only a `readonly` list,
-map or set limits what a receiver may do with a value.
+**Today.** Record types are structural and open: an existing record with extra fields is accepted
+wherever fewer are asked for (a record literal is not, [T4.4](records.md#t4-4)), and `x is A` holds of a
+record with extra fields. Only a `readonly` list, map or set limits what a receiver may do with a value.
 
 ```vl
 type P = { x: i32 }
 function f(p: P): i32 { return p.x }
-print(f({ x: 1, y: 2 })) // prints 1
+const both = { x: 1, y: 2 }
+print(f(both)) // prints 1
 ```
 
 **Options.**
