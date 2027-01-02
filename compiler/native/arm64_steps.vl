@@ -7,7 +7,9 @@
 import {
   A0,
   A1,
+  A2,
   A3,
+  A4,
   Asm,
   Bits,
   ChangeOp,
@@ -20,6 +22,7 @@ import {
   T0,
   T1,
   T2,
+  T3,
   TakeAsk,
   Width,
   bind,
@@ -762,15 +765,27 @@ export function system(a: Asm) {
 // A library's stack pointer is the processor's own, which the program doesn't use. What it was waits below the program's stack, since
 // macOS's own functions run there. The arguments are in their registers already.
 export function leaveTo(a: Asm, isCall: boolean) {
-  put(a, withImm(ADD, true, X, SP, 0))
-  pushOwn(a, X)
-  put(a, withImm(ADD, true, SP, own(A3), 0))
+  toOutStack(a)
   if !isCall { constantTo(a, own(A0), 0) }
   put(a, byReg(if isCall { CALL_AT } else { GO_TO }, own(T0)))
   does(a, if isCall { "call" } else { "stop" }, NONE, NONE, 0)
 }
+export const OUT_ARGS = [A0, A1, T2, A4, A2, A3, T1, T3]
+export function toOutStack(a: Asm) {
+  put(a, withImm(ADD, true, X, SP, 0))
+  pushOwn(a, X)
+  put(a, withImm(ADD, true, SP, own(A3), 0))
+}
+export function callOut(a: Asm) {
+  put(a, byReg(CALL_AT, own(T0)))
+  does(a, "call", NONE, NONE, 0)
+}
 export function comeBack(a: Asm, far: i32) {
-  put(a, withImm(SUB, true, own(STACK), SP, far as i64))
+  const rest = far & 4095
+  put(a, withImm(SUB, true, own(STACK), SP, (far - rest) as i64))
+  if rest != 0 {
+    put(a, withImm(SUB, true, own(STACK), own(STACK), rest as i64))
+  }
   put(a, atDisp(STORE_F64, V0, own(STACK), 8))
   put(a, atDisp(LOAD_64, own(STACK), own(STACK), 0))
   put(a, withImm(SUB, true, Y, own(STACK), 8))
@@ -779,27 +794,32 @@ export function comeBack(a: Asm, far: i32) {
   same(a, own(T0), own(A0))
 }
 
-export const IS_LATE: readonly u8[] = [
-  0xff, 0x83, 0x00, 0xd1, // sub sp, sp, #32
-  0xe0, 0x0b, 0x00, 0xf9, // str x0, [sp, #16]
-  // A time long after any, which stays where the system refuses to tell it.
-  0xe4, 0x7b, 0x40, 0xb2, // mov x4, #0x7fffffff
-  0xe4, 0x7f, 0x00, 0xa9, // stp x4, xzr, [sp]
-  0x28, 0x0e, 0x80, 0xd2, // mov x8, #113: `clock_gettime`
-  0x20, 0x00, 0x80, 0xd2, // mov x0, #1
-  0xe1, 0x03, 0x00, 0x91, // mov x1, sp
-  0x01, 0x00, 0x00, 0xd4, // svc #0
-  0xe2, 0x0f, 0x40, 0xa9, // ldp x2, x3, [sp]
-  0xe0, 0x0b, 0x40, 0xf9, // ldr x0, [sp, #16]
-  0x04, 0x40, 0x99, 0xd2, // mov x4, #51712
-  0x44, 0x73, 0xa7, 0xf2, // movk x4, #15258, lsl #16
-  0x42, 0x0c, 0x04, 0x9b, // madd x2, x2, x4, x3
-  0x00, 0x00, 0x40, 0xf9, // ldr x0, [x0]
-  0x5f, 0x00, 0x00, 0xeb, // cmp x2, x0
-  0xe0, 0xb7, 0x9f, 0x1a, // cset w0, ge
-  0xff, 0x83, 0x00, 0x91, // add sp, sp, #32
-  0xc0, 0x03, 0x5f, 0xd6, // ret
-]
+// Writes `Machine.isLate`, where `ask` has the system write the time to the address in x1.
+export function isLateBy(a: Asm, ask: () => void) {
+  a.code.push(
+    0xff, 0x83, 0x00, 0xd1, // sub sp, sp, #32
+    0xe0, 0x0b, 0x00, 0xf9, // str x0, [sp, #16]
+    0xfe, 0x0f, 0x00, 0xf9, // str x30, [sp, #24]
+    // A time long after any, which stays where the system refuses to tell it.
+    0xe4, 0x7b, 0x40, 0xb2, // mov x4, #0x7fffffff
+    0xe4, 0x7f, 0x00, 0xa9, // stp x4, xzr, [sp]
+    0xe1, 0x03, 0x00, 0x91, // mov x1, sp
+  )
+  ask()
+  a.code.push(
+    0xe2, 0x0f, 0x40, 0xa9, // ldp x2, x3, [sp]
+    0xe0, 0x0b, 0x40, 0xf9, // ldr x0, [sp, #16]
+    0xfe, 0x0f, 0x40, 0xf9, // ldr x30, [sp, #24]
+    0x04, 0x40, 0x99, 0xd2, // mov x4, #51712
+    0x44, 0x73, 0xa7, 0xf2, // movk x4, #15258, lsl #16
+    0x42, 0x0c, 0x04, 0x9b, // madd x2, x2, x4, x3
+    0x00, 0x00, 0x40, 0xf9, // ldr x0, [x0]
+    0x5f, 0x00, 0x00, 0xeb, // cmp x2, x0
+    0xe0, 0xb7, 0x9f, 0x1a, // cset w0, ge
+    0xff, 0x83, 0x00, 0x91, // add sp, sp, #32
+    0xc0, 0x03, 0x5f, 0xd6, // ret
+  )
+}
 
 // The system has no such call for a file that is the same already.
 export function sameFile(a: Asm) {

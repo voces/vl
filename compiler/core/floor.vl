@@ -10,14 +10,36 @@ import { listMade } from "./build_lists"
 import { copyElements } from "./list_methods"
 import { builtAt, inOrder, intoSlot, readOf, slotOf } from "./lists"
 import { openAt, rise } from "./opens"
-import { isSmall, shapeOf } from "./shapes"
+import { isSmall, membersOf, rootOf, shapeOf } from "./shapes"
 import { operation } from "./strings"
-import { BOOL, I32, NEVER, NOTHING, STR, VOID } from "./table"
+import {
+  BOOL,
+  F32,
+  F64,
+  I16,
+  I32,
+  I64,
+  NEVER,
+  NOTHING,
+  NULL,
+  STR,
+  TypeNode,
+  U16,
+  U32,
+  U64,
+  VOID,
+} from "./table"
+import { kindOf } from "./fits"
+import { hostCall } from "./hosts"
+import { refuse } from "./kinds"
+import { C_CALL, C_FITS } from "./machine_sigs"
+import { unlikeC } from "./flat"
+import { includes, join } from "std:str"
 import { Given, argumentsOf, logged, machineCall, valuesOf } from "./machine"
-import { listOf } from "./types"
+import { heldAt, listOf } from "./types"
 import { Value, Walk, fault, placeName } from "./walk_state"
-import { endsPath, isNum, noValue, plain, raisedTo } from "./values"
-import { deliverTo, noteRises } from "./into_places"
+import { endsPath, isNum, noValue, nothing, plain, raisedTo } from "./values"
+import { argumentsAt, deliverTo, noteRises } from "./into_places"
 
 // What call `n` of function `name` gives, for a place of type `want` or -1, or null where it is none of these.
 export function floorCall(
@@ -39,8 +61,67 @@ export function floorCall(
     "__str_index_of__" => indexFrom(w, n, node)
     "__trap__" => trap(w, n, node)
     "__log__" => logged(w, n, node)
+    C_CALL => callOfC(w, n, node)
+    C_FITS => fitsC(w, n, node)
     _ => machineCall(w, name, n, node)
   }
+}
+
+// The letter that tells of an argument for C: that it is a whole number of one, two, four or eight bytes, a float or a list, or "".
+function cKind(w: Walk, t: i32): string {
+  const s = rootOf(w.ts, t)
+  if s == F32 || s == F64 { return if s == F32 { "s" } else { "d" } }
+  if s == I64 || s == U64 { return "l" }
+  if s == I32 || s == U32 { return "w" }
+  if s == BOOL || isSmall(s) {
+    return if s == I16 || s == U16 { "h" } else { "b" }
+  }
+  return if listFor(w, t) == null { "" } else { "p" }
+}
+
+// The list that an argument of type `t` is where it isn't null, or null where it is no list.
+function listFor(w: Walk, t: i32): TypeNode | null {
+  const some = membersOf(w.ts, t).filter((m) => m != NULL)
+  const k = if some.length == 1 { kindOf(w.ts, some[0]) } else { null }
+  return if k?.form == "list" { k } else { null }
+}
+
+// `__c_call__(f, stack, …)`. The name that the code calls has a letter for each argument, which says how C takes it.
+function callOfC(w: Walk, n: Given, node: i32): Value {
+  const own = n.given.map((_g) => -1)
+  own[0] = I64
+  own[1] = I64
+  const a = valuesOf(w, C_CALL, n, n.given, own, node)
+  if a == null { return noValue() }
+  const types = a.vs.map((v) => heldAt(w.ts, v.ty))
+  const kinds = types.slice(2, types.length).map((t) => cKind(w, t))
+  if kinds.includes("") {
+    // `__c_fits__` has refused it.
+    endsPath(w)
+    return noValue()
+  }
+  const wrong = w.faults.length
+  const os = argumentsAt(w, n.given, types, types, a.vs, a.marks)
+  if w.faults.length > wrong { return noValue() }
+  return hostCall(
+    w,
+    C_CALL + join(kinds, ""),
+    false,
+    types,
+    n.sig.result,
+    os,
+    node,
+  )
+}
+
+// `__c_fits__(x)`.
+function fitsC(w: Walk, n: Given, node: i32): Value {
+  const a = valuesOf(w, C_FITS, n, n.given, [-1], node)
+  if a == null { return noValue() }
+  const t = heldAt(w.ts, a.vs[0].ty)
+  const list = listFor(w, t)
+  const why = if list == null { unlikeC(w.ts, t) } else if list.marks[0] { "" } else { "C may write to what it gets: declare the list as `readonly` if it doesn't, or pass a `Buf` if it does" }
+  return if why == "" { nothing(w, VOID) } else { refuse(w, node, why) }
 }
 
 // `__array_new__(length, fill)`.
