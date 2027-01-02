@@ -2,7 +2,8 @@
 # Puts the toolchain that the Nightly's `seed` job packed, `side.tar.zst` in this folder, where a checkout has it: the Rust
 # host, the compiler's seed, the native `vl` for 64-bit ARM, and the seed's compiled forms where `$VL_SEED_CACHE_DIR` is set.
 # Kind: ci
-# Siblings: .github/workflows/nightly.yml packs the archive, and its other jobs start with this.
+# Siblings: scripts/ci-proven-seed.sh names the seed that ci.yml may reuse; this takes the one that
+# .github/workflows/nightly.yml packed, whose other jobs start with it.
 set -eu
 mkdir -p side scripts/vl-host/target/release build
 tar -I zstd -xf side.tar.zst -C side --strip-components=1
