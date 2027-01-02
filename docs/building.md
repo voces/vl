@@ -69,6 +69,15 @@ older. Each binary also carries the seed precompiled for its target's baseline C
 run starts in well under a second instead of compiling the compiler. How a release binary finds its std and seed is in
 [`cli.md`](cli.md#where-vl-finds-std-and-its-compiler-seed).
 
+The Linux downloads are another build. `scripts/native-binary.sh <target>` makes `dist/vl-<target>`, the `vl` that is
+machine code throughout: it has no Rust host or WebAssembly engine in it and needs no system library to start. What
+`build-binary.sh` made for that target moves to `dist/vl-<target>-rust`. The release has both:
+
+| Linux download | Made by | Only it has |
+|---|---|---|
+| `vl-x86_64-unknown-linux-gnu`, `vl-aarch64-unknown-linux-gnu` | `scripts/native-binary.sh` | timers, sockets and `fetch` under plain `vl run` |
+| the same with `-rust` at the end | `scripts/build-binary.sh` | `--profile=lines`, `vl run app.wasm` without a JavaScript engine |
+
 ## binaryen
 
 `vl build -O`, `-O3` and `--wat` call binaryen (`wasm-opt` / `wasm-dis`); see

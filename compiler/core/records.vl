@@ -45,6 +45,7 @@ import {
   isNamed,
   madeAs,
   named,
+  noteSmalls,
   partExact,
   partMade,
   partsIn,
@@ -154,7 +155,13 @@ import {
   replaced,
   unbuilt,
 } from "./values"
-import { lends, lendsOnce, readsBy } from "./into_places"
+import {
+  isGivenInPlace,
+  isTied,
+  lends,
+  lendsOnce,
+  readsBy,
+} from "./into_places"
 import { asKnown, nullValue } from "./nulls"
 import { literalAt, testOf, untold } from "./tests"
 import { callHasTyArgs, nodeAt, tokCol, tokLine } from "./tree"
@@ -227,11 +234,13 @@ export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
   const raised = raisedTo(w, node)
   const loose = w.loose.includes(node)
   // It is made at a member that declares all of its fields, or refused there (T4.4).
-  const place = raised ?? (if loose { want } else { declaring(w, want, node) })
+  // One that has its type from its place is made as if that had been known.
+  const asked = if loose || raised == null { want } else { raised }
+  const place = if loose { raised ?? want } else { declaring(w, asked, node) }
   const alone = builtAt(w, place, "record")
   const told = !loose
     && raised == null
-    && (alone < 0 || place != want)
+    && (alone < 0 || place != asked)
     && place >= 0
     && !mayTake(w, place, node, Map())
     && !checkFields(w, node, want, want, [], alone >= 0)
@@ -247,6 +256,8 @@ export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
   const nodes: i32[] = []
   const vs: Value[] = []
   const marks: i32[] = []
+  // The type of each before the record says what it is there.
+  const had: i32[] = []
   const moved = isMoved(n, goal)
   for f in n.objFields {
     const init = nodeAt(f)
@@ -266,12 +277,13 @@ export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
     const v = w.run.expr(
       w,
       init.fiValue,
-      if goal == null { shared ?? textAsked(w, want, name, init.fiValue) } else if at < 0 { -1 } else { goal.kids[at] },
+      if goal == null { shared ?? textAsked(w, asked, name, init.fiValue) } else if at < 0 { -1 } else { goal.kids[at] },
     )
     // A fault in it is told at its place: this record isn't made at what it holds.
     if shared != null && w.faults.length > faults { known = false }
     if v.ty == VOID { fault(w, init.fiValue, { q: "novalue" }) }
     if v.ty == VOID || v.ty == NEVER { known = false }
+    had.push(v.ty)
     if goal == null { asTaken(w, v, init.fiValue, true) }
     names.push(name)
     nodes.push(init.fiValue)
@@ -341,8 +353,22 @@ export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
       ),
     ) },
   }
-  if goal != null || place == want || raised != null { return v }
-  return placed(w, v, place, node)
+  if goal == null {
+    noteSmalls(
+      w,
+      node,
+      vs,
+      had,
+      (all) => recordOf(
+        w.ts,
+        names.mapIndexed((name, i) => ({ name, ty: all[i], readonly_: false })),
+      ),
+    )
+  }
+  const isOne = goal != null || loose || place == asked
+  const at = if isOne { v } else { placed(w, v, place, node) }
+  // One of several members, or one that shares its type with others, has the whole type of `raised`.
+  return if loose || raised == null || at.ty == NEVER || isOne && !isTied(w, node) { at } else { placed(w, at, raised, node) }
 }
 
 // New value `v`, made at `node`, as one of type `place`, where that is less than its own place takes.
@@ -697,9 +723,9 @@ function recordIn(w: Walk, t: i32): TypeNode | null {
   return if membersOf(w.ts, t).length == 1 { recordNode(w, rootOf(w.ts, t)) } else { null }
 }
 
-// Notes the records written in the literal at `node`, where uses gave that its type.
+// Notes the records written in the literal at `node`, where uses of a variable gave that its type.
 export function loosen(w: Walk, node: i32) {
-  if raisedTo(w, node) != null { loosenIn(w, node) }
+  if raisedTo(w, node) != null && !isGivenInPlace(w, node) { loosenIn(w, node) }
 }
 
 function loosenIn(w: Walk, node: i32) {
@@ -1241,7 +1267,7 @@ export function readField(
   const had = w.lentReads.length
   const v = readFieldIn(w, from, name, node)
   // A walk of the fields reads each at the same place. What has no place in the text writes nothing.
-  if w.lentAt.length > 0 { w.lentAt.delete(bare(node)) }
+  if node >= 0 && w.lentAt.length > 0 { w.lentAt.delete(bare(node)) }
   if node >= 0 && !isGone(v.ty) && mayFill(w.ts, v.ty, false, []) {
     lends(w, from.ty, name, v.ty, node)
   }

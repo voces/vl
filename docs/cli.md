@@ -61,8 +61,8 @@ Both refuse the same calls, also those that `-O` would remove. The module is the
 `--target=linux-arm64` one for Linux on 64-bit ARM: one file that needs nothing else installed, but for the system's OpenSSL where it asks an `https:` or `wss:` address. It works from every system that runs `vl`. Copy the file to the machine and run it;
 where it was written on Windows or copied without its rights, `chmod +x app` first.
 
-`--target=macos-arm64` writes one for Macs with Apple silicon, macOS 11 or later. `https:` and `wss:`
-addresses don't work there yet: opening one fails with an error that says so. Nor do names of hosts that end in `.local` or that only a VPN knows. The file carries an
+`--target=macos-arm64` writes one for Macs with Apple silicon, macOS 11 or later. It asks `https:` and `wss:`
+addresses by the LibreSSL that comes with macOS, which was tried on macOS 15 and 26. Names of hosts that end in `.local` or that only a VPN knows are not found yet. The file carries an
 ad-hoc signature, which macOS needs to start it. One that a browser downloaded is held back until `xattr -d com.apple.quarantine app`.
 
 A file for Linux names its functions and source lines, so gdb, LLDB, `perf` and editors that use them can stop at a line, step and show
@@ -206,7 +206,8 @@ so it shows a `root:` import from a file with no root as the no-root refusal.
 A release binary has the seed built in, so it has no `build/vl-compiler.wasm` to keep a
 `.cwasm` file beside. It caches the seed's compiled form under `$VL_CACHE_DIR`, else
 `$XDG_CACHE_HOME/vl`, else `$HOME/.cache/vl`, else `%LOCALAPPDATA%\vl`. The first run on a
-machine takes a few seconds to compile the seed; later runs start in milliseconds. The cache is
+machine takes a few seconds to compile the seed; later runs start in milliseconds. The Linux download is machine code already, so
+it keeps only your programs there. The cache is
 keyed by content and repairs itself. A development build, which reads its seed from a file, also
 keeps the last seed's machine code per function (`functions-*.bin`, about 90 MB), so a rebuilt
 compiler recompiles only the functions that changed; `VL_CACHE_TRACE=1` prints how many were
@@ -254,7 +255,7 @@ was built with `vl build --names`. `--profile=perf` writes `/tmp/perf-<pid>.map`
 `jit-<pid>.dump` for `perf record -k mono` and `perf inject --jit`. `--profile` runs on wasmtime
 only, so `--engine=node` and the other JS engines refuse it: use that engine's own profiler.
 
-`--profile=lines` writes no file. It prints one text report by source line, meant to be read as it
+`--profile=lines` writes no file, and on Linux only the download whose name ends in `-rust` has it. It prints one text report by source line, meant to be read as it
 is, by a person or a language model:
 
 ```
