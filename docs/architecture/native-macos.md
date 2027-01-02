@@ -29,7 +29,7 @@ listed as the same on both.
   `system.vl:moduleText` puts the one in place of the other, and the machine's `constants` in place of Linux's numbers.
 - **Waiting** is by `kqueue`, which tells of reading and writing apart; `waitIn` makes one piece of news of both, in the form that
   `epoll` has. The end of a program is a queue of its own, which stays ready.
-  A queue that is watched by another one seems ready until it is asked again, so `linux.vl:step` asks it after each read.
+  A queue that is watched by another one seems ready until it is asked again, so `linux.vl:step` asks it each time before it waits on.
 - **Other programs** start by `posix_spawn`. macOS can't end a program together with the one that started it, so for a "tied" one a
   shell waits at a pipe that closes with this program, and then ends the other.
 - **Signals that the program hears** ([`host-floor`](host-floor.md)) come to a function of C, `arm64_mac.vl:onSignal`, which has the next one end the program.
@@ -62,6 +62,7 @@ and the exit code of the x86-64 one, to compare on a Mac; with `--moves` every o
   the copies are that one.
 - A program's own file at the path `compiler/native/linux.vl` may make system calls (`check_intrinsics.vl:isSystemModule`), and one that
   declares `PROCESSOR` is taken for ours (`system.vl:textFor`).
+- A server drops a client that reads too slowly later than on Linux, since macOS goes on taking bytes for it.
 - macOS lets 128 connections wait at a listener, and refuses more at a Unix socket, where Linux has them wait.
 - Names of hosts are looked up as on Linux, by `/etc/hosts` and `/etc/resolv.conf`, so a name that macOS finds by other ways
   (`.local`, some VPNs) is not found.
