@@ -1,0 +1,287 @@
+// Gamepads, dance pads, joysticks and the like: `usePads` of a window turns them on, and what they do comes as its events.
+//
+//     import { PAD_BUTTON } from "./sdl/pads"
+//     // … in `event` of `window.run`:
+//     if e.kind == "padButton" && e.button == PAD_BUTTON.south && e.isDown { jump() }
+//
+// The functions here are for `window.vl` alone.
+
+import { Buf, loadI16, loadI32, loadI64, loadU8 } from "std:buffer"
+import { CAddress, readAt, textAt } from "std:c"
+import { Sdl } from "./c"
+import {
+  EVENT_KIND,
+  EVENT_TIME,
+  GAMEPAD_DOWN,
+  GAMEPAD_MOVES,
+  GAMEPAD_UP,
+  HID_NEXT,
+  HID_USAGE,
+  HID_USAGE_PAGE,
+  HID_VENDOR,
+  INIT_PADS,
+  PAD_ADDED,
+  PAD_AXIS_NUMBER,
+  PAD_AXIS_VALUE,
+  PAD_BUTTON_NUMBER,
+  PAD_DOWN,
+  PAD_HAT,
+  PAD_HAT_NUMBER,
+  PAD_HAT_VALUE,
+  PAD_ID,
+  PAD_MOVES,
+  PAD_REMOVED,
+  PAD_UP,
+} from "./layout"
+
+// What can happen to a pad. `pad` is its number, which no other one gets while the game runs.
+// - `pad`: it is there from now on, or gone, and then what was held counts as let go. SDL knows the buttons of a pad that `isGamepad`, and `PAD_BUTTON` and `PAD_AXIS` name them.
+//   Any other one, such as a dance pad, has buttons and axes from 0 on, in an order of its own, so let the player choose.
+//   A button that a gamepad has beyond those that SDL knows doesn't come.
+// - `padButton`: the four directions of a hat count as buttons too, after the others.
+// - `padAxis`: one axis of a stick or a trigger moved to `value`, from -1 to 1. Right and down are positive. At rest it is
+//   seldom exactly 0, so leave out what is near to it.
+export type PadEvent = { kind: "pad", pad: i32, isThere: boolean, isGamepad: boolean, name: string }
+  | { kind: "padButton", pad: i32, button: i32, isDown: boolean, at: i64 }
+  | { kind: "padAxis", pad: i32, axis: i32, value: f64, at: i64 }
+
+// Buttons of a gamepad by their place: `south` is the A of an Xbox pad and the cross of a PlayStation's.
+export const PAD_BUTTON = {
+  south: 0,
+  east: 1,
+  west: 2,
+  north: 3,
+  back: 4,
+  guide: 5,
+  start: 6,
+  leftStick: 7,
+  rightStick: 8,
+  leftShoulder: 9,
+  rightShoulder: 10,
+  up: 11,
+  down: 12,
+  left: 13,
+  right: 14,
+}
+
+// The axes of a gamepad. A trigger goes from 0 to 1.
+export const PAD_AXIS = {
+  leftX: 0,
+  leftY: 1,
+  rightX: 2,
+  rightY: 3,
+  leftTrigger: 4,
+  rightTrigger: 5,
+}
+
+type Pad = {
+  isGamepad: boolean,
+  name: string,
+  buttons: i32,
+  hats: Map<i32, i32>,
+}
+
+// The pads of one window.
+export type Pads = {
+  known: Map<i32, Pad>,
+  // Whether macOS could hide one, when to look, and how often the system's list had changed then.
+  mayHide: boolean,
+  next: i64,
+  isLooking: boolean,
+  changes: u32,
+}
+
+const SECOND: i64 = 1000000000
+
+// Turns the pads on, or gives null and leaves the reason to `SDL_GetError`.
+export function openPads(c: Sdl): Pads | null {
+  if !c.SDL_InitSubSystem(INIT_PADS as u32) { return null }
+  const mayHide = c.SDL_GetPlatform().textAt() == "macOS"
+  return {
+    known: Map(),
+    mayHide,
+    next: c.SDL_GetTicksNS() as% i64 + SECOND,
+    isLooking: true,
+    changes: if mayHide { c.SDL_hid_device_change_count() } else { 0 },
+  }
+}
+
+// Turns them off, and closes those that are open.
+export function closePads(c: Sdl) { c.SDL_QuitSubSystem(INIT_PADS as u32) }
+
+// What the event in `b` says of a pad: nothing, or for a hat one event for each direction that changed.
+export function padEvents(self: Pads, c: Sdl, b: Buf): PadEvent[] {
+  const kind = b.loadI32(EVENT_KIND)
+  if kind < PAD_MOVES || kind > GAMEPAD_UP { return [] }
+  const pad = b.loadI32(PAD_ID)
+  if kind == PAD_ADDED { return self.added(c, pad) }
+  const p = self.known.get(pad)
+  if p == null { return [] }
+  const at = b.loadI64(EVENT_TIME)
+  // A gamepad tells everything a second time as a pad without names.
+  const isNamed = kind >= GAMEPAD_MOVES
+  if kind == PAD_REMOVED {
+    self.known.delete(pad)
+    // SDL let go of it, and the open one is given back here.
+    if p.isGamepad {
+      const g = c.SDL_GetGamepadFromID(pad as% u32)
+      if g != null { c.SDL_CloseGamepad(g) }
+    } else {
+      const j = c.SDL_GetJoystickFromID(pad as% u32)
+      if j != null { c.SDL_CloseJoystick(j) }
+    }
+    return [p.gone(pad)]
+  }
+  if isNamed != p.isGamepad { return [] }
+  return match kind {
+    PAD_MOVES | GAMEPAD_MOVES => [
+      {
+        kind: "padAxis",
+        pad,
+        axis: b.loadU8(PAD_AXIS_NUMBER),
+        value: inReach(b.loadI16(PAD_AXIS_VALUE)),
+        at,
+      },
+    ]
+    PAD_DOWN | GAMEPAD_DOWN | PAD_UP | GAMEPAD_UP => [
+      {
+        kind: "padButton",
+        pad,
+        button: b.loadU8(PAD_BUTTON_NUMBER),
+        isDown: kind == PAD_DOWN || kind == GAMEPAD_DOWN,
+        at,
+      },
+    ]
+    PAD_HAT => p.turned(pad, b.loadU8(PAD_HAT_NUMBER), b.loadU8(PAD_HAT_VALUE), at)
+    _ => []
+  }
+}
+
+function gone(self: Pad, pad: i32): PadEvent {
+  return {
+    kind: "pad",
+    pad,
+    isThere: false,
+    isGamepad: self.isGamepad,
+    name: self.name,
+  }
+}
+
+// C's -32768 is a hair further than its 32767.
+function inReach(n: i32): f64 {
+  return if n < -32767 { -1.0 } else { n as f64 / 32767.0 }
+}
+
+function added(self: Pads, c: Sdl, pad: i32): PadEvent[] {
+  if self.known.has(pad) { return [] }
+  const id = pad as% u32
+  const isGamepad = c.SDL_IsGamepad(id)
+  const said = c.SDL_GetJoystickNameForID(id)
+  const name = if said == null { "" } else { said.textAt() }
+  let buttons = 0
+  if isGamepad {
+    if c.SDL_OpenGamepad(id) == null { return [] }
+  } else {
+    const j = c.SDL_OpenJoystick(id)
+    if j == null { return [] }
+    buttons = c.SDL_GetNumJoystickButtons(j)
+  }
+  self.known.set(pad, { isGamepad, name, buttons, hats: Map() })
+  return [{ kind: "pad", pad, isThere: true, isGamepad, name }]
+}
+
+// A hat's value has a bit for each direction: up, right, down and left.
+function turned(
+  self: Pad,
+  pad: i32,
+  hat: i32,
+  value: i32,
+  at: i64,
+): PadEvent[] {
+  const was = self.hats.get(hat) ?? 0
+  self.hats.set(hat, value)
+  const out: PadEvent[] = []
+  for d in 0 until 4 {
+    const bit = 1 << d
+    if (was & bit) != (value & bit) {
+      out.push(
+        {
+          kind: "padButton",
+          pad,
+          button: self.buttons + 4 * hat + d,
+          isDown: (value & bit) != 0,
+          at,
+        },
+      )
+    }
+  }
+  return out
+}
+
+// ── pads that macOS keeps to itself ────────────────────────────────────────
+//
+// Apple's own interface for pads claims some that it then never offers. SDL leaves those to it, and so has none. Without that interface SDL
+// finds them, but then some Xbox pads can't rumble. So it goes off only once the system lists a pad that SDL doesn't have, a second after
+// something was plugged in.
+
+// Looks for one when it is time. The pads that SDL had are gone then, and come again with new numbers.
+export function lookForHidden(self: Pads, c: Sdl, now: i64): PadEvent[] {
+  if !self.mayHide || now < self.next { return [] }
+  self.next = now + SECOND
+  const changes = c.SDL_hid_device_change_count()
+  if changes != self.changes {
+    self.changes = changes
+    self.isLooking = true
+    return []
+  }
+  if !self.isLooking { return [] }
+  self.isLooking = false
+  if !isOneHidden(c) { return [] }
+  self.mayHide = false
+  const out: PadEvent[] = []
+  for pad in self.known.keys() {
+    const p = self.known.get(pad)
+    if p != null { out.push(p.gone(pad)) }
+  }
+  self.known.clear()
+  closePads(c)
+  c.SDL_SetHint("SDL_JOYSTICK_MFI", "0")
+  c.SDL_InitSubSystem(INIT_PADS as u32)
+  return out
+}
+
+// By the maker alone, since SDL gives a pad of Apple's interface the number of another model. So a hidden pad isn't found beside another one of its maker.
+function isOneHidden(c: Sdl): boolean {
+  const m: Set<i32> = Set()
+  const mark = c.SDL_GetJoysticks(null)
+  if mark != null {
+    // A list of numbers that ends with a 0.
+    let at = mark
+    let id = at.readAt<u32>()
+    while id != 0 {
+      m.add(c.SDL_GetJoystickVendorForID(id))
+      at = at.further(4)
+      id = at.readAt<u32>()
+    }
+    c.SDL_free(mark)
+  }
+  const all = c.SDL_hid_enumerate(0, 0)
+  let at = all
+  let isHidden = false
+  while at != null {
+    const usage = at.further(HID_USAGE).readAt<u16>()
+    // A joystick or a gamepad, by the numbers of the USB standard.
+    if at.further(HID_USAGE_PAGE).readAt<u16>() == 1
+      && (usage == 4 || usage == 5) {
+      if !m.has(at.further(HID_VENDOR).readAt<u16>()) { isHidden = true }
+    }
+    const next = at.further(HID_NEXT).readAt<i64>()
+    at = if next == 0 { null } else { next as CAddress }
+  }
+  if all != null { c.SDL_hid_free_enumeration(all) }
+  return isHidden
+}
+
+function further(self: CAddress, bytes: i32): CAddress {
+  return (self as i64 + bytes as i64) as CAddress
+}

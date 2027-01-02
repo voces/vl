@@ -65,6 +65,14 @@ import {
   WINDOW_SCREEN,
   WINDOW_UNSEEN,
 } from "./layout"
+import {
+  PadEvent,
+  Pads,
+  closePads,
+  lookForHidden,
+  openPads,
+  padEvents,
+} from "./pads"
 
 // Places and sizes are in pixels of the screen, from the window's upper left corner. Where a screen has several pixels to a
 // point, the window has more of them than `openWindow` asked for: `width` and `height` say how many.
@@ -87,9 +95,11 @@ export type WindowMode = "window" | "borderless" | "fullscreen"
 // - `resized`: the window has other pixels now.
 // - `focus`: without it no keys come, and what was held has to count as let go.
 // - `mode`: what came of `setMode`, or what the player did by the system's own ways.
+// - `pad`, `padButton` and `padAxis` come after `usePads`; `pads.vl` has them.
 //
 // `at` is when it happened on the clock of `now`: when a key was pressed, not when the game hears of it.
-export type WindowEvent = { kind: "closeRequested" }
+export type WindowEvent = PadEvent
+  | { kind: "closeRequested" }
   | {
     kind: "key", key: i32, isDown: boolean, isRepeat: boolean, at: i64,
   }
@@ -229,6 +239,7 @@ export type Window = new {
   pace: Pace,
   // How often `run` was called: the last one counts.
   runs: i32,
+  pads: Pads | null,
 }
 
 // A picture that one window can draw, `width` times `height` pixels large. It is gone once that window is closed.
@@ -278,8 +289,6 @@ export function openWindow(
       msg: "a game has one window at a time, and `\{title}` would be the second",
     } as WindowError
   }
-  // Ctrl-C ends the program, as it does without SDL.
-  c.SDL_SetHint("SDL_NO_SIGNAL_HANDLERS", "1")
   if !c.SDL_InitSubSystem(INIT_VIDEO as u32) {
     return failed(c, "there is no screen to use")
   }
@@ -308,6 +317,7 @@ export function openWindow(
   )
   const own: WindowEvent[] = []
   const start: WindowMode = "window"
+  const pads: Pads | null = null
   const w = {
     sdl: c,
     at,
@@ -325,6 +335,7 @@ export function openWindow(
     own,
     pace,
     runs: 0,
+    pads,
   } as Window
   w.measure()
   pace.refresh = w.askRefresh()
@@ -359,6 +370,8 @@ export function close(self: Window) {
   if !isLive { return }
   current = null
   pictures.clear()
+  if self.pads != null { closePads(self.sdl) }
+  self.pads = null
   self.sdl.SDL_DestroyRenderer(self.renderer)
   self.sdl.SDL_DestroyWindow(self.at)
   self.sdl.SDL_QuitSubSystem(INIT_VIDEO as u32)
@@ -444,6 +457,17 @@ function holdMouse(self: Window, isLocked: boolean): WindowError | null {
   return null
 }
 
+// Turns on gamepads, dance pads and joysticks: one that is there, now or later, comes as a `pad` event. It isn't done by itself since the
+// system takes a moment to look for them. Without the focus no presses come.
+export function usePads(self: Window): WindowError | null {
+  if !self.isLive() { return closed() }
+  if self.pads != null { return null }
+  const pads = openPads(self.sdl)
+  if pads == null { return failed(self.sdl, "pads can't be used") }
+  self.pads = pads
+  return null
+}
+
 // The folder of the game's own files, with a `/` at its end: that of the program, or `Resources` in the `.app` of a Mac. A game that is
 // started by a click has another working directory.
 export function gameFolder(): string {
@@ -462,6 +486,12 @@ export function events(self: Window): WindowEvent[] {
   while self.isLive() && self.sdl.SDL_PollEvent(self.event) {
     const e = self.told()
     if e != null { out.push(e) }
+    if self.pads != null {
+      out.push(...self.pads.padEvents(self.sdl, self.event))
+    }
+  }
+  if self.isLive() && self.pads != null {
+    out.push(...self.pads.lookForHidden(self.sdl, self.now()))
   }
   return if self.isLive() { out } else { [] }
 }

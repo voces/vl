@@ -1,0 +1,124 @@
+// The sound of `libs/sdl` over the stand-in `sdl.c`, whose loudspeaker and clock go by what is asked.
+import { every } from "std:timer"
+import { Sound, SoundError, openSound, readClip } from "../../../libs/sdl/sound"
+
+function said(e: SoundError | null) {
+  print(if e == null { "yes" } else { e.msg })
+}
+
+const wrong = openSound(rate: 1)
+if wrong is SoundError { print(wrong.msg) }
+const none = openSound(channels: 7)
+if none is SoundError { print(none.msg) }
+for path in ["a.wav", "b.wav", "a\0.wav"] {
+  const c = readClip(path)
+  print(
+    if c is SoundError { c.msg } else { "\{c.channels} channels, \{c.seconds * 48000.0} samples" },
+  )
+}
+
+const s = openSound(channels: 1, bufferFrames: 256) as! Sound
+print(s.timeAt(s.now()))
+said(s.write([0.5, 0.25]))
+s.setVolume(0.5)
+const clip = readClip("a.wav")
+if !(clip is SoundError) { said(s.play(clip)) }
+const mono = readClip("a.wav", channels: 1)
+if !(mono is SoundError) { said(s.play(mono, cut: true)) }
+said(s.write([0.75, 0.0], cut: true))
+
+const song: f32[] = []
+for i in 0 until 48000 * 3 { song.push(0.0) }
+// Goes on one turn of a timer at a time, in which the stand-in's clock moves a millisecond or two. `last` is the time of the sound in the
+// turn before, and `jump` the most that it went ahead in one turn, which may be a
+// step of 10 ms and a few more, if the first step after a silence was seen late.
+let turn = 0
+let last = 0.0
+let jump = 0.0
+let begun: i64 = 0
+let heldAt = 0.0
+const isNear = (a: f64, b: f64): boolean => a - b < 0.0021 && b - a < 0.0021
+every(1, (t) => {
+  turn += 1
+  s.secondsQueued()
+  const now = s.now()
+  const at = s.timeAt(now)
+  if at - last > jump { jump = at - last }
+  last = at
+  match turn {
+    20 => {
+      said(s.write(song, cut: true)); begun = now; last = 0.0; jump = 0.0
+    }
+    21 => print("before it goes out: \{at}")
+    500 => {
+      // The stand-in's first samples go 30 ms after they are there.
+      const since = (now - begun) as f64 / 1000000000.0 - 0.03
+      print("on time: \{isNear(at, since)}")
+      print("a key before: \{isNear(s.timeAt(now - 300000000), since - 0.3)}")
+      s.pause()
+      s.pause()
+      heldAt = s.timeAt(s.now())
+    }
+    900 => {
+      print("held: \{at == heldAt}"); s.resume()
+    }
+    1000 => print(
+      "goes on from there: \{at > heldAt && at < heldAt + 0.3}, without a jump: \{jump < 0.02}",
+    )
+    3500 => {
+      print("at the end: \{at}, \{s.secondsQueued()} s wait"); s.write(song)
+    }
+    3600 => print(
+      "goes on after the silence: \{at > 3.0 && at < 3.3}, without a jump: \{jump < 0.02}",
+    )
+    3601 => {
+      // So busy that the silence comes and goes unseen: 50 ms are queued, and more only after 100.
+      s.write(song.slice(0, 2400), cut: true)
+    }
+    3603 => {
+      const from = s.now()
+      while s.now() - from < 100000000 { s.secondsQueued() }
+      s.write(song)
+    }
+    3640 => {
+      const really = 3.05 - s.secondsQueued()
+      print(
+        "silence in a slow frame: \{at > 0.05 && at - really < 0.02 && really - at < 0.02}",
+      )
+    }
+    3604 => print("it waits at the end: \{at == 0.05}")
+    3642 => {
+      const from = s.now()
+      while s.now() - from < 40000000 { s.secondsQueued() }
+      s.pause()
+      heldAt = s.timeAt(s.now())
+      s.write(song)
+    }
+    3649 => print("more while it is paused: \{at == heldAt}")
+    3650 => {
+      jump = 0.0
+      s.pause(); s.write(song, cut: true)
+    }
+    3700 => {
+      print("a pause, then again: \{at}"); s.resume()
+    }
+    3800 => {
+      print(
+        "it plays: \{at > 0.05 && at < 0.3}, without a jump: \{jump < 0.02}",
+      )
+      if !(mono is SoundError) {
+        said(s.play(mono, cut: true, from: 0.00005))
+        said(s.play(mono, from: 1.0))
+        print(s.timeAt(s.now()))
+      }
+      // Nothing of this timer holds the program any more: it ends once the clip is over, though the sound is open.
+      const other = openSound(channels: 1) as! Sound
+      other.close()
+      other.close()
+      said(other.write([1.0]))
+      print(other.secondsQueued())
+      t.cancel()
+    }
+    _ => {}
+  }
+})

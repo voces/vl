@@ -21,8 +21,9 @@ static void say(const char *what, double a, double b) { if (isLoud) printf("  %s
 static Event *add(uint32_t type) { Event *e = &list[count++]; memset(e, 0, sizeof *e); PUT(e, uint32_t, 0, type); PUT(e, int64_t, 8, now_ + 5); return e; }
 
 const char *SDL_GetError(void) { return "the stand-in says no"; }
-bool SDL_SetHint(const char *name, const char *value) { return true; }
-bool SDL_InitSubSystem(uint32_t flags) { return true; }
+static int mfi; static void openPads_(void);
+bool SDL_SetHint(const char *name, const char *value) { if (!strcmp(name, "SDL_JOYSTICK_MFI")) { mfi = *value == '1'; say("Apple's pads", mfi, 0); } return true; }
+bool SDL_InitSubSystem(uint32_t flags) { if (flags == 0x2000) openPads_(); return true; }
 void SDL_QuitSubSystem(uint32_t flags) { say("quit", flags, 0); }
 uint64_t SDL_GetTicksNS(void) { return now_; }
 const char *SDL_GetBasePath(void) { return "/games/steps/"; }
@@ -105,7 +106,68 @@ bool SDL_PollEvent(Event *e) {
   return false;
 }
 
+// Pads: number 1 is a gamepad, and 2 one of six buttons and a hat. On the stand-in's Mac 3 is missing until Apple's interface is off.
+static int mfi = 1, changes_, hasPads;
+static uint16_t hid[2][64]; // vendor at byte 8, usage page and usage at 48 and 50, the next one at 72
+const char *SDL_GetPlatform(void) { return strstr(title_, "Mac") ? "macOS" : "Linux"; }
+static void padHere(int id) { PUT(add(0x605), int, 16, id); }
+static void openPads_(void) { hasPads = 1; padHere(1); padHere(2); if (!mfi) padHere(3); }
+void SDL_free(void *p) {}
+bool SDL_IsGamepad(uint32_t id) { return id == 1; }
+void *SDL_OpenGamepad(uint32_t id) { say("open gamepad", id, 0); return (void *)0x5000; }
+void *SDL_GetGamepadFromID(uint32_t id) { return (void *)0x5000; }
+void SDL_CloseGamepad(void *p) { say("close gamepad", 0, 0); }
+void *SDL_OpenJoystick(uint32_t id) { say("open pad", id, 0); return (void *)0x6000; }
+void *SDL_GetJoystickFromID(uint32_t id) { return (void *)0x6000; }
+int SDL_GetNumJoystickButtons(void *p) { return 6; }
+void SDL_CloseJoystick(void *p) { say("close pad", 0, 0); }
+const char *SDL_GetJoystickNameForID(uint32_t id) { return id == 1 ? "Gamepad" : "Dance pad"; }
+uint16_t SDL_GetJoystickVendorForID(uint32_t id) { return 0x1000 * id; }
+uint32_t *SDL_GetJoysticks(int *n) { static uint32_t ids[4]; ids[0] = 1; ids[1] = 2; ids[2] = mfi ? 0 : 3; return ids; }
+uint32_t SDL_hid_device_change_count(void) { return changes_; }
+void *SDL_hid_enumerate(uint16_t v, uint16_t p) {
+  for (int i = 0; i < 2; i++) { hid[i][4] = i ? 0x3000 : 0x2000; hid[i][24] = 1; hid[i][25] = i ? 5 : 4; }
+  *(void **)((char *)hid[0] + 72) = hid[1]; *(void **)((char *)hid[1] + 72) = NULL;
+  return hid[0];
+}
+void SDL_hid_free_enumeration(void *p) { say("list given back", 0, 0); }
+
+// Sound: a loudspeaker that takes 480 samples of each channel every 10 ms, from 30 ms after the first ones are there. The clock goes on by 1 ms
+// whenever the program asks how much is queued.
+static int64_t put_, taken_, next_; static int channels_, isHeld;
+void *SDL_OpenAudioDeviceStream(uint32_t d, const int *spec, void *f, void *g) { channels_ = spec[1]; put_ = taken_ = 0; printf("  sound %x %d %d\n", spec[0], spec[1], spec[2]); return spec[1] == 7 ? NULL : (void *)0x7000; }
+void SDL_DestroyAudioStream(void *s) { printf("  sound gone\n"); }
+bool SDL_ResumeAudioStreamDevice(void *s) { isHeld = 0; next_ = now_ + 30000000; return true; }
+bool SDL_PauseAudioStreamDevice(void *s) { isHeld = 1; return true; }
+bool SDL_PutAudioStreamData(void *s, const float *a, int bytes) { if (put_ == taken_) next_ = now_ + 30000000; put_ += bytes / 4 / channels_; if (bytes) printf("  put %d bytes from %g\n", bytes, a[0]); return true; }
+bool SDL_ClearAudioStream(void *s) { put_ = taken_ = 0; return true; }
+bool SDL_FlushAudioStream(void *s) { printf("  that is all\n"); return true; }
+bool SDL_SetAudioStreamGain(void *s, float g) { printf("  volume %g\n", g); return true; }
+int SDL_GetAudioStreamQueued(void *s) {
+  now_ += 1000000;
+  while (!isHeld && now_ >= next_) { taken_ += put_ - taken_ < 480 ? put_ - taken_ : 480; next_ += 10000000; }
+  return (put_ - taken_) * 4 * channels_;
+}
+static float samples_[8] = { 0.5f, 1 };
+bool SDL_LoadWAV(const char *file, int *spec, void **data, uint32_t *bytes) { spec[0] = 0x8010; spec[1] = 1; spec[2] = 22050; *data = samples_; *bytes = 16; return !strcmp(file, "a.wav"); }
+bool SDL_ConvertAudioSamples(const int *from, const void *a, int n, const int *to, void **out, int *m) {
+  printf("  from %x %d %d, %d bytes, to %x %d %d\n", from[0], from[1], from[2], n, to[0], to[1], to[2]); *out = samples_; *m = 32; return true;
+}
+
 // For the test itself.
+void stand_pads(void) {
+  Event *e = add(0x651); PUT(e, int, 16, 1); PUT(e, uint8_t, 20, 11); // up on the gamepad, named and then not
+  e = add(0x603); PUT(e, int, 16, 1); PUT(e, uint8_t, 20, 7);
+  e = add(0x650); PUT(e, int, 16, 1); PUT(e, uint8_t, 20, 4); PUT(e, int16_t, 24, 32767);
+  e = add(0x600); PUT(e, int, 16, 2); PUT(e, uint8_t, 20, 1); PUT(e, int16_t, 24, -32768);
+  e = add(0x603); PUT(e, int, 16, 2); PUT(e, uint8_t, 20, 3);
+  e = add(0x602); PUT(e, int, 16, 2); PUT(e, uint8_t, 20, 0); PUT(e, uint8_t, 21, 3); // up and right
+  e = add(0x602); PUT(e, int, 16, 2); PUT(e, uint8_t, 20, 0); PUT(e, uint8_t, 21, 4); // down alone
+  e = add(0x604); PUT(e, int, 16, 2); PUT(e, uint8_t, 20, 3);
+  e = add(0x604); PUT(e, int, 16, 9); // a pad that isn't open
+  PUT(add(0x606), int, 16, 2); PUT(add(0x606), int, 16, 1);
+}
+void stand_wait(void) { now_ += 1000000000; }
 void stand_events(void) {
   Event *e = add(0x300); PUT(e, int, 24, 80); PUT(e, bool, 36, true);
   e = add(0x300); PUT(e, int, 24, 80); PUT(e, bool, 36, true); PUT(e, bool, 37, true);

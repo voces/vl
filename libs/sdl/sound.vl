@@ -1,0 +1,395 @@
+// Sound for a game, on SDL3, with the place in the song at any time. It needs no window.
+//
+//     import { SoundError, openSound } from "./sdl/sound"
+//     const song = openSound(rate: 48000, channels: 2)
+//     if song is SoundError { print(song.msg) } else {
+//       song.write(samples)                        // well ahead: a slow frame can't interrupt what is queued
+//       const late = song.timeAt(e.at) - beat - offset // in seconds, in `event` of a window
+//     }
+//
+// Several sounds at once are several of these, which SDL mixes. The program goes on while one has something to play.
+// NOT here: `.ogg` and `.mp3` files, recording, and the choice of a loudspeaker.
+
+import { keptBuffer, loadI32, loadI64, storeI32 } from "std:buffer"
+import { CAddress, CError, addressOf, bytesAt, textAt } from "std:c"
+import { trunc } from "std:math"
+import { every } from "std:timer"
+import { Sdl, SdlFloats, StreamAt, sdl, sdlFloats } from "./c"
+import {
+  INIT_AUDIO,
+  PLAYBACK,
+  SAMPLES_F32,
+  SPEC_CHANNELS,
+  SPEC_FORMAT,
+  SPEC_RATE,
+} from "./layout"
+
+// Why a sound can't be had, for people.
+export type SoundError = new { msg: string }
+
+// A way to the loudspeaker. Samples go in as `f32` from -1 to 1, those of one moment side by side for the `channels`.
+export type Sound = new {
+  sdl: Sdl, floats: SdlFloats, at: StreamAt, number: i32, rate: i32, channels: i32, line: Line, isPaused: boolean, isLooking: boolean,
+}
+
+// A short sound or a whole song, as `readClip` gives it.
+export type Clip = new { rate: i32, channels: i32, seconds: f64, bytes: u8[] }
+
+const put = keptBuffer(64)
+// The sounds that are open, by their numbers.
+const live = Set<i32>()
+let made = 0
+
+function failed(c: Sdl, what: string): SoundError {
+  return { msg: "\{what}: \{c.SDL_GetError().textAt()}" } as SoundError
+}
+
+function storeSpec(at: i32, channels: i32, rate: i32) {
+  put.storeI32(at + SPEC_FORMAT, SAMPLES_F32)
+  put.storeI32(at + SPEC_CHANNELS, channels)
+  put.storeI32(at + SPEC_RATE, rate)
+}
+
+// Opens a way to the loudspeaker that the player has chosen in the system, and follows when they choose another. A small `bufferFrames`, such as
+// 256, makes sounds come sooner and may crackle on a slow computer. Only the first open sound sets it; later ones share the loudspeaker as it is.
+export function openSound(
+  rate: i32 = 48000,
+  channels: i32 = 2,
+  bufferFrames: i32 | null = null,
+): Sound | SoundError {
+  if rate < 4000 || rate > 384000 || channels < 1 || channels > 8 {
+    return {
+      msg: "a sound has a rate from 4000 to 384000 and 1 to 8 channels, not \{rate} and \{channels}",
+    } as SoundError
+  }
+  const c = sdl()
+  if c is CError { return { msg: c.msg } as SoundError }
+  const floats = sdlFloats()
+  if floats is CError { return { msg: floats.msg } as SoundError }
+  if bufferFrames != null {
+    c.SDL_SetHint("SDL_AUDIO_DEVICE_SAMPLE_FRAMES", "\{bufferFrames}")
+  }
+  if !c.SDL_InitSubSystem(INIT_AUDIO as u32) {
+    return failed(c, "there is no sound to use")
+  }
+  storeSpec(0, channels, rate)
+  const at = c.SDL_OpenAudioDeviceStream(
+    PLAYBACK as% u32,
+    put.addressOf(),
+    null,
+    null,
+  )
+  if at == null || !c.SDL_ResumeAudioStreamDevice(at) {
+    const e = failed(c, "the sound can't be opened")
+    if at != null { c.SDL_DestroyAudioStream(at) }
+    c.SDL_QuitSubSystem(INIT_AUDIO as u32)
+    return e
+  }
+  made += 1
+  live.add(made)
+  const s = {
+    sdl: c,
+    floats,
+    at,
+    number: made,
+    rate,
+    channels,
+    line: newLine(0.0),
+    isPaused: false,
+    isLooking: false,
+  } as Sound
+  return s
+}
+
+function isLive(self: Sound): boolean { return live.has(self.number) }
+
+// Ends the sound at once, and gives back what it takes.
+export function close(self: Sound) {
+  if !self.isLive() { return }
+  live.delete(self.number)
+  self.sdl.SDL_DestroyAudioStream(self.at)
+  self.sdl.SDL_QuitSubSystem(INIT_AUDIO as u32)
+}
+
+// Queues `samples` behind what is queued already. With `cut` they come at once in place of it, and the time of the sound begins anew. A sound that
+// is paused stays so. Keep more than 30 ms queued while a song goes on, or there may be gaps.
+export function write(
+  self: Sound,
+  samples: readonly f32[],
+  cut: boolean = false,
+): SoundError | null {
+  if samples.length % self.channels != 0 {
+    return {
+      msg: "\{samples.length} samples don't fill \{self.channels} channels",
+    } as SoundError
+  }
+  if !self.isLive() { return closed() }
+  if cut { self.restart(0.0) } else { self.noteSilence() }
+  if !self.floats.SDL_PutAudioStreamData(self.at, samples, 4 * samples.length) {
+    return failed(self.sdl, "the samples can't be queued")
+  }
+  return self.queued((samples.length ~/ self.channels) as i64)
+}
+
+// Queues a clip, as `write` does, from `from` seconds on. It needs the rate and the channels of the sound. With `cut` the time begins at `from`, so
+// `timeAt` gives the place in the clip. SDL copies the clip, which takes some milliseconds for a whole song.
+export function play(
+  self: Sound,
+  clip: Clip,
+  cut: boolean = false,
+  from: f64 = 0.0,
+): SoundError | null {
+  if clip.rate != self.rate || clip.channels != self.channels {
+    return {
+      msg: "the clip has \{clip.channels} channels at \{clip.rate} Hz, and the sound \{self.channels} at \{self.rate}",
+    } as SoundError
+  }
+  if !self.isLive() { return closed() }
+  if !(from >= 0.0 && from <= clip.seconds) {
+    return { msg: "the clip has \{clip.seconds} seconds, and none at \{from}" } as SoundError
+  }
+  const skipped = (trunc(from * self.rate as f64) as! i32) * 4 * self.channels
+  const bytes = if skipped == 0 { clip.bytes } else { clip.bytes.slice(skipped) }
+  if cut { self.restart(from) } else { self.noteSilence() }
+  if !self.sdl.SDL_PutAudioStreamData(self.at, bytes, bytes.length) {
+    return failed(self.sdl, "the clip can't be queued")
+  }
+  return self.queued((bytes.length ~/ (4 * self.channels)) as i64)
+}
+
+function closed(): SoundError {
+  return { msg: "the sound is closed" } as SoundError
+}
+
+function restart(self: Sound, from: f64) {
+  self.sdl.SDL_ClearAudioStream(self.at)
+  self.line = newLine(from)
+}
+
+function queued(self: Sound, frames: i64): null {
+  self.line.written += frames
+  self.line.isFlushed = false
+  self.keepLooking()
+  return null
+}
+
+// Reads a `.wav` file, and turns it into `rate` and `channels`.
+export function readClip(
+  path: string,
+  rate: i32 = 48000,
+  channels: i32 = 2,
+): Clip | SoundError {
+  const c = sdl()
+  if c is CError { return { msg: c.msg } as SoundError }
+  if path.includes("\0") {
+    return { msg: "a path can't have a character 0" } as SoundError
+  }
+  if !c.SDL_LoadWAV(
+      path,
+      put.addressOf(),
+      put.addressOf(at: 16),
+      put.addressOf(at: 24),
+    ) {
+    return failed(c, path)
+  }
+  const from = put.loadI64(16) as CAddress
+  const length = put.loadI32(24)
+  storeSpec(32, channels, rate)
+  const isDone = c.SDL_ConvertAudioSamples(
+    put.addressOf(),
+    from,
+    length,
+    put.addressOf(at: 32),
+    put.addressOf(at: 48),
+    put.addressOf(at: 56),
+  )
+  const e = if isDone { null } else { failed(c, path) }
+  c.SDL_free(from)
+  if e != null { return e }
+  const to = put.loadI64(48) as CAddress
+  const size = put.loadI32(56)
+  const bytes = to.bytesAt(size)
+  c.SDL_free(to)
+  const seconds = (size ~/ (4 * channels)) as f64 / rate as f64
+  return { rate, channels, seconds, bytes } as Clip
+}
+
+// How loud the sound is: 1 as it was written, 0 silent.
+export function setVolume(self: Sound, volume: f64) {
+  if self.isLive() { self.sdl.SDL_SetAudioStreamGain(self.at, volume as f32) }
+}
+
+// Holds the sound, and its time with it, until `resume`.
+export function pause(self: Sound) {
+  if !self.isLive() || self.isPaused { return }
+  self.look()
+  self.sdl.SDL_PauseAudioStreamDevice(self.at)
+  self.isPaused = true
+  self.line.stop(self.timeAt(self.now()))
+}
+
+// Goes on where `pause` held it.
+export function resume(self: Sound) {
+  if !self.isLive() || !self.isPaused { return }
+  self.isPaused = false
+  self.sdl.SDL_ResumeAudioStreamDevice(self.at)
+  self.keepLooking()
+}
+
+// Seconds of sound that SDL hasn't handed on yet. Write more before it is 0.
+export function secondsQueued(self: Sound): f64 {
+  return if self.isLive() { (self.line.written - self.taken()) as f64 / self.rate as f64 } else { 0.0 }
+}
+
+// ── the time of the sound ──────────────────────────────────────────────────
+//
+// SDL says how much it has handed on, which grows in steps, one for each buffer. Each step is seen up to a millisecond late, or more after a
+// slow frame, never early. So the earliest of the steps of the last second or two show when the first sample went, and the time goes on evenly from
+// there. That moment moves a little: the clocks of the computer and of the loudspeaker differ, and the system fills its own buffers at first.
+
+// The time is corrected by at most one part in this many, so that no one hears or sees it.
+const SLOWLY: i64 = 200
+// More than a buffer usually is.
+const BUFFER: i64 = 30000000
+// What is further off than this is put right at once: the sound had stopped.
+const GAP: i64 = 5000000
+const SECOND: i64 = 1000000000
+
+type Line = {
+  // Counted in samples of one channel, since the sound began.
+  written: i64,
+  taken: i64,
+  // When the first sample was handed on, by the steps so far, and when the last step was seen. 0 before the first.
+  start: i64,
+  seen: i64,
+  // Where the time stands still until the next step, which says anew when the sound began: after a pause or silence, and at first. Otherwise null.
+  end: f64 | null,
+  // The time of the first sample.
+  from: f64,
+  isFlushed: boolean,
+  // The earliest start by the steps since `since`, and by those of the second before.
+  lowest: i64,
+  before: i64,
+  since: i64,
+}
+
+function newLine(from: f64): Line {
+  return {
+    written: 0,
+    taken: 0,
+    start: 0,
+    seen: 0,
+    end: from,
+    from,
+    isFlushed: false,
+    lowest: 0,
+    before: 0,
+    since: 0,
+  }
+}
+
+// How much SDL has handed on.
+function taken(self: Sound): i64 {
+  const bytes = self.sdl.SDL_GetAudioStreamQueued(self.at)
+  return self.line.written - (bytes ~/ (4 * self.channels)) as i64
+}
+
+function stop(self: Line, end: f64) {
+  if self.end == null { self.end = end }
+}
+
+// Looks each millisecond while something is to play, and a little longer, since the system still plays what it has.
+function keepLooking(self: Sound) {
+  if self.isLooking || self.isPaused { return }
+  self.isLooking = true
+  every(1, (t) => {
+    if self.isLive() && !self.isPaused {
+      self.flushLast()
+      if self.look() { return }
+    }
+    self.isLooking = false
+    t.cancel()
+  })
+}
+
+// Notes what was handed on, and gives whether there is more to see.
+function look(self: Sound): boolean {
+  const l = self.line
+  const taken = self.taken()
+  const now = self.now()
+  const rate = self.rate as i64
+  if taken > l.taken {
+    l.step(now, now - l.taken * SECOND ~/ rate)
+    l.taken = taken
+  }
+  if taken < l.written { return true }
+  if l.end == null {
+    l.end = self.end()
+    // All is handed on, so it began about that long ago, even if no step was seen in time. The last buffer may have gone just now.
+    const latest = now - l.written * SECOND ~/ rate
+    if l.start - latest > BUFFER { l.start = latest }
+  }
+  return now - l.seen < SECOND ~/ 4
+}
+
+// The time at which all that is queued is played.
+function end(self: Sound): f64 {
+  return self.line.from + self.line.written as f64 / self.rate as f64
+}
+
+// SDL holds the last samples back for what may follow, if the loudspeaker has another rate.
+function flushLast(self: Sound) {
+  const l = self.line
+  if l.isFlushed || l.written - self.taken() >= (self.rate as i64) ~/ 33 {
+    return
+  }
+  l.isFlushed = true
+  self.sdl.SDL_FlushAudioStream(self.at)
+}
+
+// Before more is queued: the sound may have run dry while the program was too busy to look.
+function noteSilence(self: Sound) {
+  if self.isPaused { return }
+  self.look()
+  const end = self.end()
+  if self.timeAt(self.now()) >= end { self.line.stop(end) }
+}
+
+// Notes a step that was seen `now` and says that the sound began at `start`.
+function step(self: Line, now: i64, start: i64) {
+  if self.end != null {
+    self.end = null
+    self.start = start
+    self.lowest = start
+    self.before = start
+    self.since = now
+  }
+  if now - self.since > SECOND {
+    self.before = self.lowest
+    self.lowest = start
+    self.since = now
+  }
+  if start < self.lowest { self.lowest = start }
+  const by = (if self.before < self.lowest { self.before } else { self.lowest })
+    - self.start
+  const most = (now - self.seen) ~/ SLOWLY
+  self.seen = now
+  self.start += if by > GAP || by < -GAP { by } else if by > most { most } else if by < -most { -most } else { by }
+}
+
+// The time now, on the clock of `timeAt` and of a window.
+export function now(self: Sound): i64 {
+  return self.sdl.SDL_GetTicksNS() as% i64
+}
+
+// The place in the sound at the time `at`, such as that of a key, in seconds from its first sample. It is that of the
+// sample that is just handed on to the system. The time stands still while the sound is paused or has nothing to play, and begins once the program's
+// top-level code has ended. The way from there to the ear takes longer, always about as long for the
+// same loudspeaker: let the player tap along to a beat, and keep the difference.
+export function timeAt(self: Sound, at: i64): f64 {
+  const l = self.line
+  const end = l.end ?? self.end()
+  if l.start == 0 || at <= l.start { return l.from }
+  const t = l.from + (at - l.start) as f64 / SECOND as f64
+  return if t < end { t } else { end }
+}
