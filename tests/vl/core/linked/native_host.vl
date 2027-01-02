@@ -7,9 +7,9 @@ import { startsWith } from "std:str"
 import { ProcessOutput } from "std:process"
 import { decodeUtf8Lossy } from "std:utf8"
 import {
+  LIBRARY_MODULES,
   SYSTEM_MODULE,
   THREAD_JOBS,
-  TLS_PREFIX,
   fsIntrinsicCount,
   fsIntrinsicNameAt,
   fsIsLoaders,
@@ -146,6 +146,47 @@ function result(src: string, moves: boolean, args: string[]): ProcessOutput {
   return ranNative("host", n.file, args)
 }
 
+// Gives an address of an object in a record, and reads at it once there are new objects.
+const KEEPS = "type Two = { at: i64, n: i64 }\n"
+  + "function addressOf(b: u8[], k: i32): Two { let s: i64 = 0; for i in 0 until k { s += b[i] as i64 }; return { at: __bytes_address__(b), n: s } }\n"
+  + "function made(n: i32): u8[] { const b: u8[] = []; for i in 0 until n { b.push(1) }; return b }\n"
+  + "export function reads(k: i32): i32 { const b = made(20); const at = addressOf(b, k).at; const c = made(k); const at2 = addressOf(b, k + 1).at; return __byte_at__(at) + __byte_at__(at2) + c.length }"
+
+it("an address that a function gives in a record is refused", () => {
+  forgetTexts()
+  const r = compileCore(
+    sourcesOf(
+      [
+        { key: SYSTEM_MODULE, src: KEEPS, uses: [] },
+        {
+          key: "m",
+          src: "export let n = 0\nfor i in 1 to 3 { n += reads(i) }",
+          uses: [use("reads", SYSTEM_MODULE)],
+        },
+      ],
+    ),
+    null,
+    false,
+    true,
+    true,
+    host: "native",
+  )
+  const closed = r.closed
+  if closed == null {
+    fail("does not compile: " + r.wrong.map((w) => w.text).join("\n"))
+  }
+  const n = nativeFile(
+    closed(),
+    true,
+    shapeOf(PLAIN.sizes, true),
+    machine: HERE,
+  )
+  const wrong = n.wrong.join("\n")
+  expect(wrong.includes("hand: an address into an object is handed on")).toEqual(
+    true,
+  )
+})
+
 it("the system's module has no error, which a build of std doesn't say", () => {
   forgetTexts()
   const r = compileCore(
@@ -163,12 +204,18 @@ it(
   "the system's modules have each function of the host's but those of the loader",
   () => {
     const has = sourcesOf(systemAs(FILE))[2].exports.map((x) => x.name)
-    const tls = read("compiler/native/tls.vl")
+    const libraries = LIBRARY_MODULES.map(
+      (m) => ({
+        prefix: m.prefix,
+        src: read("compiler/" + m.key.slice(4, m.key.length) + ".vl"),
+      }),
+    )
     const none: string[] = []
     for k in 0 until fsIntrinsicCount() {
       const name = fsIntrinsicNameAt(k)
-      if name.startsWith(TLS_PREFIX) {
-        if !tls.includes("export function \{systemName(name)}(") {
+      const own = libraries.find((l) => name.startsWith(l.prefix))
+      if own != null {
+        if !own.src.includes("export function \{systemName(name)}(") {
           none.push(name)
         }
         continue

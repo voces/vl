@@ -1482,8 +1482,8 @@ it, and you would not hear that an arm is missing.
 
 ### <a id="s8-1"></a>**S8.1** `return`
 
-`return e` leaves the function with the value `e`. A plain `return` leaves a function that returns
-nothing.
+`return e` leaves the function with the value `e`. A plain `return` names no value: it gives nothing, or
+`null` as below.
 
 **If the function has a return type**, other than `void`, it must return a value on every path:
 
@@ -1498,8 +1498,74 @@ function f(): i32 { return } // refused: this function gives i32, so `return` ne
 ```
 
 The exception is a return type that allows `null`, or, for a function with an `await`, a `Task` of one
-([expressions.md §E18.2](expressions.md#e18-2)). Reaching the end then returns `null`. In a body
-with braces, only `return` gives a value ([expressions.md §E13.1](expressions.md#e13-1)).
+([expressions.md §E18.2](expressions.md#e18-2)). Reaching the end then returns `null`, and so does a plain `return`.
+
+**If the function has no return type**, a plain `return` is refused if another `return` in the function has a value:
+
+```vl
+function half(n: i32) {
+  if n % 2 != 0 { return } // refused: this `return` has no value, and another one here has: write `return null`, or the result type of the function, `: i32 | null`
+  return n ~/ 2
+}
+print(half(8))
+```
+
+**In a lambda whose place has a function type**, such as an argument, a plain `return` gives `null` if the result type there
+allows `null`, or is a type parameter that nothing else makes a type without `null`. Another `return` in the lambda may
+then have a value:
+
+```vl
+function call(f: () => i32 | null): i32 | null { return f() }
+print(call(() => { return }) == null) // prints true
+const halves = [8, 3].map((n) => { // an `(i32 | null)[]`
+  if n % 2 != 0 { return }
+  return n ~/ 2
+})
+print(halves[1]) // prints null
+```
+
+If no `return` in it has a value, such a lambda returns nothing where the result type is a type parameter, alone or
+in a union ([types.md §T1.4](types.md#t1-4)).
+
+In a function with an `await`, a plain `return` is also allowed if every other `return` gives only `null`, as the awaited
+result of a function that returns nothing.
+
+```vl
+import { Task } from "std:task"
+
+function save(t: Task<i32>) { print(await t) }
+function ask(t: Task<i32>, c: boolean) { // gives a `Task<null>`
+  if c { return }
+  return await save(t)
+}
+```
+
+**`return f()` where `f` returns nothing** is allowed in a function that returns nothing itself, or that has an `await`
+and returns a `Task<null>`. It is refused in any other, also where a plain `return` gives `null`:
+
+```vl
+let count = 0
+function bump() { count += 1 }
+function tick(n: i32) {
+  if n == 0 { return }
+  return bump()
+}
+tick(1)
+const t = tick(1) // refused: `tick(…)` returns no value (`void`), so it cannot initialize `t`
+```
+
+```vl
+function save() { print("saved") }
+function find(n: i32): i32 | null {
+  if n > 0 { return n }
+  return save() // refused: `save(…)` returns nothing, and a plain `return` gives `null`: call it on its own line, then write `return`
+}
+```
+
+> Why: A plain `return` can be a mistake where others return a value, and so can a call that was thought to have a
+> result. A result type with `null`, or a place that takes `null`, says that it is meant.
+
+In a body with braces, only `return` gives a value ([expressions.md §E13.1](expressions.md#e13-1)).
 
 **Code after a `return`** in the same block never runs. It is allowed, and `vl check` warns:
 
@@ -1510,6 +1576,10 @@ function f(): i32 {
 }
 print(f()) // prints 1
 ```
+
+> Status: partial: `return f()` of nothing is not refused in a function with an `await` whose result is a
+> `Task<i32 | null>`, if no other `return` gives a value but `null`. A plain `return` beside a value is refused in a lambda
+> that another lambda returns, if the function type of its place has a type parameter.
 
 ### <a id="s8-2"></a>**S8.2** Code that never returns
 
