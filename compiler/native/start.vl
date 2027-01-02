@@ -28,10 +28,12 @@ import {
   CONSTANTS_END_AT,
   FIRST_LIMIT,
   FRESH_AT,
+  HELPER_AT,
   LEFT,
   LIMIT_AT,
   LISTS_AT,
   LIVE_AT,
+  MAPPED_AT,
   MARKS_AT,
   NOTED_AT,
   NOTED_END_AT,
@@ -96,10 +98,10 @@ import { TRAP_FLUSH } from "../trap_flush"
 import { TRAP_FRAMES, trapNoteOf } from "../trap_report"
 import { max } from "std:math"
 
-const STACK_BYTES = 536870912
+export const STACK_BYTES = 536870912
 // What the stack keeps below its limit, for the frames that no check counts in (`code.vl:SMALL_FRAME`) and for the code
 // here, which checks nothing.
-const STACK_SPARE = 65536
+export const STACK_SPARE = 65536
 
 // The fewest blocks of a heap that a program starts with.
 const LEAST_BLOCKS = 160
@@ -143,6 +145,10 @@ export function newRuntime(a: Asm): Runtime {
     flush: newLabel(a),
     sendAll: newLabel(a),
     startProgram: newLabel(a),
+    startThread: newLabel(a),
+    runJob: newLabel(a),
+    over: newLabel(a),
+    early: newLabel(a),
     signalled: newLabel(a),
     send: newLabel(a),
     sent: newLabel(a),
@@ -166,7 +172,7 @@ export function writeRuntime(g: Gen) {
   const a = g.a
   // None of it makes a frame, and what fails here is a mistake of its caller.
   stand(a, 1)
-  writeSend(a, g.runtime.send)
+  writeSend(g)
   writeOutput(g)
   writeSent(g)
   writeSendAll(g)
@@ -246,12 +252,16 @@ function writeLeft(g: Gen) {
   a.m.giveBack(a)
 }
 
-// Writes the `T2` bytes at `A1` to file `A0`: 0 in `T0`, or below 0 what the system says against it.
-function writeSend(a: Asm, send: i32) {
+// Writes the `T2` bytes at `A1` to file `A0`: 0 in `T0`, or below 0 what the system says against it. What a job says as it stops
+// goes nowhere.
+function writeSend(g: Gen) {
+  const a = g.a
   const bad = newLabel(a)
   const done = newLabel(a)
   const sent = newLabel(a)
-  enter(a, send, "__send__")
+  enter(a, g.runtime.send, "__send__")
+  whenIs(a, memAt(THREAD, HELPER_AT), "ne", 0, done)
+  bind(a, g.runtime.early)
   const again = newLabel(a)
   bind(a, again)
   whenIs(a, T2, "le", 0, done)
@@ -542,7 +552,7 @@ export function writeStart(g: Gen, start: i32, first: i32) {
   a.m.address(a, A0, globalAt(0))
   movImm(a, T1, 8 * g.p.globals.length as i64)
   a.m.copyBytes(a)
-  makeHeap(g)
+  makeHeap(g, () => { stopEarly(g, "no memory for the heap\n") })
   ignorePipes(a)
   // The first frame has none above it.
   movImm(a, FRAME, 0)
@@ -565,7 +575,7 @@ function ignorePipes(a: Asm) {
 
 // Maps the `A1` bytes of a stack or a heap: private memory of no file, which costs nothing until it is touched. 3 is
 // PROT_READ | PROT_WRITE.
-function mapMemory(a: Asm) {
+export function mapMemory(a: Asm) {
   movImm(a, A0, 0)
   movImm(a, T2, 3)
   movImm(a, A4, a.m.calls.privately as i64)
@@ -575,8 +585,9 @@ function mapMemory(a: Asm) {
 }
 
 // Maps the heap and copies the program's first objects there from `A1`, behind the area for new ones,
-// and raw memory in front of it. Where the system has too few addresses, the heap takes a half, and again.
-function makeHeap(g: Gen) {
+// and raw memory in front of it. Where the system has too few addresses, the heap takes a half, and again, and in the end `fail`
+// writes what to do, which doesn't come back.
+export function makeHeap(g: Gen, fail: () => void) {
   const a = g.a
   const ask = newLabel(a)
   const mapped = newLabel(a)
@@ -598,8 +609,10 @@ function makeHeap(g: Gen) {
   whenIs(a, T0, "ge", 0, mapped)
   changeBy(a, "shru", S0, 1)
   whenIs(a, S0, "ge", LEAST_BLOCKS * BLOCK * STEP, ask)
-  stopEarly(g, "no memory for the heap\n")
+  fail()
   bind(a, mapped)
+  mov(a, memAt(THREAD, MAPPED_AT), T0)
+  mov(a, memAt(THREAD, MAPPED_AT + 8), A1)
   if hasRaw {
     movImm(a, T1, RAW_BYTES)
     change(a, "add", T0, T1)
@@ -687,7 +700,7 @@ function stopFor(g: Gen, text: string, code: i32 = TRAP_CODE) {
 function stopEarly(g: Gen, text: string) {
   loadText(g, text)
   movImm(g.a, A0, 2)
-  callOf(g.a, g.runtime.send, 0)
+  callOf(g.a, g.runtime.early, 0)
   exit(g.a, 1)
 }
 
@@ -760,6 +773,13 @@ function writeStopped(g: Gen) {
     callOf(a, g.runtime.text, 0)
   }
   enter(a, g.runtime.stopped, "__trap__")
+  if g.p.jobs != null {
+    const own = newLabel(a)
+    whenIs(a, memAt(THREAD, HELPER_AT), "eq", 0, own)
+    endHere(a)
+    a.m.jump(a, g.runtime.over)
+    bind(a, own)
+  }
   movBits(a, QUIET, "i64", 1)
   a.m.pop(a, S0)
   endHere(a)

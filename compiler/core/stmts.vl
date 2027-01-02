@@ -22,7 +22,7 @@ import { writtenAs } from "./export_slots"
 import { isGeneric, isOutdated } from "./known_funcs"
 import { standingBody, typedIn } from "./stands"
 import { donePuts } from "./storage"
-import { isLiteral } from "./calls"
+import { isLiteral, needsAround } from "./calls"
 import { hearAgain } from "./hear"
 import { operatorDeclared } from "./operators"
 import { getterDeclared } from "./getters"
@@ -332,6 +332,7 @@ import {
   dropped,
   endsPath,
   givenBy,
+  hearsNeeds,
   isApart,
   isNum,
   isShared,
@@ -347,10 +348,12 @@ import {
   raise,
   raisedTo,
   readOf,
+  resizes,
   scoped,
   seat,
   unbuilt,
   unseat,
+  variableOf,
 } from "./values"
 import {
   asSmall,
@@ -1035,6 +1038,11 @@ function commonDeclared(
   b.written = written >= 0
   b.generic = written < 0 && namesGeneric(w, n.letInit) && isGeneric(w, v.ty)
   if written < 0 { b.begins = v.ty }
+  const r = if written < 0 && isNum(shapeOf(w.ts, v.ty)) { variableOf(v) } else { null }
+  if r != null {
+    b.from = r.from
+    b.brought = r.brought
+  }
   return b
 }
 
@@ -2496,6 +2504,16 @@ function walkRounds(run: Run, i: Instance, declared: Answer | null) {
       }
     }
     if h != null { h.gives = t }
+    const anew = resizes(run, i)
+    if anew == "module" {
+      run.resized = true
+      run.stale = true
+    } else if anew == "function" {
+      i.raised = Map()
+      i.opens = Map()
+      rounds = 0
+      continue
+    }
     if w.again { continue }
     if i.open {
       if t >= 0 { meetsResult(w, i.decl, t) }
@@ -2626,7 +2644,7 @@ function sameParameter(vs: Value[]): i32 {
   let all = -1
   for v, i in vs {
     const r = v.read
-    const from = if r == null || r.writes > 0 { -1 } else { givenBy(r) }
+    const from = if r == null || r.writes > 0 || r.common >= 0 { -1 } else { givenBy(r) }
     if from < 0 || i > 0 && from != all { return -1 }
     all = from
   }
@@ -2637,6 +2655,7 @@ function topLevel(w: Walk) {
   const p = nodeAt(w.m.root)
   if p is Program {
     for s in p.progStmts { onPath(w, () => { statement(w, s) }) }
+    hearsNeeds(w, (name, node) => commonRaised(w, name, node))
     walkDropped(w, p.progStmts)
     checkTypeofs(w)
     event(w, "end", "", w.m.root)
@@ -2757,6 +2776,7 @@ function functionBody(w: Walk, i: Instance) {
         -1,
       )
       x.written = true
+      if isNum(shapeOf(w.ts, b.ty)) { x.from = b.from }
       bind(w, x)
       continue
     }
@@ -2772,6 +2792,8 @@ function functionBody(w: Walk, i: Instance) {
   }
   const given = exprBodyOf(i.decl)
   if given >= 0 { giveBack(w, given, given) } else { inBlock(w, d.fnBody) }
+  hearsNeeds(w, (name, node) => commonRaised(w, name, node))
+  needsAround(w, around)
   const result = if w.i.bound >= 0 { w.i.bound } else { w.result }
   if w.live && w.doubt {
     w.live = false
