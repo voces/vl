@@ -1,0 +1,223 @@
+// `std:signature` — checks signatures: ECDSA P-256 and RSA (PKCS #1 v1.5), both with SHA-256. Login tokens call them ES256 and
+// RS256. Only for native programs on Linux, `vl build --target=linux-x64`, by the system's OpenSSL.
+//
+//     import { PublicKey, p256PublicKey, verifySync } from "std:signature"
+//     const key = p256PublicKey(x: x, y: y) as! PublicKey // an error ends the program here, without its `msg`
+//     if !key.verifySync(message, signature: signature) { print("not theirs") }
+//
+// As `Sync` says, the program does nothing else during a check: about 0.1 ms for a short message, 0.4 ms with the largest RSA keys, and
+// 0.6 ms more for each MB. The functions that read a key aren't methods, as a list of bytes alone is no key. NOT here: making keys or signatures, certificates, whole tokens,
+// other curves and hashes, RSA-PSS and Ed25519. Tokens of kind HS256 need `hmacSha256` and `constantTimeEquals` of `std:hash`.
+
+import { decodeUtf8Lossy } from "std:utf8"
+
+// ── keys ───────────────────────────────────────────────────────────────────
+//
+// **A key decides how a signature is checked**: a P-256 key as ES256 says, and an RSA key as RS256. A token names a way itself, in
+// `alg`. Never go by that, since whoever forges a token picks it.
+//
+// Reading a key takes about 0.1 ms, and the first one some more, as OpenSSL is loaded then. The last 100 keys stay ready, so
+// that reading one of them again, as from a database, takes less than 0.01 ms. Older ones are read again when they are used, and
+// there is nothing to close. Only the program itself can use a key, not a job of `std:thread`.
+
+// A P-256 or RSA key. Make one by `p256PublicKey`, `rsaPublicKey` or `derPublicKey` alone. To store one, store its `der`, and read that by
+// `derPublicKey` again. One that is made of other bytes by hand ends the program when it's used.
+export type PublicKey = new { readonly der: readonly u8[] }
+
+// `"key"`: what was given is no key that can be used. `"library"`: there is no OpenSSL, or none that works. `msg` says more.
+export type PublicKeyError = { kind: "key" | "library", msg: string }
+
+// What stands before the two numbers of a P-256 key, and the name of an RSA key, in the bytes of a `PUBLIC KEY` file.
+const P256_HEAD: readonly u8[] = [
+  0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01,
+  0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
+  0x04,
+]
+const P256_BYTES = 91
+const RSA_NAME: readonly u8[] = [
+  0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01,
+  0x05, 0x00,
+]
+// The kinds of a part of such bytes.
+const WHOLE = 0x02
+const BITS = 0x03
+const LIST = 0x30
+
+function wrong(msg: string): PublicKeyError { return { kind: "key", msg } }
+
+// A part of a kind, of fewer than 65,536 bytes: the kind, the length and the bytes.
+function part(kind: u8, body: readonly u8[]): u8[] {
+  const n = body.length
+  const size: u8[] = if n < 128 { [n as% u8] } else if n < 256 { [0x81, n as% u8] } else { [0x82, (n >> 8) as% u8, n as% u8] }
+  return [kind, ...size, ...body]
+}
+
+// A whole number without the zeros before it.
+function bare(b: readonly u8[]): u8[] {
+  let from = 0
+  while from < b.length && b[from] == 0 { from += 1 }
+  return b.slice(from, b.length)
+}
+
+// It as a part, where a first bit that is set would mean a negative one.
+function whole(b: readonly u8[]): u8[] {
+  const rest = bare(b)
+  const isPlain = rest.length > 0 && rest[0] < 128
+  return part(WHOLE, if isPlain { rest } else { [0, ...rest] })
+}
+
+function rsaDer(n: readonly u8[], e: readonly u8[]): u8[] {
+  const both = part(LIST, [...whole(n), ...whole(e)])
+  return part(LIST, [...RSA_NAME, ...part(BITS, [0, ...both])])
+}
+
+function keyOf(der: u8[], otherwise: string): PublicKey | PublicKeyError {
+  const said = __signature_key__(der)
+  if said == 0 { return wrong(otherwise) }
+  if said == 1 { return { der } as PublicKey }
+  return { kind: "library", msg: decodeUtf8Lossy(__signature_fault__()) }
+}
+
+// A P-256 key from its two numbers of 32 bytes each, `x` and `y` of a JSON Web Key (by `decodeBase64Url` of `std:base64`).
+export function p256PublicKey(
+  x: readonly u8[],
+  y: readonly u8[],
+): PublicKey | PublicKeyError {
+  if x.length != 32 || y.length != 32 {
+    return wrong(
+      "`x` and `y` of a P-256 key have 32 bytes each, not \{x.length} and \{y.length}",
+    )
+  }
+  return keyOf([...P256_HEAD, ...x, ...y], "no P-256 key has this `x` and `y`")
+}
+
+// An RSA key from its two numbers, `n` and `e` of a JSON Web Key. `n` has 2048 to 8192 bits, and `e` is odd and from 3 to
+// 4294967295: with an `e` of 1, anyone could sign. Zeros before a number don't count.
+export function rsaPublicKey(
+  n: readonly u8[],
+  e: readonly u8[],
+): PublicKey | PublicKeyError {
+  const m = bare(n)
+  const p = bare(e)
+  if m.length < 256 || m.length > 1024 || m.length == 256 && m[0] < 128 {
+    return wrong("`n` of an RSA key has 2048 to 8192 bits")
+  }
+  if p.length == 0
+    || p.length > 4
+    || (p[p.length - 1] & 1) == 0
+    || p.length == 1 && p[0] == 1 {
+    return wrong("`e` of an RSA key is an odd number from 3 to 4294967295")
+  }
+  if (m[m.length - 1] & 1) == 0 { return wrong("`n` of an RSA key is odd") }
+  return keyOf(rsaDer(m, p), "no RSA key has this `n` and `e`")
+}
+
+// Where the body of the part of a kind that begins at `at` stands, or null if there is none.
+function bodyAt(
+  b: readonly u8[],
+  at: i32,
+  kind: i32,
+): { from: i32, to: i32 } | null {
+  if at + 2 > b.length || b[at] != kind { return null }
+  const first = b[at + 1] as i32
+  const more = if first < 128 { 0 } else { first - 128 }
+  if more > 2 || at + 2 + more > b.length { return null }
+  let size = if more == 0 { first } else { 0 }
+  for k in 0 until more { size = size << 8 | b[at + 2 + k] as i32 }
+  const from = at + 2 + more
+  return if from + size > b.length { null } else { { from, to: from + size } }
+}
+
+// A P-256 or RSA key from the bytes of a `PUBLIC KEY` file, that is the base64 between its first and last line, decoded. A browser
+// gives a passkey's so (`getPublicKey()`). Any other kind of key and bytes after the key are an error, and always will be.
+export function derPublicKey(der: readonly u8[]): PublicKey | PublicKeyError {
+  const none = wrong(
+    "not the bytes of a P-256 or RSA key in a `PUBLIC KEY` file",
+  )
+  const head = P256_HEAD.length
+  if der.length == P256_BYTES && der.slice(0, head) == P256_HEAD {
+    return p256PublicKey(
+      der.slice(head, head + 32),
+      der.slice(head + 32, head + 64),
+    )
+  }
+  const all = bodyAt(der, 0, LIST)
+  const bits = if all == null { null } else { bodyAt(der, all.from + RSA_NAME.length, BITS) }
+  const both = if bits == null { null } else { bodyAt(der, bits.from + 1, LIST) }
+  const n = if both == null { null } else { bodyAt(der, both.from, WHOLE) }
+  const e = if n == null { null } else { bodyAt(der, n.to, WHOLE) }
+  if n == null || e == null { return none }
+  const m = der.slice(n.from, n.to)
+  const p = der.slice(e.from, e.to)
+  // The one way to write these two numbers is the only one that is taken.
+  return if rsaDer(m, p) == der { rsaPublicKey(m, p) } else { none }
+}
+
+// ── checking ───────────────────────────────────────────────────────────────
+//
+// Nothing that comes with a message or signature is an error: it is `false`, and so are the two in the wrong order.
+//
+// **A good signature says who wrote a message, not when**, nor that it is new, so have them sign a time or a number too. The signature
+// itself is no such number: anyone can turn a P-256 signature into a second good one. For a login token:
+//
+// ```vl
+// import { decodeBase64Url } from "std:base64"
+// import { JsonError, fromJson } from "std:json"
+// import { PublicKey, verifySync } from "std:signature"
+// import { decodeUtf8Lossy } from "std:utf8"
+//
+// // The keys that the service publishes, by their names.
+// const keys: Map<string, PublicKey> = Map()
+//
+// // What a part of a token holds, or nothing where it is no base64. No signature is empty.
+// function bytesOf(part: string): u8[] {
+//   const b = decodeBase64Url(part)
+//   return if b is u8[] { b } else { [] }
+// }
+//
+// // Whether one of them signed `token`. What it claims is in its second part: look at `iss`, `aud`, `exp` and `nbf` there.
+// function isSigned(token: string): boolean {
+//   const parts = token.split(".")
+//   if parts.length != 3 { return false }
+//   const head = fromJson<{ kid: string }>(decodeUtf8Lossy(bytesOf(parts[0])))
+//   if head is JsonError { return false }
+//   const key = keys[head.value.kid]
+//   const signed = "\{parts[0]}.\{parts[1]}".bytes()
+//   return key != null && key.verifySync(signed, signature: bytesOf(parts[2]))
+// }
+// ```
+
+// Whether `signature` is this key's for `message`. One by a P-256 key is either the 64 bytes that tokens have or the DER form of OpenSSL
+// and passkeys. Neither list is copied for OpenSSL, and the time it takes may tell what is in them, which is no secret. If
+// OpenSSL itself fails, as without memory, the program ends.
+export function verifySync(
+  self: PublicKey,
+  message: readonly u8[],
+  signature: readonly u8[],
+): boolean {
+  const isPlain = self.der.length == P256_BYTES && signature.length == 64
+  const given = if isPlain { derOf(signature) } else { signature }
+  let said = __signature_check__(self.der, message, given)
+  if said == -2 {
+    // It was used too long ago, or never read: the same rules hold for it again.
+    const key = derPublicKey(self.der)
+    if !(key is PublicKey) {
+      __trap__("std:signature.verifySync: this key can't be used: " + key.msg)
+    }
+    said = __signature_check__(self.der, message, given)
+  }
+  // No message or signature can bring this about.
+  if said < 0 {
+    __trap__(
+      "std:signature.verifySync: OpenSSL can't check: "
+        + decodeUtf8Lossy(__signature_fault__()),
+    )
+  }
+  return said == 1
+}
+
+// The DER form of the 64 bytes.
+function derOf(signature: readonly u8[]): u8[] {
+  const r = whole(signature.slice(0, 32))
+  return part(LIST, [...r, ...whole(signature.slice(32, 64))])
+}

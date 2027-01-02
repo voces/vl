@@ -660,3 +660,117 @@ it(
     )
   },
 )
+
+notOnMac(
+  "a program checks signatures of Node's, and hears what is no key and no OpenSSL",
+  () => {
+    const from = root + "/tests/vl-seed/signature"
+    const build = ran(
+      ["build", from + "/signature.vl", TARGET, "-o", "signature"],
+    )
+    expect(text(build).slice(0, 2)).toEqual("0 ")
+    const want = readTextFile("\{from}/signature.out")
+    if want is IoError { fail(want.msg) }
+    const both = "node \{from}/made.mjs > made.txt && timeout 60 ./signature \{from}/wycheproof.txt made.txt"
+    expect(text(runIn(dir, ["bash", "-c", both]))).toEqual("0 " + want)
+    // Three libraries that stand before the system's: one that takes any signature, one any of RSA, and one that crashes. The system's own goes by another
+    // name for them.
+    writeIn(
+      dir,
+      "crypto.sh",
+      "set -e\nfor f in /usr/lib/*/libcrypto.so.3; do sed 's/libcrypto[.]so[.]3\\x00/libcrypto.so.9\\x00/' $f > libcrypto.so.9; done\n"
+        + "mkdir -p any rsa broken\n"
+        + "echo 'int EVP_DigestVerify(void) { return 1; }' > any.c\n"
+        + "echo 'int EVP_DigestVerify(void) { __builtin_trap(); }' > broken.c\n"
+        + "echo 'int EVP_DigestVerify(void *c, void *s, long n, void *m, long l) { extern void *dlsym(void *, const char *);"
+        + " int (*own)(void *, void *, long, void *, long) = dlsym((void *)-1, \"EVP_DigestVerify\"); return n == 256 ? 1 : own(c, s, n, m, l); }' > rsa.c\n"
+        + "for l in any rsa broken; do cc -w -shared -fPIC -Wl,--no-as-needed -Wl,-soname,libcrypto.so.3 -o $l/libcrypto.so.3 $l.c ./libcrypto.so.9; done\n",
+    )
+    expect(text(runIn(dir, ["bash", "crypto.sh"]))).toEqual("0 ")
+    writeIn(
+      dir,
+      "key.vl",
+      "import { decodeBase64Url } from \"std:base64\"\nimport { PublicKeyError, p256PublicKey } from \"std:signature\"\n"
+        + "const x = decodeBase64Url(\"MKBCTNIcKUSDii11ySs3526iDZ8AiTo7Tu6KPAqv7D4\") as! u8[]\n"
+        + "const y = decodeBase64Url(\"4Etl6SRW2YiLUrN5vfvVHuhp7x8PxltmWWlbbM4IFyM\") as! u8[]\n"
+        + "const key = p256PublicKey(x: x, y: y)\n"
+        + "print(if key is PublicKeyError { \"\\{key.kind}: \\{key.msg}\" } else { \"a key\" })\n",
+    )
+    expect(text(ran(["build", "key.vl", TARGET, "-o", "key"])).slice(0, 2)).toEqual(
+      "0 ",
+    )
+    const by = (folder: string) => text(
+      runIn(
+        dir,
+        ["env", "LD_LIBRARY_PATH=\{dir}/\{folder}:\{dir}", "timeout", "60", "./key"],
+      ),
+    )
+    expect(text(runIn(dir, ["timeout", "60", "./key"]))).toEqual("0 a key\n")
+    for folder in ["any", "rsa"] {
+      expect(by(folder)).toEqual(
+        "0 library: the system's OpenSSL checks a known signature wrongly\n",
+      )
+    }
+    const broken = by("broken")
+    expect(broken.slice(broken.indexOf("can't load"), broken.length)).toEqual(
+      "can't load: it crashes\n",
+    )
+    const none = "mkdir -p none && cp key none && unshare -r chroot none /key"
+    expect(text(runIn(dir, ["bash", "-c", none]))).toEqual(
+      "0 library: `std:signature` needs the system's C library and OpenSSL, which aren't here\n",
+    )
+    // `https:` between two checks, as both read what OpenSSL says last; and by hand, a key that lets anyone sign.
+    writeIn(
+      dir,
+      "both.vl",
+      "import { programArgs } from \"std:args\"\nimport { fetch } from \"std:http\"\nimport { IoError } from \"std:net\"\n"
+        + "import { PublicKey, rsaPublicKey, verifySync } from \"std:signature\"\n"
+        + "const n: u8[] = []\nfor i in 0 until 256 { n.push(255) }\n"
+        + "const key = rsaPublicKey(n: n, e: [1, 0, 1]) as! PublicKey\n"
+        + "const port = (programArgs() as! string[])[0]\n"
+        + "function main() {\n"
+        + "  for _ in 0 until 2 {\n"
+        + "    print(key.verifySync(n, signature: [1, 2]))\n"
+        + "    const r = await fetch(\"https://localhost:\\{port}/\")\n"
+        + "    print(if r is IoError { r.msg } else { \"an answer\" })\n"
+        + "  }\n"
+        + "  const own: u8[] = [...key.der]\n  own[own.length - 1] = 2\n"
+        + "  const byHand: PublicKey = { der: own }\n"
+        + "  print(byHand.verifySync(n, signature: n))\n"
+        + "}\nmain().detach()\n",
+    )
+    expect(text(ran(["build", "both.vl", TARGET, "-o", "both"])).slice(0, 2)).toEqual(
+      "0 ",
+    )
+    writeIn(
+      dir,
+      "both.sh",
+      "openssl req -x509 -newkey rsa:2048 -nodes -keyout own.key -out own.pem -days 2 -subj /CN=localhost 2> /dev/null\n"
+        + "node -e 'const f = require(\"fs\"); const s = require(\"https\").createServer({ key: f.readFileSync(\"own.key\"), cert: f.readFileSync(\"own.pem\") });"
+        + " s.listen(0, \"localhost\", () => f.writeFileSync(\"own.port\", String(s.address().port)))' &\n"
+        + "for _ in $(seq 200); do [ -s own.port ] || sleep 0.05; done\n"
+        + "timeout 60 ./both $(cat own.port) 2>&1\nkill $!\n",
+    )
+    const said = text(runIn(dir, ["bash", "both.sh"])).split("\n")
+    const refused = "the server's certificate is refused: self-signed"
+    expect(said.slice(0, 4).map((l) => l.slice(0, refused.length))).toEqual(
+      ["0 false", refused, "false", refused],
+    )
+    expect(
+      said[4].includes(
+        "this key can't be used: `e` of an RSA key is an odd number",
+      ),
+    ).toEqual(
+      true,
+    )
+    // A native `vl` runs it as the native program that it needs to be.
+    if IS_NATIVE { return }
+    expect(
+      text(ran(["run", "key.vl"])).includes(
+        "the program uses `std:signature`, which only a native program has",
+      ),
+    ).toEqual(
+      true,
+    )
+  },
+)
