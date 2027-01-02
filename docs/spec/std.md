@@ -275,8 +275,8 @@ Some std modules need something from the host, such as files.
 
 | host | provides |
 | --- | --- |
-| `vl run`, `vl test` | every std module but `std:net`, `std:timer`, `await`, `onDone`, `serve` and `fetch` of `std:http`, `connect` of `std:websocket` and `background` of `std:thread` |
-| `vl run --engine=node`, `bun`, `deno` or `js` | those of `vl run`, `std:timer`, `await`, `onDone`, `fetch` of `std:http`, `connect` of `std:websocket` and `background` of `std:thread`, but not `std:wasm` |
+| `vl run`, `vl test` | every std module but `std:net`, `std:timer`, `startProgram` of `std:process`, `await`, `onDone`, `serve` and `fetch` of `std:http`, `connect` of `std:websocket` and `background` of `std:thread` |
+| `vl run --engine=node`, `bun`, `deno` or `js` | those of `vl run`, `std:timer`, `startProgram` of `std:process`, `await`, `onDone`, `fetch` of `std:http`, `connect` of `std:websocket` and `background` of `std:thread`, but not `std:wasm` |
 | the JavaScript loader | `std:io`, `std:time`, `std:random`, `std:timer`, `std:task`, `fetch` of `std:http`, `connect` of `std:websocket` and `background` of `std:thread`, but not `std:fs`, `std:process`, `std:env`, `std:args`, `std:wasm`, `std:net` or `serve` of `std:http` |
 | a program from `vl build --target=linux-x64` | every one but `std:wasm`; `fetch` of `std:http` needs the system's OpenSSL for `https:` |
 
@@ -317,7 +317,7 @@ std calls once the top-level code has ended, one call at a time.
 
 > Status: partial: `std:time` and `std:random` need their host functions as soon as anything is imported from them,
 > also if it is not used, in a build without `-O`. A build for a target names the start of the file, not the `export`,
-> where a program only exports a function of std again.
+> where a program only exports a function of std again. On Windows, `isRunning` and `sendSignal` of `std:process` stop a program under `vl run`.
 
 ## <a id="std3"></a>STD3. The modules
 
@@ -349,7 +349,7 @@ std calls once the top-level code has ended, one call at a time.
 | `std:panic` | stopping the program on a bug |
 | `std:path` | POSIX-style paths as text: directory, file name, extension, joining |
 | `std:regex` | finding, taking apart and replacing text by a pattern, built from parts or written as a regular expression |
-| `std:process` | running another program, and this program's id and exit |
+| `std:process` | running other programs: wait for one, run it beside this one, or let it outlive this one; signals to a process; this program's id, directory and exit |
 | `std:random` | a SplitMix64 generator that you can seed, and random bytes from the system |
 | `std:simd` | vectors of 128 bits: four f32, or 16 u8, 8 u16, 8 i16 or 4 i32; its methods depend on the fields of the value |
 | `std:stats` | median, percentiles and the like for a list of `f64` |

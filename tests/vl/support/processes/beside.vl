@@ -1,0 +1,105 @@
+// Programs that run beside this one, by `startProgram`. It runs in an empty directory and prints the same on each host.
+import { parseI32 } from "std:fmt"
+import { readTextFile } from "std:fs"
+import {
+  IoError,
+  ProcessOutput,
+  isRunning,
+  sendSignal,
+  startProgram,
+} from "std:process"
+import { Task } from "std:task"
+import { decodeUtf8Lossy } from "std:utf8"
+
+function show(r: ProcessOutput | IoError) {
+  if r is IoError {
+    print(r.msg)
+    return
+  }
+  const { code, stdout, stderr } = r
+  const out = stdout.slice(0, 9).decodeUtf8Lossy().trim()
+  print(
+    "\{code} `\{out}` of \{stdout.length} `\{stderr.decodeUtf8Lossy().trim()}`",
+  )
+}
+
+function shell(text: string): Task<ProcessOutput | IoError> {
+  return startProgram("sh", ["-c", text])
+}
+
+// The process that a program wrote to `file`, once it has.
+function idIn(file: string): Task<i32> {
+  while true {
+    const text = readTextFile(file)
+    const id = if text is string && text.endsWith("\n") { text.trim().parseI32() } else { null }
+    if id != null { return id }
+    await shell("sleep 0.01")
+  }
+}
+
+function gone(id: i32): Task<null> {
+  while isRunning(id) { await shell("sleep 0.01") }
+}
+
+function main() {
+  // Each waits for the other, so neither would end if one began after the other.
+  const one = shell(
+    "touch a; while [ ! -e b ]; do sleep 0.01; done; echo one; echo bad >&2; exit 7",
+  )
+  const two = shell("touch b; while [ ! -e a ]; do sleep 0.01; done; echo two")
+  show(await one)
+  show(await two)
+
+  show(await startProgram("no-such-program", []))
+  show(await startProgram("", []))
+  show(await startProgram("true", ["a\0"]))
+  show(await startProgram("true", [], cwd: "no-such-directory"))
+  show(await startProgram("true", [], env: [{ name: "A=B", value: "x" }]))
+
+  // More than a pipe holds, both ways, and a program that reads none of it.
+  const many: u8[] = []
+  for _ in 0 until 1000000 { many.push(65) }
+  show(await startProgram("cat", [], stdin: many))
+  show(await startProgram("true", [], stdin: many))
+  show(
+    await startProgram(
+      "sh",
+      ["-c", "echo $X; pwd"],
+      cwd: "/",
+      env: [{ name: "X", value: "x" }],
+    ),
+  )
+  show(await shell("kill -9 $$"))
+
+  // A cancel ends what the program started, too.
+  const t = shell("sleep 60 & echo $! > below; echo $$ > top; wait")
+  t.onEnd(() => { print(if t.answer() == "cancelled" { "cancelled" } else { "ended" }) })
+  const top = await idIn("top")
+  const below = await idIn("below")
+  print("\{isRunning(top)} \{isRunning(below)}")
+  t.cancel()
+  print("after")
+  await gone(top)
+  await gone(below)
+  print("gone")
+
+  // It can still print while it ends.
+  const tidy = shell(
+    "trap 'echo ending; echo ending >&2; sleep 0.1; echo done; echo 1 > tidied; exit' TERM; echo 1 > ready; while true; do sleep 0.01; done",
+  )
+  await idIn("ready")
+  tidy.cancel()
+  print("tidied \{await idIn("tidied")}")
+
+  // One that has ended, whose output something else holds.
+  const held = shell("sleep 60 & echo $! > holder; echo $$ > over")
+  const over = await idIn("over")
+  await gone(over)
+  print(held.answer() == "running")
+  held.cancel()
+  const holder = await idIn("holder")
+  print(isRunning(holder))
+  sendSignal(holder)
+}
+main().detach()
+print("top level ends")

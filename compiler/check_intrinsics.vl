@@ -715,8 +715,8 @@ export function memOffsetLexValue(t: string): i64 {
 // ── the host floor: one ordered table, every reader derives from it ──────────
 
 // One row per host-floor import: its name, its signature, and `memory` if the host reads or writes linear memory by address,
-// `native` if only a program without a host has the function, `loader` if only the JavaScript loader does, or
-// `everywhere` if that loader and every other host do. Append-only, since inserting a row would move every later import's wasm index. A
+// `native` if only a program without a host has the function, `loader` if only the JavaScript loader does, `later` if a native
+// program and the shim of `vl run --engine` do, or `everywhere` if that loader and every other host do. Append-only, since inserting a row would move every later import's wasm index. A
 // parameter is `u8[]`, `readonly u8[]`, `i64` or `i32`; a result is one of those or `void`, which the checker reads as `never`.
 const FS_FLOOR: string[] = [
   "__fs_read__", "(u8[]) => u8[]", "",
@@ -852,6 +852,20 @@ const FS_FLOOR: string[] = [
   "__tls_end__", "(i32, i32) => i32", "native",
   // What went wrong last.
   "__tls_fault__", "() => u8[]", "native",
+  // The programs that run beside this one and end with it, each a number: the arguments of `__proc_spawn__`, and the number
+  // or -errno.
+  "__proc_begin__", "(u8[], u8[], u8[], u8[]) => i32", "later",
+  // 1 once it has ended, and then `__proc_out__`, `__proc_err__`, `__proc_cpu__` and `__proc_code__` are its own; 0 before, or
+  // -errno. In a native program a poll can read the number when this is to be called; a JavaScript host calls `__vl_turn__`.
+  "__proc_step__", "(i32) => i32", "later",
+  "__proc_code__", "() => i32", "later",
+  // Sends it and all that it started a signal, by Linux's number, and takes no more of its output. Gives 0.
+  "__proc_end__", "(i32, i32) => i32", "later",
+  // Starts a program that outlives this one: working directory, arguments and environment as above, and the file that its
+  // output is added to, or empty for none. Its process's id, or -errno.
+  "__proc_apart__", "(u8[], u8[], u8[], u8[]) => i32", "",
+  // Sends the process with that id a signal, by Linux's number; 0 only asks whether it runs. 0, or -errno.
+  "__proc_signal__", "(i32, i32) => i32", "",
 ]
 
 // How many floor slots exist. Every parallel table the emitter keeps (`gFsUse`, `gFsIdx`) is
@@ -893,6 +907,11 @@ export function fsLoaderServes(k: i32): boolean {
 // Whether only a native program has slot `k`.
 export function fsIsNative(k: i32): boolean {
   return fsFloorCell(k, 2) == "native"
+}
+
+// Whether slot `k` is there in a native program and in `vl run --engine`, and nowhere else.
+export function fsIsLater(k: i32): boolean {
+  return fsFloorCell(k, 2) == "later"
 }
 
 // Slot `k`'s signature, `(params) => result`, or "" for a slot out of range.

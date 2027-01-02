@@ -1,0 +1,73 @@
+// A program that outlives the one that starts it, by `startDetached`, and signals. It runs in an empty directory and
+// prints the same on each host. Without arguments it starts the program and ends; with one, it finds it again.
+import { programArgs } from "std:args"
+import { parseI32 } from "std:fmt"
+import { readTextFile, writeTextFile } from "std:fs"
+import {
+  ESRCH,
+  IoError,
+  isRunning,
+  processId,
+  runProgram,
+  sendSignal,
+  startDetached,
+} from "std:process"
+
+function said(r: i32 | IoError | null): string {
+  return if r is IoError { r.msg } else { "done" }
+}
+
+function saved(): i32 {
+  const text = readTextFile("id")
+  return if text is string { text.parseI32() ?? 0 } else { 0 }
+}
+
+// What `log` holds, once that is `want`, or after 5 seconds.
+function logged(want: string): string {
+  for _ in 0 until 500 {
+    if readTextFile("log") == want { return "as wanted" }
+    runProgram("sleep", ["0.01"])
+  }
+  const has = readTextFile("log")
+  return if has is string { has } else { has.msg }
+}
+
+const PROGRAM = "trap 'echo again' HUP; trap 'echo asked; exit' TERM; echo $X; echo err >&2; while true; do sleep 0.01; done"
+const args = programArgs()
+if args is string[] && args.length == 0 {
+  writeTextFile("log", "before\n")
+  const id = startDetached(
+    "sh",
+    ["-c", PROGRAM],
+    output: "log",
+    env: [{ name: "X", value: "x" }],
+  )
+  print(said(id))
+  if id is i32 { writeTextFile("id", "\{id}") }
+  print(said(startDetached("no-such-program", [])))
+  print(said(startDetached("true", [], output: "no-such-directory/log")))
+  print(said(startDetached("true", [], output: "")))
+  print(said(startDetached("true", [], cwd: "no-such-directory")))
+  print(said(startDetached("", [])))
+} else {
+  const id = saved()
+  print(isRunning(id))
+  print(logged("before\nx\nerr\n"))
+  print(said(sendSignal(id, "SIGHUP")))
+  print(logged("before\nx\nerr\nagain\n"))
+  print(said(sendSignal(id)))
+  print(logged("before\nx\nerr\nagain\nasked\n"))
+  // One of its own, which has ended and which the system keeps until this program asks for it.
+  const own = startDetached("sleep", ["60"])
+  if own is i32 {
+    print(said(sendSignal(own, "SIGKILL")))
+    while isRunning(own) { runProgram("sleep", ["0.01"]) }
+    const again = sendSignal(own)
+    print(again is IoError && again.code == ESRCH)
+  }
+  print(
+    "\{isRunning(processId())} \{isRunning(1)} \{isRunning(0)} \{isRunning(-1)}",
+  )
+  print(said(sendSignal(0)))
+  print(said(sendSignal(-1, "SIGKILL")))
+}
