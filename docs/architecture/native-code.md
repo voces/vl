@@ -18,7 +18,7 @@ caller keeps: the checker finds both, and a reference read behind a call that th
 into an object. A new object lost because only an old one, or a frame that wasn't read, refers to it: such a frame can't run again without going through `Runtime.left`, which first moves the watch behind it, and a write of a reference that
 neither makes marks nor says that the object is new is a mistake (`putPart`). An old object lost because the last reference to it was overwritten unread: every such write is made by `putRef` or `writeSeveral`, though only a missing `putRef` is found (`putPart`). A raw access that reaches an object. A part read from an object that an earlier turn of a loop made: `melt.vl`
 holds only an object whose every use it knows and that is made above each. An element at an index or address worked out
-for another value of its variable: `indexes.vl` forgets a variable wherever a loop, an arm or a `tee` may write it, and
+for another value of its variable, or a variable read for a copy of what it held before: `indexes.vl` and `copies.vl` forget a variable wherever a loop, an arm or a `tee` may write it, and
 `arrays.vl:isNear` answers for every kind of step in one exhaustive `match`. Code tied to one address: a `Mem` always has a base register, and a label is a distance. A program that
 runs with a part left out: whatever has no code adds its name to `Asm.refused`, and a file is made only where that is
 empty. A call without the place of the statement being written. A byte of code whose function has two ways back to its caller, by where the code came
