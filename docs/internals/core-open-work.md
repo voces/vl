@@ -344,6 +344,8 @@ With another message:
   something as broken (`program.vl:restedOn`) that a build from nothing doesn't.
 - A module is walked again after each edit of another one where `functionOf` is asked for the variable that holds a function
   which names itself (`common_records.vl:commonSelf`), and counts it as lost: `ir_helper.vl:search`.
+- So is one whose function calls one inside it, or returns it in a record, that calls itself in a lambda: `return c(p)` for
+  `const c = (k: P): boolean => k.ok || k.all.some((x) => c(x))`. So are two that call each other so.
 - So is one with a record of functions that two lambdas read, one by way of the other: `const m = { kb: () => n }`,
   `const at = () => m.kb()`, `const live = () => if n > 2 { at() } else { null }`.
 - After a build with an error, the file that has it is walked again though nothing changed, where it uses a function with one
