@@ -10,7 +10,7 @@ call, and what surrounds such a call sees nothing but what a system call does.
 ## Prevents by construction
 
 A program that a later macOS breaks: Apple keeps the functions of its library and not the numbers of its system calls. A
-value lost in a call of C: one routine makes all those of `libSystem`, but for those of the code for a signal, which is itself a function of C, and keeps every register that C may change but the one with the result
+value lost in a call of C: one routine makes all those of `libSystem`, but for those of two functions that C itself calls, for a signal and for SQLite's time limit (`arm64_mac.vl:onSignal`, `isLate`), and keeps every register that C may change but the one with the result
 and two that `Machine.system` gives up on every system, so the collector has to know of no such call. Other libraries are called by `system.vl:writeOutside`, as on Linux. An error missed: that routine turns C's
 -1 and `errno` into the number below 0 that the shared code reads on Linux. A number of Linux in the code for macOS: what is
 written for Linux alone is taken out whole, and the values that differ are named in one list. A test fails for a constant of the shared code that is neither there nor
