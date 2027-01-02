@@ -215,10 +215,16 @@ export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
   loosen(w, node)
   const raised = raisedTo(w, node)
   const loose = w.loose.includes(node)
-  let known = loose || raised != null || checkFields(w, node, want, want, [])
   // It is made at a member that declares all of its fields, or refused there (T4.4).
   const place = raised ?? (if loose { want } else { declaring(w, want, node) })
   const alone = builtAt(w, place, "record")
+  const told = !loose
+    && raised == null
+    && (alone < 0 || place != want)
+    && place >= 0
+    && !mayTake(w, place, node, Map())
+    && !checkFields(w, node, want, want, [], alone >= 0)
+  let known = !told
   const one = if alone < 0 { onlyOne(w, n, place, ["asIs", "made", "wider"]) } else { alone }
   // Once that is refused, it is one of the member that takes it when uses have said what is open there.
   const taker = if one == NEVER { onlyOne(w, n, place, ["open", "wider"]) } else { NEVER }
@@ -240,8 +246,7 @@ export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
       continue
     }
     const at = if goal == null { -1 } else { goal.names.indexOf(name) }
-    // An earlier round made it at another member.
-    if known && !loose && goal != null && at < 0 {
+    if !told && !loose && goal != null && at < 0 {
       fault(w, node, { q: "extra", on: to, name })
       known = false
     }
@@ -678,18 +683,21 @@ function fieldNodes(n: ObjLit): Map<string, i32> {
 export function declaring(w: Walk, t: i32, node: i32): i32 {
   const all = if t < 0 { [] } else { allMembers(w.ts, t) }
   const n = nodeAt(bare(node))
+  const fit = (of: i32[]) => of.filter((m) => mayBe(w, m, n)).length
+  if all.length < 2 { return t }
   const upTo = (deep: i32) => {
     const kept: Map<i64, boolean> = Map()
     const left = all.filter((m) => !lacks(w, m, n, deep, kept))
-    return if left.some((m) => mayBe(w, m, n)) { left } else { [] }
+    return if fit(left) > 0 { left } else { [] }
   }
-  let left = if all.length > 1 { upTo(1000000) } else { all }
-  let deep = 0
-  let next = if left.length == 0 { upTo(0) } else { [] }
+  let left = upTo(0)
+  const whole = if fit(left) > 1 { upTo(1000000) } else { left }
+  let deep = 1
+  let next = if whole.length > 0 { whole } else if left.length > 0 { upTo(deep) } else { [] }
   while next.length > 0 {
     left = next
     deep += 1
-    next = upTo(deep)
+    next = if whole.length > 0 { [] } else { upTo(deep) }
   }
   return if left.length == 0
     || left.length == all.length
@@ -709,14 +717,18 @@ function lacks(
     const e = elementOf(w.ts, t)
     return e >= 0 && elementsOf(n).some((x) => lackAll(w, e, x, deep, kept))
   }
-  if !(n is ObjLit) || recordNode(w, t) == null { return false }
-  const gives = fieldNodes(n)
-  const names = gives.keys()
-  return names.some((name) => fieldOf(w.ts, t, name) < 0)
-    || deep > 0
-    && names.some(
-    (name) => lackAll(w, fieldOf(w.ts, t, name), gives[name] ?? -1, deep - 1, kept),
-  )
+  const r = if n is ObjLit { recordNode(w, t) } else { null }
+  if !(n is ObjLit) || r == null { return false }
+  for at in n.objFields {
+    const init = nodeAt(at)
+    if !(init is FieldInit) { continue }
+    const f = r.names.indexOf(init.fiName)
+    if f < 0
+      || deep > 0 && lackAll(w, r.kids[f], init.fiValue, deep - 1, kept) {
+      return true
+    }
+  }
+  return false
 }
 
 // Whether `t`, one member of a type, may be what `n` makes, if that is a list or a record.
@@ -778,13 +790,14 @@ function elementsOf(n: ArrayLit): i32[] {
 // Whether no record of `t` has to be told to lack a field that the literal at `node` gives (T4.4): none declares them
 // all, or those that do can't take what is written out in a field that another has too. `written` is `t` before the
 // call put types for its type parameters `holes`: one of these declares no field, so a literal at one keeps all of its
-// own.
+// own. With `placing`, what is in a literal that one member can be gets a place of its own, and is told there.
 export function checkFields(
   w: Walk,
   node: i32,
   t: i32,
   written: i32,
   holes: i32[],
+  placing: boolean = false,
 ): boolean {
   if node < 0
     || t < 0
@@ -819,12 +832,12 @@ export function checkFields(
   const takes = (m: i32, name: string) => mayTake(w, fieldOf(w.ts, m, name), gives[name] ?? -1, kept)
   const full = all.filter(has)
   // What is wrong in a field that they share, as a tag, says that another is meant.
-  const less = all.find((m) => {
+  const less = if full.some((f) => names.every((name) => takes(f, name))) { null } else { all.find((m) => {
     const own = names.filter((name) => !lacks(m, name))
     return own.length < names.length
       && own.every((name) => takes(m, name))
       && full.every((f) => own.some((name) => !takes(f, name)))
-  })
+  }) }
   if full.length == 0 || less != null {
     const none = names.filter((name) => all.every((m) => lacks(m, name)))
     const on = less ?? all[0]
@@ -841,11 +854,12 @@ export function checkFields(
     }
     return false
   }
-  // A record in it with a place of its own is told there.
-  if full.length == 1 && holes.length == 0 { return true }
+  if full.length == 1 && placing { return true }
   const said = recordsIn(w, written).filter(has)
   const part = (of: i32[], name: string) => either(of.map((m) => fieldOf(w.ts, m, name)))
+  const made = (at: i32) => nodeAt(at) is ObjLit || nodeAt(at) is ArrayLit
   return !names
+    .filter((name) => choices(gives[name] ?? -1).some(made))
     .map(
       (name) => checkFields(w, gives[name] ?? -1, part(full, name), part(said, name), holes),
     )
@@ -914,8 +928,16 @@ function mayTake(w: Walk, t: i32, node: i32, kept: Map<i64, boolean>): boolean {
   const had = kept[key]
   if had != null { return had }
   const n = nodeAt(bare(node))
-  const ways = waysOf(n)
-  const may = if ways.length > 0 { ways.every((at) => mayTake(w, t, at, kept)) } else if n is ArrayLit || n is ObjLit { membersOf(w.ts, t).some((m) => mayBuild(w, m, node, kept)) } else { mayLand(w, t, saidAt(w, node)) }
+  const may = if n is ArrayLit || n is ObjLit {
+    membersOf(w.ts, t).some((m) => mayBuild(w, m, node, kept))
+  } else {
+    const ways = choices(node)
+    if ways.length == 1 && ways[0] == bare(node) {
+      mayLand(w, t, saidAt(w, node))
+    } else {
+      ways.every((at) => mayTake(w, t, at, kept))
+    }
+  }
   kept[key] = may
   return may
 }
@@ -939,7 +961,7 @@ function mayBuild(
   }
   if n is ArrayLit {
     return of.form == "list"
-      && n.arrElems.every((at) => mayTake(w, of.kids[0], at, kept))
+      && elementsOf(n).every((at) => mayTake(w, of.kids[0], at, kept))
   }
   return n is ObjLit
     && of.form == "record"
