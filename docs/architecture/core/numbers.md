@@ -104,9 +104,11 @@ begins. At the end of a walk `values.vl:resizes` says what that is:
 
 - the function that declares the number, if nothing outside it was given an `i32` since it began. Its walk starts over
   without what its rounds found.
-- the module otherwise, as the old size may be in a shared variable, in a list of another function or in what a function
+- the module otherwise, or what is asked for once the module has its types (`module.vl:askStill`), as the old size may be in a shared variable, in a list of another function or in what a function
   was made for. `Run.learned` has the types that uses gave such places, and `Run.begunAt` where in it each walk and each
   shared variable began.
+
+A walk that `isAside` leaves nothing in what others read, so it starts over alone, with the shared variables that it made.
 
 A number takes each size once in a module, and goes back to an `i32` for good, so this ends. Until the walk anew, no use
 takes an `i64` back (`values.vl:narrowed`), and no try of a call at an `i64` is dropped, since what they met may be of the
@@ -141,7 +143,7 @@ operand; no literal type is one past an `i64`.
 
 - A `let` whose width depends on what else its place takes, or on the names in other functions.
 - A `let` that keeps its width because the type of the place of a choice is known only after the choice.
-- A place that began empty and takes a number at a size that the number no longer has.
+- A place that began empty and takes the number of a `let` at a size that the `let` no longer has.
 - A constant read one way by the estimate of a result and another by the code, but for the `>>>` in the gaps below: both
   take the one `Reading`.
 - An operator on a `u32` or a `u64` that works with a sign where its type is known: the type picks the instruction.

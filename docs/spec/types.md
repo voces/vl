@@ -742,7 +742,8 @@ print(sum([1.5, 2.5])) // refused: argument 1: `t`: expected i32, got f64
 > another line, such as `b ~/ 3` beside `b * 0.5`.
 
 > Status: partial: a use in a function value that nothing calls does not make the variable larger, and a
-> variable that also goes to an `i32` stays one. Arithmetic on it may then wrap.
+> variable whose own value also goes to an `i32` in the same function stays one. Arithmetic on it may then
+> wrap.
 
 ### <a id="t2-6"></a>**T2.6** Automatic number conversions
 
