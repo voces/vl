@@ -38,7 +38,7 @@ listed as the same on both.
   program of `vl run` takes its place by `posix_spawn` with `POSIX_SPAWN_SETEXEC`, which keeps the process. macOS starts nothing from memory,
   so the program is a file in the temporary folder for a moment, and a shell removes it as soon as the program stands in the place of `vl` (`mac.vl:become`).
 - **Other libraries** ([`native-c`](native-c.md)): `compiler/native/mac_c.vl` stands in for `c.vl`. Every program has `dlopen` there, which
-  says what is wrong with a library in place of ending the program, so none is tried in a copy first. `std:c` looks beside the program, then in the folders of Homebrew and in `/usr/lib`. C runs on a stack of 8 MiB with a guard,
+  says what is wrong with a library in place of ending the program, so none is tried in a copy first. `std:c` looks beside the program and in the `Frameworks` of its `.app`, where `X.framework` stands for the file `X` in it, then in `/Library/Frameworks`, in the folders of Homebrew and in `/usr/lib` (`mac_c.vl:placesOf`). Only a program in `Contents/MacOS` counts as one of an `.app`. C runs on a stack of 8 MiB with a guard,
   as on Linux, and the processor's stack pointer is the system's again when it comes back. `tls.vl` and `sqlite.vl` are the same files for both, and call `/usr/lib/libssl.48.dylib` or its successor and `/usr/lib/libsqlite3.dylib`.
 - **The library's stack** is the one that the system gave, by the processor's own stack pointer, which vl code
   never uses. The first code leaves itself 1 KB there, until the program has made its own (`checkProcessor`). x18, which belongs to
