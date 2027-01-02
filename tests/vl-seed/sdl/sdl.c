@@ -133,6 +133,28 @@ void *SDL_hid_enumerate(uint16_t v, uint16_t p) {
 }
 void SDL_hid_free_enumeration(void *p) { say("list given back", 0, 0); }
 
+// Sound: a loudspeaker that takes 480 samples of each channel every 10 ms, from 30 ms after the first ones are there. The clock goes on by 1 ms
+// whenever the program asks how much is queued.
+static int64_t put_, taken_, next_; static int channels_, isHeld;
+void *SDL_OpenAudioDeviceStream(uint32_t d, const int *spec, void *f, void *g) { channels_ = spec[1]; put_ = taken_ = 0; printf("  sound %x %d %d\n", spec[0], spec[1], spec[2]); return spec[1] == 7 ? NULL : (void *)0x7000; }
+void SDL_DestroyAudioStream(void *s) { printf("  sound gone\n"); }
+bool SDL_ResumeAudioStreamDevice(void *s) { isHeld = 0; next_ = now_ + 30000000; return true; }
+bool SDL_PauseAudioStreamDevice(void *s) { isHeld = 1; return true; }
+bool SDL_PutAudioStreamData(void *s, const float *a, int bytes) { if (put_ == taken_) next_ = now_ + 30000000; put_ += bytes / 4 / channels_; if (bytes) printf("  put %d bytes from %g\n", bytes, a[0]); return true; }
+bool SDL_ClearAudioStream(void *s) { put_ = taken_ = 0; return true; }
+bool SDL_FlushAudioStream(void *s) { printf("  that is all\n"); return true; }
+bool SDL_SetAudioStreamGain(void *s, float g) { printf("  volume %g\n", g); return true; }
+int SDL_GetAudioStreamQueued(void *s) {
+  now_ += 1000000;
+  while (!isHeld && now_ >= next_) { taken_ += put_ - taken_ < 480 ? put_ - taken_ : 480; next_ += 10000000; }
+  return (put_ - taken_) * 4 * channels_;
+}
+static float samples_[8] = { 0.5f, 1 };
+bool SDL_LoadWAV(const char *file, int *spec, void **data, uint32_t *bytes) { spec[0] = 0x8010; spec[1] = 1; spec[2] = 22050; *data = samples_; *bytes = 16; return !strcmp(file, "a.wav"); }
+bool SDL_ConvertAudioSamples(const int *from, const void *a, int n, const int *to, void **out, int *m) {
+  printf("  from %x %d %d, %d bytes, to %x %d %d\n", from[0], from[1], from[2], n, to[0], to[1], to[2]); *out = samples_; *m = 32; return true;
+}
+
 // For the test itself.
 void stand_pads(void) {
   Event *e = add(0x651); PUT(e, int, 16, 1); PUT(e, uint8_t, 20, 11); // up on the gamepad, named and then not

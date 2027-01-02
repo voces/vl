@@ -7,6 +7,7 @@ to be copied beside a game, and the repository's tests cover it (`tests/vl-seed/
 | --- | --- |
 | `window.vl` | all that a game uses |
 | `pads.vl` | gamepads, dance pads and joysticks: what their events say, after `usePads` of a window |
+| `sound.vl` | samples and `.wav` files to the loudspeaker, and the place in the song when a key was pressed |
 | `c.vl` | the functions of SDL3 that the others call |
 | `layout.vl` | SDL3's numbers, and where its structs keep what is read; `layout.c` writes it from SDL's header |
 
@@ -23,7 +24,7 @@ Without it `openWindow` gives a `WindowError` that says what is missing. SDL's l
 ## Limits
 
 - On macOS the picture stands still while the player resizes the window.
-- Sound is not here.
+- The place in a song is that of the samples which SDL hands on to the system. In the first seconds it can be a few milliseconds off, later about one.
 - On macOS a press on a pad has the time at which the game looked, about each millisecond but for the time that a frame takes. On Linux it is the
   system's own time of the press.
 - On Linux with X11, a screen that got another size in the mode `fullscreen` keeps it if the program is killed; `borderless` changes nothing.
