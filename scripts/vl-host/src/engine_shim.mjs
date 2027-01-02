@@ -841,21 +841,6 @@ const floor = {
   // No helpers: every call of `std:thread` runs on this thread.
   __thread_jobs__: () => 0,
 };
-// `std:wasm`'s rows, which this shim does not serve: the loader refuses a module that imports one
-// at load, naming `std:wasm` (STD2.7). Nothing here reads it: only the engine test does, counting
-// it with `floor` against FS_FLOOR.
-const withheld = [
-  "__wasm_compile__",
-  "__wasm_instantiate__",
-  "__wasm_call__",
-  "__wasm_push__",
-  "__wasm_read__",
-  "__wasm_global__",
-  "__wasm_recorded__",
-  "__wasm_stdout__",
-  "__wasm_drop__",
-  "__wasm_error__",
-];
 
 function engineVersion() {
   if (globalThis.Deno?.version?.deno) {
