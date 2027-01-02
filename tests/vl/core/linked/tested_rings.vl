@@ -155,3 +155,145 @@ it("asks only the field that tells the records of a union apart", () => {
     "true false false false true false false false true",
   )
 })
+
+it(
+  "asks every field where a record with more fields may have been given at a member",
+  () => {
+    expect(
+      prints(
+        "tested-rings-fewer-fields",
+        [
+          "type A = { kind: \"a\", v: (i32 | string)[] }",
+          "type B = { kind: \"b\", v: i32[] }",
+          "type C = { kind: \"b\" }",
+          "function f(x: A | B | C) {",
+          "  if x is B { for y in x.v { print(y + 1) } } else { print(\"no\") }",
+          "}",
+          "const e: { kind: \"b\", v: (i32 | string)[] } = { kind: \"b\", v: [\"s\"] }",
+          "f(e)",
+          "f({ kind: \"a\", v: [] })",
+          "type D = { k: \"b\" }",
+          "type E = { k: \"a\", v: (i32 | string)[] } | { k: \"b\", v: i32[] } | D",
+          "const g: { k: \"b\", v: (i32 | string)[] } = { k: \"b\", v: [\"s\"] }",
+          "const h: { k: \"b\", v: (i32 | string)[] } = { k: \"b\", v: [1] }",
+          "function isB(x: E | null): boolean { return x is { k: \"b\", v: i32[] } }",
+          "print(isB(g))",
+          "print(isB(h))",
+        ],
+      ),
+    ).toEqual(
+      "no no false true",
+    )
+  },
+)
+
+it(
+  "keeps what a test knows while a part is asked a test of another ring",
+  () => {
+    expect(
+      prints(
+        "tested-rings-inner",
+        [
+          "type P = { n: i32 | string, m: P | Q | null }",
+          "type Q = { n: i32, m: Q | R | null }",
+          "type R = { n: i32 | string, m: Q | null }",
+          "type WP = { s: P | Q | R | null }",
+          "type WQ = { s: Q | R | null }",
+          "type A = { n: i32 | string, m: A | B | C | D | null, z: WP }",
+          "type B = { n: i32, m: A | B | null, z: WP }",
+          "type C = { n: i32, m: B | C | D | null, z: WQ }",
+          "type D = { n: i32 | string, m: D | null, z: WQ }",
+          "const ok: P = { n: 1, m: null }",
+          "const bad: P = { n: \"s\", m: { n: \"s\", m: null } }",
+          "let x: A = { n: 1, m: null, z: { s: ok } }",
+          "x = { n: 0, m: x, z: { s: bad } }",
+          "for i in 1 until 150 { x = { n: i, m: x, z: { s: ok } } }",
+          "function isC(x: A | B | C | D): boolean { return x is C }",
+          "function isD(x: A | B | C | D): boolean { return x is D }",
+          "print(isC(x))",
+          "print(isD(x))",
+        ],
+      ),
+    ).toEqual(
+      "true false",
+    )
+  },
+)
+
+it("ends where each record of a ring asks a test of another ring", () => {
+  expect(
+    prints(
+      "tested-rings-inner-waits",
+      [
+        "type P = { n: i32 | string, m: P | Q | null }",
+        "type Q = { n: i32, m: Q | R | null }",
+        "type R = { n: i32 | string, m: Q | null }",
+        "type WP = { s: P | Q | R | null }",
+        "type WQ = { s: Q | R | null }",
+        "type A = { n: i32 | string, a: WP, m: A[] }",
+        "type B = { n: i32, a: WQ, m: B[] }",
+        "function isB(x: A | B): boolean { return x is B }",
+        "const p: P = { n: 1, m: null }",
+        "const a: A = { n: 1, a: { s: p }, m: [] }",
+        "a.m.push(a)",
+        "print(isB(a))",
+      ],
+    ),
+  ).toEqual(
+    "true",
+  )
+})
+
+it("does shared parts once where all records look alike", () => {
+  expect(
+    prints(
+      "tested-rings-alike",
+      [
+        "type A = { n: i32 | string, l: A | B | C | null, r: A | B | C | null }",
+        "type B = { n: i32, l: C | null, r: B | C | null }",
+        "type C = { n: i32 | string, l: B | C | null, r: B | null }",
+        "function isB(x: A | B | C): boolean { return x is B }",
+        "const all: A[] = []",
+        "for i in 0 until 40 { all.push({ n: 1, l: null, r: null }) }",
+        "for i in 0 until 40 { all[i].l = all[(i + 1) % 40]; all[i].r = all[(i * 7 + 3) % 40] }",
+        "all[39].n = \"s\"",
+        "print(isB(all[0]))",
+      ],
+    ),
+  ).toEqual(
+    "true",
+  )
+})
+
+it("tests a chain of any length where a part may pass in several ways", () => {
+  expect(
+    prints(
+      "tested-rings-several-chain",
+      [
+        "type A = { n: i32 | string, m: A | B | null }",
+        "type B = { n: i32, m: B | C | null }",
+        "type C = { n: i32 | string, m: B | null }",
+        "type U = A | B | C",
+        "function q(x: U): boolean { return x is B | C }",
+        "function chain(n: i32, last: i32 | string): U {",
+        "  let e: A | B = { n: last, m: null }",
+        "  for i in 0 until n { const d: A = { n: i, m: e }; e = d }",
+        "  return e",
+        "}",
+        "print(q(chain(200000, 1)))",
+        "function isB(x: U): boolean { return x is B }",
+        "print(isB(chain(200000, 1)))",
+        "print(isB(chain(200000, \"x\")))",
+        "const end: A = { n: \"x\", m: null }",
+        "end.m = end",
+        "print(isB(end))",
+        "print(q(end))",
+        "let long: A = end",
+        "for i in 0 until 200000 { const d: A = { n: i, m: long }; long = d }",
+        "print(q(long))",
+      ],
+    ),
+  ).toEqual(
+    "true true true false false false",
+  )
+})
