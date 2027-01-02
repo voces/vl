@@ -318,6 +318,10 @@ instructions and allocations on Node (`scripts/lib/counted.vl`), and the corpus 
 `self-compile pair` is there one counted build of the compiler, which proves the fixpoint and gives the cost. Left out are
 the files of `scripts/rust-host-files.txt` and, in `other builds`, the saved records of modules.
 
+**On ARM.** `scripts/build-native.vl -- --arm64` makes the driver for Linux on ARM. What it runs is for the processor it
+was built for (`native.vl:machine`). Its own half imports `linux.vl` by path, so `scripts/native.vl` gives that file the
+processor's numbers too; `vl build --target=linux-arm64` doesn't, and can't build the driver.
+
 **No saved records.** The driver walks every module in each command. After an edit in one of 60 modules, 45,000 lines
 together, `vl check` takes 0.65 s there, and 0.48 s under the Rust host, which walks that module alone.
 

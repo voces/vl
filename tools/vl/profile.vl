@@ -15,6 +15,7 @@ import {
 } from "../../compiler/native/collect"
 import { PAGE, STEP } from "../../compiler/native/layout"
 import {
+  PROCESSOR,
   codeOfState,
   monotonicNanos,
   outliveInterrupt,
@@ -24,10 +25,11 @@ import {
   trace,
   wordsOf,
 } from "../../compiler/native/linux"
+import { ARM_64 } from "../../compiler/native/elf"
 import { CodeMap, lastFrom } from "../../compiler/native/map"
 import { BY_FRAME, NO_CALLER } from "../../compiler/native/asm"
 
-// The requests of `ptrace`, what it says of a stop, and the numbers of three registers.
+// The requests of `ptrace`, what it says of a stop, and the numbers of the registers it needs.
 const CONT = 7
 const SEIZE = 0x4206
 const INTERRUPT = 0x4207
@@ -37,10 +39,11 @@ const OPTIONS: i64 = 0x100040
 const EVENT_EXIT = 6
 const EVENT_STOP = 128
 const SIGTRAP = 5
-const R15 = 0
-const RBP = 4
-const RIP = 16
-const RSP = 19
+
+// The places among the processor's registers of those that hold the thread's block, the frame, the next instruction, the
+// stack, and the way back in a function that has not saved it yet, which x86-64 puts on the stack.
+type Registers = { thread: i32, frame: i32, code: i32, stack: i32, back: i32 }
+const AT: Registers = if PROCESSOR == ARM_64 { { thread: 27, frame: 29, code: 32, stack: 26, back: 30 } } else { { thread: 0, frame: 4, code: 16, stack: 19, back: 0 } }
 
 const MILLISECOND: i64 = 1000000
 const ENDED = "the run ended before `vl` could look"
@@ -144,7 +147,7 @@ export function watch(p: Profile, process: i64): i32 {
 function heapOf(p: Profile, process: i64) {
   const block = registersOf(process)
   if block.length == 0 { return }
-  const wordAt = (at: i32) => wordsOf(process, block[R15] + at as i64, 1)[0] ?? 0
+  const wordAt = (at: i32) => wordsOf(process, block[AT.thread] + at as i64, 1)[0] ?? 0
   p.collections = wordAt(DONE_AT)
   p.most = wordAt(MOST_AT) * (PAGE * STEP) as i64
 }
@@ -179,9 +182,9 @@ function stackOf(p: Profile, process: i64, base: i64): i32 {
   const m = p.map
   const regs = registersOf(process)
   if regs.length == 0 || base < 0 { return -1 }
-  let rsp = regs[RSP]
-  let rbp = regs[RBP]
-  let at = regs[RIP] - base
+  let stackAt = regs[AT.stack]
+  let frameAt = regs[AT.frame]
+  let at = regs[AT.code] - base
   // What the program's memory holds, by the part of a page that was read last.
   let from: i64 = -1
   let words: i64[] = []
@@ -194,7 +197,7 @@ function stackOf(p: Profile, process: i64, base: i64): i32 {
     }
     return words[((a - from) ~/ 8) as% i32]
   }
-  const blockWord = (at: i32) => wordsOf(process, regs[R15] + at as i64, 1)[0] ?? 0
+  const blockWord = (at: i32) => wordsOf(process, regs[AT.thread] + at as i64, 1)[0] ?? 0
   // Read once, as each costs a call of the system and a stack may have a thousand frames.
   const watch = blockWord(WATCH_AT)
   const own = blockWord(BACK_AT)
@@ -210,12 +213,14 @@ function stackOf(p: Profile, process: i64, base: i64): i32 {
     places.push(byte)
     let back: i64 = 0
     if rule == BY_FRAME {
-      back = wordAt(rbp + 8)
-      rsp = rbp + 16
-      rbp = wordAt(rbp)
+      back = wordAt(frameAt + 8)
+      stackAt = frameAt + 16
+      frameAt = wordAt(frameAt)
+    } else if rule == 0 {
+      back = regs[AT.back]
     } else {
-      back = wordAt(rsp + rule as i64 - 8)
-      rsp += rule as i64
+      back = wordAt(stackAt + rule as i64 - 8)
+      stackAt += rule as i64
     }
     // Any return address may be the collector's watch, also that of a function without a frame.
     at = (if back == watch { own } else { back }) - base

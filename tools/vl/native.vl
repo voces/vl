@@ -41,10 +41,12 @@ import {
 import { GC_THROUGHPUT, setRunsNative } from "../../compiler/cli_args"
 import { NoProgram } from "../../compiler/cli_build"
 import { keepClosed, recordTake, recordsKeep } from "../../compiler/core_build"
+import { SYSTEM_MODULE } from "../../compiler/check_intrinsics"
 import { FLOATS_MODULE, TESTS_MODULE } from "../../compiler/core/served"
 import { HostModule, setHostModules, setOptimized } from "../../compiler/driver"
 import {
   PAUSED,
+  PROCESSOR,
   TESTS,
   become,
   closeFile,
@@ -74,9 +76,11 @@ import {
   userId,
   variables,
 } from "../../compiler/native/linux"
+import { ARM_64 } from "../../compiler/native/elf"
 import { Native } from "../../compiler/native/program"
 import { NO_ROOM, TOOL_STOPPED, TRAPPED } from "../../compiler/native/start"
-import { servedFor } from "../../compiler/native/system"
+import { forProcessor, servedFor } from "../../compiler/native/system"
+import { ARM64 } from "../../compiler/native/arm64_machine"
 import { X64 } from "../../compiler/native/x64_machine"
 import { spFold, spJoin, spParent } from "../../compiler/src_paths"
 import {
@@ -157,6 +161,8 @@ function behind(name: string): string {
 let line: string[] = []
 let passed: string[] = []
 let forThroughput = false
+// The processor that this program runs on, and so what it runs.
+const machine = if PROCESSOR == ARM_64 { ARM64 } else { X64 }
 // Whether the program of a `vl run` prints its values in colour, as `--color=` or else the terminal says.
 let inColor = false
 // The modules that stand in for a host in what is compiled now. No other program can import one.
@@ -167,7 +173,9 @@ function source(name: string): string | null {
   if !served.some((h) => h.key == key) { return null }
   const own = if inColor && key == FLOATS_MODULE { "\{name}_colored" } else { name }
   for m in carriedNative {
-    if m.name == own { return m.src }
+    if m.name == own {
+      return if key == SYSTEM_MODULE { forProcessor(machine, m.src) } else { m.src }
+    }
   }
   return null
 }
@@ -209,7 +217,7 @@ function serveSystem(isTest: boolean) {
   setOptimized(1)
   keepClosed(true)
   served = [
-    ...servedFor(X64),
+    ...servedFor(machine),
     { key: TESTS_MODULE, serves: (name: string) => name == "vltServe" },
   ].filter(
     (h) => isTest || h.key != TESTS_MODULE,
@@ -235,7 +243,7 @@ function program(
   defines: readonly Define[],
   isTest: boolean,
 ): Native | NoProgram {
-  return machineCode(X64, inColor, null, forThroughput, (externs) => {
+  return machineCode(machine, inColor, null, forThroughput, (externs) => {
     const variables = valuesOf(externs, defines, isTest, compilesTo == "")
     if variables is Wrong {
       return {
