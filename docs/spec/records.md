@@ -169,7 +169,7 @@ A literal passed to an unannotated parameter, or to one whose type is a type par
 > name, and the field you meant would silently be `null`. A variable may be read elsewhere too, so its
 > extra fields can be useful.
 
-> Status: partial: a literal for a parameter with type parameters can be accepted with a field that its member lacks. This is so if it also leaves out a field of the member that has them all, or if what shows the error is in a variable, a call or a lambda. Without type parameters too, a literal inside another can be accepted with such a field if the outer one fits several members and their types for the field that holds it differ, or if it is the result of a lambda there.
+> Status: partial: a literal in a list of several, or in an arm of a choice, for a parameter with type parameters can be accepted with a field that its member lacks, if only a variable, a call or a lambda in it shows the error.
 
 ### <a id="t4-5"></a>**T4.5** A new record takes the type it is needed at
 
