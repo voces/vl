@@ -1,63 +1,144 @@
-// Runs a module on Node for a script in VL, which has no engine: a program, or a compiler that compiles one file.
-// Every exported `i64` global then goes to a file, a line `<name> <value>` each: what an instrumented module counted.
+// Runs a module on Node for a script in VL, which has no engine: a program, or a compiler with command lines. Every
+// exported `i64` global then goes to the file <globals>, a line `<name> <value>` each: what an instrumented module counted.
 //
-//     node scripts/lib/guest.mjs run <module> <globals>
-//     node scripts/lib/guest.mjs compile <compiler> <globals> <entry.vl> <std dir> <out.wasm>
-import { readFileSync, writeFileSync, writeSync } from "node:fs";
-import { join } from "node:path";
+//     node scripts/lib/guest.mjs run <module> <globals> [<line of standard input>...]
+//     node scripts/lib/guest.mjs vl <compiler> <globals> build <entry.vl> -o <out.wasm> [-- check <path>]...
+//
+// Each command line gets a compiler of its own, on `$VL_JOBS` threads. A line `exit <code>` stands before its globals.
+import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { availableParallelism } from "node:os";
 import process from "node:process";
+import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
 import { load } from "../../runtime/loader.js";
 
-const [what, file, globals, entry, std, out] = process.argv.slice(2);
-
-/** `<name>Len(...args)` bytes, each by `<name>At(...args, j)`. */
-const bytesOf = (e, name, ...args) => Uint8Array.from({ length: e[`${name}Len`](...args) }, (_, j) => e[`${name}At`](...args, j));
+const bytesOf = (e, name) => Uint8Array.from({ length: e[`${name}Len`]() }, (_, j) => e[`${name}At`](j));
+const textOf = (e, name) => new TextDecoder().decode(bytesOf(e, name));
 const push = (f, s) => {
   for (const ch of s) f(ch.codePointAt(0));
 };
-const textOf = (path) => {
+/** What `f` returns, or undefined where the file system refuses. */
+const tried = (f) => {
   try {
-    return readFileSync(path, "utf8");
+    return f();
   } catch {
     return undefined;
   }
 };
 
-/** Compiles `entry` on the compiler `e`, handing it each module that it asks for. */
-const compile = (e) => {
-  const src = readFileSync(entry, "utf8");
-  e.modReset();
-  e.srcReset();
-  push(e.srcPush, src);
-  if (e.srcNeedsModules() !== 0) {
-    const commit = (key, text) => {
-      push(e.modKeyPush, key);
-      if (text !== undefined) push(e.modSrcPush, text);
-      e.modCommit(text === undefined ? 0 : 1);
-    };
-    commit(entry, src);
-    for (let n = e.modPendingCount(); n > 0; n = e.modPendingCount()) {
-      const keys = Array.from({ length: n }, (_, k) => new TextDecoder().decode(bytesOf(e, "modPending", k)));
-      for (const key of keys) commit(key, textOf(key.startsWith("std:") ? join(std, `${key.slice(4)}.vl`) : key));
-    }
+/** The nearest directory above `file` that marks a project's root, else "". */
+const rootOf = (file) => {
+  for (let dir = dirname(resolve(file)); ; dir = dirname(dir)) {
+    if (existsSync(join(dir, "vl.json")) || existsSync(join(dir, ".git"))) return dir;
+    if (dirname(dir) === dir) return "";
   }
-  const rc = e.compileSrc();
-  if (rc !== 0) throw new Error(`compileSrc on ${entry}: ${rc}`);
-  writeFileSync(out, bytesOf(e, "rbyte"));
+};
+
+/** Serves the command line `argv` of the compiler `e` (`compiler/cli.vl`'s `CMD_*`): its exit code, and what it said. */
+const serve = (e, argv) => {
+  let out = "", err = "";
+  const std = resolve("std");
+  const answer = (text) => {
+    push(e.cliResultPush, text ?? "");
+    e.cliFileCommit(text === undefined ? 0 : 1);
+  };
+  e.cliArgReset();
+  const host = argv[0] === "build" ? ["--color-stderr=never", "--stdout-tty=no", "--build-host=0"] : [];
+  for (const a of [argv[0], ...host, ...argv.slice(1), "--color=never"]) {
+    push(e.cliArgPush, a);
+    e.cliArgCommit();
+  }
+  push(e.vlRootPush, dirname(std));
+  e.vlRootCommit();
+  push(e.cwdPush, process.cwd());
+  e.cwdCommit();
+  for (;;) {
+    const asked = e.cliNext();
+    const path = textOf(e, "cliCmdPath");
+    if (asked === 0) return { code: e.cliExitCode(), out, err };
+    else if (asked === 1) {
+      const found = tried(() => readdirSync(path, { withFileTypes: true }));
+      for (const d of found ?? []) {
+        push(e.cliDirNamePush, d.name);
+        e.cliDirEntryPush(d.isDirectory() ? 1 : 0);
+      }
+      e.cliDirCommit(found ? 1 : 0);
+    } else if (asked === 2) {
+      const isStd = path.startsWith("std:");
+      if (!isStd) {
+        push(e.modRootKeyPush, path);
+        push(e.modRootDirPush, rootOf(path));
+        e.modRootCommit();
+      }
+      answer(tried(() => readFileSync(isStd ? join(std, `${path.slice(4)}.vl`) : path, "utf8")));
+    } else if (asked === 4) out += textOf(e, "cliCmdData");
+    else if (asked === 5) err += `${textOf(e, "cliCmdData")}\n`;
+    else if (asked === 17) answer(tried(() => realpathSync(path)));
+    else if (asked === 23) writeFileSync(path, bytesOf(e, "buildBytes"));
+    else if (asked === 10) e.cliValidateCommit(1);
+    else if (asked === 25) answer("");
+    else throw new Error(`the compiler asked for command ${asked}, which scripts/lib/guest.mjs doesn't serve`);
+  }
 };
 
 const write = (fd, b) => {
   for (let at = 0; at < b.length;) at += writeSync(fd, b, at);
 };
-const bytes = readFileSync(file);
-let made;
-if (what === "compile") {
-  made = new WebAssembly.Instance(new WebAssembly.Module(bytes), {});
-  compile(made.exports);
+const counted = (e) =>
+  Object.entries(e)
+    .filter(([, g]) => g instanceof WebAssembly.Global && typeof g.value === "bigint")
+    .map(([name, g]) => `${name} ${g.value}\n`)
+    .join("");
+
+/** What the command line `argv` of the compiler `module` did, and its section of <globals>. */
+const command = (module, argv) => {
+  const e = new WebAssembly.Instance(module, {}).exports;
+  const did = serve(e, argv);
+  return { ...did, counts: `exit ${did.code}\n${counted(e)}` };
+};
+
+/** `lines` served on threads, in order. The threads share the module, and with it the code that V8 makes of it. */
+const onThreads = (module, lines) => {
+  const all = [];
+  let next = 0;
+  const work = () =>
+    new Promise((done, failed) => {
+      const limits = { stackSizeMb: 64, maxOldGenerationSizeMb: 4096 };
+      const w = new Worker(new URL(import.meta.url), { workerData: module, resourceLimits: limits });
+      const give = () => {
+        if (next < lines.length) return w.postMessage({ k: next, argv: lines[next++] });
+        w.terminate();
+        done();
+      };
+      w.on("error", failed);
+      w.on("message", ({ k, did }) => {
+        all[k] = did;
+        give();
+      });
+      give();
+    });
+  const jobs = Math.min(lines.length, Number(process.env.VL_JOBS) || availableParallelism());
+  return Promise.all(Array.from({ length: jobs }, work)).then(() => all);
+};
+
+if (!isMainThread) {
+  parentPort.on("message", ({ k, argv }) => parentPort.postMessage({ k, did: command(workerData, argv) }));
 } else {
-  made = (await load(bytes, { write })).instance;
+  const [what, file, globals, ...rest] = process.argv.slice(2);
+  const bytes = readFileSync(file);
+  rmSync(globals, { force: true });
+  if (what === "vl") {
+    const lines = [[]];
+    for (const a of rest) a === "--" ? lines.push([]) : lines.at(-1).push(a);
+    const module = new WebAssembly.Module(bytes);
+    const all = lines.length === 1 ? [command(module, lines[0])] : await onThreads(module, lines);
+    for (const did of all) {
+      write(1, Buffer.from(did.out));
+      write(2, Buffer.from(did.err));
+    }
+    writeFileSync(globals, all.map((did) => did.counts).join(""));
+  } else {
+    const { instance } = await load(bytes, { write, stdin: rest.join("\n") });
+    writeFileSync(globals, `exit 0\n${counted(instance.exports)}`);
+  }
 }
-const counted = Object.entries(made.exports)
-  .filter(([, g]) => g instanceof WebAssembly.Global && typeof g.value === "bigint")
-  .map(([name, g]) => `${name} ${g.value}\n`);
-writeFileSync(globals, counted.join(""));

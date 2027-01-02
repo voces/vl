@@ -44,5 +44,5 @@ Read before changing narrowing, what ends a fact, first values, loops, start ord
 
 - The parser renames a type declared in a body, so read its name from its token (`declNameTokOf`). `extern` functions and re-exports have no node.
 - `early.vl` finds early reads at the top level; in blocks and functions the walk refuses them.
-- A failed plain `as` gives null for a type parameter and the value for a union. `says.vl` decides from `saidOf`; where the text leaves it open the cast is refused as not built. Each fact keeps the tests that showed it (`Fact.told`), which are taken off the text, never off the types of the call.
+- A failed plain `as` gives null for a type parameter and the value for a union. `readings.vl` walks the function once with a type of its own for each type parameter and notes the type at each `as`; don't work that out from syntax or from the types of a call.
 - A kept cast of a function's own value (E8.6a) would need an escape analysis. `[...(xs as! K[])]` works.

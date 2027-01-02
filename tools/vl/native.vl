@@ -42,23 +42,26 @@ import { GC_THROUGHPUT, setRunsNative } from "../../compiler/cli_args"
 import { NoProgram } from "../../compiler/cli_build"
 import { keepClosed, recordTake, recordsKeep } from "../../compiler/core_build"
 import { FLOATS_MODULE, TESTS_MODULE } from "../../compiler/core/served"
-import { setHostModules, setOptimized } from "../../compiler/driver"
+import { HostModule, setHostModules, setOptimized } from "../../compiler/driver"
 import {
   PAUSED,
   TESTS,
   become,
   closeFile,
   endBeside,
+  endBy,
   endWithStarter,
   endsWithin,
   entropyU64,
   factsOf,
   goOn,
+  isTool,
   kindAt,
   letRun,
   makeDirs,
   newFile,
   nextEnded,
+  passStops,
   pause,
   processors,
   programName,
@@ -72,7 +75,7 @@ import {
   variables,
 } from "../../compiler/native/linux"
 import { Native } from "../../compiler/native/program"
-import { NO_ROOM, TRAPPED } from "../../compiler/native/start"
+import { NO_ROOM, TOOL_STOPPED, TRAPPED } from "../../compiler/native/start"
 import { servedFor } from "../../compiler/native/system"
 import { X64 } from "../../compiler/native/x64_machine"
 import { spFold, spJoin, spParent } from "../../compiler/src_paths"
@@ -105,7 +108,7 @@ import {
   takeReads,
   warn,
 } from "./driver"
-import { Engine, commandOf, engineOf, trapOf } from "./engine"
+import { Engine, codeOf, commandOf, engineOf, trapOf } from "./engine"
 import {
   ABSENT,
   Define,
@@ -156,9 +159,13 @@ let passed: string[] = []
 let forThroughput = false
 // Whether the program of a `vl run` prints its values in colour, as `--color=` or else the terminal says.
 let inColor = false
+// The modules that stand in for a host in what is compiled now. No other program can import one.
+let served: HostModule[] = []
 
 function source(name: string): string | null {
-  const own = if inColor && "std:\{name}" == FLOATS_MODULE { "\{name}_colored" } else { name }
+  const key = "std:\{name}"
+  if !served.some((h) => h.key == key) { return null }
+  const own = if inColor && key == FLOATS_MODULE { "\{name}_colored" } else { name }
   for m in carriedNative {
     if m.name == own { return m.src }
   }
@@ -201,14 +208,13 @@ function isNative(asks: string): boolean {
 function serveSystem(isTest: boolean) {
   setOptimized(1)
   keepClosed(true)
-  setHostModules(
-    [
-      ...servedFor(X64),
-      { key: TESTS_MODULE, serves: (name: string) => name == "vltServe" },
-    ].filter(
-      (h) => isTest || h.key != TESTS_MODULE,
-    ),
+  served = [
+    ...servedFor(X64),
+    { key: TESTS_MODULE, serves: (name: string) => name == "vltServe" },
+  ].filter(
+    (h) => isTest || h.key != TESTS_MODULE,
   )
+  setHostModules(served)
 }
 
 // Stops where a fault is to be planted in the wasm module of a program that has none.
@@ -365,10 +371,18 @@ function runModule(path: string, module: u8[], fields: string[]) {
   if pid < 0 { stop("cannot start \{engine.exe}: os error \{-pid}") }
   let code = 0
   running[pid] = (c) => { code = c }
+  const second = passStops(pid, dir.joinPath("passed").bytes())
   while running.length > 0 { awaitOne() }
+  code = if second != 0 { 128 + second } else { codeOf(code, dir) }
   const trap = trapOf(engine, module, path, dir)
   if trap != null { stderr.write(trap) }
-  finish(if trap == null { code } else { 134 })
+  if trap != null { finish(134) }
+  // So that a shell that runs this one sees what ended it, and stops a loop around it.
+  if [130, 143].includes(code) {
+    dropScratch()
+    endBy(code - 128)
+  }
+  finish(code)
 }
 
 // Where an engine finds its files: `$VL_ENGINE_DIR`, which keeps them, or a directory that goes with this program.
@@ -949,15 +963,15 @@ function textOf(path: string): string {
   return if bytes is IoError { "" } else { decodeUtf8Lossy(bytes) }
 }
 
-// What ended the program with exit code `code` in a test or in its top level, by what it wrote before it stopped, as the
+// What ended the program with exit code `code` in a test or in its top level, by what it `wrote` before it stopped, as the
 // report of `vl test` says it. `path` is its file.
 function whyEnded(
   path: string,
-  err: string,
+  wrote: string,
   code: i32,
   isTest: boolean,
 ): string {
-  const said = trimEnd(textOf(err))
+  const said = trimEnd(wrote)
   if said == "" {
     return if code > 128 { "the program was ended by signal \{code - 128}" } else { "the program ended with exit code \{code}" }
   }
@@ -1051,7 +1065,7 @@ function readReport(job: Job, code: i32): i32 {
     // A test that ends the program ends the run, as where the tests run in this process.
     finish(code)
   }
-  const why = whyEnded(job.file.path, job.err, code, hasTop)
+  const why = whyEnded(job.file.path, textOf(job.err), code, hasTop)
   if !hasTop {
     if job.first == 0 {
       f.top = printed(0, out.length)
@@ -1287,7 +1301,7 @@ function runCase(
     (code, isLate) => {
       // Only a call of `exit` writes to the report.
       const asked = textOf(report) != ""
-      const why = if isLate { TOO_LONG } else if code == 0 { null } else if asked { "the program exited with code \{code}" } else { whyEnded(c.path, err, code, false) }
+      const why = if isLate { TOO_LONG } else if code == 0 { null } else if asked { "the program exited with code \{code}" } else { whyEnded(c.path, textOf(err), code, false) }
       removeFile(err)
       removeFile(report)
       told(why)
@@ -1430,7 +1444,9 @@ function readChecked(path: string, from: i32, did: (Checked | null)[]): i32 {
 // and says why.
 function whyUnchecked(said: string, err: string, code: i32): Checked {
   if !trapped(said, code) { return { status: 1, text: "" } }
-  return { status: 2, text: whyEnded("", err, code, false) }
+  // The program is `vl`, and who started it says whose mistake a trap is.
+  const wrote = textOf(err).replaceAll(TOOL_STOPPED, "")
+  return { status: 2, text: whyEnded("", wrote, code, false) }
 }
 
 // What is only to be read once is no plain file: a pipe, a terminal.
@@ -1448,6 +1464,7 @@ function cutTo(path: string, n: i32): IoResult {
   return { code: -r, msg: "\{path}: \{errnoName(-r)}" }
 }
 
+isTool()
 keepBy({ factsOf, userId, makeDirs, touch, variables, random: entropyU64 })
 serveCommand(
   {

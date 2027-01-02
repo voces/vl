@@ -126,9 +126,11 @@ export function systemCall(
     }
     "__byte_at__" => a.m.read(a, "i8", memAt(inReg(g, fn, x[0], T0), 0), 0, T0)
     "__start_address__" => mov(a, T0, memAt(THREAD, START_AT))
+    "__signal_address__" => a.m.labelAddress(a, T0, g.runtime.signalled)
     "__way_back__" => movImm(a, T0, WAY_BACK)
     "__send_prints__" => callOf(a, g.runtime.flush, 0)
     "__send_all__" => callOf(a, g.runtime.sendAll, 0)
+    "__is_tool__" => g.isTool = true
     "__start_program__" => {
       bytesAddress(g, fn, r)
       a.m.push(a, T0)
@@ -157,7 +159,11 @@ function bytesAddress(g: Gen, fn: Fn, r: RCall) {
 // Does with a write to a pipe that nobody reads what the four words on the stack say (`struct sigaction`). It loses `A4`.
 export function setPipes(a: Asm) {
   movImm(a, A0, 13)
-  mov(a, A1, STACK)
+  setSignal(a)
+}
+// The same for the signal in `A0`, and what register `from` has the address of.
+function setSignal(a: Asm, from: i32 = STACK) {
+  mov(a, A1, from)
   movImm(a, T2, 0)
   movImm(a, A4, 8)
   system(a, a.m.calls.sigaction)
@@ -247,6 +253,48 @@ export function writeStartProgram(g: Gen) {
   mov(a, memAt(S0, 0), T0)
   movImm(a, A0, 127)
   system(a, a.m.calls.exit)
+  // The call never comes back.
+  does(a, "stop", NONE, NONE, 0)
+}
+
+// What the action of a signal has among its flags once it came (`SA_RESTART`, which says nothing where the system does the usual).
+const CAME = 0x10000000
+
+// How long the same signal that comes again is still the first, in nanoseconds.
+const SAME = 10000000
+
+// Writes the code that the system calls for a signal that the program hears (docs/architecture/host-floor.md, "Signals that the
+// program hears"). It ignores the signal for a moment, to drop a repeat, and then has the system do the usual for both. Since C may have
+// the stack's register just then, it writes only to the `siginfo_t` at `A1`, which nobody reads.
+export function writeSignalled(g: Gen) {
+  const a = g.a
+  enter(a, g.runtime.signalled, "__signalled__", false)
+  mov(a, S0, A0)
+  mov(a, S1, A1)
+  const words = (all: i64[]) => {
+    for w, i in all {
+      movImm(a, T0, w)
+      mov(a, memAt(S1, 8 * i), T0)
+    }
+  }
+  words([0, SAME])
+  mov(a, A0, S1)
+  movImm(a, A1, 0)
+  system(a, a.m.calls.nanosleep)
+  words([1, 0, 0, 0])
+  mov(a, A0, S0)
+  setSignal(a, S1)
+  words([0, CAME])
+  mov(a, A0, S0)
+  setSignal(a, S1)
+  words([0, 0])
+  // The other one of SIGINT, 2, and SIGTERM, 15.
+  movImm(a, A0, 17)
+  change(a, "sub", A0, S0)
+  setSignal(a, S1)
+  // The system wants the stack as it gave it, without the way back.
+  if a.m.entry > 0 { changeBy(a, "add", STACK, a.m.entry) }
+  system(a, a.m.calls.sigreturn)
   // The call never comes back.
   does(a, "stop", NONE, NONE, 0)
 }

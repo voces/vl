@@ -1106,10 +1106,8 @@ function g(a: A | null): C | null {
 > Why: Errors are ordinary values in VL, and there are no exceptions. A failed number cast returns `null`
 > from the same place, so one form covers both.
 
-> Status: partial: a cast to a set of integer literals is refused if no member of the union has the type of the literals (`u as? (1 | 2)` with `u: i64 | null`). If the value
-> may be of a type parameter, a plain `as` is refused as not built after an assignment to the value, for a new name
-> of a tested value, in a lambda below the test and past a test of the record that has the value, if the types of the
-> call leave it open, and where a call gives the parameter a union and nothing written says the value's type.
+> Status: partial: a cast to a set of integer literals is refused if no member of the union has the type of the literals (`u as? (1 | 2)` with `u: i64 | null`). A plain
+> `as` of a parameter without a type is refused as not built in a lambda outside every function, if no place says the type.
 
 ### <a id="e8-6a"></a>**E8.6a** Casting to a type that is narrower inside
 
