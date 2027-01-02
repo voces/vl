@@ -52,7 +52,7 @@ field, a flat-row column); anything else is a method.**
 
 **std code calls an intrinsic only inside the export that formalizes it.** A floor module
 (`args`, `atomic`, `buffer`, `bytes`, `copy`, `env`, `fmt`, `fs`, `io`, `loop`, `net`, `process`, `random`, `simd`,
-`stats`, `time`, `utf8`, `wasm`), or a single floor function in a library module (`array:filled`, `json:toJson` (it gives
+`stats`, `time`, `utf8`), or a single floor function in a library module (`array:filled`, `json:toJson` (it gives
 its own buffer to the text; an export for that would be unsafe), `str:indexOf`, `work:begin`, `connect` of `websocket` with its `openByHost` and `takeEvents` (only it has a host's sockets), `askAny` of `http` with `askHost`, `takeAnswers` and `answerOf` (only it has a host's requests), `secure` (only it has TLS), `sqlite` (only it has a database), and `putMember`, `putRecord` and `putValue`
 of `debug`, which ask for a type's own `toString`),
 wraps an intrinsic in an export that adds a contract; every other std module is library code,
