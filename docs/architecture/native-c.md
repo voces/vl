@@ -5,22 +5,22 @@
 **Status:** partial. Built in `compiler/native/c.vl`, `mac_c.vl`, `tls.vl`, `sqlite.vl`, `library.vl` and `system.vl:writeOutside`, and in `std/secure.vl`,
 `std/client.vl`, `std/sqlite.vl` and `std/c.vl`; the gaps are below.
 
-**Spec:** `docs/spec/std.md`, for `fetch` of `std:http` for `std:sqlite` and for `std:c`.
+**Spec:** `docs/spec/std.md`, for `fetch` of `std:http`, for `std:sqlite` and for `std:c`.
 
 **Invariant.** No C code that the program calls runs on the program's stack or holds the address of an object after its call,
 and every register that the program counts on is as it was when C comes back.
 
 ## Prevents by construction
 
-An object that moves while C reads it, and a program's stack that C overruns: only `system.vl:writeOutside` leaves for C, on a
-stack of its own, and no object is made before it comes back. `machine.vl:mistakeIn` refuses a function that makes one between
+An object that moves while C reads it, and a program's stack that C overruns: only `system.vl:writeOutside` and, for the calls of `std:c`, `writeCallWith` leave for C, on a
+stack of its own and with the same way back, and no object is made before it comes back. `machine.vl:mistakeIn` refuses a function that makes one between
 `__bytes_address__` and the call, one that stores the address, and one that returns it, alone or in a record, or hands it to a function that makes an
 object itself or by one that it calls (`Chain.makes`), but see Gaps. A register that is kept in every function and lost in C: both follow the
 one list `homes.vl:SAVES`.
 
 ## Interface
 
-- **Libraries.** `compiler/native/c.vl`, or `mac_c.vl` on macOS ([`native-macos`](native-macos.md)), is the module `std:native/c`, which alone loads and calls C. Each module of
+- **Libraries.** `compiler/native/c.vl`, or `mac_c.vl` on macOS ([`native-macos`](native-macos.md)), is the module `std:native/c`, which alone loads C, and calls it for all but `std:c`. Each module of
   `check_intrinsics.vl:LIBRARY_MODULES` serves the rows of one prefix of the [host floor](host-floor.md) with one library: `tls.vl`
   the `__tls_*` rows with OpenSSL, or LibreSSL on macOS, and `sqlite.vl` the `__sqlite_*` rows with SQLite. Above the rows there are numbers and bytes, never
   an address, so what a program passes to a row can't reach memory that isn't the library's. `std:c` is the exception (below). The file stays static and starts
@@ -33,7 +33,7 @@ one list `homes.vl:SAVES`.
   loader says there, or that the copy crashes, hangs or can't be made, is an error that the program gets. No failure is kept: each later use tries again,
   in which time the program does nothing else.
 - **Calls.** `__call_c__` calls an address with five whole numbers and `__start_loader__` starts the loader; only system
-  modules have them. C checks no stack limit and keeps other registers, so it runs on a stack of 1 MiB with a guard, and
+  modules have them. C checks no stack limit and keeps other registers, so it runs on a stack of 8 MiB with a guard, and
   the registers of `homes.vl:SAVES` are put aside (`asm.vl:Machine.leaveTo`, `comeBack`). Where the program's own stack
   stands is kept behind that guard, so neither the loader nor a library that it brings along gets to see it. `system.vl:WAY_BACK` says
   where, and `c.vl:load` and `mac_c.vl:newStack` ask for it to lay out the stack.
@@ -42,10 +42,13 @@ one list `homes.vl:SAVES`.
   the addresses. A call is `__c_call__`, which `core/floor.vl:callOfC` turns into a host function with a letter for each argument in its name:
   `b`, `h`, `w` and `l` for whole numbers of 1, 2, 4 and 8 bytes, `s` and `d` for floats, `p` for a list. From the letters alone
   `system.vl:callWith` puts each argument where C looks for it: in a register of its kind, or on C's stack, where macOS packs them.
+  A type made by `new` counts as what it was made from, on the way in (`cKind`) and out (`std/c.vl:result`): std alone may ask for that by the
+  pattern `Named<infer U>`, and for a function's parameters and result by `(a: infer A) => infer R`. There is an arm for each number of parameters, as no type
+  stands for a list of them.
   Only the last step takes the address of a list, and no object is made between that and C's first instruction.
-- **What the types can't show.** The program declares C's functions, and C can write anywhere. `core/flat.vl:unlikeC` refuses a `flat type`
-  whose fields stand elsewhere than in C. `std/c.vl` stops the program where C gives null that isn't declared, or an address inside a text or list that it
-  had for one call. C writes only to a `Buf`, which is raw memory and never moves.
+- **What the types can't show.** The program declares C's functions, and C can write anywhere. `readAt` refuses a `flat type`
+  whose fields stand elsewhere than in C (`core/flat.vl:unlikeC`); what goes through a `Buf` isn't checked. `std/c.vl` stops the program where C gives null that isn't
+  declared, or an address in a list, or behind the last `Buf` in raw memory, where only texts for calls have been. C writes only to a `Buf`, which is raw memory and never moves.
 - **Floats.** C takes an `f64` in a register of its own, so `writeOutside` puts the bits of the third argument there too, and keeps
   what is in that register when C comes back behind the way back, for `c.vl:floatGiven`.
 - **Addresses.** C gets no address of an object but of bytes for one call, and never calls the program, so the collector
@@ -79,6 +82,8 @@ Two stand-ins for SQLite, an older one and one that crashes, give errors. `tests
 
 - No test makes an ARM program that calls C unless it runs on ARM. None has objects that move; `scripts/native.vl -- --moves build` makes such a program.
 - C can't call the program, and `std:c` has no whole structs as arguments or results, no functions with any number of arguments and no `errno`.
+- C prints without waiting (`library.vl` sees to it), so its lines stand in order with the program's. But the program doesn't end as C does: what a library asks for
+  with `atexit` never runs, and what it holds back for a file of its own is lost.
 - Only the thread that the loader ran on may call C.
 - A library that the loader brings along, as by `LD_PRELOAD`, may set a handler for a signal, which then runs on the
   program's stack, or start a thread.

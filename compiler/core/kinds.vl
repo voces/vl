@@ -32,7 +32,7 @@ import { split } from "./joins"
 import { UNTOLD, readGlobal, stmt } from "./code"
 import { ANYTHING } from "./through_writes"
 import { isOpen } from "./opens"
-import { hasPart, isNew, membersOf, same, shapeOf } from "./shapes"
+import { baseOf, hasPart, isNew, membersOf, same, shapeOf } from "./shapes"
 import { BOOL, NEVER, NULL, UNKNOWN, VOID, keyedNamed } from "./table"
 import { typeAt } from "./tops"
 import { Value, Walk, bare, fault } from "./walk_state"
@@ -226,6 +226,11 @@ function fits(w: Walk, t: i32, p: i32, names: Map<string, i32>): boolean {
   }
   // Only std asks for it.
   if kind == TS_NAME && tsTextAt(at) == "void" { return t == VOID }
+  if isOfNew(p) {
+    if !isNew(w.ts, t) { return false }
+    names[tsTextAt(unwrapped(tsKidAt(at, 0)))] = baseOf(w.ts, shapeOf(w.ts, t))
+    return true
+  }
   if shapeInferRows(p).length > 0 {
     return namesParts(p) && !isNew(w.ts, t) && binds(w, t, p, at, names)
   }
@@ -304,11 +309,26 @@ function binds(
 
 // Whether pattern `p`, which has an `infer`, is one of the forms that may (T9.11f).
 export function namesParts(p: i32): boolean {
-  return shapeNullInferPat(p) || takesParts(annTsOf(p)) || isOfFunction(p)
+  return shapeNullInferPat(p) || takesParts(annTsOf(p)) || isForStd(p)
 }
 
-// Whether pattern `p` is of a function, with an `infer` for each parameter and for what it gives. Only std has one.
-export function isOfFunction(p: i32): boolean {
+// Whether pattern `p` names parts in a way that only std may.
+export function isForStd(p: i32): boolean {
+  return isOfFunction(p) || isOfNew(p)
+}
+
+// Whether pattern `p` is `Named<infer U>`, which takes a type made by `new` and calls what it was made from `U`.
+export function isOfNew(p: i32): boolean {
+  const at = unwrapped(annTsOf(p))
+  return at >= 0
+    && tsKindAt(at) == TS_APP
+    && tsTextAt(at) == "Named"
+    && tsKidN(at) == 1
+    && tsKindAt(unwrapped(tsKidAt(at, 0))) == TS_INFER
+}
+
+// Whether pattern `p` is of a function, with an `infer` for each parameter and for what it gives.
+function isOfFunction(p: i32): boolean {
   const at = unwrapped(annTsOf(p))
   if at < 0 || tsKindAt(at) != TS_FUNC { return false }
   for k in 0 until tsKidN(at) {

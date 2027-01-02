@@ -1,17 +1,33 @@
 // Calls `calls.c` with every kind of argument and result. An argument says what shall go wrong at the end.
 import { programArgs } from "std:args"
-import { Buf, Buffer, loadU8, store8, storeI64, storeRows } from "std:buffer"
 import {
-  Address,
+  Buf,
+  Buffer,
+  loadRow,
+  loadU8,
+  store8,
+  storeI64,
+  storeRows,
+} from "std:buffer"
+import {
+  CAddress,
   CError,
+  CLong,
+  CULong,
   addressOf,
+  bytesAt,
   keptBuffer,
   openLibrary,
   readAt,
   textAt,
 } from "std:c"
 
-type Handle = new Address
+type Handle = new CAddress
+type Mode = new i32
+type Half = new f32
+type Third = new f64
+type Title = new string
+flat type Entry = { name: CAddress, count: CLong }
 flat type Event = { kind: u32, pad: u32, at: f64, n: i64 }
 flat type Point = { x: f64, y: f64 }
 type Calls = {
@@ -39,11 +55,22 @@ type Calls = {
   keep: (p: Buf) => void,
   count: () => i32,
   through: (p: Buf) => i64,
-  event: () => Address,
-  name: () => Address,
+  event: () => CAddress,
+  name: () => CAddress,
   none: (yes: i32) => Handle | null,
-  same: (s: string) => Address,
+  same: (s: string) => CAddress,
   deep: (n: i32) => i32,
+  low: (x: CLong) => CLong,
+  high: (x: CULong) => CULong,
+  mode: (x: Mode) => Mode,
+  halfOf: (x: Half) => Half,
+  thirdOf: (x: Third) => Third,
+  total: (p: readonly CLong[], n: i32) => i64,
+  entryAt: () => Handle,
+  opens: (out: Buf) => i32,
+  hold: (s: string) => void,
+  heldNow: () => CAddress,
+  says: (s: Title) => void,
   absent: (() => void) | null,
 }
 const c = openLibrary<Calls>(["nowhere.so", "libcalls.so"]) as! Calls
@@ -109,6 +136,27 @@ print(c.name().textAt())
 print("\{c.none(0) == null} \{c.none(1) == null} \{c.absent == null}")
 print(c.deep(1500))
 
+// Types of the program's own.
+print(
+  "\{c.low(0 as CLong) as i64} \{c.low(-3 as CLong) as i64} \{c.high(0 as CULong) as u64} \{c.high(18446744073709551615 as CULong) as u64}",
+)
+print(
+  "\{c.mode(0 as Mode) as i32} \{c.mode(-1 as Mode) as i32} \{c.halfOf(3.0 as Half) as f32} \{c.thirdOf(4.5 as Third) as f64}",
+)
+print(c.total([1 as CLong, -5 as CLong], 2))
+const entry = (c.entryAt() as CAddress).readAt<Entry>()
+print(
+  "\{entry.name.textAt()} \{entry.count as i64} \{entry.name.bytesAt(3)[2]}",
+)
+const out = Buffer(8)
+c.opens(out)
+print(
+  out.loadRow<Handle>(0) as CAddress as i64 == c.entryAt() as CAddress as i64,
+)
+print("first")
+c.says("second" as Title)
+print("third")
+
 function say<T>(r: T | CError) {
   print(if r is CError { r.msg } else { "opened" })
 }
@@ -124,9 +172,15 @@ say(openLibrary<{ x: () => void }>([]))
 const args = programArgs()
 if args is string[] && args.length > 0 {
   match args[0] {
+    "kept" => {
+      c.hold("first")
+      c.says("a longer text" as Title)
+      print(c.heldNow().textAt())
+    }
+    "nothing" => print((0 as CAddress).textAt())
     "lent" => print(c.same("text").textAt())
     "null" => {
-      const t = openLibrary<{ none: (yes: i32) => Address }>(["libcalls.so"])
+      const t = openLibrary<{ none: (yes: i32) => CAddress }>(["libcalls.so"])
       if t is CError {} else { t.none(0) }
     }
     "zero" => print(c.lengths("a\0b", null))

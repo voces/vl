@@ -1,5 +1,6 @@
 // The library of `calls.vl`: each function answers so that an argument in the wrong place, or of the wrong width, shows.
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 typedef struct { uint32_t kind; uint32_t pad; double at; int64_t n; } Event;
@@ -53,3 +54,20 @@ int32_t deep(int32_t n) {
   b[0] = 1;
   return n == 0 ? 0 : deep(n - 1) + b[0];
 }
+
+// Results that the program has types of its own for, 0 among them.
+long low(long x) { return x; }
+unsigned long high(unsigned long x) { return x; }
+int mode(int x) { return x; }
+float halfOf(float x) { return x / 2; }
+double thirdOf(double x) { return x / 3; }
+int64_t total(const long *p, int n) { int64_t s = 0; for (int i = 0; i < n; i++) s += p[i]; return s; }
+
+typedef struct { const char *name; long size; } Entry;
+static Entry entry = {"entry", -2};
+const Entry *entryAt(void) { return &entry; }
+int opens(void **out) { *out = &entry; return 0; }
+static const char *held;
+void hold(const char *s) { held = s; }
+const char *heldNow(void) { return held; }
+void says(const char *s) { printf("%s, says C\n", s); }

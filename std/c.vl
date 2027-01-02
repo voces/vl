@@ -1,64 +1,82 @@
 // `std:c` — calling C libraries from a native program. Only for native programs: `vl build --target=linux-x64`.
 //
-//     import { Address, CError, openLibrary, textAt } from "std:c"
-//     type Window = new Address
-//     type Sdl = {
-//       SDL_Init: (flags: u32) => boolean,
-//       SDL_CreateWindow: (title: string, w: i32, h: i32, flags: u64) => Window | null,
-//       SDL_GetError: () => Address,
-//     }
-//     const sdl = openLibrary<Sdl>(["libSDL3.so.0", "libSDL3.dylib"]) as! Sdl // the first of these that is there
-//     if !sdl.SDL_Init(0x20) { print(sdl.SDL_GetError().textAt()) }
+//     import { CAddress, CError, openLibrary, textAt } from "std:c" // an example is below
 //
 // **The compiler can't see C's header, so it believes the types you write.** A wrong one gives wrong numbers, or a crash that
 // no message explains. C can write anywhere in the program's memory, and a mistake in C ends the program by a signal.
 // NOT here: functions that C calls back, whole structs as arguments or results, functions like `printf` that take any number of
-// arguments, `errno`, and calls in a job of `std:thread`.
-
-// ── what C gets and gives ────────────────────────────────────────────────────
-//
-// | C | here |
-// | --- | --- |
-// | `int8_t` to `uint64_t`, `float`, `double` | `i8` to `u64`, `f32`, `f64` |
-// | `int`, an `enum` | `i32` |
-// | `long`, `unsigned long` | `CLong`, `CULong` |
-// | `bool` | `boolean` |
-// | `const char *` that C reads during the call | `string`, which is copied with a 0 behind it |
-// | `const float *` and the like, which C reads during the call | `readonly f32[]` |
-// | a pointer that C writes to, or to structs | `Buf`; `keptBuffer` for one that C keeps |
-// | any other pointer | `Address`, or a type of its own made by `new Address` |
-// | a pointer that may be null | the same with `| null` |
-//
-// C gives numbers, booleans and addresses. Text comes as an `Address`: copy it with `textAt` before C changes or frees it.
+// arguments, `errno`, writing at an address, and calls in a job of `std:thread`. What C asked for with `atexit` doesn't run.
 
 import {
   Buf,
   Buffer,
   bufferMark,
   bufferRelease,
+  loadBytes,
   loadRow,
   rowSize,
 } from "std:buffer"
 import { join } from "std:str"
 import { decodeUtf8Lossy } from "std:utf8"
-import { f32fromBits, f64fromBits } from "std:math"
+import { f32fromBits, f64fromBits, max } from "std:math"
 export { keptBuffer } from "std:buffer"
 
-// An address that C gave. `new Address` makes a type of its own, so that a window can't be passed for a font.
-export type Address = new i64
+// ── an example ───────────────────────────────────────────────────────────────
+//
+//     type Window = new CAddress // so that a window can't be passed for a font; `w as CAddress` goes back
+//     type Sdl = {
+//       SDL_Init: (flags: u32) => boolean,
+//       SDL_CreateWindow: (title: string, w: i32, h: i32, flags: u64) => Window | null,
+//       SDL_GetError: () => CAddress,
+//     }
+//     const sdl = openLibrary<Sdl>(["libSDL3.so.0", "libSDL3.dylib"]) // the first of these that is there
+//     if sdl is CError { print(sdl.msg) } else {
+//       if !sdl.SDL_Init(0x20) { print(sdl.SDL_GetError().textAt()) }
+//     }
+
+// ── what C gets and gives ────────────────────────────────────────────────────
+//
+// | C | here |
+// | --- | --- |
+// | `int8_t` to `uint64_t`, `float`, `double` | `i8` to `u64`, `f32`, `f64` |
+// | `int`, `unsigned int`, `char`, `size_t` | `i32`, `u32`, `i8`, `u64` |
+// | an `enum` | `i32`, or a type of its own by `new i32` |
+// | `long`, `unsigned long` | `CLong`, `CULong` |
+// | `bool` | `boolean` |
+// | `const char *` that C reads during the call | `string`, which is copied with a 0 behind it |
+// | `const float *` and the like, which C reads during the call | `readonly f32[]` |
+// | a pointer that C writes to, or to structs | `Buf`; `keptBuffer` for one that C keeps |
+// | any other pointer | `CAddress`, or a type of its own by `new CAddress` |
+// | a pointer that may be null | the same with `| null` |
+//
+// C gives numbers, booleans and addresses. Text comes as a `CAddress`: copy it with `textAt` before C changes or frees it.
+//
+// - **Text that C keeps** after the call: put its bytes and a 0 in a `keptBuffer`. Of a `string`, C would keep the address of a copy
+//   that the next call's text overwrites.
+// - **A pointer to a pointer,** as in `sqlite3_open(name, &db)`: pass a `Buffer(8)`, then take `b.loadRow<Db>(0)`.
+// - **Structs:** `storeRow` and `loadRow` of `std:buffer` put the fields of a `flat type` one behind the other, without C's gaps. Only
+//   `readAt` checks that, so fill gaps with fields.
+
+// An address that C gave. `new CAddress` makes a type of its own, so that a window can't be passed for a font.
+export type CAddress = new i64
 
 // Why a library can't be used.
 export type CError = { msg: string }
 
-// C's `long` and `unsigned long`, which have 64 bits on Linux and macOS.
+// C's `long`, which has 64 bits on Linux and macOS. It is a type of its own because it has 32 on other systems.
 export type CLong = new i64
+
+// C's `unsigned long`, as `CLong`.
 export type CULong = new u64
 
 // Where the stack for C begins, once a library is open.
 let stack: i64 = 0
 
-// Where the next text goes, and where this call's texts begin, in raw memory.
+// Where the next text goes in raw memory.
 let next = 0
+
+// Behind the last byte of raw memory that held a text of any call.
+let reach = 0
 
 // Opens the first of `files` that is there and gives its functions as a `T`, as the table above says. `T` is a record
 // type whose fields have the names of the functions in C; one that not every version of the library has is `| null`. The files are names
@@ -78,6 +96,7 @@ export function openLibrary<T>(files: readonly string[]): T | CError {
     }
     names += f + "\0"
   }
+  __library_ready__()
   const id = __library_open__(names.bytes())
   if id < 0 { return { msg: decodeUtf8Lossy(__library_fault__()) } }
   stack = __library_stack__()
@@ -693,6 +712,7 @@ function textSize<A>(x: A): i32 {
   return match A {
     string => x.length + 1
     (infer U) | null => if x == null { 0 } else { textSize<U>(x) }
+    Named<infer U> => textSize<U>(x as U)
     _ => 0
   }
 }
@@ -703,13 +723,15 @@ function toC<A>(x: A) {
     string => text(x)
     Buf => addressOf(x) as i64
     boolean => x
+    CAddress => x as i64
+    Named<infer U> => toC<U>(x as U)
     (infer U) | null => match U {
       (infer E)[] => numbers<E, A>(x)
       _ => if x == null { 0 as i64 } else { addressIn<U>(x) }
     }
     (infer E)[] => numbers<E, A>(x)
     union => refuse "C takes one type: of a choice, only an address that may be null"
-    record => refuse "a C function takes numbers, booleans, `string`, `Buf`, `Address`, types made from it and `readonly` lists of numbers"
+    record => refuse "a C function takes numbers, booleans, `string`, `Buf`, `CAddress`, types made from it and `readonly` lists of numbers"
     _ => {
       __c_fits__(x)
       x
@@ -723,6 +745,7 @@ function numbers<E, A>(x: A): A {
       __c_fits__(x)
       x
     }
+    Named<infer U> => numbers<U, A>(x)
     _ => refuse "a list for C holds numbers of one type; put records in a `Buf`, with `storeRows` of `std:buffer`"
   }
 }
@@ -732,9 +755,10 @@ function addressIn<A>(x: A): i64 {
   return match A {
     string => text(x)
     Buf => addressOf(x) as i64
-    u8 | i8 | u16 | i16 | i32 | u32 | i64 | u64 | f32 | f64 | boolean => refuse "C has no null but that of an address"
-    record => refuse "a C function takes numbers, booleans, `string`, `Buf`, `Address`, types made from it and `readonly` lists of numbers"
-    _ => x as i64
+    CAddress => x as i64
+    Named<infer U> => addressIn<U>(x as U)
+    record => refuse "a C function takes numbers, booleans, `string`, `Buf`, `CAddress`, types made from it and `readonly` lists of numbers"
+    _ => refuse "C has no null but that of an address"
   }
 }
 
@@ -752,6 +776,7 @@ function text(s: string): i64 {
   }
   __store_i8__(at + s.length, 0)
   next = at + s.length + 1
+  reach = max(reach, next)
   return __library_address__(at)
 }
 
@@ -764,6 +789,17 @@ function done(m: i32) {
 function end<R>(f: Found, m: i32, got: i64): R {
   done(m)
   return match R {
+    (infer U) | null => {
+      isAddress<U>()
+      if got == 0 { null } else { result<U>(f, got) }
+    }
+    _ => result<R>(f, got)
+  }
+}
+
+// The same for a result that isn't null. A type made by `new` is what it was made from, as for an argument.
+function result<R>(f: Found, got: i64): R {
+  return match R {
     boolean => got & 255 != 0
     u8 => got as% u8
     i8 => got as% i8
@@ -775,45 +811,40 @@ function end<R>(f: Found, m: i32, got: i64): R {
     u64 => got as% u64
     f32 => f32fromBits(__library_float__() as% i32)
     f64 => f64fromBits(__library_float__())
-    (infer U) | null => if got == 0 { null } else { given<U>(f, m, got) }
-    string => refuse "C gives the address of a text: declare the result as `Address`, and copy the text with `textAt`"
-    _ => given<R>(f, m, got)
+    CAddress => given(f, got)
+    Named<infer U> => result<U>(f, got) as R
+    string => refuse "C gives the address of a text: declare the result as `CAddress`, and copy the text with `textAt`"
+    _ => refuse "a C function gives a number, a boolean or an address: read what is at an address with `readAt`"
   }
 }
 
-// Refuses a result that is no address.
-function isAddress<R>() {
-  match R {
-    i32 | i64 | u8 | i8 | u16 | i16 | u32 | u64 | f32 | f64 | boolean => refuse "C has no null but that of an address"
-    record => refuse "a C function gives a number, a boolean or an address: read what is at an address with `readAt`"
-    union => refuse "a C function gives a number, a boolean or an address: read what is at an address with `readAt`"
-    (infer _E)[] => refuse "a C function gives a number, a boolean or an address: read what is at an address with `readAt`"
-    _ => {}
+// Refuses a type beside `null` that is no address.
+function isAddress<A>() {
+  match A {
+    CAddress => {}
+    Named<infer U> => isAddress<U>()
+    _ => refuse "C has no null but that of an address"
   }
 }
 
-function given<R>(f: Found, m: i32, got: i64): R {
-  isAddress<R>()
+// The address that `f` gave. Behind what the program has in raw memory now there is only what was there for calls.
+function given(f: Found, got: i64): CAddress {
   if got == 0 {
     __trap__("std:c: `\{f.name}` gave null: declare its result with `| null`")
   }
-  if __library_is_lent__(
-      got,
-      if m < 0 { 0 } else { m },
-      if m < 0 { 0 } else { next - m },
-    )
-    != 0 {
+  const from = bufferMark()
+  if __library_is_lent__(got, from, max(reach - from, 0)) != 0 {
     __trap__(
-      "std:c: `\{f.name}` gave an address in a text or a list that it had for one call: pass a `Buf`",
+      "std:c: `\{f.name}` gave an address in a text or a list that C had for one call: pass a `Buf` for what C keeps",
     )
   }
-  return got as R
+  return got as CAddress
 }
 
 // ── memory ───────────────────────────────────────────────────────────────────
 
 // The address of byte `at` of `self`, for a C struct that points to it. It stops the program if that is outside.
-export function addressOf(self: Buf, at: i32 = 0): Address {
+export function addressOf(self: Buf, at: i32 = 0): CAddress {
   const { base, length } = self
   const end = base as i64 + length as i64
   if base < 0 || length < 0 || end > (__memory_size__() as i64) << 16 {
@@ -822,16 +853,19 @@ export function addressOf(self: Buf, at: i32 = 0): Address {
   if at < 0 || at > length {
     __trap__("std:c.addressOf: byte \{at} isn't in a `Buf` of \{length} bytes")
   }
-  return __library_address__(base + at) as Address
+  return __library_address__(base + at) as CAddress
 }
 
-// A copy of the text that C keeps at `self`, up to its 0.
-export function textAt(self: Address): string {
+// A copy of the text that C keeps at `self`, up to its 0. Bytes that aren't UTF-8 become `U+FFFD`.
+export function textAt(self: CAddress): string {
+  isThere("textAt", self)
   return decodeUtf8Lossy(__library_text__(self as i64))
 }
 
-// A copy of the `T` that C keeps at `self`, a number or a `flat type` with its fields in C's order.
-export function readAt<T>(self: Address): T {
+// A copy of the `T` that C keeps at `self`, a number or a `flat type` with the fields of C's struct in
+// their order. It is refused if one stands elsewhere than in C, where a gap has to be filled. A pointer in it is a `CAddress`.
+export function readAt<T>(self: CAddress): T {
+  isThere("readAt", self)
   const m = bufferMark()
   const b = Buffer(rowSize<T>())
   __library_copy__(self as i64, b.base, b.length)
@@ -839,4 +873,21 @@ export function readAt<T>(self: Address): T {
   __c_fits__(v)
   bufferRelease(m)
   return v
+}
+
+// A copy of the `length` bytes that C keeps at `self`.
+export function bytesAt(self: CAddress, length: i32): u8[] {
+  if length < 0 { __trap__("std:c.bytesAt: a length of \{length}") }
+  if length == 0 { return [] }
+  isThere("bytesAt", self)
+  const m = bufferMark()
+  const b = Buffer(length)
+  __library_copy__(self as i64, b.base, length)
+  const out = b.loadBytes(0, length)
+  bufferRelease(m)
+  return out
+}
+
+function isThere(fn: string, a: CAddress) {
+  if a as i64 == 0 { __trap__("std:c.\{fn}: this address is null") }
 }
