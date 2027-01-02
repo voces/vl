@@ -2306,7 +2306,10 @@ export function commonPlace(w: Walk, b: Binding): { ix: i32, whole: i32 } {
 // What keeps the type of the variable of common_vars.vl that has `name`, in every function that uses it.
 export function commonHolder(w: Walk, name: string): Instance {
   const had = w.run.commons[name]
-  if had != null { return had }
+  if had != null {
+    noteBegun(w.run, had)
+    return had
+  }
   const h = newInstance(COMMON + name, w.m, -1, [], NEVER)
   h.near = startsWith(name, NEAR)
   sized(w.run, h)
@@ -3081,10 +3084,13 @@ function deliveredNow(
       fault(w, node, { q: "several fit", on: to })
       return v.op
     }
-    // A part that takes its type from `v` itself has it in the next round.
-    if given(w.opens, to) != v.ty && narrowed(w, v) || remade(w, v, to) {
-      return v.op
-    }
+    // A number stays an `i32` only for a place that takes one. A part that takes its type from `v` itself has it in the next
+    // round.
+    const at = given(w.opens, to)
+    const helps = v.wide >= 0
+      && at != v.ty
+      && deliver(w.ts, I32, at, false).how != "refused"
+    if helps && narrowed(w, v) || remade(w, v, to) { return v.op }
     const lacks = w.run.lacks(w, from, to)
     if lacks != "" {
       unbuilt(w, node, lacks)
@@ -4098,6 +4104,8 @@ export function resizes(run: Run, i: Instance): "none" | "function" | "module" {
     isOwn = isOwn || h.raised.values().some((t) => isShort(run, t))
     h.raised = Map()
     sized(run, h)
+    const rec = run.commonNow[h.key]
+    if rec != null { run.outdated.add(rec) }
   }
   isOwn = isOwn
     || i.opens.values().some((o) => isShort(run, o.ty))
@@ -4121,14 +4129,18 @@ function isShortSince(run: Run, since: i32): boolean {
     .some((t) => isShort(run, t))
 }
 
+// Notes where in `Run.learned` `i` began, if it is new since the module began anew.
+function noteBegun(run: Run, i: Instance) {
+  const key = sizesOf(i)
+  if run.begunAt.has(key) { return }
+  run.begunAt[key] = run.learned.length
+  run.learned.push(-1)
+}
+
 // Gives the numbers that `i` keeps the sizes that are known of them. One that is an `i32` by a use stays so.
 export function sized(run: Run, i: Instance) {
-  const key = sizesOf(i)
-  if !run.begunAt.has(key) {
-    run.begunAt[key] = run.learned.length
-    run.learned.push(-1)
-  }
-  for node, to in run.sizes[key] ?? Map<i32, i32>() {
+  noteBegun(run, i)
+  for node, to in run.sizes[sizesOf(i)] ?? Map<i32, i32>() {
     if to == I32 { i.narrow[node] = true }
     else if !i.raised.has(node) { i.raised[node] = to }
   }
