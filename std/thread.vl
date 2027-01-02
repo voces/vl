@@ -5,8 +5,8 @@
 //
 // What they call is a job: it only calculates, from its input. It can't write to its input, use a variable that changes, print,
 // read a clock, ask the host for anything, or ask by `===` or an identity map whether an object of the input is one in a constant.
-// The JavaScript loader has helpers that run jobs (runtime/README.md), and a native program on Linux has some for the loops;
-// elsewhere one thread runs all. `background` needs a host that calls later, as `std:timer` does, so not plain `vl run` or `vl test`.
+// The JavaScript loader has helpers that run jobs (runtime/README.md), and so has a native program on Linux; elsewhere one
+// thread runs all. `background` needs a host that calls later, as `std:timer` does, so not plain `vl run` or `vl test`.
 // It has the job first, as in `job(input)`; the loops have it last, and only `parallelInto` is a method. NOT here: a job that calls a function it was handed.
 
 import { bufferPeak } from "std:buffer"
@@ -23,7 +23,7 @@ import {
   putParcel,
 } from "std:parcel"
 import { Task, finish, newTask } from "std:work"
-import { callSoon, eachTurn } from "std:loop"
+import { asNow, callSoon, eachTurn, release, stay } from "std:loop"
 import { panic } from "std:panic"
 
 // ── a loop over several threads ────────────────────────────────────────────
@@ -503,7 +503,8 @@ function store<T, R>(self: T[], i: i32, r: R) {
 // - A chain of many thousand records, each in the one before, may stop the program where no helper runs the job, as in `clone`.
 //
 // Where no helper can run the job, it runs on the program's own thread once other code has ended, one job a turn. The result
-// is the same, but a web page stands still meanwhile. That is so natively and in `vl run --engine=node`, and everywhere for:
+// is the same, but a web page stands still meanwhile. That is so in a native program
+// for macOS and in `vl run --engine=node`, and everywhere for:
 //
 // - a job that reads a constant whose making does more than calculate from other constants: one made from a `let`, a clock, a
 //   file or an `Rng` of the top level, or by `parallel`. Or one with a list, map or set that is exported or handed on, if
@@ -524,8 +525,12 @@ export function background<I, R>(job: (input: I) => R, input: I): Task<R> {
   return started(job, input, out)
 }
 
-// A job that waits for its turn on this thread, and the one after it. A cancelled one has no `run`.
-type Waiting = { run: (() => void) | null, next: Waiting | null }
+// A job that waits for its turn on this thread, what calls for whom it is, and the one after it. A cancelled one has no `run`.
+type Waiting = {
+  by: (f: () => void) => void,
+  run: (() => void) | null,
+  next: Waiting | null,
+}
 let first: Waiting | null = null
 let last: Waiting | null = null
 
@@ -540,9 +545,15 @@ function started<I, R>(job: (input: I) => R, input: I, out: R[]): Task<R> {
 
 // Runs the job on this thread, once other code has ended. Nobody else has `input`.
 function here<I, R>(job: (input: I) => R, input: I, out: R[]): Task<R> {
-  const w: Waiting = { run: null, next: null }
+  const w: Waiting = { by: asNow(), run: null, next: null }
   const task = newTask<R>(() => { w.run = null })
   w.run = () => { finish(task, resultOf(job, input, out)) }
+  wait(w)
+  return task
+}
+
+// Has `w` run after those that wait already.
+function wait(w: Waiting) {
   const before = last
   last = w
   if before == null {
@@ -551,7 +562,6 @@ function here<I, R>(job: (input: I) => R, input: I, out: R[]): Task<R> {
   } else {
     before.next = w
   }
-  return task
 }
 
 // Runs one job, and the next one in a later round, so that the host gets its time between two long ones.
@@ -561,7 +571,7 @@ function runFirst() {
   first = w.next
   if w.next == null { last = null } else { callSoon(runFirst) }
   const run = w.run
-  if run != null { run() }
+  if run != null { w.by(run) }
 }
 
 function resultOf<I, R>(job: (input: I) => R, input: I, _out: R[]): R {
@@ -594,15 +604,25 @@ function given<I, R>(
     - 1
   if id < 0 { return here(job, input.clone(), out) }
   takeEachTurn()
+  // The loop goes on until the job is over.
+  const open = stay()
+  // What runs the job here, if its helper brings nothing.
+  const w: Waiting = { by: asNow(), run: null, next: null }
   const task = newTask<R>(() => {
+    w.run = null
+    open.release()
     away.delete(id)
     __thread_jobs__(STOP, id, 0, 0, 0)
   })
+  const over = (r: R) => {
+    open.release()
+    w.by(() => { finish(task, r) })
+  }
   away[id] = (size) => {
-    finish(
-      task,
-      if size < 0 { resultOf(job, brought<I>(-1 - size), out) } else { brought<R>(size) },
-    )
+    if size >= 0 { return over(brought<R>(size)) }
+    const again = brought<I>(-1 - size)
+    w.run = () => { over(resultOf(job, again, out)) }
+    wait(w)
   }
   return task
 }

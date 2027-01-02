@@ -2,7 +2,7 @@
 
 [Architecture](../README.md) › [`core`](README.md) › `core-jobs`
 
-**Status:** partial. `std:thread` asks for it. Helpers run jobs in pages, in Node and, but for `background`, in native programs on Linux; everywhere else the caller's thread runs all.
+**Status:** partial. `std:thread` asks for it. Helpers run jobs in pages, in Node and in native programs on Linux; everywhere else the caller's thread runs all.
 
 A job is a function that may run on another thread, with a copy of its input, and that gives back a copy of its result. So it
 may only calculate: its result has to rest on its input alone, or it would depend on when and where the job ran.
@@ -205,7 +205,7 @@ they leave no objects for the collector. Where the other side has no room for th
 `background` gives a helper one job with a copy of its input, and a `Task` ends with what comes back. The compiler asks the same
 questions about the job. **A task ends with the same value, with the same objects in two places, whether or not a helper ran the job.**
 `std/thread.vl:given` is the program's side, `serveAlone` the helper's, and `runtime/loader.js:hostJobs` has
-the workers, which are others than those of the loops.
+the workers, which are others than those of the loops. In a native program they are threads ([`native-threads`](../native-threads.md)).
 
 - **Nothing is shared.** The input and the result go as messages. So a page needs no headers for it, and a job that is
   cancelled ends with its worker. The next one in line gets a new worker.
@@ -214,7 +214,7 @@ the workers, which are others than those of the loops.
   keeps the input for that. So a job that stops the program does so on the program's own thread, with its reason.
 - **A record that is several members of a union** is the same one of them in a copy and in the bytes, since both ask `std/member.vl:isMore`.
 - **A result comes as an event** (`hostThings`), which the program takes in a turn (`std/loop.vl:eachTurn`).
-- **Without helpers** the job waits in a line of its own (`std/thread.vl:here`), and one runs a turn, so that the host gets its time between two.
+- **Without helpers**, and where one brings nothing, the job waits in a line of its own (`std/thread.vl:wait`), and one runs a turn, so that the host gets its time between two.
 
 A worker that doesn't begin, as under a page's policy against workers, sends all jobs to the program's thread from then on.
 
@@ -230,7 +230,7 @@ A worker that doesn't begin, as under a page's policy against workers, sends all
 | do the bytes of the input say which objects are one | `compiler/core/job_copies.vl:asksWhichAreOne` | `job_calls.vl` |
 | which lists has a walk met | `std/marks.vl:placeIn` | `std:copy`, `std:parcel` |
 | which member of its union is a record | `std/member.vl:isMore` | `std:copy`, `std:parcel` |
-| who runs a job in the background | `runtime/loader.js:hostJobs` | `std:thread` |
+| who runs a job in the background | `runtime/loader.js:hostJobs`, `compiler/native/threads.vl:order` | `std:thread` |
 | where is the function of a type declared | `compiler/core/functions.vl:placeOf` | `job_calls.vl`, `jobs.vl`, `program.vl` |
 | may a job read this variable | `compiler/core/job_constants.vl:whyNotRead` | `jobs.vl` |
 | what runs | `compiler/core/job_reach.vl:reachedBy` | `jobs.vl`, `job_constants.vl` |
@@ -276,7 +276,7 @@ jobs and plants one act at a random place in what they run; the check has to fin
 - Nothing checks that the modules of `HELPS` start without other modules' variables. One that read such a list or record would
   find it empty, and not stop.
 - A helper reads the whole input, also the fields that the job doesn't look at.
-- `vl run` and native programs for macOS have no helpers, and in no native program one runs a job of `background`.
+- `vl run` and native programs for macOS have no helpers.
 - A call through a wrapper whose parameter has no type is told at the call in the wrapper, and doesn't say which use of the
   wrapper is at fault.
 - A job that compares objects, where an object of the input could stand at two types, gets a copy of all of its input.
