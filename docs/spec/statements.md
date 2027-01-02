@@ -1530,6 +1530,16 @@ in a union ([types.md §T1.4](types.md#t1-4)).
 In a function with an `await`, a plain `return` is also allowed if every other `return` gives only `null`, as the awaited
 result of a function that returns nothing.
 
+```vl
+import { Task } from "std:task"
+
+function save(t: Task<i32>) { print(await t) }
+function ask(t: Task<i32>, c: boolean) { // gives a `Task<null>`
+  if c { return }
+  return await save(t)
+}
+```
+
 **`return f()` where `f` returns nothing** is allowed in a function that returns nothing itself, or that has an `await`
 and returns a `Task<null>`. It is refused in any other, also where a plain `return` gives `null`:
 
@@ -1552,10 +1562,6 @@ function find(n: i32): i32 | null {
 }
 ```
 
-> Status: partial: `return f()` is not refused as the only `return` of a function with an `await` whose result is a
-> `Task<i32 | null>`. A lambda that another lambda returns is not seen to have a function type as its place if that type has a
-> type parameter, so a plain `return` beside a value is refused there.
-
 > Why: A plain `return` can be a mistake where others return a value, and so can a call that was thought to have a
 > result. A result type with `null`, or a place that takes `null`, says that it is meant.
 
@@ -1570,6 +1576,10 @@ function f(): i32 {
 }
 print(f()) // prints 1
 ```
+
+> Status: partial: `return f()` of nothing is not refused in a function with an `await` whose result is a
+> `Task<i32 | null>`, if no other `return` gives a value but `null`. A plain `return` beside a value is refused in a lambda
+> that another lambda returns, if the function type of its place has a type parameter.
 
 ### <a id="s8-2"></a>**S8.2** Code that never returns
 

@@ -61,6 +61,7 @@ of each round (`stmts.vl:givesNulls`): null if another `return` has a value, and
 Beside a value it is refused, unless the function is a lambda whose place has a function type (`functions.vl:isWrittenPlaced`). A call
 of which no one knows yet what it gives says nothing, so functions that call each other and have no `return` with a value
 all give nothing, whoever is asked first.
+A function that waits gives null for nothing anyway, so there a value that is only null doesn't count as one.
 
 **Results that hold themselves.** The result type of a function is the same whichever function of its ring is asked
 first, and a type that closes over its own records is told by its shape. In `function chain(n) { … return { n, next:
