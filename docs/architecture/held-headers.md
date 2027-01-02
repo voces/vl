@@ -30,7 +30,8 @@ before each read of it, and to such a path, stands for the path (`compiler/ir_bc
 that the path reads, so both are one list in every turn. In the bounds
 proofs a local set to a list shares its facts until either is written (`compiler/ir_bce.vl:noteName`). A unit may read
 a local or a global that nothing set ([`ir-unit`](ir-unit.md)): its local is held only where a statement before the
-loop sets it, and a path from its global is not held.
+loop sets it. A path from a global is held only where the read says that the global holds a value from before any
+code runs (`RGlobalGet.ggHolds`), which the core says where it starts the variable as an object (`compiler/core/unit.vl:emptyOf`).
 
 ## Relation to other pages
 
@@ -40,7 +41,8 @@ loop sets it, and a path from its global is not held.
 
 ## Interface
 
-- **Input:** `IrFn.irCalm`, the functions a unit calls that are calm, from the unit's producer.
+- **Input:** `IrFn.irCalm`, the functions a unit calls that are calm, from the unit's producer. And `RGlobalGet.ggHolds`, from
+  `compiler/core/unit.vl:rhsOf` and, for a variable that is never set again, `compiler/core/fixed_records.vl:thereAlready`.
 - **Producer:** `irHoldHeaders` copies each held receiver to a new local, assigned right before the loop
   and marked in `irStrViews`, and makes each index read, store and length in the loop name it. Every
   list is one the rep names a storage for.
@@ -62,5 +64,7 @@ loop sets it, and a path from its global is not held.
   something else reaches.
 - So does a statement `irWritesOnly` does not model: a list literal, a union arm's site or store, an
   integer switch.
-- A unit's list in a global is read each turn, though the unit set it before the loop.
+- A module variable that begins as null is read each turn: a map, a function, a union without null, or a record with one of
+  these or of more than 24 parts (`EMPTY_PARTS`, since the file holds each part).
+- A list in a module record that `-O` holds as its fields (`compiler/ir_rec_value.vl:splitDef`) is read each turn.
 - A nullable list or string is not held, tested or not.

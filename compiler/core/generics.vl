@@ -507,6 +507,7 @@ export function boundBy(
     }
   }
   let close = near
+  let last = met
   let turns = 0
   while funcs.length > 0 && turns < MOST_TURNS {
     turns += 1
@@ -549,6 +550,7 @@ export function boundBy(
         }
       }
     }
+    last = now
     const before = out
     said = now
       .mapIndexed(bound)
@@ -558,6 +560,7 @@ export function boundBy(
     out = said.mapIndexed((t, k) => if t >= 0 { t } else { before[k] })
     if out.mapIndexed((t, k) => t == before[k]).every((d) => d) { break }
   }
+  out = takingAll(w, a, vs, last, out, node)
   const alone = out
   out = atPlace(w, a, s, h.types, vs, met, out, want, nodes, node)
   out = out.mapIndexed((t, k) => {
@@ -693,12 +696,8 @@ function pickedFor(
       }
     }
     if said.length == 0 { said.push(UNKNOWN) }
-    if ways.length * said.length > MOST_WAYS { return null }
-    const next: i32[][] = []
-    for way in ways {
-      for t in said { next.push([...way, t]) }
-    }
-    ways = next
+    ways = withEach(ways, said)
+    if ways.length == 0 { return null }
   }
   const found: Picked[] = []
   for way in ways {
@@ -728,6 +727,70 @@ function pickedFor(
     best = best ?? x
   }
   return best
+}
+
+// Each of `ways` with each of `said` after it, or none where those are more than a call tries.
+function withEach(ways: i32[][], said: i32[]): i32[][] {
+  const next: i32[][] = []
+  if ways.length * said.length > MOST_WAYS { return next }
+  for way in ways {
+    for t in said { next.push([...way, t]) }
+  }
+  return next
+}
+
+// `own`, the types that the arguments `vs` of a call of `a` bind, or where one is refused at them, those of what the
+// arguments say, in `met`, that take them all, whatever the order (T9.6). Of several, those that go to the others.
+function takingAll(
+  w: Walk,
+  a: Answer,
+  vs: Value[],
+  met: Met[][],
+  own: i32[],
+  node: i32,
+): i32[] {
+  let isMixed = false
+  for of, k in met {
+    if own[k] < 0 || isOpen(w.opens, own[k]) { return own }
+    for m in of { isMixed = isMixed || m.v.ty != own[k] }
+  }
+  const at = if isMixed { signatureAt(w, a, own, node) } else { null }
+  if at == null { return own }
+  let isWrong = false
+  for p, k in at.params {
+    isWrong = isWrong || k < vs.length && isRefused(w, vs[k], p)
+  }
+  if !isWrong { return own }
+  let ways: i32[][] = [[]]
+  for of, k in met {
+    const said = [own[k]]
+    for m in of {
+      const t = m.v.ty
+      if t >= 0
+        && t != VOID
+        && !isOpen(w.opens, t)
+        && !said.some((o) => same(w.ts, o, t)) {
+        said.push(t)
+      }
+    }
+    ways = withEach(ways, said)
+  }
+  const fit = ways.filter((way) => areTaken(w, a, vs, way, node, true))
+  const goes = (x: i32[], y: i32[]) => !x.mapIndexed((t, k) => deliver(w.ts, t, y[k], false).how).includes("refused")
+  return fit.find((x) => fit.every((y) => goes(x, y))) ?? own
+}
+
+// Whether a place of type `p` refuses `v` for its type alone. What the program writes out adapts to its place.
+function isRefused(w: Walk, v: Value, p: i32): boolean {
+  return p >= 0
+    && v.tree == null
+    && v.made == null
+    && v.arms == null
+    && v.ways == null
+    && v.open < 0
+    && literalOf(w.ts, v) < 0
+    && !isTaken(w, v, p)
+    && (v.words < 0 || deliver(w.ts, v.words, p, false).how == "refused")
 }
 
 // Whether no rank of `a` is behind that of `b` for the same part.
