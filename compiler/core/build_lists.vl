@@ -4,7 +4,7 @@
 
 import { checkFields, declaring, loosen, placed } from "./records"
 import { deliver } from "./deliver"
-import { atOdds, elementOf, withLeft } from "./joins"
+import { elementOf, withLeft } from "./joins"
 import { ArrayLit, Ident, NullLit, NumLit, Param, Spread } from "../ast"
 import { Opnd, ovOf, sIf } from "../ir"
 import { every, some } from "std:array"
@@ -23,19 +23,20 @@ import {
   storedAsNew,
   when,
 } from "./code"
-import { ALL_OUT } from "./receivers"
-import { holdsFunc, knownAs, madeKind, ownOf, widens } from "./fits"
+import { knownAs, madeKind, ownOf, widens } from "./fits"
 import {
   asRead,
   builtAt,
   checkedAt,
   cutTo,
+  emptyOf,
   heldIn,
   inOrder,
   inside,
   intoSlot,
   isHeld,
   isLists,
+  listFrom,
   listNode,
   madeElement,
   named,
@@ -55,7 +56,14 @@ import {
   besideNumbers,
   goesApart,
 } from "./joints"
-import { apartFrom, given, isOpen, openAt, openFunctions } from "./opens"
+import {
+  apartFrom,
+  given,
+  isOpen,
+  openAt,
+  openFunctions,
+  readHere,
+} from "./opens"
 import {
   isNew,
   isNullAlone,
@@ -76,15 +84,14 @@ import {
   NEVER,
   NOTHING,
   NULL,
-  Types,
   UNKNOWN,
   VOID,
   isContainer,
   isNumber,
   typeAt,
 } from "./table"
-import { listOf, provedAs, seenAs } from "./types"
-import { asTaken, eachWay, literalOf } from "./unions"
+import { listOf } from "./types"
+import { asTaken, literalOf } from "./unions"
 import { numbersOfList } from "./written_numbers"
 import {
   Numbers,
@@ -119,7 +126,6 @@ import {
   useLent,
   widenedTo,
 } from "./into_places"
-import { lookedAtBy } from "./free_names"
 import { nodeAt } from "./tree"
 import { stillKnown } from "./nulls"
 
@@ -248,7 +254,7 @@ export function listLiteral(
   w.b.node = node
   const v = plain(
     ty,
-    if elems.length == 0 { emptyList(w, ty, w.room[node]) } else { made(w, ty, elems) },
+    if elems.length == 0 { emptyList(w, ty, w.room[node]) } else { listFrom(w, ty, elems) },
   )
   v.made = listMade(w, vs, node, slot)
   if to < 0 {
@@ -303,7 +309,7 @@ function numbersOf(w: Walk, vs: Value[]): i32[] {
 // A list with nothing in it, which takes the elements of `room` before it grows.
 function emptyList(w: Walk, ty: i32, room: Room | null): Opnd {
   // Code that stops before it leaves nothing to take back.
-  if room == null || isOver(w.b) { return made(w, ty, []) }
+  if room == null || isOver(w.b) { return listFrom(w, ty, []) }
   const l = local(w.b, ty)
   assign(
     w.b,
@@ -315,81 +321,24 @@ function emptyList(w: Walk, ty: i32, room: Room | null): Opnd {
   return ovOf(l)
 }
 
-function made(w: Walk, ty: i32, elems: Opnd[]): Opnd {
-  return let_(w.b, ty, { mlElems: elems, mlIter: false })
-}
-
-// Type `t` with what a test showed of `own`.
-function showsAs(ts: Types, t: i32, own: i32): i32 {
-  const n = typeAt(ts, own)
-  return if n.form == "proved" { provedAs(ts, t, n.kids[1]) } else if n.form == "seen" { seenAs(ts, t, n.kids[1]) } else { t }
-}
-
 // `v` for code at `node` that only looks into it. That fixes no type (T6.1), so where nothing gave a list, map or set one,
-// the code gets another that is as empty: of the type that a test shows, or else, but for a `node` of -1, of whatever
-// type the code asks for.
+// the code gets another that is as empty, of whatever type it asks for.
 export function lookedAt(w: Walk, v: Value, node: i32): Value {
-  const t = typeAt(w.ts, v.ty)
-  const isTested = t.form == "proved" || t.form == "seen"
-  if !isOpen(w.opens, v.ty) || !isTested && node < 0 { return v }
+  if !isOpen(w.opens, v.ty) { return v }
   const now = given(w.opens, v.ty)
-  // One that holds an open list has something in it.
-  const isBare = isUnsaid(w, now)
-  // What is read may get another function, which joins those that the open part has.
-  if (isOpen(w.opens, now) || holdsFunc(w.ts, now)) && !isBare { return v }
-  if isBare {
-    const to = if isTested { t.kids[1] } else { apartFrom(w.opens, now, "look " + placeName(w, node)) }
-    if isTested && isOpen(w.opens, to) { return v }
-    return if isContainer(madeKind(w.ts, to)) { plain(to, emptyOf(w, to)) } else { v }
-  }
-  // The test shows the same of it where it has a type.
-  const ms = membersOf(w.ts, v.ty).map(
-    (m) => showsAs(w.ts, given(w.opens, m), m),
-  )
-  const ty = unionOf(w.ts, ms)
-  // Another arm gave it that type in this round. What is read is still used in this one, by what the test shows here.
-  if atOdds(
-      w.ts,
-      elementOf(w.ts, ownOf(w.ts, ty)),
-      elementOf(w.ts, knownAs(w.ts, ty)),
-    )
-    >= 0 {
-    return v
-  }
-  const out = plain(ty, v.op)
-  out.read = v.read
-  out.writes = v.writes
-  out.end = v.end
-  out.tick = v.tick
-  return out
+  if !isUnsaid(w, now) { return v }
+  const to = apartFrom(w.opens, now, "look " + placeName(w, node))
+  return if isContainer(madeKind(w.ts, to)) { plain(to, emptyOf(w, to)) } else { v }
 }
 
-// `v`, which may be an empty container of no type or one of another type, as that type alone: what holds nothing is
-// another empty one. Else `v`.
-export function oneContainer(w: Walk, v: Value): Value {
-  const all = membersOf(w.ts, v.ty)
-  const has = all.filter((m) => !isUnsaid(w, given(w.opens, m)))
-  if has.length != 1
-    || all.length < 2
-    || isOpen(w.opens, has[0])
-    || !isContainer(madeKind(w.ts, has[0])) {
-    return v
-  }
-  const to = has[0]
-  return plain(
-    to,
-    eachWay(
-      w,
-      v,
-      to,
-      (x) => if isUnsaid(w, given(w.opens, x.ty)) { emptyOf(w, to) } else { x.op },
-    ),
-  )
-}
-
-// A new list, map or set of type `ty` that holds nothing.
-export function emptyOf(w: Walk, ty: i32): Opnd {
-  return if madeKind(w.ts, ty).form == "list" { made(w, ty, []) } else { let_(w.b, ty, { mnEmpty: true }) }
+// `v` in the arm of a test, or where no test can decide what the container holds, one that is as empty and may only be read.
+export function asEmpty(w: Walk, v: Value): Value {
+  const to = readHere(w.opens, v.ty)
+  if to < 0 { return v }
+  const all = plain(to, emptyOf(w, to))
+  all.tick = v.tick
+  all.unsaid = true
+  return all
 }
 
 // Whether `t` is a type of containers, and nothing said what one holds, so that it is empty.
@@ -488,19 +437,9 @@ export function partsOf(w: Walk, nodes: i32[], to: i32): Parts | null {
   let known = true
   for e in nodes {
     const n = nodeAt(e)
-    if n is Spread {
-      w.looks = lookedAtBy(e)
-      w.drawn = w.looks
-      // A new list hands out what its parts hold.
-      w.drawnAt = if w.looked < 0 { ALL_OUT } else { w.waysOut.map((way) => if way.length == 0 { ["[]"] } else { way }) }
-    }
     const given = if n is Spread { w.run.expr(w, n.spdArg, if float && !isNumbers(n.spdArg) { -1 } else { to }) } else { armValue(w, e, read) }
     if n is Spread { useLent(w, n.spdArg, -1, true) }
-    // The new list is good for no more than what it is made of.
-    if n is Spread && w.looked >= 0 && w.lent == lookedAtBy(e) {
-      w.lent = w.looked
-    }
-    const v = if n is Spread { asRead(w, lookedAt(w, given, -1)) } else { given }
+    const v = if n is Spread { asRead(w, given) } else { given }
     if v.ty == VOID { fault(w, e, { q: "novalue" }) }
     if v.ty == VOID || isGone(v.ty) {
       known = false
@@ -606,7 +545,7 @@ export function builtOf(
   let shared = false
   const flush = () => {
     if few.length == 0 { return }
-    lists.push(kept(w, ty, made(w, ty, few)))
+    lists.push(kept(w, ty, listFrom(w, ty, few)))
     few = []
   }
   for v, k in p.vs {
@@ -635,7 +574,7 @@ export function builtOf(
     }
   }
   flush()
-  if lists.length == 0 { return made(w, ty, []) }
+  if lists.length == 0 { return listFrom(w, ty, []) }
   return if lists.length == 1 && !(fresh && shared) { lists[0] } else { let_(w.b, ty, { jnSrcs: lists }) }
 }
 
@@ -682,7 +621,7 @@ export function copied(
   ty: i32,
   give: (e: Value) => Opnd,
 ): Opnd {
-  const out = kept(w, ty, made(w, ty, []))
+  const out = kept(w, ty, listFrom(w, ty, []))
   forEach(w, list, "never", (e, _k) => {
     const o = give(e)
     stmt(w.b, { efRhs: { lpV: out, lpX: o } })

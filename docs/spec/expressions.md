@@ -528,7 +528,8 @@ print(a == b) // prints false
 - **If nothing has decided the element type** ([records.md §T6.1a](records.md#t6-1a)), an empty list equals
   every empty list. So for any list `x`, `x == []` asks whether `x` is empty.
 - **A test of the elements** does not change the type that a list was made with. So `==` gives the same answer
-  before `if x is K[]` and inside it.
+  before `if x is K[]` and inside it. A list with no type may take one from its tests ([records.md
+  §T6.1a](records.md#t6-1a)).
 - **Through a `readonly` type**, a list is compared by the element type that you read it at.
 - **Other members of a union can link two empty lists.** The two are then equal, although their own types share
   no value. Below, an empty `(i32 | string)[]` equals both of the others, so these are equal as well:

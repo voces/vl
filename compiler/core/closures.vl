@@ -2,7 +2,7 @@
 // call by name. The value is an object with the function's number, and after that the variables that it
 // captured: a function that captures none is one object, made once.
 
-import { given, isOpen, isShown, keptBy, openKey } from "./opens"
+import { asHere, given, isOpen, isShown, keptBy, openKey } from "./opens"
 import { isDoneBefore } from "./common_vars"
 import { join } from "std:str"
 import { every, mapIndexed } from "std:array"
@@ -24,9 +24,9 @@ import { atWritten } from "./generics"
 import { fieldOf } from "./joins"
 import { lentHere, namedIn, valueBy } from "./lent"
 import { intoSlot } from "./lists"
+import { calledLocal, captured, passedTo } from "./functions"
 import { isAssigned } from "./free_names"
 import { writtenAs } from "./export_slots"
-import { calledLocal, captured, goesAround, passedTo } from "./functions"
 import { nameTokOf } from "./hear"
 import { sinceDeclared } from "./nulls"
 import { handedFacts } from "./handed_facts"
@@ -221,14 +221,17 @@ function newFunction(
   }
   if isLambda(a) { event(w, "read", keyOf(a), node) }
   formObjects(w, a, node)
-  goesAround(w, a)
   const read = () => around.map((b) => captured(w, a, b, node))
   const vs = if alone { read() } else { sinceDeclared(w, a.node, read) }
   // What it captures has no value in code that the types rule out, which makes no object.
   if vs.some((v) => v.ty == NEVER) { return noValue() }
   // One that captures itself at each turn of a loop knows what it captures by its written type alone from there on.
   let isEndless = false
-  const held = asKept(w, own, vs.map((v) => keptType(w, v.ty))).map((t) => {
+  // In the arm of a test it holds what that shows. A function with a name may be declared before the test.
+  const here = vs.map(
+    (v) => if alone || isShown(w.opens, v.ty) { asHere(w.opens, v.ty) } else { v.ty },
+  )
+  const held = asKept(w, own, here.map((t) => storedType(w, t))).map((t) => {
     const isFunc = isFunction(w.ts, t)
     const deep = if isFunc || !isEndless { nestedIn(w, t, a.node, Map()) } else { 0 }
     const isDeep = isFunc && deep >= NAMED_NESTED
@@ -270,8 +273,7 @@ function newFunction(
   for v, k in vs {
     // The object is no place that says a type: what the function does with the number is (`values.vl:hearsNeeds`).
     if isNum(shapeOf(w.ts, v.ty)) { v.read = null }
-    // What a test showed of it is used where the function runs.
-    const x = if isShown(w.opens, v.ty) { plain(storedType(w, v.ty), v.op) } else { v }
+    const x = if here[k] == v.ty { v } else { plain(storedType(w, here[k]), v.op) }
     fields.push(intoSlot(w, x, kids[k + 1], node))
   }
   w.b.node = node
@@ -291,12 +293,6 @@ function newFunction(
 function asOurs(v: Value): Value {
   v.ours = true
   return v
-}
-
-// The type that a function knows a value of type `t` from around it by: with what a test showed of an empty container in it,
-// which says what its uses in there are (T6.1a).
-function keptType(w: Walk, t: i32): i32 {
-  return if isShown(w.opens, t) { t } else { storedType(w, t) }
 }
 
 // The type at which its object has that. A function that is read at a type with an open part stays known by itself too, as an
@@ -420,7 +416,7 @@ export function capturedBy(w: Walk, f: Value, node: i32): Value[] {
   return n.kids.mapIndexed((_t, k) => {
     const t = fieldOf(w.ts, rec, intText(k + 1))
     return plain(
-      if isShown(w.opens, held[k]) { held[k] } else { [held[k], heldAt(w.ts, held[k])].find((h) => same(w.ts, t, h)) ?? t },
+      [held[k], heldAt(w.ts, held[k])].find((h) => same(w.ts, t, h)) ?? t,
       let_(w.b, t, { gfV: ovOf(at), gfIx: k + 1 }),
     )
   })

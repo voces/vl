@@ -130,11 +130,9 @@ value (`exprs.vl:fills`). Whether a value may be null is read off the shape: wha
 `!` on a value that is only null so far stops there.
 
 A test for that member rules its arm out, as one that no value gets to. After `let q = S([])`, a store `q = { e: 1 }`
-that the walk comes to later may say `E`, and the arm may say more of it, `if q != null { q.e = 2.5 }`. So the part
-notes that an arm was skipped (`OpenType.tested`), and once a use gives it a type, one round begins with none again and
-walks those arms too (`opens.vl:walksSkipped`). Where such an arm says the type of a part whose own arm waits further
-on, that one is walked in the same round too (`opens.vl:walksArm`), so a chain of tests takes one. A function that skipped
-one tells its caller so (`opens.vl:toldBy`) and is walked for that round by a key of its own (`opens.vl:walksArms`).
+that the walk comes to later may say `E`, and the arm may say more of it, `if q != null { q.e = 2.5 }`. So such an arm
+is walked until no use says more (`Opens.skips`), and ruled out in the rounds after that (`Opens.firm`,
+`opens.vl:hasNoValue`). Only the part of a parameter is ruled out from the start: its caller says what it is.
 Past an `if`, a `match` or an `&&`, the arm counts all the same unless it leaves (`paths.vl:knowBeside`): `r` is again
 of the whole type there, so `let all = r.ok` takes a `false` later. A record that holds itself, `{ e: E, causes:
 Err<E>[] }`, has no value either while its `E` is open.

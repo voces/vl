@@ -866,8 +866,8 @@ parameter. Using it through the new name or the parameter does decide. If two us
 [S2.2](statements.md#s2-2) says what happens, except when two joins disagree
 ([Q27](OPEN-QUESTIONS.md#q27)).
 
-**If nothing decides**, the type stays open, and the list passes every `is T[]` test. A list that
-came out of an `if` with a typed list has that list's type:
+**If nothing decides**, the type stays open. A list that came out of an `if` with a typed list has that
+list's type:
 
 ```vl
 const xs = []
@@ -884,46 +884,46 @@ print(isStrings([])) // prints true
 print(isStrings(pick(true))) // prints false
 ```
 
-**Inside an `is` test.** In the block that the test guards, an open list has the tested type. An
-open `Map()` or `Set()` works the same way ([T7.2](#t7-2)). Any use there gives it that type for
-good, even giving it another name:
+**A type test decides last.** The uses above come first, even further down. If there are none, the tests of
+the list decide, and a call counts as the tests that the function makes of it. If all tests ask for one type,
+the list has that type. If they ask for different ones, it has none: it passes each test, and it can be read,
+but nothing can be put in it. Two tests for different types on the same variable in the same code are refused:
 
 ```vl
 const s = Set()
-if s is Set<string> {
-  const t = s
-  t.add("a")
-}
-print(s.length) // prints 1
-print(s is Set<i32>) // prints false
-```
-
-- Only looking at it decides nothing: `.length`, an index, a `for` loop, another `is` test, or a
-  built-in method that does not write.
-- `x.f()` counts as passing `x` to `f` ([E11.4](expressions.md#e11-4)).
-- Two such blocks that need different types are refused.
-- In a function with an unannotated parameter, all this happens for each call, to the list, map or set
-  that the call passes, directly or inside a list:
-
-```vl
-function tag(x) {
-  if x is Set<string> { x.add("a") }
-}
-const s = Set()
-tag(s)
+if s is Set<string> { s.add("a") }
 print(s.length) // prints 1
 ```
 
-**Uses outside such blocks come first.** If one of them decides the type, the list has that type from
-the start, even if the use is further down. The blocks then decide nothing, and a test for a type that
-shares no value with it never passes:
-
 ```vl
+function describe(x) {
+  if x is string[] { return "strings" }
+  if x is i32[] { return "numbers" }
+  return "other"
+}
+print(describe([])) // prints strings
+print(describe([1])) // prints numbers
+
 const xs = []
-if xs is string[] { print(xs.length) } // the write below fixes `xs` first, so this arm never runs
-xs.push(1)
-print(xs.length) // prints 1
+if xs is string[] { print("strings") }
+if xs is i32[] { print("numbers") } // refused: this empty value is no i32[]
 ```
+
+```vl
+function add(x, n: i32) {
+  if x is string[] { x.push("\{n}") }
+  if x is i32[] { x.push(n) }
+}
+add([], 1) // refused: nothing says the type of this empty value
+```
+
+A test counts also if its code runs later or never. It does not count if it is a union of several list types,
+or if the types rule out the rest of its `&&` condition. Maps, sets, and empty lists, maps and sets in a field
+follow the same rule ([T7.2](#t7-2)). A function that takes an `i32[]` and only reads it also takes a list
+that has no type, in the block of a test for `i32[]`.
+
+A list that a function gives back, or that another module exports, comes with the type that the code there
+gave it. A test in another module never gives it one ([modules.md §M7.1](modules.md#m7-1)).
 
 **Reading an element of an open list** adds nothing where values meet. Below, `ys` has no type, so
 `xs` gets its type as if you had written `xs[0] = 5`:
@@ -936,11 +936,13 @@ xs[0] = if c { ys[0] } else { 5 }
 print(xs[0]) // prints 5
 ```
 
-> Why: VL never guesses a type for an empty list, so nothing later can contradict a guess. An open list
-> holds no value, so passing every test is never wrong. Uses outside a test go first so that the order of
-> the statements does not matter.
+> Why: The code that tests a list says what it expects the list to be, so no annotation is needed. Where tests
+> disagree, no answer is right for all, and taking the first would lose what another arm writes. An empty list
+> read at any type is still empty, so reading it is never wrong.
 
-> Status: partial: `??` between an open list and a list that has a type gives the open list no type.
+> Status: partial: `??` between an open list and a list that has a type gives the open list no type. Two
+> tests for different types are not always refused if the list is in a record inside another record, or may be
+> `null`. A use after a block that returns does not always come first.
 
 > Open question: the type of an empty list joined with lists of two element types
 > ([Q27](OPEN-QUESTIONS.md#q27)). Today it takes the first one's.

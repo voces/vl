@@ -34,7 +34,7 @@ import {
   refusesLate,
 } from "./common_records"
 import { ovOf } from "../ir"
-import { adopted, given, isOpen, isShown, openIn, untold } from "./opens"
+import { adopted, given, inArms, isOpen, isShown, openIn } from "./opens"
 import { agreeing, ofResult } from "./deliver"
 import { NO, asWritten, holdsHole, isKnown, ownOf, stands } from "./fits"
 import {
@@ -45,17 +45,8 @@ import {
   readNames,
   typeofNames,
 } from "./free_names"
-import { handsAround } from "./receivers"
 import { Answer, Instance, Shown, Signature, takenAt } from "./record"
-import {
-  hasPart,
-  membersOf,
-  same,
-  shapeOf,
-  structure,
-  typeKey,
-  unionOf,
-} from "./shapes"
+import { hasPart, membersOf, same, shapeOf, structure, typeKey } from "./shapes"
 import { openedType, unproved } from "./types"
 import { captures, halfBuilt, isFinished } from "./building"
 import { looksIn } from "./looked"
@@ -147,6 +138,7 @@ export function lambdaHere(w: Walk, decl: i32, want: i32): Answer | null {
     decl,
     funcsIn(w, want).length > 0 && !mayTake(w, want),
   )
+  inArms(w.opens, decl)
   const d = funcAt(decl)
   const f = b.func
   if d == null || f == null { return calledLocal(w, b, decl, asValue: true) }
@@ -454,7 +446,6 @@ export function localFunction(
     says,
     sig: null,
     called: false,
-    before: [],
     object: if name != "" && isSaidOften(w, name) { commonSelf(w, "", decl) } else { null },
   }
   return b
@@ -872,65 +863,28 @@ export function captured(w: Walk, a: Answer, b: Binding, node: i32): Value {
   return if isTemp(w, v.op) { inVariable(w, v) } else { v }
 }
 
-// Notes what function `a` gets from around it where it is made or called, for what its walk says of that (T6.1a): what is
-// good for a look alone, and of each function that it reaches and that is declared here, the variables of which a test showed
-// something only since.
-export function goesAround(w: Walk, a: Answer) {
-  const all = passedTo(a.around)
-  for b, k in all { handsAround(w, a.node, all.length - k, b) }
-  for g in a.around {
-    const f = g.func
-    if f == null || !w.declared.has(f.decl) { continue }
-    for b in a.around {
-      if isPassed(b) && !f.before.includes(b.node) && isBefore(w, f.decl, b) {
-        f.before.push(b.node)
-      }
-    }
-  }
-}
-
 // Whether function `decl` is declared before a test showed of what type an empty container in `b` is.
-function isBefore(w: Walk, decl: i32, b: Binding): boolean {
+export function isBefore(w: Walk, decl: i32, b: Binding): boolean {
   const there = w.declared[decl]
-  if there != null {
-    const now = w.known
-    w.known = there
-    const shown = knownAt(w, b, "")
-    w.known = now
-    return shown < 0 || !isShown(w.opens, shown)
-  }
-  const own = w.names.find((x) => x.func?.decl == decl)
-  return own?.func?.before.includes(b.node) ?? false
-}
-
-// What `go` gives of variable `b`, which function `a`, made or called at `node`, takes along. That is no use of it: what its
-// own walk uses is told where the call ends (`opens.vl:apartIn`). A test since its declaration says nothing of an empty
-// container in there.
-export function lookedAlong(
-  w: Walk,
-  a: Answer,
-  b: Binding,
-  node: i32,
-  go: () => Value,
-): Value {
-  const { looked } = w
-  if isOpen(w.opens, knownAt(w, b, "")) { w.looked = bare(node) }
-  const v = go()
-  w.looked = looked
-  if isShown(w.opens, v.ty) && isBefore(w, a.node, b) {
-    v.ty = unionOf(w.ts, untold(w.opens, v.ty, NEVER))
-  }
-  return v
+  if there == null { return false }
+  const now = w.known
+  w.known = there
+  const shown = knownAt(w, b, "")
+  w.known = now
+  return shown != knownAt(w, b, "")
 }
 
 function asCaptured(w: Walk, a: Answer, b: Binding, node: i32): Value {
   const v = handed(w, b, node)
   const root = if w.i.decl < 0 { w.m.root } else { w.i.decl }
   if !b.fixed && isAssigned(w, root, b.name) || keepsWhole(w, a, b) { return v }
-  const seen = lookedAlong(w, a, b, node, () => handedOn(w, v, b, node))
+  const seen = handedOn(w, v, b, node)
   // Nothing runs where a test left no value.
   if isGone(seen.ty) { return v }
-  if !isShown(w.opens, seen.ty) { ofLiteral(w, seen, node) }
+  if isShown(w.opens, seen.ty) {
+    return if isBefore(w, a.node, b) { v } else { seen }
+  }
+  ofLiteral(w, seen, node)
   return seen
 }
 
@@ -1039,7 +993,6 @@ export function bringAround(w: Walk, i: Instance, first: i32): Binding[] {
       says: f.says,
       sig: f.sig,
       called: true,
-      before: f.before,
       object: if f.object == null || has < 0 { null } else { own[has] },
     }
   }
