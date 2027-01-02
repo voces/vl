@@ -741,10 +741,8 @@ print(sum([1.5, 2.5])) // refused: argument 1: `t`: expected i32, got f64
 > Why: If arithmetic could change a variable's type, a calculation on one line could be refused because of
 > another line, such as `b ~/ 3` beside `b * 0.5`.
 
-> Status: partial: a use in a function value that nothing calls does not make the variable larger. Nor does one in a
-> function inside where something in the functions that run with it refuses the larger type, or any use of a variable
-> that goes into an unannotated list, map or variable which began empty and which a function inside has too. Then
-> arithmetic on the variable may wrap.
+> Status: partial: a use in a function value that nothing calls does not make the variable larger, so
+> arithmetic on it may wrap.
 
 ### <a id="t2-6"></a>**T2.6** Automatic number conversions
 

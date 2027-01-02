@@ -91,7 +91,8 @@ once the program's instances are filled.
 
 ## Gaps
 
-- A whole number stays an `i32` where the function stores it in a list, a map or a field that began with an `i32`.
+- A whole number stays an `i32` where the function stores it in a list, a map or a field that began with an `i32`, and
+  where a lambda in the same call shares its type parameter: `ap(2147483647, (v) => v)`.
 - Where a use needs the result of a call as an `i32`, an unannotated variable that the function stored the
   number in stays an `i64`.
 - What a try of a literal at another type calls through a function type counts as run in the check of what a start reads
