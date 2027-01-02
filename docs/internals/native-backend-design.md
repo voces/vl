@@ -374,8 +374,8 @@ that says so. The memory flags decide what the program's raw memory begins with 
 - **Kept results.** A function's own text is not a sufficient key: `ir_flat.vl:flatDecideUnits` stores a list flat or
   not by what the whole program does. Reuse per function needs a list of everything the code depends on and of the
   distances to correct. A build with kept results gives the bytes of a clean one.
-- **`vl run`** needs a file on macOS and Windows. macOS signs and Windows may scan every new file, so a thousand starts
-  are timed there first; if that is slow, `vl` loads the code itself.
+- **`vl run`** needs a file on macOS and Windows. On macOS a new one starts as fast as a known one, in 2 to 4 ms. Windows may scan
+  every new file, so a thousand starts are timed there first; if that is slow, `vl` loads the code itself.
 - **Processors.** x86-64-v2, checked at the start, and all 64-bit ARM, where division by zero and conversions that
   don't fit are tested in the code. ARM code keeps to ARMv8.0. Macs with an Intel processor get no native `vl`, and
   their download ends with the Rust host.
