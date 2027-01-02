@@ -1,14 +1,14 @@
-// The compile-cost ratchet on generated code: guest fuel and live set at compile end of one
-// `vl build --names -O --import-memory` of each of two plumb-shaped units, against
-// `scripts/plumb-shape-baseline.json`. Bars: +5% each. Two facts about the `wasm-opt -O` call must
+// The compile-cost ratchet on generated code: the instructions and the allocated bytes of one
+// `vl build --names -O --import-memory` of each of two plumb-shaped units, counted on Node (`scripts/lib/counted.vl`),
+// against `scripts/plumb-shape-baseline.json`. Bars: +5% each. Two facts about the `wasm-opt -O` call must
 // hold too: whether it skips `ssa-nomerge`, exactly, and how many `i32.const 1; if` frames its
-// input holds, at most. Peak live is printed, not graded: it moves with when collections fire.
+// input holds, at most.
 // Kind: ratchet
 //
 //     vl run scripts/plumb-shape-cost.vl -- [--check | --write-baseline]
 //
 // Run it from the checkout root. `$VL` names the host and `$SEED` the compiler. `--require-fuel`,
-// which CI passes, is accepted and changes nothing: a build with no fuel reading always fails.
+// which CI passes, is accepted and changes nothing: a build with no reading always fails.
 
 import { IoError, readFile, writeTextFile } from "std:fs"
 import { sha256 } from "std:hash"
@@ -16,20 +16,19 @@ import { encodeHex } from "std:bytes"
 import { exit, runProgram } from "std:process"
 import { programArgs } from "std:args"
 import { Utf8Error, decodeUtf8Lossy } from "std:utf8"
-import { parseF64, toFixed } from "std:fmt"
-import { join, padEnd, padStart } from "std:str"
+import { toFixed } from "std:fmt"
+import { join, padEnd, padStart, replaceAll } from "std:str"
 import { parseJson } from "std:json"
 import {
   JsonMap,
   envOr,
   exists,
-  findFrom,
   fixpointSeed,
-  isDigit,
   jsonStr,
   mktempDirArgs,
   stripWs,
 } from "./lib/common"
+import { compileCounted, costOf, makeCounting } from "./lib/counted"
 import { recordedIdentity, sourceIdentity } from "./lib/seed-identity"
 
 const BASELINE = "scripts/plumb-shape-baseline.json"
@@ -37,20 +36,19 @@ const WORKING_SEED = "build/vl-compiler.wasm"
 const BAR = 0.05
 const REWRITE = "  vl run scripts/plumb-shape-cost.vl -- --write-baseline"
 
-// Stands in for `wasm-opt`: records whether the `-O` call skips `ssa-nomerge` and keeps its input,
+// Stands in for `wasm-opt`, with the log's path for LOG: records whether the `-O` call skips `ssa-nomerge`, keeps its input,
 // and optimizes nothing, so no reading depends on the binaryen installed.
 const WRAPPER = "#!/bin/sh
 rung=0; skip=false
 for a in \"$@\"; do
   case \"$a\" in -O|-O3) rung=1 ;; --skip-pass=ssa-nomerge) skip=true ;; esac
 done
-if [ $rung = 1 ]; then cp \"$1\" \"$PLUMB_SHAPE_LOG.rung\" && echo $skip > \"$PLUMB_SHAPE_LOG\"; fi
+if [ $rung = 1 ]; then cp \"$1\" \"LOG.rung\" && echo $skip > \"LOG\"; fi
 "
 
 type Meas = {
   fuel: f64,
-  endLive: f64,
-  peakLive: f64,
+  bytes: f64,
   sha: string,
   skip: boolean,
   ifs: i32,
@@ -81,19 +79,6 @@ function spawn(cmd: string, args: string[]): Ran {
   return { out: decodeUtf8Lossy(r.stdout), err: err }
 }
 
-// The number after `label` in `text`; stops the run when there is none.
-function numberAfter(text: string, label: string): f64 {
-  const at = findFrom(text, label, 0)
-  if at >= 0 {
-    const from = at + label.length
-    let end = from
-    while end < text.length && isDigit(text[end]) { end = end + 1 }
-    const n = parseF64(text.slice(from, end))
-    if n is f64 { return n }
-  }
-  die("the build printed no `\{label}` reading; rebuild scripts/vl-host")
-}
-
 // How many `i32.const 1; if` frames (41 01 04 40) `b` holds.
 function countConstIfs(b: u8[]): i32 {
   let n = 0
@@ -115,7 +100,7 @@ function bytesOf(path: string): u8[] {
   return b
 }
 
-// Generates the unit `name` ("main" or "tail"), builds it once under fuel and reads the build.
+// Generates the unit `name` ("main" or "tail"), builds it once with the counting compiler and reads the build.
 function measure(vl: string, seed: string, name: string): Meas {
   const unit = "\{work}/\{name}.vl"
   const log = "\{work}/\{name}.log"
@@ -132,20 +117,34 @@ function measure(vl: string, seed: string, name: string): Meas {
   ]
   if name == "tail" { gen.push("--shape", "tail") }
   spawn(vl, gen)
-  const built = spawn(
-    "env",
+  // `guest.mjs` starts it in place of `wasm-opt`.
+  const tool = "\{work}/\{name}.sh"
+  writeTextFile(tool, replaceAll(WRAPPER, "LOG", log))
+  spawn("chmod", ["+x", tool])
+  const built = compileCounted(
+    work + "/counting.wasm",
+    "\{work}/\{name}.counts",
     [
-      // A compile-cache hit would price the cache, not the build.
-      "VL_NO_CACHE=compile", "VL_FUEL=1", "VL_GC_STATS=1", "VL_WASM_OPT=\{work}/wasm-opt.sh",
-      "PLUMB_SHAPE_LOG=" + log, "timeout", "300", vl, "build", unit, "--names", "-O",
-      "--import-memory", "--compiler", seed, "-o", "\{work}/\{name}.wasm",
+      [
+        "build",
+        unit,
+        "--names",
+        "-O",
+        "--import-memory",
+        "-o",
+        "\{work}/\{name}.wasm",
+      ],
     ],
+    env: [{ name: "VL_WASM_OPT", value: tool }],
   )
+  const cost = costOf(built.did[0].counts)
+  if built.did[0].code != 0 || cost.work <= 0 {
+    die("the \{name} build failed (rc \{built.did[0].code}):\n\{built.ran.err}")
+  }
   if !exists(log) { die("the \{name} build ran no `wasm-opt -O`") }
   return {
-    fuel: numberAfter(built.err, "[fuel] guest: "),
-    endLive: numberAfter(built.err, "live at compile end: "),
-    peakLive: numberAfter(built.err, "peak live after a collection: "),
+    fuel: cost.work as! f64,
+    bytes: cost.bytes as! f64,
     sha: encodeHex(sha256(bytesOf(unit))).slice(0, 16),
     skip: stripWs(decodeUtf8Lossy(bytesOf(log))) == "true",
     ifs: countConstIfs(bytesOf(log + ".rung")),
@@ -153,7 +152,7 @@ function measure(vl: string, seed: string, name: string): Meas {
 }
 
 function measJson(m: Meas): string {
-  return "\"fuel\": \{toFixed(m.fuel, 0)}, \"end_live_kib\": \{toFixed(m.endLive, 0)}, \"unit_sha\": \{jsonStr(m.sha)}, \"skip_ssa\": \{m.skip}, \"const_ifs\": \{m.ifs}"
+  return "\"fuel\": \{toFixed(m.fuel, 0)}, \"alloc_bytes\": \{toFixed(m.bytes, 0)}, \"unit_sha\": \{jsonStr(m.sha)}, \"skip_ssa\": \{m.skip}, \"const_ifs\": \{m.ifs}"
 }
 
 function num(b: JsonMap, key: string): f64 {
@@ -185,10 +184,7 @@ function check(name: string, m: Meas, b: JsonMap) {
     )
   }
   grade(name + " fuel", m.fuel, num(b, "fuel"))
-  grade(name + " end live KiB", m.endLive, num(b, "end_live_kib"))
-  print(
-    "  \{padEnd(name + " peak live KiB", 24)} \{padStart(toFixed(m.peakLive, 0), 14)}, not graded",
-  )
+  grade(name + " allocated bytes", m.bytes, num(b, "alloc_bytes"))
   const skip = b["skip_ssa"]
   verdict(
     name + " skips ssa-nomerge",
@@ -231,8 +227,7 @@ function main() {
     }
   }
   work = stripWs(spawn("mktemp", mktempDirArgs("plumb-shape.")).out)
-  writeTextFile(work + "/wasm-opt.sh", WRAPPER)
-  spawn("chmod", ["+x", work + "/wasm-opt.sh"])
+  makeCounting(seed, work + "/counting.wasm")
   const mm = measure(vl, seed, "main")
   const mt = measure(vl, seed, "tail")
   if mode == "--write-baseline" {

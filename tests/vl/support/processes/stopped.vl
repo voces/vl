@@ -1,0 +1,66 @@
+// What `onStop` has a program do, by its argument. It prints the same on each host.
+import { programArgs } from "std:args"
+import {
+  onStop,
+  processId,
+  sendSignal,
+  startDetached,
+  startProgram,
+} from "std:process"
+import { after, cancel, every } from "std:timer"
+
+const args = programArgs()
+const how = if args is string[] && args.length > 0 { args[0] } else { "" }
+const me = processId()
+// It would keep the program.
+const open = every(60000, (_) => {})
+
+// Ends after the functions of `onStop`, which don't wait for it.
+function slow() {
+  await startProgram("sleep", ["0.1"])
+  print("waited")
+  open.cancel()
+}
+
+onStop((signal) => { print("first \{signal}") })
+if how == "crash" {
+  const none: i32[] = []
+  onStop(() => { print(none[9]) })
+}
+onStop(() => {
+  print("second")
+  onStop((signal) => { print("late \{signal}") })
+  if how == "again" {
+    after(1, (_) => { sendSignal(me, "SIGTERM") })
+  } else if how == "busy" {
+    startDetached("sh", ["-c", "sleep 0.2; kill -TERM \{me}"])
+    let n = 0
+    while true { n = (n + 1) % 1000 }
+  } else {
+    slow().detach()
+  }
+})
+
+if how == "stuck" {
+  // Two that differ, before any function could run.
+  startDetached(
+    "sh",
+    ["-c", "sleep 0.1; kill -INT \{me}; sleep 0.2; kill -TERM \{me}"],
+  )
+  let n = 0
+  while true { n = (n + 1) % 1000 }
+} else if how == "last" {
+  // Nothing else is left when it comes.
+  open.cancel()
+  sendSignal(me, "SIGTERM")
+} else if how == "twice" {
+  // As what stops a whole group of programs sends it.
+  startDetached("sh", ["-c", "sleep 0.3; kill -TERM \{me}; kill -TERM \{me}"])
+} else if how == "none" {
+  open.cancel()
+} else if how == "idle" {
+  startDetached("sh", ["-c", "sleep 0.3; kill -TERM \{me}"])
+} else {
+  sendSignal(me, "SIGINT")
+}
+print("top level ends")

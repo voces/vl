@@ -218,3 +218,45 @@ export function page(
 If the first who asked is cancelled, the page still comes for the others, since the map has the task.
 
 The exact rules are in [expressions.md §E18](../spec/expressions.md#e18).
+
+## When your program is asked to stop
+
+Ctrl-C, or the signal that a service manager sends, ends a program at once. To save something first, give `onStop` of `std:process` a
+function:
+
+```vl
+import { close, serve, text } from "std:http"
+import { onStop } from "std:process"
+import { cancel, every } from "std:timer"
+
+let visits = 0
+function save() { print("saved \{visits}") }
+
+const server = serve(
+  (_) => {
+    visits += 1
+    return text("hello")
+  },
+  port: 8080,
+)
+const saver = every(60000, (_) => { save() })
+
+onStop((signal) => { print("stopping: \{signal}") }) // "SIGINT" for Ctrl-C, or "SIGTERM"
+onStop(() => {
+  server.close() // the requests that have begun still get their answer
+  saver.cancel()
+  save()
+})
+```
+
+- **The program then goes on**, and ends as ever, with the exit code 0, when nothing is left to wait for. So end your servers, timers and open
+  WebSockets there. What is forgotten keeps the program until a second signal.
+- **A second signal ends it at once**, but the same one within a few milliseconds is still the first. In Node, Bun and Deno one that
+  is sent to `processId()` waits while the program is busy; Ctrl-C, and one that is sent to `vl`, doesn't.
+- **Several functions** run in the order in which you added them. If one crashes, the program ends there, with 134, so add the one that
+  saves first.
+- **Your functions run between two others.** A slow request or `runProgram` holds them up.
+- **To wait for something,** call a function with an `await`, as in `onStop(() => { upload().detach() })`. The others don't wait for it, and the program stays
+  until it is done.
+
+A crash or `SIGKILL` calls none of them, so save now and then as well.
