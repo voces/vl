@@ -1498,26 +1498,37 @@ function f(): i32 { return } // refused: this function gives i32, so `return` ne
 ```
 
 The exception is a return type that allows `null`, or, for a function with an `await`, a `Task` of one
-([expressions.md §E18.2](expressions.md#e18-2)). Reaching the end then returns `null`. So does a plain
-`return`, and so does `return f()` if `f` returns nothing. The place where a lambda stands can give it such a return type:
+([expressions.md §E18.2](expressions.md#e18-2)). Reaching the end then returns `null`, and so does a plain `return`.
+
+**If the function has no return type**, a plain `return` is refused if another `return` in the function has a value:
+
+```vl
+function half(n: i32) {
+  if n % 2 != 0 { return } // refused: this `return` has no value, and another one here has: write `return null`, or the result type of the function, `: i32 | null`
+  return n ~/ 2
+}
+print(half(8))
+```
+
+**In a lambda whose place has a function type**, such as an argument, a plain `return` gives `null` if the result type there
+allows `null`, or is a type parameter that nothing else makes a type without `null`. Another `return` in the lambda may
+then have a value:
 
 ```vl
 function call(f: () => i32 | null): i32 | null { return f() }
 print(call(() => { return }) == null) // prints true
-```
-
-**If the function has no return type**, a plain `return` also gives `null` if another `return` in the function has a
-value, and so does `return f()` if `f` returns nothing. If no `return` has a value, the function returns nothing, or a
-`Task<null>` if it has an `await` ([§E18.2](expressions.md#e18-2)):
-
-```vl
-function half(n: i32) { // gives an `i32 | null`
+const halves = [8, 3].map((n) => { // an `(i32 | null)[]`
   if n % 2 != 0 { return }
   return n ~/ 2
-}
-print(half(8)) // prints 4
-print(half(3)) // prints null
+})
+print(halves[1]) // prints null
 ```
+
+If no `return` in it has a value, such a lambda returns nothing where a type parameter stands ([types.md
+§T1.4](types.md#t1-4)).
+
+**`return f()` where `f` returns nothing** is allowed in a function that returns nothing itself, or that has an `await`
+and returns a `Task<null>`. It is refused in any other, also where a plain `return` gives `null`:
 
 ```vl
 let count = 0
@@ -1529,6 +1540,17 @@ function tick(n: i32) {
 tick(1)
 const t = tick(1) // refused: `tick(…)` returns no value (`void`), so it cannot initialize `t`
 ```
+
+```vl
+function save() { print("saved") }
+function find(n: i32): i32 | null {
+  if n > 0 { return n }
+  return save() // refused: `save(…)` returns nothing, and a plain `return` gives `null`: call it on its own line, then write `return`
+}
+```
+
+> Why: A plain `return` can be a mistake where others return a value, and so can a call that was thought to have a
+> result. A result type with `null`, or a place that takes `null`, says that it is meant.
 
 In a body with braces, only `return` gives a value ([expressions.md §E13.1](expressions.md#e13-1)).
 

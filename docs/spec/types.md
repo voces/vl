@@ -213,7 +213,8 @@ call(() => print(5)) // prints 5
 ```
 
 - A named function or a lambda that returns nothing can be used where a function type allows `null` as the
-  result. It gives `null` there ([statements.md §S8.1](statements.md#s8-1)). The same holds for a type parameter
+  result. It gives `null` there. A lambda with braces that is written there can't `return` a call that returns nothing
+  ([statements.md §S8.1](statements.md#s8-1)). The same holds for a type parameter
   if the result of the called function is written as a union with it as a member, such as `T | Undone`, and every
   function that decides `T` returns nothing:
 
@@ -234,8 +235,7 @@ const n: i32 | Undone | null = attempt(tick) // refused: argument 1: expected ()
   field or map value.
 
 > Why: Because a type parameter can be `void`, a function such as `call` above takes one that returns nothing. Such a
-> function gives `null` only where `null` is asked for, or after `return` beside another value
-> ([statements.md §S8.1](statements.md#s8-1)), so a forgotten `return` is still an error wherever the type that is asked
+> function gives `null` only where `null` is asked for, so a forgotten `return` is still an error wherever the type that is asked
 > for has no `null`.
 
 ### <a id="t1-5"></a>**T1.5** `never`: functions that do not return
