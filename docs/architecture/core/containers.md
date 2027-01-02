@@ -57,8 +57,7 @@ it only ever holds that record, and "what a slot of `K` gives" once two meet (`c
   at the write, or at the put where an import writes, or at the import where one import writes what another puts.
 - Where the receiver may be of several types that are stored as one, as `string[] | K[]`, a test for `string[]` shows what
   it holds and not which it is, since a `K[]` passes too. A value, an entry or a key that is stored there has to go into every
-  one of the types (`lists.vl:intoEach`), and the fault names one that doesn't take it. A `readonly` one among them
-  refuses every write.
+  one of the types (`lists.vl:intoEach`), and the fault names one that doesn't take it. A `readonly` one refuses all.
 
 **Several layouts.** A slot that is given records of several types is one plain reference. After the walk,
 `compiler/core/unit.vl` finds every read, write, index, length and `push` on such a value and turns it into a call of a
@@ -268,7 +267,7 @@ into. A layout whose part the field's storage can't hold or convert is another m
 - An error that comes or goes with how a type is stored, but for a method of one of several lists (Gaps).
 - A value in a list, map or set that its own type doesn't take, written past a test for another type stored as one with it.
 - A new value that one holder has at one type and another holder at a second.
-- A record literal at a member of its place that lacks one of its fields, in a list too ([T4.4](../../spec/records.md#t4-4)).
+- A record literal at a member of its place that lacks one of its fields ([T4.4](../../spec/records.md#t4-4); two Gaps).
 - A number read from a map, or asked of a set through a view, as another type than it is stored as, or than the view gives it.
 - A map or set of a nominal type whose keys are stored, hashed or compared in another way than its base's.
 - A part of a value written out in a `==` that is made at another type than the rest was judged by, or is cut.
@@ -299,6 +298,7 @@ directly. Random values of one type are compared, and used as keys, where the an
 - `has`, `add` and `delete` on one of several sets of records are refused as not built.
 - A record literal for a parameter with type parameters is made before its place is known, and keeps a field that its member
   lacks where `checkFields` can't see it: at a field left out, or at what a variable or a call gives. Making it later ends this.
+- So does a literal inside one that several members can be, where their types for the field differ, or in a lambda there.
 - A test of a record or a list that holds a container of a nominal type, as `{ m: N | B }` for `{ m: B }`, takes it for a
   `B`. A read of it can then trap, and a write put in what `N` does not hold.
 - A write to or `delete` on `Map<string, C> | Map<string, C | null>` out of a slot is refused, as not built or for a null

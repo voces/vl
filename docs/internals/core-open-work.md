@@ -7,7 +7,7 @@ it could. Each entry names a program that shows it. A case is under `tests/cases
 
 ### Silent wrong answers
 
-25 rows: 3 in ordinary code, 14 in rare code, and 8 that wait for a rule on the names of `new` types. The kind goes by the
+26 rows: 3 in ordinary code, 15 in rare code, and 8 that wait for a rule on the names of `new` types. The kind goes by the
 program that one has to write to meet the fault. The order is the order of repair. Those of hexadecimal numbers and of literals
 in a join are in the last table of this page.
 
@@ -22,6 +22,7 @@ in a join are in the last table of this page.
 | rare | a record with an empty list, or a `new` type whose argument a call left open, beside a record without that field, or a text or a number: the test for its type is false ([T6.1a](../spec/records.md#t6-1a)) | `const b = if q { { v: [] } } else { { k: "s" } }`, `if b is { v: i32[] } { b.v } else { y }` for `y: string[]` gives `y`. So with `if q { mk() } else { "s" }` and `b is N<i32>`, for `type N<T> = new { v: T[] }` and `mk<T>(): N<T>` | write the type of `b` |
 | rare | a whole number for a type parameter that also types a lambda in the call stays an `i32`, though the function puts it in an `i64` ([T9.5a](../spec/functions.md#t9-5a)) | `ap(2147483647, (v) => v)` for `function ap<T>(x: T, f: (t: T) => T): i64 { const y: i64 = x; return x * 2 }` gives -2 | `ap<i64>(…)` |
 | rare | a record written out for a generic function is accepted with a field that its member lacks, where it leaves out a field of the member that has them all, or where a variable, a call or a lambda gives what shows it ([T4.4](../spec/records.md#t4-4)) | `g({ c: "a", t: 1 }, 1)` for `function g<T>(u: Full<T> \| Less<T>, x: T)`, `type Full<T> = { c: "a", t: i32, v: T }` and `type Less<T> = { c: "a" } \| { c: "b", v: T }`: `t` is lost | leave the field out |
+| rare | a record inside a record is accepted with a field that its member lacks, where the outer one fits several members whose types for it differ, or in the result of a lambda there ([T4.4](../spec/records.md#t4-4)) | `{ k, o: { v: x, n: 2 } }` for a `k: "a"` and an `x: i32` at `{ k: "a", o: In } \| { k: "b", o: In \| null }`, `type In = { v: i32 } \| { v: i64, n: i32 }`: `n` is lost | write the tag in the record |
 | rare | a number written out in a record for a generic function counts as an `i32` where the members of a union differ in its type, also where only one that has it as an `f64` declares all of the fields ([T3.1a](../spec/types.md#t3-1a)) | `g({ v: 4, x: "s" })` for `type U<T> = { v: f64, x: T } \| { v: i32 }` and `function g<T>(u: U<T>): boolean { return u is { x: T } }` is false | `g({ v: 4.0, x: "s" })` |
 | rare | a call that leaves a type parameter open is accepted where nothing expects its result at another type, though the body returns what another member of the union took (T9.6) | `G(5)` for `function G<A>(v: A \| i32): A { return v }` gives the 5 | `function G(v: i32): i32` |
 | rare | a type test gives a `readonly` list in a field back as one to write, so a function can change a constant ([T6.2](../spec/records.md#t6-2)) | `if u is O { u.l.push(9) }` for `type O = { readonly l: i32[] }`, `u: {} \| O` and a record of type `{ readonly l: readonly i32[] }` given as `{}` | `readonly i32[]` in `O` |
