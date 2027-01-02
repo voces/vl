@@ -240,6 +240,31 @@ function brokenRereads(sh: (cmd: string) => string, dir: string): string[] {
   return if said == want { [] } else { ["bodies read back in turn: \{said}"] }
 }
 
+// A module whose function has one inside that calls itself in a lambda. After an edit of the file that imports it, that
+// file alone is walked.
+function brokenSelfCalls(sh: (cmd: string) => string, dir: string): string[] {
+  writeText(
+    "\{dir}/tree.vl",
+    "import { some } from \"std:array\"
+export type Part = { chosen: boolean, parts: Part[] }
+export function holds(all: Part[]): boolean {
+  const isOne = (p: Part): boolean => p.chosen || p.parts.some((x) => isOne(x))
+  return all.some(isOne)
+}
+",
+  )
+  const top = "import { holds } from \"./tree\"\nprint(holds([{ chosen: false, parts: [] }]))\n"
+  writeText("\{dir}/self.vl", top)
+  sh("\"$VL_RUN\" check self.vl 2>&1")
+  writeText("\{dir}/self.vl", top + "print(1)\n")
+  const walked = trim(
+    sh(
+      "VL_WALK_LOG=log \"$VL_RUN\" check self.vl > /dev/null 2>&1; LC_ALL=C sort log",
+    ),
+  )
+  return if walked == "self.vl" { [] } else { ["beside a function that calls itself in a lambda: walked `\{walked}`"] }
+}
+
 // What went wrong of the steps, on compiler `wasm` run by `vl`, in the empty folder `dir`.
 export function brokenRecords(vl: string, wasm: string, dir: string): string[] {
   const out: string[] = []
@@ -293,6 +318,7 @@ export function brokenRecords(vl: string, wasm: string, dir: string): string[] {
     }
   }
   out.push(...brokenRereads(sh, dir))
+  out.push(...brokenSelfCalls(sh, dir))
   // The files' names in what they say follow from the folder that a command runs in, and from the
   // entry's (E8.2).
   writeText(
