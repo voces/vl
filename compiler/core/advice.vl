@@ -934,6 +934,7 @@ export function startNote(
   }
   const gives = resultNote(ts, to, ix, a)
   if gives != "" { return gives }
+  if to == I32 && from == I64 { return grownNote(ix, a) }
   if to != F32 || from != F64 { return "" }
   const e = nodeOr(ix)
   if e is Index { return listStartNote(e.idxArr, a) }
@@ -953,6 +954,68 @@ export function startNote(
     + ": f32 = "
     + literalText(d.letInit)
     + "`"
+}
+
+// That the variable at `ix` is an `i64` because another use puts it in one, and how it stays an `i32`.
+function grownNote(ix: i32, a: Around): string {
+  const d = declOf(ix, a.uses)
+  if !(d is LetDecl) || d.letType >= 0 || declExported(a.uses[ix]) { return "" }
+  const start = literalText(d.letInit)
+  if !isWhole(start) || !isExactIn(start, I32) { return "" }
+  let by = ""
+  for u, i in a.uses {
+    if u != a.uses[ix] { continue }
+    const long = longBy(i, a)
+    if by == "" { by = long }
+    // Any other use may hand it on to a calculation, which can wrap in an `i32`.
+    if long == "" && i != ix && !endsAt(i, a) { return "" }
+  }
+  if by == "" { return "" }
+  const name = "`" + d.letName + "`"
+  return " — "
+    + name
+    + " has no type, and "
+    + by
+    + " makes it an `i64`: write `"
+    + d.letKw
+    + " "
+    + d.letName
+    + ": i32 = "
+    + start
+    + "`"
+}
+
+// Whether the number at `i` goes no further than its use: it is compared or printed. An index may be the key of a map, which keeps it.
+function endsAt(i: i32, a: Around): boolean {
+  const n = nodeOr(holderOf(a, i))
+  if n is BinExpr {
+    return ["==", "!=", "<", "<=", ">", ">="].includes(n.binOp)
+  }
+  return isPrinted(i, a)
+}
+
+// What puts the value at `i` in an `i64` that is written: the result of a function, a variable or a parameter, or "".
+function longBy(i: i32, a: Around): string {
+  const h = holderOf(a, i)
+  const n = nodeOr(h)
+  const isLong = (t: i32) => t >= 0 && codeText(t) == "i64"
+  if n is LetDecl {
+    return if isLong(n.letType) { "`" + n.letName + "`" } else { "" }
+  }
+  if n is Call {
+    const f = declOf(n.callFn, a.uses)
+    const p = if f is FuncDecl { nodeOr(f.fnParams.get(n.callArgs.indexOf(i)) ?? -1) } else { null }
+    return if f is FuncDecl && p is Param && isLong(p.parType) { "the call of `" + f.fnName + "`" } else { "" }
+  }
+  // The parser puts what follows `=>` in a block without a place.
+  if !(n is RetStmt) && !(n is Block && n.pos < 0) { return "" }
+  let at = h
+  while at >= 0 && !(nodeAt(at) is FuncDecl) { at = holderOf(a, at) }
+  const f = nodeOr(at)
+  if !(f is FuncDecl) || !isLong(f.fnRet) { return "" }
+  const v = nodeOr(holderOf(a, at))
+  const name = if v is LetDecl { v.letName } else { f.fnName }
+  return if name == "" { "a function that returns it" } else { "the result of `" + name + "`" }
 }
 
 function isLiteralF32(text: string): boolean {
