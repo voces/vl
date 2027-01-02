@@ -1,4 +1,4 @@
-# Runs fetch.vl in the new directory $1, built with the `vl` $2 and the compiler $3: natively, and then under Node, with the
+# Runs fetch.vl in the new directory $1, built with the `vl` $2 and the compiler $3, or its own where that is empty: natively, and then under Node, with the
 # server fetch.mjs and certificates of an issuer that is made here.
 set -e
 here=$PWD
@@ -27,14 +27,14 @@ cd "$1"
   mkfifo in
   node "$here/tests/vl-seed/net/fetch.mjs" . < in &
   exec 9> in
-  (cd "$here" && "$2" build tests/vl-seed/net/fetch.vl --target=linux-x64 -o "$1/fetch" --compiler "$3")
+  (cd "$here" && "$2" build tests/vl-seed/net/fetch.vl --target=linux-x64 -o "$1/fetch" ${3:+--compiler "$3"})
   for _ in $(seq 200); do [ -s ports ] || sleep 0.05; done
 } > log 2>&1
 read -r one two rest < ports
 # As from a program that ignores the end of others, of which the system keeps no exit codes then.
 SSL_CERT_FILE=ca.pem timeout 60 bash -c 'trap "" CHLD; exec ./fetch "$@"' - $one $two $rest | tee native
 cd "$here"
-"$2" run --engine=node tests/vl-seed/net/fetch.vl --compiler "$3" -- $one $two > "$1/node" 2>&1
+"$2" run --engine=node tests/vl-seed/net/fetch.vl ${3:+--compiler "$3"} -- $one $two > "$1/node" 2>&1
 echo "what differs under Node:"
 sed -E "/^secure, the first/,\$d; s/: (22|28|29|73) .*/: \1/" "$1/native" | diff - "$1/node"
 echo "where the loader only reports:"
