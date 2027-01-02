@@ -1,0 +1,116 @@
+// Has what reads a copy of a variable read the variable, as long as that still holds the value: the parts of an object that
+// `melt` holds in variables are read by way of a copy each time. A copy takes a register, and an instruction to make it.
+import { some } from "std:array"
+import {
+  IrFn,
+  IrNode,
+  OVar,
+  Opnd,
+  RCopy,
+  SAssign,
+  SLet,
+  SLoop,
+  irNodeWith,
+  irNodeWrites,
+  irPushBodies,
+  ovOf,
+} from "../ir"
+import { irWrittenIn } from "../ir_defuse"
+import { dropUnread, teedIn } from "./indexes"
+
+// `of` has by variable which one it copies, -1 for none, and `at` how often that one had been written by then. `writes`
+// counts that for each variable. `wrote` lists the variables written so far, in order.
+type Copies = {
+  f: IrFn,
+  of: i32[],
+  at: i32[],
+  writes: i32[],
+  wrote: i32[],
+  // How many statements write each variable, a parameter's start counted.
+  total: i32[],
+  // What a "tee" writes, which `irNodeWrites` doesn't say: nothing is known of those.
+  teed: Set<i32>,
+}
+
+// The variable that `n` copies, or -1.
+function copiedBy(n: IrNode): i32 {
+  const o = if n is SAssign { n.asSrc } else if n is SLet && n.lRhs is RCopy { n.lRhs.cpV } else { null }
+  return if o is OVar { o.ov } else { -1 }
+}
+
+export function readCopied(f: IrFn) {
+  if !f.irNodes.some((n) => copiedBy(n) >= 0) { return }
+  const s: Copies = {
+    f,
+    of: f.irVars.map((_) => -1),
+    at: f.irVars.map((_) => 0),
+    writes: f.irVars.map((_) => 0),
+    wrote: [],
+    total: f.irVars.map((_) => 0),
+    teed: teedIn(f),
+  }
+  for v in f.irParams { s.total[v] += 1 }
+  const all = [f.irBody]
+  while all.length > 0 {
+    for id in all.pop() ?? [] {
+      for v in irNodeWrites(f.irNodes[id]) { s.total[v] += 1 }
+      irPushBodies(f, id, all, [])
+    }
+  }
+  s.walk(f.irBody)
+  dropUnread(f)
+}
+
+// The variable to read for `v` here.
+function first(self: Copies, v: i32): i32 {
+  const w = self.of[v]
+  return if w >= 0 && self.writes[w] == self.at[v] { w } else { v }
+}
+
+function written(self: Copies, v: i32) {
+  self.of[v] = -1
+  self.writes[v] += 1
+}
+
+// Notes that `v` holds what `w` does.
+function reads(self: Copies, v: i32, w: i32) {
+  self.of[v] = w
+  self.at[v] = self.writes[w]
+}
+
+function walk(self: Copies, body: i32[]) {
+  const f = self.f
+  for id in body {
+    // What the loop writes is another value in its next turn.
+    if f.irNodes[id] is SLoop {
+      for v in irWrittenIn(f, id).keys() { self.written(v) }
+    }
+    const readAs = (o: Opnd): Opnd => if o is OVar && o.ov >= 0 && self.first(o.ov) != o.ov { ovOf(self.first(o.ov)) } else { o }
+    const n = irNodeWith(f.irNodes[id], { omAt: readAs }) ?? f.irNodes[id]
+    f.irNodes[id] = n
+    const bodies: i32[][] = []
+    irPushBodies(f, id, bodies, [])
+    for b in bodies {
+      const from = self.wrote.length
+      self.walk(b)
+      // Nobody behind it knows which way the program came.
+      for v in self.wrote.slice(from, self.wrote.length) { self.written(v) }
+    }
+    for v in irNodeWrites(n) {
+      self.written(v)
+      self.wrote.push(v)
+    }
+    const from = copiedBy(n)
+    const to = if n is SAssign { n.asDst } else if n is SLet { n.lDst } else { -1 }
+    if from < 0
+      || to == from
+      || self.teed.has(from)
+      || self.teed.has(to)
+      || f.irVars[from].vRep != f.irVars[to].vRep {
+      continue
+    }
+    // The one that is written once goes, if nothing reads it any more.
+    if self.total[to] == 1 { self.reads(to, from) }
+    else if self.total[from] == 1 { self.reads(from, to) }
+  }
+}
