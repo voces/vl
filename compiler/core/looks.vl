@@ -674,7 +674,10 @@ function layoutLook(
         const ask = { t: heldAt(ts, has), x: y.kids[i], by: "is" }
         if !fits(ts, ask) { parts.push({ at: stored.indexOf(f), ask }) }
       }
-      sets.push(parts)
+      // What says at once that the value doesn't pass comes first.
+      const asked = tellingParts(ts, own, all, x, parts, stored)
+      const isLeaf = (p: PartAsk) => isFlat(ts, p.ask.t)
+      sets.push(asked.filter(isLeaf).concat(asked.filter((p) => !isLeaf(p))))
     } else {
       const parts = entryAsks(ts, n.kids, y.kids)
       if parts.length == 0 { return { how: "yes" } }
@@ -694,6 +697,43 @@ function layoutLook(
   if sets.length > 0 { return { how: "parts", sets } }
   if entries.length > 0 { return { how: "entries", sets: entries } }
   return if asks.length > 0 { { how: "each", asks } } else { { how: "no" } }
+}
+
+// Those of `parts`, what a test for `x` asks of the fields `stored` of a record of layout `own`, that tell alone which member
+// of `all` the record is, where each of these either is an `x` or differs from it in a field without parts of its own. All
+// of `parts` where not.
+function tellingParts(
+  ts: Types,
+  own: i32,
+  all: i32[],
+  x: i32,
+  parts: PartAsk[],
+  stored: string[],
+): PartAsk[] {
+  const others: i32[] = []
+  for m in all {
+    const t = slotType(ts, ownOf(ts, m))
+    if !layoutsIn(ts, t).includes(own) { continue }
+    if isNew(ts, t) || holdsFunc(ts, t) { return parts }
+    const v = answer(ts, [t], t, [x])
+    if v == MAY_FIT { return parts }
+    if v == NEVER_FITS { others.push(t) }
+  }
+  const out: PartAsk[] = []
+  let left = others
+  for p in parts {
+    if !isFlat(ts, p.ask.t) { continue }
+    const rest = left.filter((t) => {
+      const n = typeAt(ts, structure(ts, t))
+      const k = n.names.indexOf(stored[p.at])
+      return k < 0 || tests(ts, n.kids[k], p.ask.x) != NEVER_FITS
+    })
+    if rest.length < left.length {
+      out.push(p)
+      left = rest
+    }
+  }
+  return if others.length > 0 && left.length == 0 { out } else { parts }
 }
 
 // The literals among `all` that are stored as `own` is and are none of `xs`. Beside a `new` type of their base, only
@@ -956,6 +996,26 @@ export function byReference(ts: Types, l: Look): i32[] | null {
   const one = if l.how == "maybe" && !l.takesNull { l.then } else { l }
   if one.how != "one" { return null }
   return if one.literals.every((t) => typeAt(ts, t).form == "strLit") { one.literals } else { null }
+}
+
+// Whether a value passes `l` in one way at most, by parts that say so without a look into parts of their own.
+export function areApart(ts: Types, l: Look): boolean {
+  if l.how == "arms" { return l.arms.every((w) => areApart(ts, w.then)) }
+  if l.how == "layouts" { return l.ways.every((w) => areApart(ts, w.then)) }
+  if l.how == "maybe" { return areApart(ts, l.then) }
+  if l.how == "each" { return l.asks.length == 1 }
+  if l.how == "entries" { return l.sets.length == 1 }
+  if l.how != "parts" { return true }
+  const differ = (p: PartAsk, q: PartAsk) => p.at == q.at
+    && isFlat(ts, p.ask.t)
+    && tests(ts, p.ask.x, q.ask.x) == NEVER_FITS
+    && tests(ts, q.ask.x, p.ask.x) == NEVER_FITS
+  for a, i in l.sets {
+    for b in l.sets.slice(0, i) {
+      if !a.some((p) => b.some((q) => differ(p, q))) { return false }
+    }
+  }
+  return true
 }
 
 // The tests that `l` hands parts of a value to.

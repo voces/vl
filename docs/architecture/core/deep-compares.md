@@ -1,4 +1,4 @@
-# Comparing values that hold their own type (`core-deep-compares`)
+# Comparing and testing values that hold their own type (`core-deep-compares`)
 
 [Architecture](../README.md) › [`core`](README.md) › `core-deep-compares`
 
@@ -13,6 +13,7 @@ So both end for every value, in a stack that doesn't grow with it, and equal key
 - `compiler/core/equals.vl`: the functions for the parts ([containers](containers.md)).
 - `compiler/core/deep.vl`: the forms of those functions for values that hold others of their own type.
 - `compiler/core/tracks.vl`: the walk that finds pairs that come again.
+- `compiler/core/tested_rings.vl`: the same for type tests.
 
 ## The groups
 
@@ -76,6 +77,18 @@ are stored:
   same share of the count for its key and its value, and a map with more entries than are left is not looked into
   (`deep.vl:inShares`).
 
+## A type test
+
+A test by `is` asks the parts of a value with tests of their own, which can lead back to it (`tested_rings.vl:testsInRings`).
+It is a compare of a value with itself: a kind is a test, and a pair counts as passed while it waits. A test never
+comes here where a literal tells the records of its union apart, as `kind` does: `looks.vl:tellingParts` asks that alone.
+
+A test may wait in the list only where its answer is that of all its parts together (`looks.vl:areApart`). In a union where
+one part may pass in several ways, a no to one way isn't the answer. If a ring has such a test, all of its tests call each
+other and keep what they know: one met again passes, a no is final, and those that passed since one failed are forgotten
+(Pierce, 2002, 21.9). They keep nothing before some thousands of tests or `OPEN` calls, and stop searching while
+searches cost more than the tests, so a tree costs little more than its calls.
+
 ## One object
 
 An object and itself are equal without a look inside, also where a function is in it (`equals.vl:isOneWithItself`).
@@ -96,12 +109,15 @@ the parts, as `showAlike` doesn't foretell what those find.
 
 ## How it is checked
 
+`tests/vl/core/linked/tested_rings.vl` tests rings, chains and shared parts.
 `tests/vl/core/linked/equals.vl` compares chains, trees, shared parts and rings of many lengths. Random graphs are held
 against a model that lowers the answer of each pair of nodes until nothing changes, also with counts so small that every
 compare goes through the list and every hash is cut.
 
 ## Gaps
 
+- A test whose ring has one where a part may pass in several ways takes stack for each link, so a chain of some 100,000
+  such records stops the program.
 - Objects whose plain fields and sizes are all alike share a bucket, in a ring or not, so a compare takes time that
   grows with the number of links times the number of such objects: about 70 ms for 3,000 with three links each, a second
   for 10,000, and half a minute for 1,000 lists of 1,000 links each.

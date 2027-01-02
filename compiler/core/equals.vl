@@ -107,7 +107,13 @@ import {
   structure,
   typeKey,
 } from "./shapes"
-import { Layouts, repType, storageOf } from "./storage"
+import { Layouts, TestRings, repType, storageOf } from "./storage"
+import {
+  severalFunctions,
+  takenIn,
+  testFunctions,
+  testsInRings,
+} from "./tested_rings"
 import { asPlain, pair, sameObject } from "./tests"
 import { topFunction, trackedWalk } from "./tracks"
 import { heldAt, openedType } from "./types"
@@ -394,7 +400,10 @@ export function withEquals(
       break
     }
   }
-  if made.length == 0 { return all }
+  g.rings = testsInRings(ts, ls, g)
+  if made.length == 0 && g.rings.waits.length + g.rings.several.length == 0 {
+    return all
+  }
   const deep: Instance[] = []
   const again: Set<string> = Set()
   // A value in a box, or that may be null, is told apart before its parts are, so its compare is no part of a ring.
@@ -409,7 +418,7 @@ export function withEquals(
   for keys in ringsIn(joined, false, isWhole) {
     kinds.push(...kindsOf(keys, wanted))
   }
-  for i in inRing(run, ls, kinds, wanted) { add(i) }
+  for i in inRing(run, ls, kinds, wanted, g.rings, all[0]) { add(i) }
   for keys in ringsIn(mixed, true, (_key) => true) {
     const all_ = kindsOf(keys, wanted)
     for k in all_ {
@@ -560,11 +569,18 @@ function inRing(
   ls: Layouts,
   kinds: Kind[],
   wanted: Map<string, Wanted>,
+  tests: TestRings,
+  by: Instance,
 ): Instance[] {
-  const first = if kinds.length == 0 { null } else { wanted[kinds[0].key] }
-  if first == null { return [] }
-  const by = first.by
-  const ring = ringOfKinds(run.ts, kinds, mayLink(run.ts, ls, kinds))
+  if kinds.length + tests.waits.length + tests.several.length == 0 { return [] }
+  const linked = mayLink(run.ts, ls, kinds)
+  // A test is one of a value with itself.
+  const asked: Kind[] = []
+  for key, a in tests.waits {
+    const t = takenIn(run.ts, a)
+    asked.push({ key, takes: [t, t], as_: key })
+  }
+  const ring = ringOfKinds(run.ts, kinds.concat(asked), linked)
   // Two functions for the same layouts, compared the same way, are one.
   const had: Map<string, string> = Map()
   for kind in kinds {
@@ -595,6 +611,29 @@ function inRing(
       out.push(i)
       out.push(compareFromOutside(run, ring, kind, k, x.by))
     }
+  }
+  for kind, k in asked {
+    const a = tests.waits[kind.key]
+    if a == null { continue }
+    out.push(glimpseFunction(run, ls, kind.takes[0], by))
+    out.push(...testFunctions(run, ring, kind, kinds.length + k, a, by))
+  }
+  let several = 0
+  for key, a in tests.several {
+    const t = takenIn(run.ts, a)
+    out.push(glimpseFunction(run, ls, t, by))
+    out.push(
+      ...severalFunctions(
+        run,
+        ring,
+        key,
+        several,
+        a,
+        glimpseKey(run.ts, ls, t),
+        by,
+      ),
+    )
+    several += 1
   }
   return out
 }

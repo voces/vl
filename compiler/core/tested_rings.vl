@@ -1,0 +1,414 @@
+// Type tests on values that hold others of their own type, as the records of a chain do. The functions that such a test
+// calls for the parts of the value lead back to themselves (`boxes.vl:lookFunction`). Each goes through the count and the
+// list of the compares (`deep.vl`), as a value and a question that are asked again change no answer: so a test ends for a
+// value that holds itself, and the stack doesn't grow with the value.
+
+import {
+  Callee,
+  assign,
+  call,
+  imm,
+  let_,
+  local,
+  loop,
+  param,
+  readGlobal,
+  stmt,
+  unless,
+  when,
+  writeGlobal,
+} from "./code"
+import {
+  KIND,
+  Kind,
+  Ring,
+  asksAll,
+  calc,
+  deepInstance,
+  enterDeep,
+  holds,
+  isSame,
+  itemAt,
+  itemOf,
+  keysInRings,
+  numberIn,
+  objectIn,
+  ringsIn,
+  takesEach,
+  written,
+} from "./deep"
+import { give } from "./by_layout"
+import { kindOf } from "./fits"
+import { Glance } from "./glance"
+import { inside, lengthOf, sizeAt } from "./lists"
+import { areApart, askKey, asksIn, isPlainLook, lookOf } from "./looks"
+import { Instance, newReader } from "./record"
+import { isBox, unionOf } from "./shapes"
+import { Ask, Layouts, TestRings } from "./storage"
+import { BOOL, I32, NULL, Types } from "./table"
+import { split } from "./joins"
+import { listOf } from "./types"
+import { isNull, present } from "./unions"
+import { Opnd, ovOf } from "../ir"
+import { Run, Walk, heldAs, lasting, mayBeNull, newWalk } from "./values"
+
+// The variable that holds how many calls of the group are open around the test of a part.
+const DEPTH = "test depth"
+
+// The function that does what test `key` says, one that tests call for a part, and the form that takes how deep it is.
+export function testBodyKey(key: string): string { return "body of " + key }
+
+export function testPartKey(key: string): string { return "part by " + key }
+
+// The tests that the program asks, with those of parts, which lead back to themselves.
+export function testsInRings(ts: Types, ls: Layouts, g: Glance): TestRings {
+  const next: Map<string, string[]> = Map()
+  const apart: Set<string> = Set()
+  const asks: Map<string, Ask> = Map()
+  const todo = g.tests.values()
+  while todo.length > 0 {
+    const a = todo.pop()
+    const key = askKey(ts, a)
+    if asks.has(key) { continue }
+    asks[key] = a
+    const l = lookOf(ts, ls, a)
+    if isPlainLook(l) { continue }
+    const parts = asksIn(l)
+    for q in parts { todo.push(q) }
+    next[key] = parts.map((q) => askKey(ts, q))
+    if areApart(ts, l) { apart.add(key) }
+  }
+  const out: TestRings = { waits: Map(), several: Map() }
+  const round = keysInRings(next)
+  for keys in ringsIn(next, false, (key) => round.includes(key)) {
+    // All tests of a ring keep what they know in one way.
+    const to = if keys.every((key) => apart.has(key)) { out.waits } else { out.several }
+    for key in keys {
+      const a = asks[key]
+      if a != null { to[key] = a }
+    }
+  }
+  return out
+}
+
+function body(a: Ask, key: string): Callee {
+  return {
+    key: testBodyKey(key),
+    host: false,
+    back: false,
+    params: [a.t],
+    result: BOOL,
+  }
+}
+
+// The functions of test `a`, the kind numbered `k` of ring `r`: as others call it, as the tests of `r` call it for a part,
+// and as the walk of the ring does.
+export function testFunctions(
+  run: Run,
+  r: Ring,
+  kind: Kind,
+  k: i32,
+  a: Ask,
+  by: Instance,
+): Instance[] {
+  const ts = run.ts
+  const deep = deepInstance(kind.key, kind.takes, BOOL, by)
+  const w = newWalk(run, deep)
+  const vals = kind.takes.map((t) => ovOf(param(w.b, t)))
+  const depth = ovOf(param(w.b, I32))
+  const inner = enterDeep(w, r, kind.key, vals, depth)
+  const of_ = kind.takes[0]
+  if !isBox(ts, of_) && kindOf(ts, of_).form == "list" {
+    takesEach(w, r, kind.key, vals, depth, lasting(w, sizeAt(w, of_, vals[0])))
+  }
+  writeGlobal(w.b, DEPTH, I32, inner)
+  const own = lasting(w, heldAs(w, vals[0], kind.takes[0], a.t))
+  give(w, let_(w.b, BOOL, call(w.b, body(a, kind.key), [own])))
+  const part = newReader(testPartKey(kind.key), by, [a.t], BOOL)
+  const p = newWalk(run, part)
+  const v = ovOf(param(p.b, a.t))
+  const some_ = nullFirst(p, a, kind.key, v)
+  const had = lasting(p, readGlobal(p.b, DEPTH, I32))
+  const to: Callee = {
+    key: deep.key,
+    host: false,
+    back: false,
+    params: deep.params,
+    result: BOOL,
+  }
+  const is_ = lasting(p, let_(p.b, BOOL, call(p.b, to, [some_, some_, had])))
+  writeGlobal(p.b, DEPTH, I32, had)
+  give(p, is_)
+  const whole = newReader(kind.key, by, [a.t], BOOL)
+  const q = newWalk(run, whole)
+  const x = ovOf(param(q.b, a.t))
+  const other = nullFirst(q, a, kind.key, x)
+  // A test of another ring may ask it.
+  const before = lasting(q, readGlobal(q.b, DEPTH, I32))
+  const got = lasting(q, asksAll(q, r, k, [other, other]))
+  writeGlobal(q.b, DEPTH, I32, before)
+  give(q, got)
+  return [written(q, whole), written(p, part), written(w, deep)]
+}
+
+// The type of the objects that test `a` is asked of.
+export function takenIn(ts: Types, a: Ask): i32 {
+  return if mayBeNull(ts, a.t) { split(ts, a.t, NULL).no } else { a.t }
+}
+
+// `v` where it isn't null. Null is no object to keep: what the test says of it is asked at once.
+function nullFirst(w: Walk, a: Ask, key: string, v: Opnd): Opnd {
+  if !mayBeNull(w.ts, a.t) { return v }
+  when(w.b, isNull(w, v, a.t), () => {
+    give(w, let_(w.b, BOOL, call(w.b, body(a, key), [v])))
+  })
+  return lasting(w, present(w, v, a.t).op)
+}
+
+// What is known of the tests of `TestRings.several` and the objects that each is asked of: those that are being done or
+// that passed since, and those that failed. Each has three variables: the items, the first of each bucket (`heads`) and
+// the next one of an item's bucket, which count from 1.
+type Known = { items: string, heads: string, next: string }
+
+const PASSED: Known = {
+  items: "tests passed",
+  heads: "passed heads",
+  next: "passed next",
+}
+
+const FAILED: Known = {
+  items: "tests failed",
+  heads: "failed heads",
+  next: "failed next",
+}
+
+// How many tests are asked before what they say is kept, and how many may be open. A tree costs no more than its tests.
+const FREE = 20000
+
+const OPEN = 100
+
+const ASKED = "tests asked"
+
+const BUCKETS = 16384
+
+// How many steps of a search each test pays for. Where values look alike and a search is long, most tests are asked without
+// one, unless more than `DEEP` are open.
+const STEPS = "test steps"
+
+const PAYS = 4
+
+const DEEP = 1000
+
+// The functions of such a test `a`, the kind numbered `k`, as others call it and as those tests call it for a part. One that
+// is met again on its way counts as a yes, and so does one that passed (Pierce, "Types and Programming Languages", 21.9): a
+// value fails only for what it holds. So a no is final, and where one fails, those that passed since don't count.
+// `code` is the function that gives a number for a value (`equals.vl:glimpse`).
+export function severalFunctions(
+  run: Run,
+  r: Ring,
+  key: string,
+  k: i32,
+  a: Ask,
+  code: string,
+  by: Instance,
+): Instance[] {
+  const t = takenIn(run.ts, a)
+  const whole = newReader(key, by, [a.t], BOOL)
+  const q = newWalk(run, whole)
+  const x = ovOf(param(q.b, a.t))
+  for name in [DEPTH, ASKED, STEPS] { writeGlobal(q.b, name, I32, imm(I32, 0)) }
+  for of_ in [PASSED, FAILED] {
+    writeGlobal(q.b, of_.items, r.state, heldAs(q, imm(NULL, 0), NULL, r.state))
+  }
+  const to: Callee = {
+    key: testPartKey(key),
+    host: false,
+    back: false,
+    params: [a.t],
+    result: BOOL,
+  }
+  const got = lasting(q, let_(q.b, BOOL, call(q.b, to, [x])))
+  for of_ in [PASSED, FAILED] {
+    writeGlobal(q.b, of_.items, r.state, heldAs(q, imm(NULL, 0), NULL, r.state))
+  }
+  give(q, got)
+  const part = newReader(testPartKey(key), by, [a.t], BOOL)
+  const w = newWalk(run, part)
+  const v = ovOf(param(w.b, a.t))
+  const own = nullFirst(w, a, key, v)
+  const depth = lasting(w, readGlobal(w.b, DEPTH, I32))
+  const asked = calc(w, "add", readGlobal(w.b, ASKED, I32), imm(I32, 1))
+  writeGlobal(w.b, ASKED, I32, asked)
+  const does = (): Opnd => {
+    writeGlobal(w.b, DEPTH, I32, calc(w, "add", depth, imm(I32, 1)))
+    const is_ = lasting(w, let_(w.b, BOOL, call(w.b, body(a, key), [v])))
+    writeGlobal(w.b, DEPTH, I32, depth)
+    return is_
+  }
+  const isFew = holds(
+    w,
+    "and",
+    holds(w, "lt", asked, imm(I32, FREE)),
+    holds(w, "lt", depth, imm(I32, OPEN)),
+  )
+  const none = lasting(
+    w,
+    isNull(w, readGlobal(w.b, PASSED.items, r.state), r.state),
+  )
+  when(w.b, holds(w, "and", isFew, none), () => { give(w, does()) })
+  when(w.b, none, () => {
+    for of_ in [PASSED, FAILED] { begins(w, r, of_) }
+  })
+  const left = calc(
+    w,
+    "sub",
+    calc(w, "mul", asked, imm(I32, PAYS)),
+    readGlobal(w.b, STEPS, I32),
+  )
+  const isLong = holds(
+    w,
+    "and",
+    holds(w, "lt", left, imm(I32, 0)),
+    holds(w, "lt", depth, imm(I32, DEEP)),
+  )
+  when(w.b, isLong, () => { give(w, does()) })
+  const glimpse: Callee = {
+    key: code,
+    host: false,
+    back: false,
+    params: [t],
+    result: I32,
+  }
+  const c = lasting(w, let_(w.b, I32, call(w.b, glimpse, [own])))
+  // Nothing in it leads back to it.
+  when(w.b, holds(w, "eq", c, imm(I32, 0)), () => { give(w, does()) })
+  const mixed = calc(
+    w,
+    "add",
+    calc(w, "shru", c, imm(I32, 1)),
+    imm(I32, k * 31),
+  )
+  const at = calc(w, "and", mixed, imm(I32, BUCKETS - 1))
+  const passed = lasting(w, itemsOf(w, r, PASSED))
+  const before = lasting(w, lengthOf(w, passed))
+  givesKnown(w, r, PASSED, at, k, own, 1)
+  givesKnown(w, r, FAILED, at, k, own, 0)
+  const item = itemOf(w, r, [imm(I32, k), own, own])
+  adds(w, r, PASSED, at, item)
+  const is_ = does()
+  unless(w.b, is_, () => {
+    // Each that goes is the first of its bucket.
+    loop(
+      w.b,
+      () => holds(w, "lt", before, lengthOf(w, passed)),
+      (_again, _out) => {
+        const last = calc(w, "sub", lengthOf(w, passed), imm(I32, 1))
+        itemAt(w, r, passed, last, true)
+        const nexts = numbersIn(w, PASSED.next)
+        const size = calc(w, "mul", last, imm(I32, 2))
+        setNumber(
+          w,
+          numbersIn(w, PASSED.heads),
+          numberAt(w, nexts, calc(w, "add", size, imm(I32, 1))),
+          numberAt(w, nexts, size),
+        )
+        for _n in 0 until 2 {
+          inside(
+            w,
+            listOf(w.ts, I32, false),
+            nexts,
+            calc(w, "sub", lengthOf(w, nexts), imm(I32, 1)),
+            true,
+          )
+        }
+      },
+    )
+    adds(w, r, FAILED, at, item)
+  })
+  give(w, is_)
+  return [written(q, whole), written(w, part)]
+}
+
+function numbersType(ts: Types): i32 {
+  return unionOf(ts, [listOf(ts, I32, false), NULL])
+}
+
+function numbersIn(w: Walk, name: string): Opnd {
+  const t = numbersType(w.ts)
+  return lasting(w, present(w, lasting(w, readGlobal(w.b, name, t)), t).op)
+}
+
+function numberAt(w: Walk, list: Opnd, at: Opnd): Opnd {
+  return lasting(w, inside(w, listOf(w.ts, I32, false), list, at, false).op)
+}
+
+function setNumber(w: Walk, list: Opnd, at: Opnd, to: Opnd) {
+  stmt(w.b, { bcV: list, bcIx: at })
+  stmt(w.b, { lsV: list, lsIx: at, lsSrc: to, lsProven: false })
+}
+
+// Begins what is known with nothing.
+function begins(w: Walk, r: Ring, of_: Known) {
+  const none = let_(w.b, r.list, { mlElems: [], mlIter: false })
+  writeGlobal(w.b, of_.items, r.state, heldAs(w, none, r.list, r.state))
+  const own = listOf(w.ts, I32, false)
+  const t = numbersType(w.ts)
+  const heads = let_(
+    w.b,
+    own,
+    {
+      lnLen: imm(I32, BUCKETS),
+      lnFill: [imm(I32, 0)],
+      lnOpen: false,
+    },
+  )
+  writeGlobal(w.b, of_.heads, t, heldAs(w, heads, own, t))
+  const next = let_(w.b, own, { mlElems: [], mlIter: false })
+  writeGlobal(w.b, of_.next, t, heldAs(w, next, own, t))
+}
+
+function itemsOf(w: Walk, r: Ring, of_: Known): Opnd {
+  return present(w, lasting(w, readGlobal(w.b, of_.items, r.state)), r.state).op
+}
+
+// Puts `item` first in bucket `at`, which `next` has after the next one.
+function adds(w: Walk, r: Ring, of_: Known, at: Opnd, item: Opnd) {
+  const items = lasting(w, itemsOf(w, r, of_))
+  stmt(w.b, { efRhs: { lpV: items, lpX: item } })
+  const heads = numbersIn(w, of_.heads)
+  const next = numbersIn(w, of_.next)
+  for x in [numberAt(w, heads, at), at] {
+    stmt(w.b, { efRhs: { lpV: next, lpX: x } })
+  }
+  setNumber(w, heads, at, lengthOf(w, items))
+}
+
+// Gives `says` where bucket `at` has kind `k` with object `own`.
+function givesKnown(
+  w: Walk,
+  r: Ring,
+  of_: Known,
+  at: Opnd,
+  k: i32,
+  own: Opnd,
+  says: i32,
+) {
+  const items = lasting(w, itemsOf(w, r, of_))
+  const next = numbersIn(w, of_.next)
+  const x = local(w.b, I32)
+  assign(w.b, x, numberAt(w, numbersIn(w, of_.heads), at))
+  loop(w.b, () => holds(w, "ne", ovOf(x), imm(I32, 0)), (_again, _out) => {
+    writeGlobal(
+      w.b,
+      STEPS,
+      I32,
+      calc(w, "add", readGlobal(w.b, STEPS, I32), imm(I32, 1)),
+    )
+    const m = calc(w, "sub", ovOf(x), imm(I32, 1))
+    const item = itemAt(w, r, items, m, false)
+    when(w.b, holds(w, "eq", numberIn(w, item, KIND), imm(I32, k)), () => {
+      when(w.b, isSame(w, objectIn(w, item, 0), own), () => { give(w, imm(BOOL, says)) })
+    })
+    assign(w.b, x, numberAt(w, next, calc(w, "mul", m, imm(I32, 2))))
+  })
+}
