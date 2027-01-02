@@ -28,6 +28,10 @@ const KEVENT = 0
 const ACCEPT = 0
 const CHILDREN_OF = 0
 const ABOUT_PROCESS = 0
+const PATH_OF = 0
+const USED_BY = 0
+const SYSCONF = 0
+const SYSCTL = 0
 
 // Each number of the system for an error, and behind it WASI's.
 const wasi: readonly i32[] = [
@@ -118,9 +122,10 @@ function pipeInto(two: u8[]): i64 {
 }
 
 // What `posix_spawn` is told: that a write to a pipe that nobody reads ends the program as usual, and that it gets a
-// session of its own.
+// session of its own, or takes the place of this program.
 const USUAL_SIGNALS = 4
 const OWN_SESSION = 0x400
+const IN_PLACE = 0x40
 
 // By a tied program, what ends it when this program ends, and the pipe that it waits at.
 const ties: Map<i64, { keeper: i64, pipe: i64 }> = Map()
@@ -147,14 +152,17 @@ function startIn(
   const pid = spawn(
     startBlock(paths, dir, args, env, bond),
     paths.length,
-    bond == "apart",
+    if bond == "apart" { OWN_SESSION } else { 0 },
     streams,
   )
-  if pid > 0 && bond == "tied" { tie(pid) }
-  return pid
+  const bad = if pid > 0 && bond == "tied" { tie(pid) } else { 0 }
+  if bad == 0 { return pid }
+  sys(KILL, pid, 9)
+  sys(WAIT4, pid)
+  return bad
 }
 
-function spawn(block: u8[], files: i32, isApart: boolean, streams: i64[]): i64 {
+function spawn(block: u8[], files: i32, asks: i32, streams: i64[]): i64 {
   const how = zeros(8)
   const fds = zeros(8)
   const pipes = zeros(4)
@@ -171,11 +179,10 @@ function spawn(block: u8[], files: i32, isApart: boolean, streams: i64[]): i64 {
     sys(SPAWN_ATTR_END, __bytes_address__(how))
     return r
   }
-  const flags = USUAL_SIGNALS | if isApart { OWN_SESSION } else { 0 }
-  sys(SPAWN_FLAGS, __bytes_address__(how), flags as i64)
+  sys(SPAWN_FLAGS, __bytes_address__(how), (USUAL_SIGNALS | asks) as i64)
   sys(SPAWN_USUAL, __bytes_address__(how), __bytes_address__(pipes))
-  for k in 0 until 3 {
-    const bad = sys(SPAWN_DUP2, __bytes_address__(fds), streams[k], k as i64)
+  for fd, k in streams {
+    const bad = sys(SPAWN_DUP2, __bytes_address__(fds), fd, k as i64)
     if bad < 0 { r = bad }
   }
   if inside != 0 {
@@ -208,21 +215,27 @@ function spawn(block: u8[], files: i32, isApart: boolean, streams: i64[]): i64 {
 const L_EACCES = 13
 
 // Has `pid` end when this program ends, in any way: the system has nothing for that, so a shell waits at a pipe that closes then.
-function tie(pid: i64) {
+function tie(pid: i64): i64 {
+  const t = keep("read x; kill -9 $0", digitsOf(pid))
+  if t is i64 { return t }
+  ties[pid] = t
+  return 0
+}
+// Starts a shell with the program `line`, whose `$0` is `name`, in a session of its own. Its input is a pipe that ends with this program.
+function keep(line: string, name: u8[]): { keeper: i64, pipe: i64 } | i64 {
   const p = pipe()
-  if p is i64 { return }
+  if p is i64 { return p }
   const none = openFile("/dev/null".bytes(), O_RDWR)
-  const args = [
-    "sh".bytes(),
-    "-c".bytes(),
-    "read x; kill -9 $0".bytes(),
-    digitsOf(pid),
-  ]
+  const args = ["sh".bytes(), "-c".bytes(), line.bytes(), name]
   const block = startBlock(["/bin/sh".bytes()], [], args, [], "apart")
-  const keeper = if none < 0 { none } else { spawn(block, 1, true, [p[0], none, none]) }
+  const keeper = if none < 0 { none } else { spawn(block, 1, OWN_SESSION, [p[0], none, none]) }
   close(p[0])
   if none >= 0 { close(none) }
-  if keeper < 0 { close(p[1]) } else { ties[pid] = { keeper, pipe: p[1] } }
+  if keeper < 0 {
+    close(p[1])
+    return keeper
+  }
+  return { keeper, pipe: p[1] }
 }
 function untie(pid: i64) {
   const t = ties[pid]
@@ -336,6 +349,9 @@ function endOf(pid: i64): i64 {
   return poll
 }
 
+// What watches `poll` finds it ready until someone asks it again, also once all is read.
+function askAgain(poll: i64) { waitIn(poll, zeros(12), 0) }
+
 function isOver(pid: i64): boolean {
   // `struct proc_bsdshortinfo`, also of one that nobody has asked for yet.
   const s = zeros(64)
@@ -372,8 +388,173 @@ function withAllBelow(pid: i64): i64[] {
   return out
 }
 
-// The system can't end a program with the one that started it.
-export function endWithStarter(_starter: i64 = 0) {}
+// ── what `vl` itself does ────────────────────────────────────────────────────
+
+export const PROCESSOR = 183
+export const IS_MAC = true
+
+export function ownFile(): u8[] {
+  const path = zeros(4096)
+  const n = sys(PATH_OF, sys(GETPID), __bytes_address__(path), 4096) as% i32
+  return if n < 1 { [] } else { path.slice(0, n) }
+}
+
+export function memoryUsed(): i64 {
+  // `struct rusage_info_v0`.
+  const about = zeros(96)
+  const r = sys(USED_BY, sys(GETPID), 0, __bytes_address__(about))
+  return if r < 0 { 0 } else { long(about, 64) }
+}
+
+// A number of up to eight bytes that the system has by `name`, or -1.
+function fact(name: string): i64 {
+  const size = zeros(8)
+  const into = zeros(8)
+  size[0] = 8
+  const key: u8[] = [...name.bytes(), 0]
+  const r = __system__(
+    SYSCTL,
+    __bytes_address__(key),
+    __bytes_address__(into),
+    __bytes_address__(size),
+    0,
+    0,
+    0,
+  )
+  return if r < 0 { -1 } else { long(into, 0) }
+}
+export function memoryFree(): i64 {
+  // How many hundredths of all memory the system could give away.
+  const part = fact("kern.memorystatus_level")
+  const all = fact("hw.memsize")
+  return if part < 0 || all < 0 { -1 } else { all ~/ 100 * part }
+}
+
+export function processors(): i32 {
+  // `_SC_NPROCESSORS_ONLN`
+  const n = sys(SYSCONF, 58) as% i32
+  return if n < 1 { 1 } else { n }
+}
+
+// Nothing starts from memory here, so the program is a file for a moment: a shell waits at a pipe that closes when the program has taken this one's place,
+// or this one has ended, and then removes it. The shell's first process ends at once, so the program has no child that it didn't start.
+export function become(file: u8[], argv: u8[][]): i64 {
+  __send_all__()
+  const dir = fs_temp_dir("vl-".bytes())
+  if errno != 0 {
+    for k in 1 until wasi.length step 2 {
+      if wasi[k] == errno { return -wasi[k - 1] as i64 }
+    }
+    return -L_EACCES
+  }
+  const path: u8[] = [...dir, ..."/program".bytes()]
+  const gone = (why: i64) => {
+    onPath(UNLINKAT, path)
+    onPath(UNLINKAT, dir, REMOVES_FOLDER)
+    return why
+  }
+  const fd = openFile(path, O_WRONLY | O_CREAT)
+  if fd < 0 { return gone(fd) }
+  const bad = writeAll(fd, file, 0, file.length)
+  close(fd)
+  if bad < 0 { return gone(bad) }
+  const may = letRun(path)
+  if may < 0 { return gone(may) }
+  const removes = "exec 3<&0; (read x <&3; rm -f \"$0/program\"; rmdir \"$0\") &"
+  const keeper = keep(removes, dir)
+  if keeper is i64 { return gone(keeper) }
+  sys(WAIT4, keeper.keeper)
+  const block = startBlock([path], [], argv, environment([]), "child")
+  return spawn(block, 1, IN_PLACE, [])
+}
+
+// `waitIn`, which a signal doesn't end, for so long as `millis` says, or without end where it is below 0.
+function waitOut(queue: i64, events: u8[], millis: i64): i64 {
+  const until = monotonicNanos() + millis * 1000000
+  let left = millis
+  while true {
+    const r = waitIn(queue, events, left)
+    if r != -L_EINTR { return r }
+    if millis < 0 { continue }
+    left = (until - monotonicNanos()) ~/ 1000000
+    if left < 0 { left = 0 }
+  }
+}
+
+// Above 0 where it has ended, 0 where it runs on.
+export function endsWithin(process: i64, millis: i64): i64 {
+  const queue = endOf(process)
+  if queue < 0 { return queue }
+  const r = waitOut(queue, zeros(12), if millis < 0 { 0 } else { millis })
+  close(queue)
+  return r
+}
+
+// What another process sends and what a terminal sends look the same here, so each goes on to the other program.
+export function passStops(process: i64, passed: u8[]): i32 {
+  const queue = newPoll()
+  if queue < 0 { return 0 }
+  const action = zeros(16)
+  // The queue sees a signal that the program ignores.
+  action[0] = 1
+  for n in HEARD {
+    tell(queue, n as i64, SIGNAL, BEGIN, 0, n as i64)
+    sys(SIGACTION, n as i64, __bytes_address__(action))
+  }
+  let r = tell(queue, process, PROCESS, BEGIN, 0x80000000, 0)
+  const events = zeros(36)
+  let first = 0
+  let second = 0
+  let since: i64 = 0
+  while r >= 0 && second == 0 {
+    r = waitOut(queue, events, -1)
+    let isOver = false
+    for k in 0 until r as% i32 {
+      const n = long(events, 12 * k + 4) as% i32
+      const now = monotonicNanos() ~/ 1000000
+      if n == 0 {
+        isOver = true
+      } else if first == 0 {
+        first = n
+        since = now
+        const fd = openFile(passed, O_WRONLY | O_CREAT)
+        if fd >= 0 { close(fd) }
+        sys(KILL, process, n as i64)
+      } else if n != first || now - since >= 50 {
+        second = n
+        sys(KILL, process, 9)
+      }
+    }
+    if isOver { break }
+  }
+  close(queue)
+  action[0] = 0
+  for n in HEARD { sys(SIGACTION, n as i64, __bytes_address__(action)) }
+  return second
+}
+export function endBy(signal: i32) {
+  __send_all__()
+  sys(KILL, sys(GETPID), signal as i64)
+}
+
+// `vl run --profile` reads the registers and the memory of another program, which `tools/vl/native.vl` refuses on macOS.
+const L_ENOTSUP = 45
+export function startWatched(_file: u8[], _argv: u8[][]): i64 {
+  return -L_ENOTSUP
+}
+export function trace(
+  _request: i32,
+  _process: i64,
+  _at: i64 = 0,
+  _data: i64 = 0,
+): i64 {
+  return -L_ENOTSUP
+}
+export function registersOf(_process: i64, _count: i32): i64[] { return [] }
+export function wordsOf(_process: i64, _at: i64, _n: i32): i64[] { return [] }
+export function stateBy(process: i64, _until: i64): i32 {
+  return stateOf(process, true)
+}
 
 // What tells which signal came, and is ready from then on, so the wait for sockets ends by it too. It sees a signal whatever the
 // program does with it, and the code that the system calls for one (`arm64_mac.vl:onSignal`) has the next one end the program.
