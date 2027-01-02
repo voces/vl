@@ -58,8 +58,9 @@ ring is walked again only if a walk had relied on a name that a call turns out t
 
 **Returns of nothing.** What a `return` without a value gives in a function with no written result is decided once at the end
 of each round (`stmts.vl:givesNulls`): null if another `return` has a value, and else nothing. The result tells the next round.
-Beside a value it is refused, unless the function is a lambda whose place has a function type (`functions.vl:isWrittenPlaced`). In
-such a lambda a call of which no one knows yet what it gives counts as a value.
+Beside a value it is refused, unless the function is a lambda whose place has a function type (`functions.vl:isWrittenPlaced`). A call
+of which no one knows yet what it gives says nothing, so functions that call each other and have no `return` with a value
+all give nothing, whoever is asked first.
 
 **Results that hold themselves.** The result type of a function is the same whichever function of its ring is asked
 first, and a type that closes over its own records is told by its shape. In `function chain(n) { … return { n, next:

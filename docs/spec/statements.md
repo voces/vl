@@ -1524,8 +1524,11 @@ const halves = [8, 3].map((n) => { // an `(i32 | null)[]`
 print(halves[1]) // prints null
 ```
 
-If no `return` in it has a value, such a lambda returns nothing where a type parameter stands ([types.md
-§T1.4](types.md#t1-4)).
+If no `return` in it has a value, such a lambda returns nothing where the result type is a type parameter, alone or
+in a union ([types.md §T1.4](types.md#t1-4)).
+
+In a function with an `await`, a plain `return` is also allowed if every other `return` gives only `null`, as the awaited
+result of a function that returns nothing.
 
 **`return f()` where `f` returns nothing** is allowed in a function that returns nothing itself, or that has an `await`
 and returns a `Task<null>`. It is refused in any other, also where a plain `return` gives `null`:
@@ -1548,6 +1551,10 @@ function find(n: i32): i32 | null {
   return save() // refused: `save(…)` returns nothing, and a plain `return` gives `null`: call it on its own line, then write `return`
 }
 ```
+
+> Status: partial: `return f()` is not refused as the only `return` of a function with an `await` whose result is a
+> `Task<i32 | null>`. A lambda that another lambda returns is not seen to have a function type as its place if that type has a
+> type parameter, so a plain `return` beside a value is refused there.
 
 > Why: A plain `return` can be a mistake where others return a value, and so can a call that was thought to have a
 > result. A result type with `null`, or a place that takes `null`, says that it is meant.
