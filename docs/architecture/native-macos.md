@@ -31,6 +31,8 @@ listed as the same on both.
   `epoll` has. The end of a program is a queue of its own, which stays ready.
 - **Other programs** start by `posix_spawn`. macOS can't end a program together with the one that started it, so for a "tied" one a
   shell waits at a pipe that closes with this program, and then ends the other.
+- **Signals that the program hears** ([`host-floor`](host-floor.md)) come to a function of C, `arm64_mac.vl:onSignal`, which has the next one end the program.
+  Which one came is told by a `kqueue` that `mac.vl:hear` makes and that ends the loop's wait too, so no signal is held back.
 - **The library's stack** is the one that the system gave, by the processor's own stack pointer, which vl code
   never uses. The first code leaves itself 1 KB there, until the program has made its own (`checkProcessor`). x18, which belongs to
   macOS, is never used.

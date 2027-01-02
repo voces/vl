@@ -4,10 +4,13 @@
 //     node scripts/lib/guest.mjs run <module> <globals> [<line of standard input>...]
 //     node scripts/lib/guest.mjs vl <compiler> <globals> build <entry.vl> -o <out.wasm> [-- check <path>]...
 //
+// The tool that `build -O` starts is the program `$VL_WASM_OPT` names.
+//
 // Each command line gets a compiler of its own, on `$VL_JOBS` threads. A line `exit <code>` stands before its globals.
-import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { availableParallelism } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import process from "node:process";
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
 import { load } from "../../runtime/loader.js";
@@ -34,9 +37,12 @@ const rootOf = (file) => {
   }
 };
 
+/** How many bytes the compiler takes at once from the start of its memory. */
+const STAGED = 65536;
+
 /** Serves the command line `argv` of the compiler `e` (`compiler/cli.vl`'s `CMD_*`): its exit code, and what it said. */
 const serve = (e, argv) => {
-  let out = "", err = "";
+  let out = "", err = "", scratch = "", files = 0;
   const std = resolve("std");
   const answer = (text) => {
     push(e.cliResultPush, text ?? "");
@@ -55,8 +61,10 @@ const serve = (e, argv) => {
   for (;;) {
     const asked = e.cliNext();
     const path = textOf(e, "cliCmdPath");
-    if (asked === 0) return { code: e.cliExitCode(), out, err };
-    else if (asked === 1) {
+    if (asked === 0) {
+      if (scratch) rmSync(scratch, { recursive: true });
+      return { code: e.cliExitCode(), out, err };
+    } else if (asked === 1) {
       const found = tried(() => readdirSync(path, { withFileTypes: true }));
       for (const d of found ?? []) {
         push(e.cliDirNamePush, d.name);
@@ -74,7 +82,28 @@ const serve = (e, argv) => {
     } else if (asked === 4) out += textOf(e, "cliCmdData");
     else if (asked === 5) err += `${textOf(e, "cliCmdData")}\n`;
     else if (asked === 17) answer(tried(() => realpathSync(path)));
-    else if (asked === 23) writeFileSync(path, bytesOf(e, "buildBytes"));
+    else if (asked === 16) {
+      const bytes = tried(() => readFileSync(path));
+      e.cliBytesInReset();
+      for (let at = 0; at < (bytes?.length ?? 0); at += STAGED) {
+        const part = bytes.subarray(at, at + STAGED);
+        new Uint8Array(e.memory.buffer).set(part);
+        e.cliBytesInLoad(part.length);
+      }
+      answer(bytes && "");
+    } else if (asked === 20) answer(undefined); // No cache: nothing is found,
+    else if (asked === 21) continue; // and nothing kept.
+    else if (asked === 22) {
+      const tool = process.env.VL_WASM_OPT ?? path;
+      const ran = spawnSync(tool, textOf(e, "cliCmdData").split("\n").filter((a) => a !== ""), { stdio: "inherit" });
+      answer(ran.error ? undefined : `${ran.status ?? 1} ${tool}`);
+    } else if (asked === 23) writeFileSync(path, bytesOf(e, "buildBytes"));
+    else if (asked === 24) {
+      scratch ||= mkdtempSync(join(tmpdir(), "vl-guest-"));
+      const file = join(scratch, `${files++}`);
+      writeFileSync(file, "");
+      answer(file);
+    }
     else if (asked === 10) e.cliValidateCommit(1);
     else if (asked === 25) answer("");
     else throw new Error(`the compiler asked for command ${asked}, which scripts/lib/guest.mjs doesn't serve`);

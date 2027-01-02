@@ -275,7 +275,12 @@ function watchIn(poll: i64, how: i64, fd: i64, asks: i32, tag: i64): i64 {
 }
 
 // Reading and writing are told apart here, and are one for the caller.
-function waitIn(poll: i64, into: u8[], millis: i64): i64 {
+function waitIn(
+  poll: i64,
+  into: u8[],
+  millis: i64,
+  _hears: boolean = false,
+): i64 {
   const most = into.length ~/ 12
   const e = zeros(most * EVENT_BYTES)
   const time = zeros(16)
@@ -369,6 +374,39 @@ function withAllBelow(pid: i64): i64[] {
 
 // The system can't end a program with the one that started it.
 export function endWithStarter(_starter: i64 = 0) {}
+
+// What tells which signal came, and is ready from then on, so the wait for sockets ends by it too. It sees a signal whatever the
+// program does with it, and the code that the system calls for one (`arm64_mac.vl:onSignal`) has the next one end the program.
+let signals: i64 = -1
+const SIGNAL = -6
+function hear() {
+  signals = newPoll()
+  const main = pollHere()
+  if signals < 0 || main < 0 { stop("vl: cannot wait for signals", signals) }
+  for n in HEARD { tell(signals, n as i64, SIGNAL, BEGIN, 0, 0) }
+  tell(main, signals, TO_READ, BEGIN, 0, -1)
+  // The address, which signals wait meanwhile, and that the system goes on with a call that one interrupts.
+  const action = zeros(16)
+  putLong(action, 0, __signal_address__())
+  putLong(action, 8, 0x4002 | 2 << 32)
+  for n in HEARD { sys(SIGACTION, n as i64, __bytes_address__(action)) }
+}
+function heard(): i32 {
+  const e = zeros(EVENT_BYTES)
+  const now = zeros(16)
+  const n = __system__(
+    KEVENT,
+    signals,
+    0,
+    0,
+    __bytes_address__(e),
+    1,
+    __bytes_address__(now),
+  )
+  if n < 1 { return 0 }
+  close(signals)
+  return word(e, 0)
+}
 
 // ── sockets ──────────────────────────────────────────────────────────────────
 

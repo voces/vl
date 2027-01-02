@@ -3,8 +3,9 @@
 // Kind: lib
 // Siblings: scripts/lib/alloc-rewrite.vl only writes the counting module; this runs it and reads the counts.
 
-import { IoError, readFile, readTextFile, writeFile } from "std:fs"
+import { IoError, readFile, readTextFile, realPath, writeFile } from "std:fs"
 import { parseI64 } from "std:fmt"
+import { EnvOverride } from "std:process"
 import { split, startsWith } from "std:str"
 import { Proc, die, envOr } from "./common"
 import { spawn } from "./corpus"
@@ -34,15 +35,21 @@ export function makeCounting(from: string, to: string) {
 }
 
 // `guest.mjs` with `args`, and what it counted in the file `counted`.
-function guest(args: string[], counted: string): { ran: Proc, did: Did[] } {
+// It runs in the folder `dir`, where one is given.
+function guest(
+  args: string[],
+  counted: string,
+  dir: string = ".",
+  env: EnvOverride[] | null = null,
+): { ran: Proc, did: Did[] } {
   // Deep programs need more than V8's 1 MB of stack; the system gives 8.
+  const script = realPath(envOr("AC_GUEST", "scripts/lib/guest.mjs"))
+  if script is IoError { die("counted: no guest.mjs (\{script.msg})", 1) }
   const ran = spawn(
     envOr("VL_NODE", "node"),
-    [
-      "--stack-size=7000",
-      envOr("AC_GUEST", "scripts/lib/guest.mjs"),
-      ...args,
-    ],
+    ["--stack-size=7000", script, ...args],
+    dir,
+    env,
   )
   const text = readTextFile(counted)
   if text is IoError { die("counted: \{args.join(" ")}\n\{ran.err}", 1) }
@@ -71,18 +78,21 @@ export function runCounted(
   return { ran: r.ran, counts: r.did[0].counts }
 }
 
-// Serves each command line of `lines` with the compiler at `path` on Node, several at a time.
+// Serves each command line of `lines` with the compiler at `path` on Node, several at a time, in the folder `dir` where one is
+// given: `path` and `counted` are then whole paths.
 export function compileCounted(
   path: string,
   counted: string,
   lines: string[][],
+  dir: string = ".",
+  env: EnvOverride[] | null = null,
 ): { ran: Proc, did: Did[] } {
   const args = ["vl", path, counted]
   for l, k in lines {
     if k > 0 { args.push("--") }
     args.push(...l)
   }
-  return guest(args, counted)
+  return guest(args, counted, dir, env)
 }
 
 // The cost of a run of a counting module.

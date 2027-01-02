@@ -7,6 +7,8 @@ import {
   A0,
   A4,
   Asm,
+  S0,
+  SAME_SIGNAL,
   STACK,
   T0,
   T1,
@@ -15,6 +17,7 @@ import {
   bind,
   does,
   enter,
+  movImm,
   newLabel,
 } from "./asm"
 import { NONE } from "./machine"
@@ -32,6 +35,7 @@ import {
   LOAD_64,
   LOAD_SX32,
   LOAD_V128,
+  RET,
   SBFM,
   SP,
   STORE_64,
@@ -152,6 +156,7 @@ const FUNCTIONS: readonly Call[] = [
     "posix_spawn_file_actions_addchdir_np",
     SHORT | REASON,
   ),
+  call("", "nanosleep"),
   call("KQUEUE", "kqueue"),
   call("KEVENT", "kevent"),
   call("ACCEPT", "accept"),
@@ -227,6 +232,53 @@ function finish(a: Asm) {
   a.m.giveBack(a)
 }
 
+// The library calls this as a function of C for a signal that the program hears, with both held back meanwhile, and puts back every
+// register that C may change. It does what `system.vl:writeSignalled` does on Linux: it waits a moment, drops a repeat, and has
+// the system do the usual for both from then on. Which one came is kept by `mac.vl:heard`'s queue.
+const SAVED = 32
+function onSignal(a: Asm) {
+  const signal = own(S0)
+  put(a, withImm(SUB, true, SP, SP, 48))
+  put(a, atDisp(STORE_64, 30, SP, SAVED))
+  put(a, atDisp(STORE_64, signal, SP, SAVED + 8))
+  put(a, withImm(ADD, true, signal, 0, 0))
+  const two = (first: i64, second: i64) => {
+    for w, i in [first, second] {
+      movImm(a, T0, w)
+      put(a, atDisp(STORE_64, own(T0), SP, 8 * i))
+    }
+  }
+  const callC = (name: string) => {
+    labelTo(a, X, label(a, ADDRESSES))
+    put(a, atDisp(LOAD_64, X, X, 8 * (number(name) & 255)))
+    put(a, byReg(CALL_AT, X))
+  }
+  // Does with the signal in x0 what the two words say (`struct sigaction`).
+  const act = () => {
+    put(a, withImm(ADD, true, 1, SP, 0))
+    put(a, three(SUB, true, 2, ZR, ZR))
+    callC("sigaction")
+  }
+  two(0, SAME_SIGNAL)
+  put(a, withImm(ADD, true, 0, SP, 0))
+  put(a, three(SUB, true, 1, ZR, ZR))
+  callC("nanosleep")
+  two(1, 0)
+  put(a, withImm(ADD, true, 0, signal, 0))
+  act()
+  two(0, 0)
+  put(a, withImm(ADD, true, 0, signal, 0))
+  act()
+  // The other one of SIGINT, 2, and SIGTERM, 15.
+  movImm(a, T0, 17)
+  put(a, three(SUB, true, 0, own(T0), signal))
+  act()
+  put(a, atDisp(LOAD_64, 30, SP, SAVED))
+  put(a, atDisp(LOAD_64, signal, SP, SAVED + 8))
+  put(a, withImm(ADD, true, SP, SP, 48))
+  put(a, RET)
+}
+
 // The page for the addresses begins where the code's last one ends.
 function close(a: Asm) {
   while (MAC_CODE + a.code.length) % MAC_PAGE != 0 { a.code.push(0) }
@@ -259,6 +311,8 @@ const calls = {
   chdir: -1,
   setsid: -1,
   prctl: -1,
+  sigreturn: -1,
+  nanosleep: -1,
   // MAP_PRIVATE | MAP_NORESERVE | MAP_ANON
   privately: 0x1042,
 }
@@ -268,7 +322,9 @@ export const ARM64_MAC = armUnder(
     calls,
     isMac: true,
     constants: [
-      ...FUNCTIONS.mapIndexed((f, i) => ({ name: f.constant, value: i | f.how })),
+      ...FUNCTIONS
+        .mapIndexed((f, i) => ({ name: f.constant, value: i | f.how }))
+        .filter((c) => c.name != ""),
       { name: "HERE", value: -2 },
       { name: "REMOVES_FOLDER", value: 128 },
       { name: "O_CREAT", value: 512 },
@@ -305,6 +361,7 @@ export const ARM64_MAC = armUnder(
     system,
     // No code here starts a program by copying this one.
     sameFile: (_a) => __trap__(),
+    onSignal,
     checkProcessor,
     finish,
     close,
