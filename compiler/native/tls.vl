@@ -1,14 +1,16 @@
 // What a native program does for the `__tls_…__` functions of a host: it calls the system's OpenSSL, as `c.vl` describes. A native
 // build adds this file, as module `std:native/tls`, to each program that names one of them.
 //
+// macOS has LibreSSL instead, whose functions are the same but for the last of `names`, and which takes weaker keys.
+//
 // OpenSSL reads and writes only in memory here: `std:secure` moves the bytes, so no call waits.
 
 import { decodeUtf8Lossy } from "std:utf8"
 import { Library, call as at, functionsOf } from "std:native/c"
-import { textAt, zeros } from "std:native/linux"
+import { IS_MAC, env_get, textAt, zeros } from "std:native/linux"
 
 // Its functions that are called here, in every version from 1.1.1 on, and the index of each in `found`.
-const names = [
+const names: string[] = [
   "TLS_client_method",
   "SSL_CTX_new",
   "SSL_CTX_ctrl",
@@ -39,8 +41,9 @@ const names = [
   "ERR_clear_error",
   "ERR_get_error",
   "ERR_reason_error_string",
-  "SSL_CTX_set_options",
   "BIO_free",
+  "SSL_CTX_free",
+  ...if IS_MAC { ["SSL_CTX_load_verify_locations", "SSL_CTX_set_cipher_list"] } else { ["SSL_CTX_set_options"] },
 ]
 const METHOD = 0
 const NEW_CONTEXT = 1
@@ -72,18 +75,24 @@ const IN_MEMORY = 26
 const FORGET_ERRORS = 27
 const NEXT_ERROR = 28
 const ERROR_TEXT = 29
-const SET_OPTIONS = 30
-const FREE_MEMORY = 31
+const FREE_MEMORY = 30
+const FREE_CONTEXT = 31
+// One that the library doesn't have is none of the list, so asking for it ends the program.
+const SET_OPTIONS = if IS_MAC { -1 } else { 32 }
+const CERTIFICATES_OF = if IS_MAC { 32 } else { -1 }
+const SET_CIPHERS = if IS_MAC { 33 } else { -1 }
 
 // What `SSL_get_error` says: more has to come first, or the other side has said goodbye.
 const WANTS_MORE = 2
 const IS_OVER = 6
 
+const ISSUERS = if IS_MAC { "is `/etc/ssl/cert.pem`" } else { "comes with the package `ca-certificates`" }
 const OPENSSL: Library = {
   user: "TLS",
-  name: "OpenSSL",
-  files: ["libssl.so.3", "libssl.so.4", "libssl.so.1.1"],
-  hint: "install it, for example with `apt-get install libssl3` or `apk add libssl3`",
+  name: if IS_MAC { "LibreSSL" } else { "OpenSSL" },
+  // macOS ends a program that opens its library by a name without a version.
+  files: if IS_MAC { ["/usr/lib/libssl.58.dylib", "/usr/lib/libssl.48.dylib"] } else { ["libssl.so.3", "libssl.so.4", "libssl.so.1.1"] },
+  hint: if IS_MAC { "macOS 15 and 26 have it" } else { "install it, for example with `apt-get install libssl3` or `apk add libssl3`" },
   functions: names,
 }
 
@@ -108,16 +117,39 @@ function open(): string | null {
 function begin(all: i64[], isTrial: boolean): string | null {
   found = all
   const c = at(found[NEW_CONTEXT], at(found[METHOD]))
-  if c == 0 { return "the system's OpenSSL doesn't start: \{errorText()}" }
+  if c == 0 {
+    return "the system's \{OPENSSL.name} doesn't start: \{errorText()}"
+  }
   // From TLS 1.2 on; connections that wait keep no room; and each certificate is checked.
   if at(found[SET_IN_CONTEXT], c, 123, 0x0303) as% i32 != 1 {
-    return "the system's OpenSSL has no TLS 1.2: \{errorText()}"
+    return "the system's \{OPENSSL.name} has no TLS 1.2: \{errorText()}"
   }
   at(found[SET_IN_CONTEXT], c, 33, 16)
-  // No server may begin to agree anew, which would hold up what is sent.
-  at(found[SET_OPTIONS], c, 0x40000000)
+  if IS_MAC {
+    // LibreSSL would also take RC4 and 3DES, which OpenSSL leaves out itself. The list is for TLS 1.2 alone.
+    const ciphers = "HIGH:!aNULL:!eNULL:!3DES:!RC4:!MD5\0".bytes()
+    if at(found[SET_CIPHERS], c, __bytes_address__(ciphers)) as% i32 != 1 {
+      return "the system's LibreSSL has no ciphers for TLS 1.2: \{errorText()}"
+    }
+  } else {
+    // No server may begin to agree anew, which would hold up what is sent. LibreSSL can't refuse it before 4.1, where the number
+    // is another.
+    at(found[SET_OPTIONS], c, 0x40000000)
+  }
   at(found[CHECK], c, 1)
-  if !isTrial { at(found[USUAL_CERTIFICATES], c) }
+  // OpenSSL looks at this variable itself.
+  const own = if IS_MAC { env_get("SSL_CERT_FILE".bytes()) } else { [] }
+  if own.length > 0 {
+    const name = decodeUtf8Lossy(own)
+    own.push(0)
+    if at(found[CERTIFICATES_OF], c, __bytes_address__(own)) as% i32 != 1 {
+      at(found[FREE_CONTEXT], c)
+      at(found[FORGET_ERRORS])
+      return "`SSL_CERT_FILE` names `\{name}`, which can't be read as certificates"
+    }
+  } else if !isTrial {
+    at(found[USUAL_CERTIFICATES], c)
+  }
   const http: u8[] = [8, ..."http/1.1".bytes()]
   at(found[SPEAK], c, __bytes_address__(http), 9)
   // What of it failed isn't the next connection's.
@@ -192,11 +224,16 @@ function whyNot(l: Link, r: i64): i32 {
   if l.isOpen || bad == 0 {
     fault = "TLS failed: \{errorText()}"
   } else {
-    const said = decodeUtf8Lossy(textAt(at(found[CHECK_TEXT], bad)))
+    // Older LibreSSL has no words for these two.
+    const said = match bad {
+      62 => "hostname mismatch"
+      64 => "IP address mismatch"
+      _ => decodeUtf8Lossy(textAt(at(found[CHECK_TEXT], bad)))
+    }
     // A certificate whose issuer the system doesn't know.
     const isUnknown = [18, 19, 20, 21].includes(bad as% i32)
     fault = "the server's certificate is refused: \{said}"
-      + if isUnknown { " (the system's list of issuers comes with the package `ca-certificates`, and `SSL_CERT_FILE` can name another)" } else { "" }
+      + if isUnknown { " (the system's list of issuers \{ISSUERS}, and `SSL_CERT_FILE` can name another)" } else { "" }
   }
   return -2
 }
@@ -244,7 +281,12 @@ export function tls_write(id: i32, from: readonly u8[]): i32 {
   at(found[FORGET_ERRORS])
   const r = at(found[SEND], l.ssl, __bytes_address__(from), from.length as i64)
   if r as% i32 > 0 { return 0 }
-  if whyNot(l, r) != -2 { fault = "the server ended the connection" }
+  const why = whyNot(l, r)
+  if why == 0 {
+    fault = "the server asks to agree on TLS anew, which isn't possible here"
+  } else if why == -1 {
+    fault = "the server ended the connection"
+  }
   return -2
 }
 

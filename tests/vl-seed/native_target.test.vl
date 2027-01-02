@@ -182,10 +182,7 @@ it("what only a host can give is refused by name, and leaves no file", () => {
   )
   refuses("extern let SIZE: i32\nprint(SIZE)\n", "`SIZE` is `extern`")
   refuses("extern let __size: i32\nprint(__size)\n", "`__size` is `extern`")
-  for m in [
-    "linux", "mac", "floats", "floats_colored", "tests", "threads", "tls",
-    "mac_tls",
-  ] {
+  for m in ["linux", "mac", "floats", "floats_colored", "tests", "threads", "tls", "mac_c"] {
     for target in [TARGET, "--target=macos-arm64"] {
       refuses(
         "import { x } from \"std:native/\{m}\"\nprint(1)\n",
@@ -337,63 +334,105 @@ it("an HTTP server answers or refuses whatever it gets, and ends", () => {
   )
 })
 
-notOnMac(
-  "a program asks servers as Node does, and checks their certificates",
-  () => {
-    const r = runIn(
-      root,
-      [
-        "bash",
-        "tests/vl-seed/net/fetch.sh",
+it("a program asks servers as Node does, and checks their certificates", () => {
+  const r = runIn(
+    root,
+    [
+      "bash",
+      "tests/vl-seed/net/fetch.sh",
+      "\{dir}/fetch",
+      env("VL_BIN"),
+      if IS_NATIVE { "" } else { compiler },
+      TARGET,
+    ],
+  )
+  const want = readTextFile("\{root}/tests/vl-seed/net/fetch.out")
+  if want is IoError { fail(want.msg) }
+  // What the library says depends on its version, and macOS has another one.
+  const words = [
+    ["packet length too long", "wrong version number"],
+    ["tlsv1 alert protocol version", "wrong version number"],
+    [
+      "issuers is `/etc/ssl/cert.pem`",
+      "issuers comes with the package `ca-certificates`",
+    ],
+  ]
+  let said = text(r)
+  for w in words { said = said.replaceAll(w[0], w[1]) }
+  // What follows is of Linux's loader.
+  const part = if IS_MAC { want.slice(0, want.indexOf("where the loader only")) } else { want }
+  expect(said).toEqual("0 " + part)
+  if IS_MAC {
+    writeIn(
+      dir,
+      "ask.vl",
+      "import { programArgs } from \"std:args\"\n"
+        + "import { Utf8Error, IoError, fetch } from \"std:http\"\n"
+        + "const args = programArgs()\n"
+        + "if !(args is Utf8Error) {\n"
+        + "  fetch(args[0]).onDone((r) => { print(if r is IoError { r.msg } else { \"\\{r.status}\" }) })\n}\n",
+    )
+    expect(
+      text(ran(["build", "ask.vl", TARGET, "-o", "fetch/ask"])).slice(0, 2),
+    ).toEqual(
+      "0 ",
+    )
+    const weak = text(
+      runIn(
         "\{dir}/fetch",
-        env("VL_BIN"),
-        if IS_NATIVE { "" } else { compiler },
-      ],
-    )
-    const want = readTextFile("\{root}/tests/vl-seed/net/fetch.out")
-    if want is IoError { fail(want.msg) }
-    // What OpenSSL says of an answer that isn't TLS depends on its version.
-    const said = text(r).replaceAll(
-      "TLS failed: packet length too long",
-      "TLS failed: wrong version number",
-    )
-    expect(said).toEqual("0 " + want)
-    // Without the system's loader there is no TLS, and all else goes on. Not every system lets a user have another root folder.
-    if runIn(dir, ["unshare", "-r", "true"]).code != 0 { return }
-    const bare = "unshare -r chroot bare /fetch 1 1 1 1 1 1 1 1"
-    expect(
-      text(
-        runIn(dir, ["bash", "-c", "mkdir bare && cp fetch/fetch bare && \{bare}"]),
-      ).includes(
-        "secure: 29 TLS needs the system's C library and OpenSSL, which aren't here\n",
+        ["bash", "\{root}/tests/vl-seed/net/weak.sh", "./ask"],
       ),
-    ).toEqual(
-      true,
+    ).split(
+      "\n",
     )
-    // A loader that has no C library to load ends the program that it runs in, which isn't this one.
-    const folder = if TARGET == "--target=linux-arm64" { "lib" } else { "lib64" }
-    const loader = "/\{folder}/"
-      + if folder == "lib" { "ld-linux-aarch64.so.1" } else { "ld-linux-x86-64.so.2" }
-    expect(
-      text(
-        runIn(
-          dir,
-          [
-            "bash",
-            "-c",
-            "mkdir bare/\{folder} && cp \{loader} bare/\{folder} && \{bare}",
-          ],
-        ),
-      ).includes(
-        "secure: 29 TLS needs the system's C library and OpenSSL, which `\{loader}` can't load: /fetch: error while loading shared libraries: libc.so.6",
+    // That server says no goodbye, so both had agreed.
+    const agreed = "the server ended the connection without the goodbye of TLS"
+    expect(weak[0]).toEqual("0 AES128-GCM-SHA256: \{agreed}")
+    expect(weak[1]).toEqual("AES256-SHA256: \{agreed}")
+    expect(weak[2]).toEqual("ECDHE-RSA-CHACHA20-POLY1305: \{agreed}")
+    for i in 3 until 5 {
+      expect(weak[i].includes("handshake failure")).toEqual(true)
+    }
+    expect(weak[5]).toEqual(
+      "no issuers: `SSL_CERT_FILE` names `/nowhere`, which can't be read as certificates",
+    )
+    return
+  }
+  // Without the system's loader there is no TLS, and all else goes on. Not every system lets a user have another root folder.
+  if runIn(dir, ["unshare", "-r", "true"]).code != 0 { return }
+  const bare = "unshare -r chroot bare /fetch 1 1 1 1 1 1 1 1"
+  expect(
+    text(
+      runIn(dir, ["bash", "-c", "mkdir bare && cp fetch/fetch bare && \{bare}"]),
+    ).includes(
+      "secure: 29 TLS needs the system's C library and OpenSSL, which aren't here\n",
+    ),
+  ).toEqual(
+    true,
+  )
+  // A loader that has no C library to load ends the program that it runs in, which isn't this one.
+  const folder = if TARGET == "--target=linux-arm64" { "lib" } else { "lib64" }
+  const loader = "/\{folder}/"
+    + if folder == "lib" { "ld-linux-aarch64.so.1" } else { "ld-linux-x86-64.so.2" }
+  expect(
+    text(
+      runIn(
+        dir,
+        [
+          "bash",
+          "-c",
+          "mkdir bare/\{folder} && cp \{loader} bare/\{folder} && \{bare}",
+        ],
       ),
-    ).toEqual(
-      true,
-    )
-  },
-)
+    ).includes(
+      "secure: 29 TLS needs the system's C library and OpenSSL, which `\{loader}` can't load: /fetch: error while loading shared libraries: libc.so.6",
+    ),
+  ).toEqual(
+    true,
+  )
+})
 
-it("a program keeps data in SQLite, and hears what goes wrong", () => {
+notOnMac("a program keeps data in SQLite, and hears what goes wrong", () => {
   const build = ran(
     [
       "build",
