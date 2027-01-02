@@ -1,6 +1,7 @@
 // Records: literals, field reads and field writes. A value's type says which record it is and at which
 // type its place knows it; only the second decides which fields the text may name.
 
+import { ITSELF, receiverAt, usesOut } from "./receivers"
 import { ownFunctions } from "./own_records"
 import { replaceAll } from "std:str"
 import {
@@ -9,6 +10,7 @@ import {
   givenAlone,
   givenSoFar,
   isOpen,
+  isShown,
   openFunctions,
 } from "./opens"
 import {
@@ -1442,7 +1444,8 @@ function writeEach(
 }
 
 // `x.f = e`, or `x.f op= e` where `n` joins what the field holds with `join`. `used` says that
-// something reads the value of the assignment, and `isBarred` refuses a write to an `x` of its type.
+// something reads the value of the assignment, and `isBarred` refuses a write to an `x` of its type. `asBeside` gives
+// `x` for a write that says nothing of it, or null.
 export function writeField(
   w: Walk,
   n: BinExpr,
@@ -1452,10 +1455,21 @@ export function writeField(
   join: (l: Value, r: Value, at: BinExpr) => Value,
   put: (field: i32, value: i32) => void,
   isBarred: (t: i32) => boolean,
+  asBeside: (x: Value) => Value | null,
 ): Value {
   const inner = nodeAt(n.binRight)
   const both = if n.binCompound != "" && inner is BinExpr { inner } else { null }
-  const o = viewed(w, w.run.expr(w, to.memObj, -1), node)
+  const r = receiverAt(w, to.memObj, -1, true)
+  const beside = asBeside(r.x)
+  // What no test showed is used for the field alone.
+  if beside == null {
+    usesOut(
+      w,
+      r,
+      if isShown(w.opens, r.x.ty) { ITSELF } else { [[to.memProp]] },
+    )
+  }
+  const o = viewed(w, beside ?? r.x, node)
   if o.ty == VOID { fault(w, to.memObj, { q: "novalue" }) }
   // What a test showed of the record is for reading it alone (N1.2).
   const shown = o.ty
@@ -1484,9 +1498,9 @@ export function writeField(
     const q = partOf(w, shown, to.memProp, n.binLeft) ?? p
     const read = if isBox(w.ts, shown) { readInBox(w, plain(shown, x.op), to.memProp, n.binLeft) } else { partAt(w, q, x.op, n.binLeft) }
     const now = asKnown(w, read, n.binLeft)
-    const r = w.run.expr(w, both.binRight, -1)
-    if r.ty == NEVER { return noValue() }
-    v = join(now, r, both)
+    const right = w.run.expr(w, both.binRight, -1)
+    if right.ty == NEVER { return noValue() }
+    v = join(now, right, both)
   }
   if v.ty == VOID { fault(w, n.binRight, { q: "novalue" }) }
   if v.ty == NEVER || v.ty == VOID { return noValue() }
