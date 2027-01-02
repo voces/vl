@@ -75,11 +75,12 @@ which every way out waits for what its own call gives begins once more, with a v
 stand (`settleModule`), and then they are closed: a later module reads them and cannot change them
 ([M7.1](../../spec/modules.md#m7-1)). While a `let` has no written type, a function whose types are not all written is
 walked there with those left out, so that what it stores counts as well, in both arms of a test of a parameter. Without
-such a `let` only the exported ones are, once a round of the others changes nothing, and only while some list or map is
-still empty (`module.vl:walkRest`). A module of `std` is walked only as far as a program uses it, so no other function
-of it counts, and one that only declares is started where code of the program uses its variables: every walk that code
-comes of, those of `mend` too, ends with `module.vl:settle`, which starts such modules and makes the calls of the loop.
-A top-level variable that no function holds and no import names is a local of the module's start. The walk of a cell
+such a `let` only the exported ones are (`module.vl:walkLoose`), and only where a list or map is still empty once the
+rest of the module has settled. Functions with written types come before them, also those that an export hands out
+(`export_slots.vl:fillShown`). A module of `std` is walked only as far as a program uses it, so no other function of it
+counts, and one that only declares is started where code of the program uses its variables: every walk that code comes
+of, those of `mend` too, ends with `module.vl:settle`, which starts such modules and makes the calls of the loop. A
+top-level variable that no function holds and no import names is a local of the module's start. The walk of a cell
 begins with what the tests above its declaration showed of the variables that its first value names (`Instance.shown`).
 The start finds that out (`handed_facts.vl:handToCell`). Once a round changes nothing else, `handsOver` gives each cell
 what is news, what uses gave the variables goes, and the module is walked again. A fact can rest on a type that a use
@@ -317,6 +318,14 @@ what they do. It also builds one program again and again in processes of their o
 - A list that a module fills only with a parameter that has no written type, or below a test of it, is refused at that store:
   `function f(t) { if t is i32 { xs.push([t]) } }`. So is one that only a function with a bounded type parameter fills.
   Write the list's type.
+- A list filled both with a value and from another list that a later function fills takes the first one's type, so the
+  order of the two functions can decide whether it is accepted.
+- A function with written types that an exported one without them hands out, or that a handed-out function gives in turn,
+  comes after the exported ones without written types: beside `add(_t) { xs.push(1.5) }`,
+  `maker(_t) { return (n: f32) => { xs.push(n) } }` makes `xs` hold an `f64`. Alone, its store is refused.
+- A list that nothing fills takes its type from a comparison in an exported function without written types, or in a
+  function that an export hands out. So two that compare it with lists of different types are refused, also where one of
+  them is in a module that imports the list.
 - While a `let` of the module has no written type, a store in a function without written types has a say in every list:
   `xs.push(1.5)` makes one that else holds an `f32` hold an `f64`. Whether a helper stands above the function that calls
   it can matter then.
