@@ -193,9 +193,10 @@ the caller's for a value of its own, and a function value that does what another
 - A function with `self` that the calling function declares inside itself doesn't meet a bound.
 - Refused: a part of a list, a map or a set without a written type after a call of a method of the language for which a
   module below has a public name, whatever that takes.
-- In the walk of a text, a call of an inner function or a generic one that calls itself, without a written result, ends every
-  test of a place that another name reaches, also where it writes nothing. A plain `as` of such a place that fails then
-  hands back the value, or is refused, where the text before the call leaves no union.
+- In the walk of a text, a call of a function that calls itself, also through others, without a written result, ends every
+  test of a place that another name reaches, also where it writes nothing, if the function is an inner one or is given a
+  value of a mark or a function. A plain `as` of such a place that fails then hands back the value, or is refused, where the
+  text before the call leaves no union.
 - A plain `as` that fails is refused as not built in a lambda without a parameter type that no place says and no function
   around it or `const` of the module holds (`f = (x) => x as i32`), and where one instance stands for readings with
   different answers: for two values that one inner function gives below different tests, for
