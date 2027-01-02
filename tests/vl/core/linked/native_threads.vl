@@ -4,6 +4,8 @@
 import { readTextFile } from "std:fs"
 import { expect, fail, it, toEqual } from "std:test"
 import { startsWith } from "std:str"
+import { IoError, runProgram } from "std:process"
+import { scratchDir, writeProgram } from "../../support/harness"
 import { decodeUtf8Lossy } from "std:utf8"
 import {
   closedProgram,
@@ -26,7 +28,7 @@ import { Shape, shapeOf } from "../../../../compiler/native/collect"
 import { SMALL_SIZES } from "../../../../compiler/native/layout"
 import { nativeFile } from "../../../../compiler/native/program"
 import { SERVED, moduleText } from "../../../../compiler/native/system"
-import { HERE, ranNative } from "../../support/native_ir"
+import { HERE, byArm, ranNative } from "../../support/native_ir"
 
 // Each job makes enough objects for its thread to collect. The last call stops in item 150.
 const PROGRAM = "import { panic } from \"std:panic\"
@@ -73,9 +75,44 @@ print(\"wrong: \\{wrong}\")
 print(parallel(200, { base: 5, words, stop: 150 }, job).length)
 "
 
-// What the test changes in the module, each with what it finds there: seven helpers on any machine, that every call goes to them, a letter on
+// A table that takes much memory to make, and a job that reads it.
+const POOR = "
+import { parallel } from \"std:thread\"
+function build(n: i32): i32[] {
+  const out: i32[] = []
+  for i in 0 until n { out.push(i + 1) }
+  return out
+}
+const TABLE: readonly i32[] = build(20000000)
+function job(q: i32, i: i32): i32 {
+  let s = i
+  for j in 0 until 3000 { s = (s * 31 + j * q) & 0xffffff }
+  for x, j in TABLE {
+    if j > 1000 { break }
+    s = (s * 31 + x) & 0xffffff
+  }
+  return s
+}
+const want: i32[] = []
+for i in 0 until 300 { want.push(job(17, i)) }
+let wrong = 0
+for r in 0 until 60 {
+  for g, i in parallel(300, 17, job) { if g != want[i] { wrong += 1 } }
+}
+print(\"wrong: \\{wrong}\")
+"
+
+// What the test changes in the module, each with what it finds there: seven helpers on any machine, room for the results of few parts and a stop where they get more, that every call goes to them, a letter on
 // stderr for each part that one brings, and helpers that wait at random and stop now and then, as a job can.
 const CHANGES = [
+  {
+    from: "const KEPT_BYTES: i64 = 268435456",
+    to: "const KEPT_BYTES: i64 = 20000",
+  },
+  {
+    from: "  keptSize += size as i64\n",
+    to: "  keptSize += size as i64\n  if keptSize > KEPT_BYTES { __trap__() }\n",
+  },
   {
     from: "count = min(MOST_HELPERS, processors() - 1)",
     to: "count = MOST_HELPERS",
@@ -123,25 +160,35 @@ function textOf(key: string): string {
   return text
 }
 
+// The native file of a program with those changes.
+function fileOf(program: string): (Shape) => u8[] {
+  setHostModules([...SERVED])
+  setOptimized(1)
+  keepClosed()
+  srcReset()
+  modReset()
+  modCommitStr("main.vl", program, 1)
+  while modPendingCount() > 0 {
+    const key = modPendingKeyAt(0)
+    modCommitStr(key, textOf(key), 1)
+  }
+  const code = compileSrc()
+  const closed = closedProgram()
+  setHostModules([])
+  setOptimized(0)
+  dropClosed()
+  if code != 0 || closed == null { fail(vcDiagMsg(0)) }
+  return (shape) => {
+    const n = nativeFile(closed, true, shape, machine: HERE)
+    expect(n.refused.concat(n.wrong)).toEqual([])
+    return n.file
+  }
+}
+
 it(
   "a native program has the same results with helpers that are late or end",
   () => {
-    setHostModules([...SERVED])
-    setOptimized(1)
-    keepClosed()
-    srcReset()
-    modReset()
-    modCommitStr("main.vl", PROGRAM, 1)
-    while modPendingCount() > 0 {
-      const key = modPendingKeyAt(0)
-      modCommitStr(key, textOf(key), 1)
-    }
-    const code = compileSrc()
-    const closed = closedProgram()
-    setHostModules([])
-    setOptimized(0)
-    dropClosed()
-    if code != 0 || closed == null { fail(vcDiagMsg(0)) }
+    const file = fileOf(PROGRAM)
     const shapes: Shape[] = [
       shapeOf(SMALL_SIZES, false),
       shapeOf(
@@ -152,9 +199,7 @@ it(
       ),
     ]
     for shape in shapes {
-      const n = nativeFile(closed, true, shape, machine: HERE)
-      expect(n.refused.concat(n.wrong)).toEqual([])
-      const r = ranNative("threads", n.file)
+      const r = ranNative("threads", file(shape))
       expect(decodeUtf8Lossy(r.stdout)).toEqual("wrong: 0\n")
       expect(r.code).toEqual(134)
       const said = decodeUtf8Lossy(r.stderr)
@@ -163,3 +208,25 @@ it(
     }
   },
 )
+
+it("a thread that has no memory for its constants runs no job", () => {
+  const path = writeProgram(
+    scratchDir("native_program_poor") + "/program",
+    fileOf(POOR)(shapeOf(SMALL_SIZES, false)),
+  )
+  // The addresses run out in another thread, and at another place of it, for each.
+  for k in 0 until 12 {
+    const r = runProgram(
+      "sh",
+      [
+        "-c",
+        "ulimit -v \{8000000 + 1000000 * k} && exec \"$@\"",
+        "sh",
+        ...byArm,
+        path,
+      ],
+    )
+    if r is IoError { fail(r.msg) }
+    expect(decodeUtf8Lossy(r.stdout)).toEqual("wrong: 0\n")
+  }
+})

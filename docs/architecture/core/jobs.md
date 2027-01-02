@@ -188,14 +188,14 @@ both sides use goes through `Atomics`:
    slot from being used.
 5. Where a helper is ended, or more room is needed, there are new shared bytes for all. The old ones are never written again.
 
-A native program differs in two places. Its shared bytes have room for the largest call from the start, which costs addresses and no memory, so 5 isn't needed. And
+A native program differs in two places. Its shared bytes have room for the largest call from the start, which takes memory only where a call has written, so 5 isn't needed. And
 each helper writes down which call it is at, in place of a count in the slot, so one that ends, where a job stopped, takes its mark along and keeps no slot.
 
 **Whether it pays** is timed: each entry runs without helpers first, and from 0.3 ms on with them, and the faster way stays
 until its time or the number of items has changed much. Native helpers begin sooner, so there it is 0.1 ms, and a loop under 0.02 ms is timed only now and then. Without the two headers of a page there are no shared bytes, and no helpers.
 
 **Results that go into items** wait as bytes (`sentInto`), also when the loader has the call run without helpers, so that
-they leave no objects for the collector. A native program runs such a call as the plain loop, which is faster there.
+they leave no objects for the collector. Where the other side has no room for the bytes, it says so, and the caller keeps its objects. A native program runs such a call as the plain loop, which is faster there.
 
 ## Jobs in the background
 

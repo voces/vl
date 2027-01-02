@@ -2,7 +2,7 @@
 // it ends. Each has a stack, a block, a heap and raw memory of its own, so nothing that it runs reaches what another one writes.
 import { Gen, STACK_LIMIT, blockBytes, fnLabel, globalAt } from "./gen"
 import { STACK_BYTES, STACK_SPARE, makeHeap, mapMemory } from "./start"
-import { HELPER_AT, MAPPED_AT } from "./collect"
+import { HELPER_AT, MAPPED_AT, SERVES_AT } from "./collect"
 import { mostRoom } from "./chains"
 import { NONE } from "./machine"
 import {
@@ -25,6 +25,7 @@ import {
   enter,
   memAt,
   mov,
+  movBits,
   movImm,
   newLabel,
   stand,
@@ -48,6 +49,7 @@ export function writeThreads(g: Gen, first: i32) {
   const child = newLabel(a)
   const back = newLabel(a)
   const gone = newLabel(a)
+  const left = newLabel(a)
   const serve = newLabel(a)
   enter(a, g.runtime.startThread, "__start_thread__")
   for r in [S0, S1] { a.m.push(a, r) }
@@ -88,14 +90,18 @@ export function writeThreads(g: Gen, first: i32) {
   movImm(a, FRAME, 0)
   if room > 0 { changeBy(a, "sub", STACK, room) }
   for s in jobs.ready { callOf(a, fnLabel(g, s), room) }
+  movBits(a, memAt(THREAD, SERVES_AT), "i64", 1)
   a.m.jump(a, serve)
-  // A job stopped. What it left on the stack is over, and `serve` makes no object from here on.
+  // A job stopped. What it left on the stack is over, and `serve` makes no object from here on. Where the code that makes the constants
+  // stopped, nothing may be served.
   bind(a, g.runtime.over)
   a.m.address(a, STACK, memAt(THREAD, -room))
   movImm(a, FRAME, 0)
+  whenIs(a, memAt(THREAD, SERVES_AT), "eq", 0, left)
   bind(a, serve)
   mov(a, A0, memAt(THREAD, HELPER_AT))
   callOf(a, fnLabel(g, jobs.serve), room)
+  bind(a, left)
   unmap(g, () => { mov(a, A0, memAt(THREAD, MAPPED_AT)) }, null)
   bind(a, gone)
   // Without a stack from here on.

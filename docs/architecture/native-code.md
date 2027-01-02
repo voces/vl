@@ -8,7 +8,8 @@
 its processor's `compiler/native/x64.vl` or `arm64.vl` alone makes the instructions, each operand exactly. Whenever a collection of new objects starts, every place in an old object
 or a constant that refers to a new one has its mark, and no frame beyond the watch in the stack has run since the last one. While old objects are marked, no reference in an old object or a constant is overwritten before the object it leads to has its bit or is on the list of those to read. Every address behind a call has the place of the statement that the call was written for, so a pass
 that copies, replaces or drops a statement moves its spans. Every byte of code has one place, and one way back to its caller
-whatever way the code came there. Every timer and socket has one owner, given when it is made.
+whatever way the code came there. Every timer and socket has one owner, given when it is made. No thread reads or writes another one's stack, block, heap or raw memory: what
+they share is one mapping, whose words are all atomic and whose bytes belong to one of them at a time.
 
 ## Prevents by construction
 
@@ -29,7 +30,8 @@ that knows the processor: flags are no part of `Machine`, and only the files of 
 `tests/vl/native/x64.test.vl` checks. A way on behind a construct whose arms
 all end, as only the assembler is asked for one (`asm.vl:isOver`), and an arm written later goes to no label around it
 (`code.vl:branchesOut`). A native test reported as passed while a timer or socket that its body
-made, or that a call of one of those made, is still open.
+made, or that a call of one of those made, is still open. A collection that another thread's objects have a part in, or a module's variable that a job finds changed
+by another thread: both are reached only through a thread's own block.
 
 ## Interface
 
@@ -67,7 +69,7 @@ made, or that a call of one of those made, is still open.
   to; one part keeps every distance known here.
 - **macOS.** [`native-macos`](native-macos.md): its file, and its library in place of system calls.
 - **The thread's block.** `THREAD` points to it from the moment the first code has made it, right above the stack in one
-  mapping; before that only `Runtime.send` may be called. It holds the state of the prints, the stack's limit, the
+  mapping; before that only `Runtime.early` may be called, which writes to a file. It holds the state of the prints, the stack's limit, the
   heap's words, the module's variables, the bytes that wait to be printed and an entry for each of the heap's blocks,
   laid out beside `OUT_LEN` in `compiler/native/gen.vl`. They are reached through a register, and not by their distance
   from the code, so that each thread can have its own. The word for the heap's start is the source, and `HEAP_START`
@@ -80,7 +82,10 @@ made, or that a call of one of those made, is still open.
   - A thread runs no top level. `Closed.jobs` names what it runs in place of that, the function that it then is in, and the jobs (`core/unit.vl`).
   - A job that stops comes to `start.vl:writeStopped` like the program, which goes to `Runtime.over` there: the thread ends, its output goes nowhere, and the program goes on.
   - No signal reaches these threads, so `onStop` and the end of a child program are the program's own. The program's end ends them all.
-  - A program that asks for no jobs has none of this.
+  - A thread serves only once all its constants are made (`collect.vl:SERVES_AT`). One that has no memory for them ends.
+  - What a call wrote into the shared bytes, and the heap of each thread, stay until the program ends. So a large call costs its memory once more, and once for each
+    thread that reads its input.
+  - In a program that asks for no jobs there are a few words in the block that stay 0, and a question to one of them before each write of its output.
 - **Input.** `compiler/core/closed.vl:Closed`: the functions after every pass that both backends share, the types of
   their objects, what the module's variables hold first, and the host's functions by name. A build for `-O` makes it,
   and only where `compiler/core_build.vl:keepClosed` was called, which has it leave the wasm file out. `Closed.externs` names
@@ -339,7 +344,7 @@ made, or that a call of one of those made, is still open.
 ## Status and gaps
 
 Programs are made for Linux on x86-64 and on 64-bit ARM, and for macOS on 64-bit ARM ([`native-macos`](native-macos.md)). `system.vl:moduleText` gives `linux.vl` the numbers of its
-processor (`Machine.linux`). `vl run --profile` reads x86-64 alone (`tools/vl/profile.vl`).
+processor (`Machine.linux`). `vl run --profile` reads x86-64 alone (`tools/vl/profile.vl`), and of a program with several threads only the first.
 
 It compiles numbers, vectors, booleans, control flow, calls between known functions, module variables, records, boxes, values of
 several types, function values, lists, texts, maps, sets, raw memory, atomic operations, prints, and what std asks of a host. `background` runs its jobs on the program's own thread, as all jobs do on macOS. It
