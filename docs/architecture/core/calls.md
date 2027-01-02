@@ -149,7 +149,7 @@ What a call hands over for a function further inside has no name in the function
   made by `throughWrites` and `withHanded`, compared by `tookTooMuch` and `usedMore`, asked by `mayReach`. `Instance.relies` and `Instance.trusts` have what a
   walk took to hold, and `restedOn` has the last word on whether it does (`Run.broke`).
   What comes into a module has one producer, `comes_in.vl:comingInto`, which reads `export_slots.vl:shownBy` as `openSlots` and
-  `fillShown` do; `Run.handed` has the calls that ask. `Value.ours` is set by `ownFunctions` and `closures.vl:asOurs`, and read by `calls.vl:throughEnded`. `testsAtSome` also tells which member of a union decides a type parameter (`bind.vl:closest`).
+  `fillShown` do; `Run.handed` has the calls that ask. `Value.ours` is set by `ownFunctions` and `closures.vl:asOurs`, and read by `calls.vl:throughEnded`. `testsAtSome` also tells which member of a union decides a type parameter (`bind.vl:closest`). Of a literal, only members that declare all of its fields have a say, where there is one (`bind.vl:declaringAll`); `records.vl:checkFields` refuses it once the types are known, if none of these takes it (`lostAt`).
   `Run.used` has what any walk used of `Run.given`, written only where that is asked (`givenEnds`, `isDoubted`).
 - Asks whether a call since a count may write a part: `callEnds`, for facts, for operands (`stillKnown`) and for loops
   (`turned`).

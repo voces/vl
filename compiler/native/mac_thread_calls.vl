@@ -1,0 +1,241 @@
+// What the threads of a native program ask of the system, on macOS, where the library makes them (docs/architecture/native-threads.md). It
+// stands in the place of `thread_calls.vl`, which says what each function is for.
+//
+// A worker may be ended at any instruction of the program's own code between `letEnd` and `noEnd`. One more thread does that, the
+// ender, since it has to wait until the worker has had its turn: it stops the worker, has it go on at the code of its end, and then waits
+// until it is gone.
+
+import {
+  CLASS_OF_THIS,
+  FCNTL,
+  O_NONBLOCK,
+  PORT_FREE,
+  READ,
+  SEMAPHORE_CREATE,
+  SEMAPHORE_SIGNAL,
+  SEMAPHORE_WAIT,
+  TASK_SELF,
+  THREAD_GO_ON,
+  THREAD_JOIN,
+  THREAD_MASK,
+  THREAD_REGISTERS,
+  THREAD_SET,
+  THREAD_STOP,
+  WRITE,
+  pipe,
+  sys,
+  zeros,
+} from "std:native/linux"
+import {
+  CLASS,
+  COUNT,
+  ENDER,
+  FROM,
+  GONE,
+  HANDLE,
+  LINE_BYTES,
+  LOST,
+  MAY,
+  OVER_AT,
+  PORT,
+  PROGRAM,
+  SEMAPHORE,
+  STATE,
+  TELLS,
+  TILL,
+  WAITS,
+  WAKES,
+  WORKER_BYTES,
+} from "std:native/thread_lines"
+
+// MAP_PRIVATE, MAP_NORESERVE and MAP_ANON.
+export const MAPS: i64 = 0x1042
+
+// The number of this program for the system's own calls, 0 before it was asked for.
+let program: i64 = 0
+
+export function startThread(line: i64): boolean {
+  if program == 0 { program = sys(TASK_SELF) }
+  if __shared_get__(line + SEMAPHORE as i64) == 0
+    && sys(SEMAPHORE_CREATE, program, line + SEMAPHORE as i64, 0, 0) != 0 {
+    return false
+  }
+  const kind = __shared_get__(line + WAKES as i64)
+  __shared_set__(line + MAY as i64, 0)
+  if kind == 0 { __shared_set__(line + CLASS as i64, sys(CLASS_OF_THIS)) }
+  // So the place isn't free while the thread is still starting.
+  __shared_set__(line, 1)
+  const all = zeros(8)
+  for i in 0 until 8 { all[i] = 255 }
+  // Not SIGILL, SIGTRAP, SIGABRT, SIGFPE, SIGBUS and SIGSEGV: a thread that does what it can't would try again forever.
+  all[0] = 0x47
+  all[1] = 0xf9
+  const before = zeros(8)
+  // `SIG_SETMASK`
+  sys(THREAD_MASK, 3, __bytes_address__(all), __bytes_address__(before))
+  const r = __start_thread__(line)
+  sys(THREAD_MASK, 3, __bytes_address__(before), 0)
+  if r < 0 { __shared_set__(line, 0) }
+  return r >= 0
+}
+
+// It starts the ender too, as a worker that can't be ended is none.
+export function makeWays(lines: i64, count: i32): i64[] | null {
+  const two = pipe()
+  if two is i64 { return null }
+  // Nobody waits to read from it or to write to it.
+  for fd in two { sys(FCNTL, fd, 4, O_NONBLOCK as i64) }
+  const line = lines + (count * WORKER_BYTES) as i64
+  __shared_set__(line + WAKES as i64, -1)
+  __shared_set__(line + COUNT as i64, count as i64)
+  __shared_set__(line + TELLS as i64, two[1])
+  if !startThread(line) { return null }
+  __shared_set__(line + PROGRAM as i64, program)
+  for k in 0 until count {
+    __shared_set__(
+      lines + (k * WORKER_BYTES + ENDER) as i64,
+      __shared_get__(line + SEMAPHORE as i64),
+    )
+  }
+  return two
+}
+
+export function wakeProgram(fd: i64) {
+  sys(WRITE, fd, __bytes_address__(zeros(1)), 1)
+}
+export function takeWakes(fd: i64) {
+  const all = zeros(256)
+  while sys(READ, fd, __bytes_address__(all), 256) == 256 {}
+}
+export function tellProgram(line: i64) {
+  sys(WRITE, __shared_get__(line + WAKES as i64) - 1, line + WAKES as i64, 1)
+}
+
+// A semaphore counts, so who is woken before it waits doesn't wait, and looks once more at worst.
+function waitAt(line: i64) {
+  sys(SEMAPHORE_WAIT, __shared_get__(line + SEMAPHORE as i64) & 0xffffffff)
+}
+function wakeAt(line: i64) {
+  sys(SEMAPHORE_SIGNAL, __shared_get__(line + SEMAPHORE as i64) & 0xffffffff)
+}
+
+export function waitForCall(line: i64, word: i64, seen: i64) {
+  __shared_set__(line + WAITS as i64, 1)
+  if __shared_get__(word) == seen { waitAt(line) }
+  __shared_set__(line + WAITS as i64, 0)
+}
+export function wakeHelpers(_word: i64, lines: i64, count: i32) {
+  for k in 0 until count {
+    const line = lines + (k * LINE_BYTES) as i64
+    if __shared_get__(line + WAITS as i64) != 0 { wakeAt(line) }
+  }
+}
+
+export function waitForJob(line: i64, _seen: i64) {
+  letEnd(line)
+  waitAt(line)
+  noEnd(line)
+  endIfLost(line)
+}
+export function wakeWorker(line: i64) { wakeAt(line) }
+
+export function letEnd(line: i64) {
+  __shared_set__(line + MAY as i64, 1)
+  endIfLost(line)
+}
+export function noEnd(line: i64) { __shared_set__(line + MAY as i64, 0) }
+// A thread that stops goes to its end.
+function endIfLost(line: i64) {
+  if __shared_get__(line + LOST as i64) != 0 { __trap__() }
+}
+
+// The worker may be waiting. If not, the ender finds it.
+export function endWorker(line: i64) {
+  wakeAt(line)
+  sys(SEMAPHORE_SIGNAL, __shared_get__(line + ENDER as i64) & 0xffffffff)
+}
+
+// The ender tells the program once it is.
+export function waitUntilGone(line: i64): boolean {
+  return __shared_get__(line) == 0
+}
+
+// The system may break such a call off before it did anything.
+const CUT_SHORT = 14
+function again(call: i32, a: i64, b: i64 = 0, c: i64 = 0, d: i64 = 0): i64 {
+  while true {
+    const r = sys(call, a, b, c, d)
+    if r != CUT_SHORT { return r }
+  }
+}
+
+// The ender. It has no heap, so nothing here makes an object.
+export function endOthers(line: i64) {
+  const count = __shared_get__(line + COUNT as i64)
+  const first = line - count * WORKER_BYTES as i64
+  while true {
+    waitAt(line)
+    for k in 0 until count as% i32 {
+      const at = first + (k * WORKER_BYTES) as i64
+      // In this order: a place has a new thread's number only after `LOST` of the one before was taken back.
+      const thread = __shared_get__(at + PORT as i64)
+      if thread != 0 && __shared_get__(at + LOST as i64) != 0 {
+        sendToEnd(line, at, thread)
+      }
+    }
+    let isAny = false
+    for k in 0 until count as% i32 {
+      const at = first + (k * WORKER_BYTES) as i64
+      if __shared_get__(at + GONE as i64) == 0 { continue }
+      if sys(THREAD_JOIN, __shared_get__(at + HANDLE as i64), 0) != 0 {
+        continue
+      }
+      const thread = __shared_get__(at + PORT as i64)
+      if thread != 0 {
+        sys(PORT_FREE, __shared_get__(line + PROGRAM as i64), thread)
+      }
+      __shared_set__(at + PORT as i64, 0)
+      __shared_set__(at + LOST as i64, 0)
+      __shared_set__(at + GONE as i64, 0)
+      // From here on the place is free.
+      __shared_set__(at, 0)
+      isAny = true
+    }
+    if isAny {
+      sys(WRITE, __shared_get__(line + TELLS as i64), line + WAKES as i64, 1)
+    }
+  }
+}
+
+// The registers of 64-bit ARM, `ARM_THREAD_STATE64`, as 68 words of 32 bits, and where the address of the next instruction is.
+const REGISTERS = 6
+const REGISTER_WORDS = 68
+const NEXT = 256
+
+// Has thread `thread`, whose line is at `at`, go on at its end, if it may be ended now. If not, it finds `LOST` by itself.
+function sendToEnd(line: i64, at: i64, thread: i64) {
+  if again(THREAD_STOP, thread) != 0 { return }
+  const size = line + WORKER_BYTES as i64
+  const registers = size + 8
+  __shared_set__(size, REGISTER_WORDS as i64)
+  const r = again(THREAD_REGISTERS, thread, REGISTERS as i64, registers, size)
+  const now = __shared_get__(registers + NEXT as i64)
+  // In a function of the library it may hold a lock.
+  if r == 0
+    && __shared_get__(at + MAY as i64) != 0
+    && now >= __shared_get__(line + FROM as i64)
+    && now < __shared_get__(line + TILL as i64) {
+    __shared_set__(
+      registers + NEXT as i64,
+      __shared_get__(line + OVER_AT as i64),
+    )
+    again(
+      THREAD_SET,
+      thread,
+      REGISTERS as i64,
+      registers,
+      REGISTER_WORDS as i64,
+    )
+  }
+  again(THREAD_GO_ON, thread)
+}
