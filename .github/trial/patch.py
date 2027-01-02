@@ -6,8 +6,8 @@ a='''  for m in carriedNative {
   return null
 '''
 assert s.count(a)==1
-s=s.replace(a,'''  const all = (name: string) => carriedNative.find((m) => m.name == name)?.src ?? ""
-  return if own == name { moduleText(ARM64_MAC, key, all) } else { all(own) }
+s=s.replace(a,'''  const all = (name: string) => carriedNative.find((m) => m.name == "native/" + name)?.src ?? ""
+  return if own == name { moduleText(ARM64_MAC, key, all) } else { carriedNative.find((m) => m.name == own)?.src ?? "" }
 ''')
 b='import { SERVED } from "../../compiler/native/system"'
 assert s.count(b)==1
