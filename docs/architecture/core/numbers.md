@@ -113,7 +113,8 @@ begins. At the end of a walk `values.vl:resizes` says what that is:
 
 A walk that `isAside` leaves nothing in what others read, so it starts over alone, with the shared variables that it made.
 
-A number takes each size once in a module, and goes back to an `i32` for good, so this ends. Until the walk anew, no use
+A number takes each size once in a module, and goes back to an `i32` for good, so this ends. Numbers that grow one because of the other, each through
+a list, begin the module anew once for each. Until the walk anew, no use
 takes an `i64` back (`values.vl:narrowed`), and no try of a call at an `i64` is dropped, since what they met may be of the
 old size.
 
@@ -146,7 +147,7 @@ operand; no literal type is one past an `i64`.
 
 - A `let` whose width depends on what else its place takes, or on the names in other functions.
 - A `let` that keeps its width because the type of the place of a choice is known only after the choice.
-- A place that began empty and takes the number of a `let` at a size that the `let` no longer has.
+- A place that began empty and takes the number of a `let` itself at a size that the `let` no longer has.
 - A constant read one way by the estimate of a result and another by the code, but for the `>>>` in the gaps below: both
   take the one `Reading`.
 - An operator on a `u32` or a `u64` that works with a sign where its type is known: the type picks the instruction.
@@ -199,6 +200,10 @@ inside, `tests/cases/inference/place-that-a-function-inside-fills-follows-a-numb
 - A `u8 | null` beside a `u32` in a new list becomes an `i32 | null`: `smallsWidened` looks at the whole type of the small one.
 - The range of `u32` and `u64` is spelled in `casts.vl:numberOf`, `shapes.vl:kindsWith`, `consts.vl` and `words.vl` each.
 - `std:json` refuses a `u32` and a `u64`, and `std` has no functions of its own for them.
+- A place that takes its number from another one that began empty may keep an `i32` that it had before the other had its
+  type: by `best ?? 0` or a choice with a number, or a map from a list (`m["k"] = a[0]`). Then an `i64` is refused there,
+  also where the program writes it, and a parameter's number that goes that way stays an `i32`. Letting each such place
+  begin empty again in every round of its module makes the compiler's own build four times as long.
 - A number of a module's own variable stays an `i32` where only a function that another module passes in needs it as an
   `i64`: that module is done by then.
 - What a function value that nothing calls does with a number says nothing of it: `{ add, save: () => to64(total) }`
