@@ -268,8 +268,8 @@ its function writes is never taken as known.
 `tests/vl/core/linked/` holds the tests that compile. `walk.vl` compiles small programs and compares their output or
 their refusal, and the shape of a function's code where that is the point. `names.vl` holds the sentences for names.
 `optimized.vl` compiles for `-O`. `scripts/other-builds.vl` builds every program that runs once more with `-O`, and every
-fourth one a second time from the cache folder (`--all` takes all of them), and compares what they do. It also builds one
-program again and again in processes of their own, and harms the files between two builds.
+fourth one a second time from the cache folder, as it is and with a line added (`--all` takes all of them), and compares
+what they do. It also builds one program again and again in processes of their own, and harms the files between two builds.
 
 ## Gaps
 
