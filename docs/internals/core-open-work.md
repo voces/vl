@@ -306,7 +306,7 @@ With another message:
 - A hint on a redundant annotation is left out for a function's variable that one inside it shares, and for a function or lambda
   inside another whose result isn't written.
 - `stmts.vl:boundValue` and `bind.vl` hand on only `Value.made` of a value, not `arms` and `constants` as `values.vl:writtenLike`
-  does, and `records.vl`, `functions.vl` and `values.vl:goesOn` clear `made` and leave `arms`. No wrong answer is known from it.
+  does, and `records.vl`, `functions.vl` and `into_places.vl:goesOn` clear `made` and leave `arms`. No wrong answer is known from it.
 
 ## Slow compiles
 

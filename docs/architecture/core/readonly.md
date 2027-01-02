@@ -18,12 +18,12 @@ reads it.
 | whether a field stored as one type is read as another | `compiler/core/fits.vl:standsInPart` | `fits.vl:records`, `deliver.vl:agrees` |
 | the same for a test (`is`, `match`, `as?`) | `compiler/core/fits.vl:readsAs` | `fits.vl:fieldsTest`, `looks.vl:layoutLook` |
 | whether a record may be of two types that read a field as numbers of two types | `compiler/core/fits.vl:readsOther` | `tests.vl:untold`, `listed_bounds.vl:staysAs` |
-| whether places have records that read a number as two types, whatever more the records hold | `compiler/core/fits.vl:areReadApart` | `joins.vl:recordIs`, `fits.vl:isReadApart`, `values.vl:comesAs` |
-| whether code that gets what a field holds may write to a list, a map or a set | `compiler/core/types.vl:mayFill` | `records.vl:readField`, which logs the read by `values.vl:lends`, and `values.vl:useLent` |
-| whether a use of that read only reads it | `compiler/core/values.vl:useLent`, closed by `writesOfWalk` | `values.vl:deliveredNow`, `exprs.vl:element`, `partOf`, `binary`, `isNothing`, `matches.vl:isTest`, `stmts.vl:iterated`, `build_lists.vl:partsOf`, `calls.vl:methodOf` |
+| whether places have records that read a number as two types, whatever more the records hold | `compiler/core/fits.vl:areReadApart` | `joins.vl:recordIs`, `fits.vl:isReadApart`, `into_places.vl:comesAs` |
+| whether code that gets what a field holds may write to a list, a map or a set | `compiler/core/types.vl:mayFill` | `records.vl:readField`, which logs the read by `into_places.vl:lends`, and `into_places.vl:useLent` |
+| whether a use of that read only reads it | `compiler/core/into_places.vl:useLent`, closed by `writesOfWalk` | `into_places.vl:deliveredNow`, `exprs.vl:element`, `partOf`, `binary`, `choices.vl:isNothing`, `matches.vl:isTest`, `stmts.vl:iterated`, `build_lists.vl:partsOf`, `calls.vl:methodOf` |
 | whether the program puts a record there whose own type only reads that | `compiler/core/writes.vl:lentFrom` | `writes.vl:broken` |
 | which records the program makes | `compiler/core/records.vl:newRecord`, by `storage.vl:makesOne` | `writes.vl:broken` |
-| as which member a record comes to a place | `compiler/core/storage.vl:pairsFresh`, and `values.vl:comesAs` past a test | `writes.vl:readTwice` |
+| as which member a record comes to a place | `compiler/core/storage.vl:pairsFresh`, and `into_places.vl:comesAs` past a test | `writes.vl:readTwice` |
 | the code of such a read | `compiler/core/unit.vl:partOf`, `compiler/core/boxes.vl:crossed` | every read of a field of several layouts |
 | which stored numbers such a read converts | `compiler/core/boxes.vl:widening`, by `fits.vl:widens` | `unit.vl:partOf`, `boxes.vl:present`, `widened` |
 | whether a read asks which member a record is that fits two | `compiler/core/writes.vl:readTwice` | `writes.vl:brokenWrites` |
@@ -53,7 +53,7 @@ reads it.
   field says nothing of any field (`nulls.vl:onlyField`).
 - **Lists, maps and sets.** A test may find a record to have a list to write where its own type only reads it. So every read
   of such a field of a record from a place, which may hold one of another type, is logged as lent to code that writes
-  (`values.vl:lends`), and each use of its value is noted (`useLent`).
+  (`into_places.vl:lends`), and each use of its value is noted (`useLent`).
   When the walk ends, `writesOfWalk` drops a read only where a use is known to only read it and no use may write: one value may
   go to several places, as where either of two functions runs. A use is a delivery (`deliveredNow`), which has the type of
   the place or of the function's parameter, or an index, a loop, a spread, a comparison, an `is`, a `length` or a built-in
@@ -63,13 +63,13 @@ reads it.
   inside it, as `readonly`.
 - **Unions.** Where a field is read as numbers of two types, the read first tests which member the value is
   (`records.vl:memberAsked`), so a field that tells the members apart, such as a literal tag, is needed. A record that
-  fits both members has no answer. So the walk logs the read (`values.vl:readsBy`), and `writes.vl:readTwice` refuses
+  fits both members has no answer. So the walk logs the read (`into_places.vl:readsBy`), and `writes.vl:readTwice` refuses
   it once all logs are closed, where such a record comes as a member that the read doesn't test for. It is asked with
   the writes, so a check and a build say the same, at the read or where a module above puts the record. A read whose
   text is asked for, or that a cast makes one number type of, is the same by each, so its log is dropped
-  (`values.vl:readAsText`, `readAsOne`). Each put says whether the value comes as that member or is only `aside` in
+  (`into_places.vl:readAsText`, `readAsOne`). Each put says whether the value comes as that member or is only `aside` in
   its slot, since a test may find it to be one (`storage.vl:pairsFresh`). Where a test does, by the record, a union or
-  what holds the record, it comes as the tested one from there on (`values.vl:comesAs`). Such a put is marked `found`:
+  what holds the record, it comes as the tested one from there on (`into_places.vl:comesAs`). Such a put is marked `found`:
   a read counts it, and no write is judged by it (`storage.vl:heldIn`), since the value's own puts say what a write
   there reaches. Only the type of a record that the program makes counts (`storage.vl:makesOne`): what a test shows of
   a record has the fields of two types. A record that another member of a union reads a number in as another type is

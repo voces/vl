@@ -30,7 +30,7 @@ union, nor what `xs.pop()` gives of an untyped `xs`. Each name, parameter and ty
 
 What something unknown runs may write anything that another name reaches. So in such a walk a call, a method, an
 operator that a program can declare (E17.1), an index that is read or written and a text of a mark, a turn of a loop over
-one and a call of a function value end every test of such a place (`exprs.vl:runsCode`, `values.vl:Walk.isText`). A
+one and a call of a function value end every test of such a place (`exprs.vl:runsCode`, `walk_state.vl:Walk.isText`). A
 variable that no inner function writes keeps its tests, and so do the direct fields and elements of a `const` that a
 literal begins and that only its name reaches (`nulls.vl:notesAlone`). A function called with a function value that the text doesn't name has a walk of its
 own for this (`Instance.asText`). A call that hands in a function that writes nothing gets the same answer as one whose
@@ -39,7 +39,7 @@ function writes: the value, if the place is of a union.
 A method or an operator of a mark runs as the ordinary call of each function that it can mean, with a receiver of the
 type that the function takes (`readings.vl:mayMean`). Each argument is walked at the type of its place there, or at that
 which the bound of a type parameter writes (`grants.vl:wantedBy`), and one that is or holds a mark goes to any place
-(`values.vl:deliveredNow`). If that is one function, the use gives what that call gives. A function that doesn't take the
+(`into_places.vl:deliveredNow`). If that is one function, the use gives what that call gives. A function that doesn't take the
 arguments isn't meant where another one does. Of several that do, and of an operator, which the language has too, the
 use gives a union if one of them alone gives a union, and else a mark, as no single call of it finds one.
 

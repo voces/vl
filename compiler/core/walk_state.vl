@@ -1,0 +1,1426 @@
+// The state of one function's walk, the values its expressions leave, and what a walk reports.
+
+import { SYSTEM_MODULE } from "../check_intrinsics"
+import { Foreknown, GivenUsed } from "./through_writes"
+import {
+  Asked,
+  AskedFit,
+  AskedName,
+  AskedPlace,
+  Fault,
+  Finding,
+  PAST_TEST,
+  Said,
+  faultAt,
+} from "./asked"
+import { KeptCode } from "./kept"
+import {
+  AsExpr,
+  Ident,
+  LetDecl,
+  NumLit,
+  ObjLit,
+  Param,
+  Paren,
+  ShapeForm,
+  StrLit,
+} from "../ast"
+import { Opnd, ovOf } from "../ir"
+import { twinText, twinsIn } from "./joins"
+import { Tree, aloneType } from "./consts"
+import { Builder, newBuilder, stageAt, writeGlobal } from "./code"
+import {
+  Answer,
+  Before,
+  Binding,
+  Called,
+  Closing,
+  Deed,
+  Drop,
+  Event,
+  Grown,
+  Head,
+  Host,
+  Instance,
+  Instances,
+  Kept,
+  Lent,
+  Module,
+  OpenType,
+  Places,
+  Shown,
+  Stale,
+  Store,
+  Tags,
+  Takes,
+  Write,
+  isAside,
+  isStd,
+  noPlaces,
+  tokOf,
+} from "./record"
+import { Solve } from "./solve"
+export { Binding, Local } from "./record"
+import {
+  NEVER,
+  Remade,
+  Types,
+  UNKNOWN,
+  VOID,
+  dropAnswers,
+  intText,
+  typeAt,
+} from "./table"
+import { Listener, nameTokOf } from "./hear"
+import { Made, settled } from "./made"
+import { holdsAny } from "./fits"
+import { Opens } from "./opens"
+import {
+  isBox,
+  isVacant,
+  membersOf,
+  structure,
+  typeKey,
+  unionOf,
+} from "./shapes"
+import { Puts, newPuts } from "./storage"
+import { slotType } from "./types"
+import { Path } from "./around"
+import { Fact, Known, newKnown } from "./known"
+import {
+  callHasTyArgs,
+  callTyArgsOf,
+  nodeAt,
+  nodeChildren,
+  nodeLastTok,
+} from "./tree"
+
+export function binding(
+  name: string,
+  node: i32,
+  ty: i32,
+  slot: i32,
+  fixed: boolean,
+  width: i32,
+): Binding {
+  return {
+    name,
+    node,
+    ty,
+    slot,
+    tree: null,
+    text: null,
+    starts: null,
+    fixed,
+    width,
+    writes: 0,
+    from: -1,
+    brought: -1,
+    whole: -1,
+    wide: -1,
+    nominal: -1,
+    words: -1,
+    written: false,
+    bare: false,
+    declared: -1,
+    cell: "",
+    constant: "",
+    still: false,
+    common: -1,
+    ahead: false,
+    made: null,
+    open: -1,
+    hides: -1,
+    under: -1,
+    depth: 0,
+    func: null,
+    generic: false,
+    begins: -1,
+    hole: "",
+    stands: -1,
+    parts: null,
+    among: [],
+    ours: false,
+  }
+}
+
+// How the numbers in a value came there (T9.6b): a "typed" one keeps its type at any place. Else all are "written" out, also
+// in the arguments of a call that gives the value, and with "hex" one has the bits of a radix constant that spells another
+// number. `parts` has the same of each field, or of what a list or a map holds, or is null where they aren't known.
+export type NumberSource = "typed" | "written" | "hex"
+
+export type Numbers = {
+  readonly all: NumberSource,
+  readonly parts: Map<string, Numbers> | null,
+}
+
+export const TYPED: Numbers = { all: "typed", parts: null }
+export const HEX: Numbers = { all: "hex", parts: null }
+// Those of a value that is chosen from constants, and holds the bits of a radix one that spells another number.
+export const CHOSEN_BITS: Numbers = { all: "hex", parts: null }
+
+// What an expression leaves: an operand of type `ty`, or a constant that waits for its use's type.
+// `read` is the variable an operand reads in place, as `writes` writes left it, or null.
+// `wide` is the call or `let` it came from that took a literal as an `i64`. `end` is where in the open body its
+// code ends, where statements for later operands follow. `tick` is `Walk.tick` at the read. All may be -1.
+export type Value = {
+  ty: i32,
+  op: Opnd,
+  tree: Tree | null,
+  read: Binding | null,
+  writes: i32,
+  end: i32,
+  tick: i32,
+  wide: i32,
+  // The `let` that made it an `f64` beside an `f32`, or null.
+  beside: Binding | null,
+  // The strings it is a join of, or null.
+  join: Join | null,
+  // The new list or record that it is, or null.
+  made: Made | null,
+  // What each arm of a choice makes, where `made` is null since those are of several kinds.
+  arms: Made[] | null,
+  // For a value that never comes, since it is read out of a list still open: the name of that part,
+  // which a typed place gives a type. Else -1.
+  open: i32,
+  // For a read that the code around it asked for, and that may find nothing: what it finds, or null.
+  maybe: Maybe | null,
+  // The choice at whose place it is held already, as a node, or -1.
+  joint: i32,
+  // What a place that is told later may still read its numbers as (`written_numbers.vl:numbersIn`).
+  numbers: Numbers,
+  // Whether every number that it may be is written out, each at the type it has at the place by itself (T3.6).
+  loose: boolean,
+  // Whether it is a constant that a name stands for, which goes to no nominal type (T10.2).
+  called: boolean,
+  // Whether a `const` with a written type gave it: another `const` that takes it is no constant (T2.4).
+  annotated: boolean,
+  // The least `n` for which what wrote it says that it is a whole number from 0 to below 2^n, or -1.
+  room: i32,
+  // The type of the literals that a string is one of, though it has type `string`, or -1 (T2.7).
+  words: i32,
+  // For a read that a test showed to be a literal which the type of its place does not name: the type that a
+  // variable, a list or a record takes from it, the literal as a value of the type it is of (N2.3). Else -1.
+  typed: i32,
+  // For what a test left of a value whose nominal type is made of several: the type it had, which still takes it. For a
+  // meeting of values that are written out `UNNAMED`, else -1.
+  named: i32,
+  // For a choice by a type that nothing says, whose type is `UNKNOWN`: what each arm gives (idle.vl). Else null.
+  ways: Way[] | null,
+  // The arms of a choice. Else null.
+  chosen: Value[] | null,
+  // `chosen` where some are constants, and no other gives a number, a text or a `boolean` of no nominal type. Else null.
+  constants: Value[] | null,
+  // For a choice: the `let`s that its arms read, whose uses decide the width of their number (T2.5). Else null.
+  reads: Binding[] | null,
+  // Whether each function that it may be is written in the program where the module's text says which: none came from
+  // another module (`own_records.vl:ownFunctions`).
+  ours: boolean,
+}
+
+// One arm of a value of several arms: its statements, still open for its value to be stored, and that value.
+export type Arm = {
+  body: i32[],
+  value: Value,
+  node: i32,
+  live: boolean,
+  unset: Unset,
+}
+
+// The value that the arm at `node` of a choice gives.
+export type Way = { v: Value, node: i32 }
+
+// Whether a read found something, what writes the code that gives it where it did, and its type there.
+export type Maybe = { has: Opnd, take: () => Value, ty: i32 }
+
+// One end of what is known of the parts named `name`, "" for no name, at count `tick`. `reach`: the type of the parts it
+// may reach (-1 for any, or `nulls.vl:CALLED`, `NO_PART`). `gave` and `held`: what a write put, and the members of the
+// place's type that hold it. `into`: the list or map stored into. Each is -1 where nothing says. `prev`: the count that
+// ended the name before, sure only on the row of such a write.
+export type End = {
+  tick: i32,
+  name: string,
+  reach: i32,
+  gave: i32,
+  held: i32,
+  into: i32,
+  prev: i32,
+}
+
+// The statement that joined strings `args`, the variables read in place among them, and which of them
+// are whole numbers, whose text it writes.
+export type Join = { node: i32, args: Opnd[], reads: Value[], holes: boolean[] }
+
+// A loop around a statement: the labels that leave it and start its next turn (-1 for a labelled
+// block), what is unset at each `break` and where each turn goes on to the next, and how many `continue`s go to it.
+export type Loop = {
+  label: string,
+  out: i32,
+  next: i32,
+  left: Unset[],
+  turns: Unset[],
+  nexts: i32,
+  // The number of statements before it.
+  began: i32,
+  // How many of `left` and `turns` each loop around it had before it.
+  around: { left: i32, turns: i32 }[],
+  // Where its value is asked for.
+  gives: Leaving | null,
+}
+
+// How a loop or labelled block whose value goes to a place of type `want` is left: the values, each with the
+// body that is to write it. `tail` is a block's last expression, or -1.
+export type Leaving = {
+  want: i32,
+  ways: { value: Value, body: i32[], node: i32 }[],
+  tail: i32,
+  // Whether a way out gives a value, and not only an end.
+  given: boolean,
+}
+
+// The elements that the loop after an empty list pushes on it: at most `most`, or all of those, with
+// nothing else that names the list before the loop ends, where `whole`. `cut` is the statement that
+// makes the list empty.
+export type Room = { most: i32, whole: boolean, cut: i32 }
+
+// The slots of the variables with no value yet on one path.
+export type Unset = i32[]
+
+// What is unset where a path ends, and whether control comes to that end.
+export type PathEnd = { unset: Unset, live: boolean }
+
+// What is unset where `paths` meet: all that one which comes to its end has. A part that may not run is one, beside the
+// path around it. What a path adds, that `finish` took a record or that one may be complete (building.vl), so holds
+// after it too.
+export function meetUnset(paths: PathEnd[]): Unset {
+  const live = paths.filter((p) => p.live)
+  let out: Unset = []
+  for p, k in if live.length > 0 { live } else { paths } {
+    out = if k == 0 { p.unset } else { out.concat(p.unset.filter((u) => !out.includes(u))) }
+  }
+  return out
+}
+
+// What a `return` gives, and the type it is written at. A `bare` one is written with no value.
+export type Given = { value: Value, ty: i32, node: i32, bare: boolean }
+
+// The first `many` of `names`, written by the calls of one function, the last at count `tick`. `Walk.ended` has
+// them as of `seen`. `part` is whether some are elements or anything, `other` whether some are fields.
+export type CallWrites = {
+  names: string[],
+  many: i32,
+  tick: i32,
+  seen: i32,
+  part: boolean,
+  other: boolean,
+}
+
+// A comment `// 2` behind token `tok` that reads as a divisor. `states`: the number that it comes to, or null. `reads`:
+// the value before it reads a variable. `isTold`: it says something of that value. `byFloat`: the divisor is a float.
+// `on`: the type of what a `/` in place of the `//` would divide, `h` in `w + h // 2`, or -1 before it is known.
+export type Cut = {
+  tok: i32,
+  text: string,
+  states: Tree | null,
+  reads: boolean,
+  isTold: boolean,
+  byFloat: boolean,
+  on: i32,
+}
+
+// A type parameter of an instance: the function that declares it and its place there, the type that stands for it in what
+// the text says (`says.vl`), whether it has a bound, the methods that this asks for, and its type argument, or -1 where
+// nothing says it.
+export type TypeName = {
+  decl: i32,
+  k: i32,
+  hole: i32,
+  bounded: boolean,
+  asks: string[],
+  arg: i32,
+}
+
+// The type parameters that an instance has, from the outermost function around it in. `firsts` has where in `list` those
+// of each function begin.
+export type TypeNames = {
+  list: TypeName[],
+  firsts: Map<i32, i32>,
+  small: boolean,
+}
+
+// The type texts of a module that name a type parameter by the scope they are in, with the function that declares it and
+// its place there, and the functions with type parameters that are or hold each function, from the outermost in.
+export type TypeTexts = {
+  texts: Map<i32, { decl: i32, k: i32 }>,
+  around: Map<i32, i32[]>,
+  // The functions with a plain `as` inside whose value may be of a type that only a call says.
+  casting: Set<i32>,
+}
+
+// A read that used a fact: the count then and where the fact began, its type, and the calls it stood over.
+export type Used = { at: i32, since: i32, ty: i32, over: string[] }
+
+// A node that runs or hands on a function, and the declaration of the variable that holds it.
+export type Held = { node: i32, of: i32 }
+
+// The walk of one function's body, or of a module's top level. `again` says that
+// what the instance keeps between rounds changed on this one.
+export type Walk = {
+  // The call, as a node, whose binding asks what a function that it is given gives, or -1. Its type arguments are not
+  // that function's (`typeArgsAt`).
+  handedAt: i32,
+  // Whether a function that stands at a place is being called at the types that the place has.
+  placed: boolean,
+  // Its number among the walks of the run.
+  turn: i32,
+  ts: Types,
+  run: Run,
+  // The module whose names the body sees.
+  m: Module,
+  b: Builder,
+  // The function whose written types it reads, or null.
+  head: Head | null,
+  names: Binding[],
+  // Where the binding that each name means now stands in `names`, or -1.
+  latest: Map<string, i32>,
+  // Where the variable of each slot stands in `names`, or -1.
+  bySlot: Map<i32, i32>,
+  // By its node, the answer of each test that the types give, what it tests, and the type that has.
+  answered: Map<i32, { holds: boolean, of: i32, ty: i32 }>,
+  // Each `else if`, whose chain is judged at its head.
+  links: Map<i32, boolean>,
+  // Where the innermost block's names begin.
+  block: i32,
+  // How many blocks are open.
+  depth: i32,
+  result: i32,
+  top: boolean,
+  loops: Loop[],
+  // By the node of a loop whose value is asked for, until it is walked.
+  leaving: Map<i32, Leaving>,
+  // Whether control reaches the next statement.
+  live: boolean,
+  // Whether it may not after all: a call before it gives nothing because something is wrong in it.
+  doubt: boolean,
+  // How far out the code left since a walk over parts that nothing says began: the place in `loops` of the outermost loop
+  // that it went on at, -1 for the end of the function or none at all, and `STAYED` where it did not leave.
+  left: i32,
+  unset: Unset,
+  again: boolean,
+  // By node, what the functions that a use of a type parameter may mean there give (`readings.vl:mayMean`).
+  mayGive: Map<i32, i32>,
+  // Of the operands that the expression under way has walked so far: `NEVER` if one gives nothing, or waits for what a call in
+  // a ring gives, else `UNKNOWN` if nothing is known of one, else -1.
+  gone: i32,
+  faults: Fault[],
+  said: Said[],
+  drops: Drop[],
+  stale: Stale[],
+  // By variable of the code of a function that waits, the variable of the program that it stands for.
+  readFrom: Map<i32, Binding>,
+  // The variables of the code that a name of the program has or had, and whether nothing assigns to it later.
+  named: Map<i32, boolean>,
+  // As `Instance.typed`. `held`: the calls of a function out of a variable, and where one that gives nothing is handed on,
+  // each with the variable. `mute`: the variables that got a function whose type says that it gives nothing. `idle`: the
+  // lambdas at a place whose function type gives nothing as they are walked. One that has its type parameter from the
+  // lambda itself is no such place.
+  typed: i32[],
+  // `Instance.places` of this round.
+  places: Places,
+  held: Held[],
+  mute: Set<i32>,
+  idle: Set<i32>,
+  keeps: Kept[],
+  calls: Called[],
+  // `says.vl:typeNames`, or null before one is asked.
+  typeNames: TypeNames | null,
+  // Where the functions are declared whose objects are getting their types.
+  forming: i32[],
+  // What of its calls says whether a variable may hold the function written to it.
+  closings: Closing[],
+  // The instance whose body this is.
+  i: Instance,
+  events: Event[],
+  // What each `return` of an un-annotated result gave, and the type it is written at.
+  given: Given[],
+  // The types that the body declares, as `m#name`.
+  ownTypes: string[],
+  // What goes into slots.
+  puts: Puts,
+  // What is written through slots.
+  writes: Write[],
+  // As in `Instance`.
+  stores: Store[],
+  // The values in `stores` by name.
+  storesOf: Map<string, Set<i32>>,
+  trusts: Map<i32, i32>,
+  doubts: Set<i32>,
+  relies: Map<string, Set<string>>,
+  values: i32[],
+  // Whether the function called next is one that another module put into a slot of `Run.lent`.
+  guest: boolean,
+  // Whether the storage of every type is known, so that nothing more is put in a slot.
+  settled: boolean,
+  opens: Opens,
+  // The read that may find nothing whose user says what happens then, as a node.
+  asks: i32,
+  // The comment that may cut off a division of the value being walked, and where the statement ends whose value is
+  // dropped, or -1 (cuts.vl).
+  cut: Cut | null,
+  dropped: i32,
+  // The expression that is a statement, whose value nothing reads, or -1.
+  unread: i32,
+  // The literals inside one that takes its type from its uses: a variable's record may have more fields
+  // than they ask for (T4.6).
+  loose: i32[],
+  // By a lambda in the argument being walked of a call with type parameters, as its node: the type of its place
+  // there (`functions.vl:lambdasIn`).
+  sits: Map<i32, i32>,
+  // What the text says (`says.vl`): of what each call gives, by `factAt`; of the parameters of each lambda in the call
+  // being walked; and of what a function gets that an argument names, where that is not the argument.
+  says: Map<i32, i32>,
+  takes: Map<i32, i32[]>,
+  handed: Map<i32, i32>,
+  // What is known of variables where the walk stands, the newest last.
+  known: Known,
+  // By function inside this one, as its declaration: what is known of the variables there, for each object of it.
+  declared: Map<i32, Known>,
+  // For each name that a test read, how often its variable had been written then.
+  tested: Map<i32, i32>,
+  // A count of the calls and the writes to fields so far, and the count at the last write of each field name,
+  // "()" for a call.
+  tick: i32,
+  ended: Map<string, i32>,
+  // The part of `ended` that has the calls through function types.
+  endedThrough: Map<string, i32>,
+  // By part that a fact is about, the last read that used one (`nulls.vl:use`).
+  used: Map<string, Used>,
+  // The names of `endedThrough` past a count, by the count, as they are at `last` (`nulls.vl:callsSince`).
+  callsBy: { last: i32, names: string[], since: Map<i32, string[]> },
+  // By function called: what its calls wrote, and whether `ended` lacks some of it (`nulls.vl:catchUp`).
+  wroteBy: Map<string, CallWrites>,
+  behind: boolean,
+  // The value of `Builder.changes` that the count has taken in, as a write to "[at]".
+  changed: i32,
+  // The value of `Builder.cuts` taken in as ends of `CUT`, or -1 before the walk knows a list to hold something.
+  shorter: i32,
+  // The field names that this walk wrote, "()" for all that a call of something unknown may write.
+  wrote: Map<string, boolean>,
+  // For each part that a test read, the count then and the type it read.
+  testedAt: Map<i32, i32>,
+  testedTy: Map<i32, i32>,
+  // By `&&` or `||`, what its right side knew at its end.
+  ranAt: Map<i32, Fact[]>,
+  // Each write of a variable, by slot, and how often it had been written before.
+  wroteLog: { slot: i32, was: i32 }[],
+  // The declarations of records that nothing but their own name reaches (`nulls.vl:notesAlone`).
+  alone: Map<i32, boolean>,
+  // The calls that made what they gave (`Instance.isMaker`), as `Made.at` names them.
+  makers: Map<i32, boolean>,
+  // The type that each part read at a node has where no test is counted.
+  raw: Map<i32, i32>,
+  // By a call that is a test: the argument that its function tests, or -1, whether the result is true where
+  // that is not null, whether it is false only where it is null, and whether a function of the call is known.
+  guards: Map<i32, { at: i32, some: boolean, exact: boolean, heard: boolean }>,
+  // The parts that a getter gave, as nodes.
+  gotten: Map<i32, boolean>,
+  // The expression statements that gave a value which nothing took, and with false those that never end.
+  valued: Map<i32, boolean>,
+  // The values of each `return` that gives nothing, as nodes.
+  sent: i32[],
+  // The `if` statements whose test leaves nothing for the other side.
+  whole: Set<i32>,
+  // Each end that a write, a method or a call made, in the order of their counts (`nulls.vl:ahead`).
+  log: End[],
+  // The reads, as nodes, of a part that a test showed, where what it showed ended at none of those, and with false
+  // those of a part that a literal gave another type.
+  lapsed: Map<i32, boolean>,
+  // The variables that functions share, as this walk last read or wrote each, and how often it wrote each.
+  cellWrites: Map<i32, i32>,
+  // The last `push` of a value on a list, as a node.
+  pushed: i32,
+  // What the empty list written at a node is made with room for.
+  room: Map<i32, Room>,
+  // The variable that counts the elements stored so far in the list in a slot, or -1.
+  stored: Map<i32, i32>,
+  // For the node of a new list or map, what the walk saw go into it so far (`Made.exact`), or -1 where that is not known.
+  within: Map<i32, i32>,
+  // The `match`es being walked over a value that no name has, each with the variable that holds it.
+  matched: { node: i32, b: Binding }[],
+  // The choices being walked that are made before the place of the value has a say, as nodes.
+  nested: i32[],
+  // The variables that keep what chose a literal, which nothing writes later.
+  chose: Set<i32>,
+  // The expression that the one around it only reads or writes a part of.
+  passed: i32,
+  // The expression that the code around it only looks at, which decides nothing of an empty container (T6.1a).
+  looks: i32,
+  // The innermost of those around what is walked, where its value is asked for.
+  looked: i32,
+  // The reads of a list, a map or a set in a field, and the last one at each expression (`lends`).
+  lentReads: Lent[],
+  lentAt: Map<i32, Lent>,
+  // Whether what is walked is an assignment whose value is used, which gives back what it stores.
+  givesBack: boolean,
+  // The expression that the code around it only looks at and takes values out of to use them, the way to each, and the same
+  // for what is walked.
+  drawn: i32,
+  drawnAt: Path[],
+  waysOut: Path[],
+  // By call of a built-in method, where uses are noted: what it hands out of its receiver (`yieldOf`).
+  yields: Map<i32, string>,
+  // The last expression whose value is good for a look alone: a use of it takes another.
+  lent: i32,
+  // What is good for a look alone, and what is taken out of it then is too: what a loop goes over, by the node of the loop,
+  // and what a `?.` guards, by its own.
+  lends: Map<i32, Receiver>,
+  // Whether what the code uses of the function's parameters is noted in `Instance.usedOf`: of any that
+  // has some or gets something from around it. `handing` is what this one gives others to use.
+  notes: boolean,
+  handing: Handed[],
+  // What the instance had for the walk, where that took a value that is used for one only looked at: it is given up, and
+  // leaves nothing but that (`receivers.vl:usesOut`).
+  before: Grown | null,
+  // The copies of field walks that the walk is in, the innermost last.
+  copies: Copy[],
+  // The value of each expression that is evaluated already, for a call that takes its node.
+  ready: Map<i32, Value>,
+  // Where the `==` being built compares without the names of nominal types, two types whose names it leaves out (`equality.vl:equalPair`).
+  bare: { part: i32, beside: i32 } | null,
+  // The node whose value a loop goes over and nothing else reads, or -1.
+  passing: i32,
+  // The functions that stand as a part of the value which the walk gives a variable: none of them runs before
+  // the variable has it.
+  kept: i32[],
+  // The variables whose records functions hold already, though their declarations are below.
+  late: Binding[],
+}
+
+// Whether `w` walks code of std's, also of a std file that is opened by its path, which is the program's entry.
+export function isOfStd(w: Walk): boolean {
+  return isStd(w.m) || !w.m.dep && w.run.entryIsStd
+}
+
+// What the walk found at `node`, whose value is `x`. `isLent` says that it is good for a look alone.
+export type Receiver = { node: i32, x: Value, isLent: boolean }
+
+// What function `decl` gets as its parameter `k`, counted from the end where that is below 0: what container `r` holds, or
+// variable `b` of a function around it.
+export type Handed = {
+  decl: i32,
+  k: i32,
+  r: Receiver | null,
+  b: Binding | null,
+}
+
+// The copy of a field walk's body that is walked for field `name`, at place `index`, of type `ty`, of record
+// type `of`. Its nodes are those between `first` and `walk`.
+export type Copy = {
+  walk: i32,
+  first: i32,
+  // What is added to a node of it, for what one copy alone says of it.
+  add: i32,
+  name: string,
+  index: i32,
+  ty: i32,
+  of: i32,
+}
+
+// The copy that is walked for field variable `name`, or null where that names something else.
+export function copyFor(w: Walk, name: string): Copy | null {
+  const b = bindingOf(w, name)
+  if b == null { return null }
+  for c in w.copies {
+    if c.walk == b.node { return c }
+  }
+  return null
+}
+
+// Where the instance keeps what uses say of `node`: each copy of a field walk has a place of its own (T9.12).
+export function factAt(w: Walk, node: i32): i32 {
+  for k in w.copies.length - 1 to 0 step -1 {
+    const c = w.copies[k]
+    if node > c.first && node < c.walk { return node + c.add }
+  }
+  return node
+}
+
+// A second place beside `at`, one of `factAt`, for what uses say of something that `at` makes beside its value.
+export function besideFact(at: i32): i32 { return -2 - at }
+
+// What every walk of a program shares: its types, its instances, and the walks of a statement, an
+// expression and an instance, which other files give.
+// A walk of `of` that leaves out the annotations of `drops`, and the types that bindings `got` there.
+export type Plain = {
+  of: Instance,
+  drops: Map<i32, boolean>,
+  got: Map<i32, i32>,
+  // The names in the statements whose numbers their place may give another value, once one asks (`redundant.vl:filledIn`).
+  filled: Set<string> | null,
+}
+
+// Whether `d` is a `const` with no annotation, which a constant number makes a constant too.
+export function isLoose(d: LetDecl): boolean {
+  return d.letKw == "const" && d.letType < 0 && d.letInit >= 0
+}
+
+// A walk of `of` that reads the variables declared at the nodes of `exact` as the constants in `first`, where it puts what
+// each variable begins with, and what it notes.
+export type Exact = {
+  of: Instance,
+  first: Map<i32, Tree>,
+  exact: Set<i32>,
+  // Of each expression its type, and the constant that it is.
+  types: Map<i32, i32>,
+  trees: Map<i32, Tree>,
+  // The declaration of each name that is read as a constant.
+  reads: Map<i32, i32>,
+  // `Value.room` of each constant, and of each number that is shown to fit a small one, that goes to a place of several
+  // number types. Also, as `besideFact`, the first value of each variable that functions share if its numbers are written
+  // out, since a use may still choose a type for those.
+  places: Map<i32, i32>,
+  // The variables that are assigned to.
+  stored: Set<i32>,
+  // Each `let` that begins with no constant, and reads a variable that a use gave its type: as a `const` it takes none from a
+  // use, and may be what that use stores (`redundant.vl:readsByPlace`).
+  chosen: Set<i32>,
+  // Whether the body names a variable that functions share, whose type isn't written: no walk of one body makes that anew.
+  shares: boolean,
+  // Whether it reads a shared variable that one use made an `i64` and another an `i32` again: what the rounds before that
+  // found may stand in the program.
+  drifts: boolean,
+}
+
+export type Reached = { first: string, more: Map<string, boolean> | null }
+
+// What one call asked for as its result: the types, the functions that these name, their declarations, and how often a type
+// brought another function of these.
+export type Asks = {
+  types: Set<string>,
+  functions: Set<string>,
+  decls: Set<string>,
+  anew: i32,
+}
+
+// What the functions of a module that are stored and never called may change: the variables that they assign
+// (`stored.vl:stirKey`), whether they name one of the module's own that holds parts, and the statements they are in.
+// `makers`: whether another function is written inside one.
+export type Stirs = {
+  puts: Set<string>,
+  cells: boolean,
+  tops: Set<i32>,
+  makers: Map<i32, boolean>,
+}
+
+// What the bound of a type parameter names.
+export type Granted = {
+  name: string,
+  ty: i32,
+  // The types of what a method takes.
+  takes: i32[],
+  method: boolean,
+  readonly_: boolean,
+}
+
+// One instance of a function that is walked as its text has it (`readings.vl`), at the top or inside another. `calls` has by
+// node what the code there calls or makes: the name of a function, or the key of the instance where that is known.
+export type TextWalk = {
+  key: string,
+  name: string,
+  decl: i32,
+  casts: Map<i32, "value" | "null">,
+  calls: Map<i32, string[]>,
+}
+
+// The readings of one function of a module's top, which is walked with `params` and `args`. `varies`: a cast in it hands
+// back the value in one of them and null in another.
+export type TextWalks = {
+  // The instance of the function itself, or null until it is there. The readings last as long as that.
+  top: Instance | null,
+  all: TextWalk[],
+  params: i32[],
+  args: i32[],
+  done: boolean,
+  varies: boolean,
+  // The instances that asked before `done`.
+  early: Instance[],
+  // The function values that the walks made, and the arguments that `readings.vl:walkArguments` has walked.
+  made: { w: Walk, ty: i32, node: i32 }[],
+  walked: Set<string>,
+}
+
+export type Run = {
+  // Whether a file is asked for. A check walks no function a second time only for how the host has its values.
+  emit: boolean,
+  // Whether the file asked about is one of std's, opened by its path, so that its key doesn't say so.
+  entryIsStd: boolean,
+  // The key of each file, for how a message spells one (`srcmap.vl`).
+  keys: readonly string[],
+  // The walk that asks which annotations are redundant (redundant.vl), or null.
+  plain: Plain | null,
+  // The walk that asks which variables need what gives their number a type (typed_numbers.vl), or null.
+  exact: Exact | null,
+  // How the numbers in a call's result came there, by its type, where every one is typed (`written_numbers.vl:numbersGiven`).
+  typedResults: Map<i32, Numbers>,
+  ts: Types,
+  all: Instances,
+  // Every module read so far, by its key.
+  modules: Map<string, Module>,
+  // The cell of each variable that has one, by its declaration.
+  cells: Map<i32, Instance>,
+  // By name, what keeps the types of the variables of common_vars.vl; and by function, the names of its own.
+  commons: Map<string, Instance>,
+  commonIn: Map<i32, Set<string>>,
+  // By function, loop body or module, the names that `common_vars.vl:lateIn` finds.
+  lateIn: Map<i32, Set<string>>,
+  // By function: the names that it says as a value more than once, or where that may run again (closures.vl).
+  saidOften: Map<i32, string[]>,
+  // By function, the answers of `free_names.vl:freeNames` and `methodNames`.
+  freeIn: Map<i32, string[]>,
+  // The walks of stored functions as themselves, which tell mistakes alone, and what a walk for findings may not rely
+  // on, by module, or null in any other walk (stored.vl).
+  asSelf: Set<string>,
+  stirs: Map<string, Stirs> | null,
+  isUnsaid: (w: Walk, b: Binding, now: i32) => boolean,
+  methodsIn: Map<i32, string[]>,
+  // By function, the names that it says as values.
+  saidIn: Map<i32, Set<string>>,
+  // By function: the names around it of which `typeof` in it asks the type.
+  asked: Map<i32, string[]>,
+  // By node: the names that code in it assigns to (`free_names.vl:isAssigned`).
+  assigned: Map<i32, Set<string>>,
+  // By block: the names around it that functions in it assign to (`free_names.vl:assignedInside`).
+  assignedInside: Map<i32, string[]>,
+  // By name, the last count of written names that had it, and how many counts there are (`nulls.vl:endsOf`).
+  counted: Map<string, i32>,
+  counts: i32,
+  // What the program takes from its host, by name, in the order it is first declared.
+  hosts: Map<string, Host>,
+  // The key of the module whose variables may still change their types, or "", and whether one has
+  // since its last round began.
+  open: string,
+  stale: boolean,
+  // The instances whose open parts a function inside them gave more, by `ownerOf`, which are walked again.
+  told: Set<string>,
+  // Whether a shared variable that changes has its whole module walked again (`program.vl:compileCore`).
+  byModule: boolean,
+  // Whether functions may be begun again alone: only until `module.vl:dropLeft` lets go of what such walks leave.
+  begins: boolean,
+  // Those that read the type of a shared variable which has another by now. They are walked again from nothing.
+  anew: Set<string>,
+  // Those that gave a call a value with an open part, or had one of theirs typed by another function, since the module's
+  // round began.
+  fed: Set<string>,
+  // Since the module's round began: what read the type of each variable of common_vars.vl, by the key of what keeps it; the
+  // records of those that have another type by now; and how often each function began again from nothing, by `ownerOf`.
+  readers: Map<string, Instance[]>,
+  outdated: Set<i32>,
+  retold: Map<string, i32>,
+  // Whether an instance knows a shared variable by such a record (known_funcs.vl).
+  isOutdated: (w: Walk, i: Instance) => boolean,
+  solve: Solve,
+  // What the walks before found of the whole program, or null where a walk may rest on nothing that it can't see.
+  given: Foreknown | null,
+  // What of `given` any walk of any function used, also one that is gone: what it made of a type may be left.
+  used: GivenUsed,
+  // What this one found, where it is not the last, and whether it rested on what is not so of the program.
+  found: Foreknown | null,
+  broke: boolean,
+  // By name: every open part of the program.
+  opens: Map<i32, OpenType>,
+  // By name: what a function gave an open part of the one around it once that had ended, in the module being walked.
+  filled: Map<i32, i32>,
+  bases: Map<i32, i32>,
+  remade: Map<i32, Remade>,
+  statement: (w: Walk, node: i32) => void,
+  expr: (w: Walk, node: i32, want: i32) => Value,
+  loopValue: (w: Walk, node: i32, want: i32) => Value,
+  // Type `t` of the value of `node`, or -1, as a new place takes it that may hold another value later (`says.vl:wideAt`).
+  wideAt: (w: Walk, t: i32, node: i32) => i32,
+  // What the name of function `decl`, which the code at `node` makes or calls, says of that place (`readings.vl:nameHere`).
+  nameHere: (w: Walk, decl: i32, around: i32[], node: i32, name: string, made: i32) => string,
+  // The statements of a block, the last of them by the function given.
+  block: (w: Walk, nodes: i32[], last: (s: i32) => void) => void,
+  walk: (i: Instance) => void,
+  // The walk that is going on, or null.
+  now: Walk | null,
+  // The call of function value `f` with `vs`, each out of the node in `nodes`.
+  call: (w: Walk, f: Value, nodes: i32[], vs: Value[], node: i32) => Value,
+  // The function inside this one that a node is or names, where it reads variables around it, or null; and its
+  // call, which runs again and again.
+  innerAt: (w: Walk, node: i32) => Answer | null,
+  callAgain: (w: Walk, a: Answer, nodes: i32[], vs: Value[], node: i32) => Value,
+  // What a function value gives when it is called as one of a function type (stands.vl).
+  gives: (w: Walk, f: Value, func: i32, node: i32) => Value | null,
+  // The value of a call that runs one of two functions by a test (choices.vl).
+  choose: (w: Walk, test: Opnd, a: () => Value, b: () => Value, refused: (first: boolean) => boolean, node: i32) => Value,
+  // Notes that a value of the first type goes where the second is known of it (stands.vl).
+  stood: (w: Walk, from: i32, to: i32, node: i32, kept: boolean) => void,
+  tellsFunctions: (w: Walk, from: i32, to: i32, node: i32) => void,
+  // Whether a call through `to`, a function type, of a value of type `from` gives what one through the function
+  // type that `from` has beside its function would (stands.vl).
+  staysKnown: (w: Walk, from: i32, to: i32) => boolean,
+  // Whether function `own` lacks the types that say which of the function types `to` it goes to.
+  fitsSeveral: (w: Walk, own: i32, to: i32[]) => boolean,
+  // What of a function of the first type can't be built yet as one of the second, or "".
+  lacks: (w: Walk, from: i32, to: i32) => string,
+  noteRefused: (w: Walk, v: Value, from: i32, to: i32, node: i32) => void,
+  // The types of the slots that a module above may put functions into.
+  lent: i32[],
+  // By the name that they are counted under: the calls that may run a function which came in (`comes_in.vl`), by the
+  // module, its function and the key of the function type.
+  handed: Map<string, { home: Module, by: string, key: string }>,
+  // Those names, by the declaration that has the call and the type that it is called at.
+  handedNames: Map<i64, string>,
+  // The functions, or those of one written type, that something wrote in a slot which holds functions by name and not
+  // these, and the key of the instance that did. They count where nothing else has the module walked again.
+  wants: { slot: i32, func: i32, by: string }[],
+  // Such slots whose functions have no one type (self_made.vl).
+  endless: Set<i32>,
+  // Why a slot for functions that only a module below has takes none of the first type, or null (export_slots.vl).
+  refusedBelow: (w: Walk, from: i32, to: i32) => Asked | null,
+  // Who hears what the walk of one instance finds, or null.
+  hears: Listener | null,
+  // The type of a value that is one of two, where its place asks for none.
+  meet: (w: Walk, a: Value, b: Value, node: i32) => i32,
+  // An operand of one type as a place of another holds it, and a literal in a place of a type, or null.
+  restored: (w: Walk, o: Opnd, from: i32, to: i32) => Opnd,
+  // `generics.vl:selfAt`.
+  selfAt: (w: Walk, a: Answer | null, t: i32) => i32[] | null,
+  // `unions.vl:narrowedTo`.
+  narrowed: (w: Walk, o: Opnd, from: i32, to: i32) => Opnd,
+  literalInto: (w: Walk, v: Value, to: i32, node: i32) => Opnd | null,
+  literalOf: (ts: Types, v: Value) => i32,
+  // Whether an operand of the first type is of the second (tests.vl).
+  isOne: (w: Walk, o: Opnd, t: i32, x: i32) => Opnd,
+  // Returns `rest`, what the cast at `node` did not take of a value of type `t`, or null, from the function around it
+  // (stmts.vl).
+  giveBack: (w: Walk, rest: Value, t: i32, n: AsExpr, node: i32, whole: boolean) => void,
+  // The build whose walks this one may take, and the modules that have a walked instance.
+  before: Before | null,
+  // Whether types may grow as far as a call is refused for (`growth.vl`).
+  grew: boolean,
+  // By node, the instances that a call asked for, and the functions of which one asked for very many.
+  reached: Map<i32, Reached>,
+  // By node, the calls in any instance's `typed`.
+  typed: Map<i32, boolean>,
+  deep: Map<i32, boolean>,
+  // The code of the functions of that build and this.
+  kept: KeptCode,
+  // By module: `says.vl:textsOf`.
+  typeTexts: Map<string, TypeTexts>,
+  // By function of a module's top, as its key: what a walk of its text shows (`readings.vl`).
+  readings: Map<string, TextWalks>,
+  // What the bound of each type parameter in those names.
+  granted: Map<i32, Granted[]>,
+  walkedAt: (run: Run, m: Module, decl: i32, name: string, params: i32[], args: i32[]) => Instance,
+  // By module: its functions inside one that has a parameter without a type.
+  inVaried: Map<string, Set<i32>>,
+  // By the name that its type has: each function that is a value somewhere.
+  funcs: Map<string, Answer>,
+  // The types, with their names, of what a function value captured, by the content of its type.
+  held: Map<string, i32[]>,
+  // The functions, by the content of their types, of the places that took some from another place (`lists.vl:takeIn`), which
+  // may be of another caller of their maker.
+  mixed: Set<string>,
+  // The function types that places settled on by what their functions give, each with the declaration of one that captured
+  // more than functions (`self_made.vl:noteEnd`).
+  ends: Map<string, i32[]>,
+  // By call in the instance that makes it (`calls.vl:asksOn`).
+  asks: Map<string, Asks>,
+  // The types that the function around is asked at, by the name of what it makes (self_made.vl).
+  madeFrom: Map<string, i32[]>,
+  // The type of each shared record that the last walk to declare its variable made, by its name, and of a type the shared
+  // records inside it (known_funcs.vl).
+  commonNow: Map<string, i32>,
+  commonsIn: Map<i32, i32[]>,
+  // By the type of a function value with a parameter of no written type, and by the instance that calls it: the function
+  // types with the parameters of those calls (self_made.vl). `byCalls`: whether a place asked for them, or `mixed` or `ends`
+  // count, which an instance of the build before notes nothing in.
+  calledAt: Map<i32, Map<string, CalledAt>>,
+  byCalls: boolean,
+  // How many types and functions with such calls the run knows as this round of walks begins, whether a place whose
+  // functions have none may wait for the next round, which is so while each round finds more, and whether one does.
+  roundKnew: i32,
+  mayWait: boolean,
+  // The numbers of calls whose try at an `i64` is dropped, by the caller, and whether this round drops a new one: what
+  // the try gave the variables that functions share goes then (`module.vl:settleModule`).
+  dropped: Set<string>,
+  drops: boolean,
+  // What the start finds of the variables that functions share and that their own walks didn't have, by the variable's key
+  // (`handed_facts.vl:handToCell`).
+  hands: Map<string, { cell: Instance, shown: Shown[] }>,
+  waited: boolean,
+  takes: Takes,
+  tags: Tags,
+  walks: i32,
+  // The modules whose walks made each function, and those of which something asked how a function is made that
+  // no walk of a taken instance makes again.
+  makers: Map<string, string[]>,
+  // The instance that made each last, which `remake` walks again where it is a taken one.
+  makes: Map<string, Instance>,
+  remake: (i: Instance) => void,
+  lost: Map<string, boolean>,
+  // The taken instances that are being walked again for that, and those inside others whose surroundings a walk gave.
+  remaking: Map<string, boolean>,
+  placed: Map<string, boolean>,
+  // The taken instances that call a function as one of a written type, by both types.
+  standing: Map<string, Instance>,
+  // Whether all modules are walked. An instance that only a question about types makes then is let go of.
+  over: boolean,
+  walked: Map<string, boolean>,
+  // The modules that this build took whole.
+  whole: Map<string, boolean>,
+  // By module, the walk that asks it what a build before asked; and by question, what a name of a module is, as
+  // text (reuse.vl).
+  askers: Map<string, Walk>,
+  means: Map<string, string>,
+  // By the key of a module's variable, a `typeof` of it or of a part of it, at its operand (`module.vl:refuseRing`).
+  copied: Map<string, i32>,
+}
+
+// Whether the program is a native one, which holds the system's module.
+export function isForNative(run: Run): boolean {
+  return run.modules.has(SYSTEM_MODULE)
+}
+
+// Has the walks from here on ask among the instances that are `near`, or among the program's, and gives the choice that
+// this ends. The answers about types rest on one or the other, so they are dropped.
+export function askAmong(run: Run, near: boolean): boolean {
+  const { all } = run
+  if all.near == near { return near }
+  const others = all.others ?? all
+  others.probes = all.probes
+  others.aside = all.aside
+  others.apart = all.apart
+  run.all = others
+  dropAnswers(run.ts)
+  return !near
+}
+
+// Notes that the walk `w` made `name`, a function inside another or a variable that such share.
+export function noteMade(w: Walk, name: string) {
+  // One of the build before has said so already, whichever module is open now.
+  if w.i.taken { return }
+  addMaker(w.run, name, w.run.open)
+  // The program reads what its own walks made.
+  if !isAside(w.i) || !w.run.makes.has(name) { w.run.makes[name] = w.i }
+  if !w.i.makes.includes(name) { w.i.makes.push(name) }
+}
+
+export function addMaker(run: Run, name: string, module: string) {
+  const all = run.makers[name] ?? []
+  if !all.includes(module) { run.makers[name] = all.concat([module]) }
+}
+
+// Node `node` of the module being walked, by where it stands there: the same text says the same in any
+// build.
+export function placeName(w: Walk, node: i32): string {
+  const own = intText(factAt(w, node) - w.m.span.node)
+  return if w.m === w.i.home { own } else { own + "@" + w.m.key }
+}
+
+function madeWalk(run: Run, i: Instance): Walk {
+  run.walks += 1
+  return {
+    turn: run.walks,
+    ts: run.ts,
+    run,
+    m: i.home,
+    handedAt: -1,
+    placed: false,
+    b: newBuilder(i.result),
+    head: null,
+    names: [],
+    latest: Map(),
+    bySlot: Map(),
+    answered: Map(),
+    links: Map(),
+    block: 0,
+    depth: 0,
+    result: i.result,
+    top: i.decl == -1,
+    loops: [],
+    leaving: Map(),
+    live: true,
+    doubt: false,
+    left: STAYED,
+    unset: [],
+    again: false,
+    mayGive: Map(),
+    gone: -1,
+    faults: [],
+    said: [],
+    drops: [],
+    stale: [],
+    readFrom: Map(),
+    named: Map(),
+    typed: [],
+    places: noPlaces(),
+    held: [],
+    mute: Set(),
+    idle: Set(),
+    keeps: [],
+    calls: [],
+    typeNames: null,
+    closings: [],
+    forming: [],
+    i,
+    events: [],
+    given: [],
+    ownTypes: [],
+    puts: newPuts(i.home.key),
+    writes: [],
+    stores: [],
+    storesOf: Map(),
+    trusts: Map(),
+    doubts: Set(),
+    relies: Map(),
+    values: [],
+    guest: false,
+    settled: false,
+    asks: -1,
+    cut: null,
+    dropped: -1,
+    unread: -1,
+    loose: [],
+    sits: Map(),
+    says: Map(),
+    takes: Map(),
+    handed: Map(),
+    known: newKnown(),
+    declared: Map(),
+    copies: [],
+    matched: [],
+    tested: Map(),
+    tick: 0,
+    ended: Map(),
+    endedThrough: Map(),
+    used: Map(),
+    callsBy: { last: -1, names: [], since: Map() },
+    wroteBy: Map(),
+    behind: false,
+    changed: 0,
+    shorter: -1,
+    wrote: Map(),
+    testedAt: Map(),
+    testedTy: Map(),
+    ranAt: Map(),
+    wroteLog: [],
+    alone: Map(),
+    makers: Map(),
+    raw: Map(),
+    guards: Map(),
+    gotten: Map(),
+    valued: Map(),
+    sent: [],
+    whole: Set(),
+    log: [],
+    lapsed: Map(),
+    cellWrites: Map(),
+    pushed: -1,
+    room: Map(),
+    stored: Map(),
+    within: Map(),
+    nested: [],
+    chose: Set(),
+    passed: -1,
+    looks: -1,
+    looked: -1,
+    lentReads: [],
+    lentAt: Map(),
+    givesBack: false,
+    drawn: -1,
+    drawnAt: [],
+    waysOut: [],
+    yields: Map(),
+    lent: -1,
+    lends: Map(),
+    notes: false,
+    handing: [],
+    before: null,
+    ready: Map(),
+    bare: null,
+    passing: -1,
+    kept: [],
+    late: [],
+    opens: {
+      ts: run.ts,
+      i,
+      all: run.opens,
+      rose: false,
+      paused: false,
+      beside: [],
+      marks: false,
+      had: Map(),
+      open: run.open,
+      shared: false,
+      itself: false,
+      remakes: false,
+      hearsMore: false,
+      shows: false,
+      endless: false,
+      others: [],
+      filled: run.filled,
+      bases: run.bases,
+      remade: run.remade,
+      fed: run.fed,
+      keeps: false,
+      pending: [],
+      goes: false,
+      isValue: false,
+      isChoice: false,
+      takes: run.takes,
+    },
+  }
+}
+
+// A new walk. It is read from a field so that its type is that of any other walk: a function is built for each type that
+// its arguments have, and a new record is of another one (`types.vl:heldAt`).
+export function newWalk(run: Run, i: Instance): Walk {
+  const made: { w: Walk } = { w: madeWalk(run, i) }
+  return made.w
+}
+
+// The same for a function that is written once the storage of every type is known, which puts nothing in a slot.
+export function settledWalk(run: Run, i: Instance): Walk {
+  const w = newWalk(run, i)
+  w.settled = true
+  return w
+}
+
+// Notes that the walk `does` this at `node`.
+export function event(w: Walk, does: Deed, key: string, node: i32) {
+  w.events.push({ does, key, node, unset: w.unset })
+}
+
+// `o` for a slot of type `t`: one for records of several layouts, or a box, takes it by way of a variable.
+export function toSlot(w: Walk, t: i32, o: Opnd): Opnd {
+  return if typeAt(w.ts, t).form == "held" || isBox(w.ts, t) { stageAt(w.b, t, o, w.b.at.length) } else { o }
+}
+
+// Stores `o` in variable `b` that functions share, and gives what it holds then where that is `used`.
+export function storeShared(w: Walk, b: Binding, o: Opnd, used: boolean): Opnd {
+  const from = if used { stageAt(w.b, b.ty, o, w.b.at.length) } else { toSlot(w, b.ty, o) }
+  writeGlobal(w.b, b.cell, b.ty, from)
+  return from
+}
+
+// Who hears this walk, or null.
+export function heard(w: Walk): Listener | null {
+  const h = w.run.hears
+  return if h != null && h.of === w.i { h } else { null }
+}
+
+// Tells who hears `w` that it declares `b`.
+export function hearName(w: Walk, b: Binding) {
+  const h = heard(w)
+  if h == null { return }
+  const at = nameTokOf(b.node, b.name)
+  h.names[at] = ownType(b.tree, b.ty)
+  if b.tree != null { h.trees[at] = b.tree }
+}
+
+// Tells who hears `w` that a value of type `ty` is expected of `node`, which is a name or a literal.
+export function hearDue(w: Walk, node: i32, ty: i32) {
+  const h = heard(w)
+  if h == null || ty < 0 || isGone(ty) { return }
+  const n = nodeAt(node)
+  if n is ObjLit || n is StrLit || n is NumLit || n is Ident {
+    h.dues[nodeLastTok(node)] = { node, ty }
+  }
+}
+
+// Tells who asked for the variables that name `node` can read, if `w` has come to that name.
+export function hearNear(w: Walk, node: i32) {
+  const h = heard(w)
+  if h == null || h.place < 0 || tokOf(node) != h.place { return }
+  h.near = []
+  for b in w.names {
+    if b.ahead || b.depth < 0 { continue }
+    const at = nameTokOf(b.node, b.name)
+    const param = b.node >= 0 && nodeAt(b.node) is Param
+    h.near.push({ name: b.name, ty: ownType(b.tree, b.ty), at, param })
+  }
+}
+
+// The type that a reader is told for a name of type `ty`, or of constant `tree`, which has none of
+// its own: the one it takes where nothing asks for another.
+export function ownType(tree: Tree | null, ty: i32): i32 {
+  return if tree == null { ty } else { aloneType(tree) }
+}
+
+export const NO_OPERAND: Opnd = ovOf(-1)
+
+// Whether nothing can call `i`, as a parameter's type is one that no value has. It is checked, and has no code.
+export function isUncallable(ts: Types, i: Instance): boolean {
+  return i.params.some((p) => isVacant(ts, p))
+}
+
+// Says that a value can't go to a place that names fewer fields, `types` being those of the two. A function that
+// nothing calls has no code, so a part of an open type there can be anything.
+export function moreFields(w: Walk, types: i32[], node: i32) {
+  if isUncallable(w.ts, w.i)
+    || types.some((t) => holdsAny(w.ts, t, [UNKNOWN])) {
+    return
+  }
+  fault(
+    w,
+    node,
+    { q: "unbuilt", name: "a value with more fields than its place says" },
+  )
+}
+
+// What names, in `Run.ends`, function type `func` as the end of a place with a function declared at `node`.
+export function endKey(ts: Types, node: i32, func: i32): string {
+  return intText(node) + " " + typeKey(ts, structure(ts, func))
+}
+
+// A function in a place that knows its functions by name, and not this one, or a call there whose functions differ.
+export const ONE_OF = "a variable that holds one of several functions"
+
+// A write of a function through a written type, where other names of the list or record name its functions.
+export const BY_NAME = "a function written through its type where others know the functions by name"
+
+// What isn't built where a use gave a field of a new record a wider type.
+const AS_GIVEN = "a field at the type that its record's literal gave it, in another function or list"
+
+// The type arguments that the call at `node` writes for the function that is called there now.
+export function typeArgsAt(w: Walk, node: i32): i32[] {
+  return if node == w.handedAt || !callHasTyArgs(node) { [] } else { callTyArgsOf(node) }
+}
+
+export function fault(w: Walk, node: i32, asked: Asked) {
+  const lost = asked.q != "unbuilt" && w.lapsed.length > 0
+  const part = if lost { lapsedIn(w, node, 1) } else { -1 }
+  if asked is AskedFit && asked.from == VOID && part < 0 {
+    // It says all that "novalue" says there, and the type too.
+    const had = w.faults.findIndex(
+      (f) => f.at.node == node && f.asked is AskedPlace && f.asked.q == "novalue",
+    )
+    if had >= 0 {
+      w.faults[had] = faultAt(node, asked)
+      return
+    }
+  }
+  w.faults.push(
+    if part >= 0 { faultAt(
+      part,
+      {
+        q: "unbuilt",
+        name: if w.lapsed[part] == false { AS_GIVEN } else { PAST_TEST },
+      },
+    ) } else { { asked, at: { node, tok: -1 }, by: null, turns: turnsOf(w) } },
+  )
+}
+
+// The field that each walk around this place is at, or null outside of one.
+function turnsOf(w: Walk): Map<string, string> | null {
+  if w.copies.length == 0 { return null }
+  const out: Map<string, string> = Map()
+  // The innermost of those with one name is last.
+  for c in w.copies {
+    const walk = nodeAt(c.walk)
+    if walk is ShapeForm { out[walk.shName] = c.name }
+  }
+  return out
+}
+
+// What reads a part whose test the walk has lost sight of: `node`, or an operand of it up to `deep` steps in, or
+// -1. What is wrong there is the core's, since the part may well hold what the test showed.
+function lapsedIn(w: Walk, node: i32, deep: i32): i32 {
+  if node < 0 { return -1 }
+  const at = bare(node)
+  if w.lapsed.has(at) { return at }
+  if deep > 0 {
+    for k in nodeChildren(node) {
+      const found = lapsedIn(w, k, deep - 1)
+      if found >= 0 { return found }
+    }
+  }
+  return -1
+}
+
+// Notes whether this walk found `what` at `node`.
+export function finds(w: Walk, node: i32, holds: boolean, what: Finding) {
+  w.said.push({ node, what, holds })
+}
+
+// Refuses `t`, the type at `node` of values that met or of what is read out of one of several, where it holds a nominal
+// type beside its base (T10.2). A declaration is asked the same (`joins.vl:twinsIn`), so a value of a declared type
+// never is. One fault of a walk names the same two types.
+export function twinsMeet(w: Walk, t: i32, node: i32) {
+  const twins = if node < 0 { null } else { metTwins(w.ts, t) }
+  if twins == null { return }
+  const name = twinText(w.ts, twins)
+  const isTold = w.faults.some(
+    (f) => f.asked.q == "twins" && f.asked is AskedName && f.asked.name == name,
+  )
+  if !isTold { fault(w, node, { q: "twins", name }) }
+}
+
+// Whether `twinsMeet` refuses values of type `t`.
+export function holdsTwins(ts: Types, t: i32): boolean {
+  return metTwins(ts, t) != null
+}
+
+type Twins = { a: i32, b: i32 }
+
+// The two members of `t`, or of a part of it, that no test tells apart, or null.
+function metTwins(ts: Types, t: i32): Twins | null {
+  if t < 0 || typeAt(ts, t).form == "prim" || ts.apart.has(t) { return null }
+  const seen: Set<i32> = Set()
+  const twins = twinsAt(ts, t, seen)
+  // Then no part has any either: a type around this one needs no look at them.
+  if twins == null {
+    for k in seen { ts.apart.add(k) }
+  }
+  return twins
+}
+
+// `metTwins`, where `seen` has the types that need no second look. The declaration of a type with a name asks of its own.
+function twinsAt(ts: Types, t: i32, seen: Set<i32>): Twins | null {
+  seen.add(t)
+  const all = membersOf(ts, t).map((m) => settled(ts, slotType(ts, m)))
+  if all.length > 1 {
+    const twins = twinsIn(ts, unionOf(ts, all))
+    if twins != null { return twins }
+  }
+  for m in all {
+    const n = typeAt(ts, m)
+    if !["list", "set", "map", "record", "func"].includes(n.form)
+      || n.name != "" {
+      continue
+    }
+    for k in n.kids {
+      if seen.has(k)
+        || ts.apart.has(k)
+        || ["alias", "knot", "new"].includes(typeAt(ts, k).form) {
+        continue
+      }
+      const in_ = twinsAt(ts, k, seen)
+      if in_ != null { return in_ }
+    }
+  }
+  return null
+}
+
+// Whether a value of type `t` is none, or one that nothing is known of. Either has no more wrong with it.
+export function isGone(t: i32): boolean { return t == NEVER || t == UNKNOWN }
+
+// The function types, which give nothing, that a walk calls a function at, and whether that one `isAside`.
+export type CalledAt = { turn: i32, types: i32[], aside: boolean }
+
+export function bindingOf(w: Walk, name: string): Binding | null {
+  const at = w.latest[name] ?? -1
+  return if at < 0 { null } else { w.names[at] }
+}
+
+// `Walk.left` where no path left.
+export const STAYED = 2147483647
+
+// `node` without the parentheses around it.
+export function bare(node: i32): i32 {
+  const n = nodeAt(node)
+  return if n is Paren { bare(n.parInner) } else { node }
+}
