@@ -284,9 +284,9 @@ made, or that a call of one of those made, is still open.
 - **Tests.** `compiler/native/tests.vl` is the module `std:native/tests`. In a build for `vl test` the test file ends in
   a call of its `vltServe`, which runs the tests that `vl test` names. Between a test's body and its `afterEach` it runs
   `std:loop` until nothing of the body's is left, and behind the `afterEach` until nothing of the hooks' is. It fails the
-  test after 10 seconds. `std:loop` notes the owner of each timer and socket: the code that made it, or the owner of the
+  test after 10 seconds. `std:loop` notes the owner of each timer, socket and job in the background: the code that made it, or the owner of the
   call it was made in, so an accepted connection belongs to who opened the listener. What a body does on a connection that
-  a hook or the top level made isn't waited for. If a call of what the top level made fails, the test that runs then
+  a hook or the top level made isn't waited for, nor what it does after a job of theirs. If a call of what the top level made fails, the test that runs then
   fails, and behind the last test nothing does. There the program's own errors go to another file
   than stderr (`linux.vl:asTests`), so stderr has only what ended it.
 - **Functions of a host.** A program gets only those of `served.vl:SERVED_EXTERNS`. What else `linux.vl` exports is no
