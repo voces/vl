@@ -252,9 +252,10 @@ With another message:
 - A record literal in a variable can have another number type in a union than one written there: `const l = { v: 1, n: 2 }` at a
   `{ v: i32 } | { v: i64, n: i32 }` has an `i32` in `v`, the literal itself an `i64` ([T3.1a](../spec/types.md#t3-1a)).
 - So can one taken out of a new record or list, `{ a: { v: 1, n: 2 } }.a` or `[{ v: 1, n: 2 }].pop()!` as an argument of a generic
-  function; one that a function gives
-  from an `if` with another, as `f() == u` for `function f() { return if c { { v: 1, n: 2 } } else { { v: 2 } } }`, or whose
+  function; one that a function gives from an `if` with another, as `f() == u` for `function f() { return if c { { v: 1, n: 2 } } else { { v: 2 } } }`, or whose
   written result has a record beside a type parameter; and one for a union with a name of its own, `new (A | B)`.
+- The compiler traps in place of an error where `includes` of a list without a type gets a literal with a function:
+  `q.includes({ v: s, n: [{ x: 1, y: "q" }, { x: 2 }], k: (i) => i })` for `const q = [{ v: s }, u]`, with `k` in one member of `u`'s type.
 - `vl check` doesn't end on an exported value with a function in a record or list that makes the value again at a larger type:
   `export const s = mk(1)` for `function mk<T>(x: T) { return { f: () => mk([x]) } }`. The host's view of `s` has each function at a
   written type, whose result is a record with the next (`stands.vl:standsAt`). Without the `export`, or with the function alone, it ends.
