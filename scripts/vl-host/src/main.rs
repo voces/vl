@@ -3208,6 +3208,7 @@ mod wasi {
     pub const EPERM: i32 = 63;
     pub const EROFS: i32 = 69;
     pub const ESPIPE: i32 = 70;
+    pub const ESRCH: i32 = 71;
     pub const EXDEV: i32 = 75;
 }
 
@@ -3258,6 +3259,7 @@ fn wasi_errno(e: &std::io::Error) -> i32 {
     }
     // The keys are Linux's own numbers; the answers are WASI's.
     match e.raw_os_error() {
+        Some(3) => wasi::ESRCH,
         Some(9) => wasi::EBADF,
         Some(14) => wasi::EFAULT,
         Some(23) => wasi::ENFILE,
@@ -3568,6 +3570,8 @@ const HOST_FLOOR: &[(&str, FloorFn)] = &[
     ("__fs_rmtree__", floor_fs_rmtree),
     ("__fs_unlink__", floor_fs_unlink),
     ("__fs_rename__", floor_fs_rename),
+    ("__proc_apart__", floor_proc_apart),
+    ("__proc_signal__", floor_proc_signal),
     ("__proc_id__", floor_proc_id),
     ("__proc_cwd__", floor_proc_cwd),
     ("__fs_real__", floor_fs_real),
@@ -3641,6 +3645,12 @@ fn register_fs_imports(
                 bail!(
                     "the program uses {what}`std:{module}`, which this engine does not provide: run it with \
                      `vl run --engine=node`, or build it with `vl build --target=linux-x64`"
+                );
+            }
+            if *mark == "later" {
+                bail!(
+                    "the program uses `startProgram` of `std:process`, which this engine does not provide: run it \
+                     with `vl run --engine=node`, or build it with `vl build --target=linux-x64`"
                 );
             }
             bail!(
@@ -4292,6 +4302,71 @@ fn floor_proc_spawn(f: &Floor, c: &mut Caller<'_, ()>, a: &[Val]) -> Result<Ans>
         *f.proc_cpu.lock().unwrap() = cpu;
         child_code(status)
     })))
+}
+
+/// The programs of `__proc_apart__` that may still run. The system keeps one that has ended until it is asked for.
+static APART: Mutex<Vec<std::process::Child>> = Mutex::new(Vec::new());
+
+/// `__proc_apart__(cwd, argv, env, output)` — start a program that outlives this one, in a session of its
+/// own: its process id, or -errno. `output` is the file its streams are added to, empty for none.
+fn floor_proc_apart(_f: &Floor, c: &mut Caller<'_, ()>, a: &[Val]) -> Result<Ans> {
+    let (dir, block) = (read_u8_list(c, &a[0])?, read_u8_list(c, &a[1])?);
+    let (env, output) = (read_u8_list(c, &a[2])?, read_u8_list(c, &a[3])?);
+    let start = |mut cmd: std::process::Command| {
+        use std::process::Stdio;
+        let (out, err) = if output.is_empty() {
+            (Stdio::null(), Stdio::null())
+        } else {
+            let mut how = std::fs::OpenOptions::new();
+            let file = io_code(how.append(true).create(true).open(os_path(&output)?))?;
+            (io_code(file.try_clone())?.into(), file.into())
+        };
+        cmd.stdin(Stdio::null()).stdout(out).stderr(err);
+        #[cfg(unix)]
+        // SAFETY: `setsid` may be called between fork and exec.
+        unsafe {
+            std::os::unix::process::CommandExt::pre_exec(&mut cmd, || {
+                libc::setsid();
+                Ok(())
+            });
+        }
+        // No console of this one's, and none of its Ctrl-C.
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x208);
+        let child = io_code(cmd.spawn())?;
+        let id = child.id() as i32;
+        let mut apart = APART.lock().unwrap();
+        apart.retain_mut(|p| matches!(p.try_wait(), Ok(None)));
+        apart.push(child);
+        Ok(id)
+    };
+    Ok(Ans::Int(spawn_command(&dir, &block, &env).and_then(start)))
+}
+
+/// `__proc_signal__(id, signal)` — send process `id` a signal by Linux's number, where 0 only asks
+/// whether it runs: 0, or -errno.
+fn floor_proc_signal(_f: &Floor, _c: &mut Caller<'_, ()>, a: &[Val]) -> Result<Ans> {
+    APART.lock().unwrap().retain_mut(|p| matches!(p.try_wait(), Ok(None)));
+    #[cfg(unix)]
+    return Ok(Ans::Int(send_signal(int(&a[0])?, int(&a[1])?)));
+    #[cfg(not(unix))]
+    bail!("`isRunning` and `sendSignal` of `std:process` are not there on this system");
+}
+
+#[cfg(unix)]
+fn send_signal(id: i32, signal: i32) -> Result<i32, i32> {
+    let own = match signal {
+        10 => libc::SIGUSR1,
+        12 => libc::SIGUSR2,
+        n => n,
+    };
+    // One that has ended takes signals until the program that started it asks for it.
+    let stat = std::fs::read(format!("/proc/{id}/stat")).unwrap_or_default();
+    if stat.iter().rposition(|b| *b == b')').and_then(|i| stat.get(i + 2)) == Some(&b'Z') {
+        return Err(wasi::ESRCH);
+    }
+    // SAFETY: a call with two numbers.
+    if unsafe { libc::kill(id, own) } == 0 { Ok(0) } else { Err(wasi_errno(&std::io::Error::last_os_error())) }
 }
 
 /// `__proc_cpu__()` — the last `__proc_spawn__` child's user plus system CPU time in
@@ -7389,6 +7464,8 @@ static SEED_SIZE: AtomicUsize = AtomicUsize::new(0);
 const EXIT_COMPILER_BUG: i32 = 70;
 /// The program, its check or a gate failed (`cli.vl`'s `EXIT_FAILED`).
 const EXIT_FAILED: i32 = 1;
+/// A trap ended the program: what a shell says of one that gave up by `abort`.
+const EXIT_TRAPPED: i32 = 134;
 /// `vl run` when the program's stdout was closed by its reader: 128 + SIGPIPE, what a shell
 /// reports for a process that signal ends (STD3.6).
 const EXIT_STDOUT_CLOSED: i32 = 141;
@@ -7500,8 +7577,10 @@ fn report(err: Error) -> ! {
     }
     std::process::exit(if compiler_bug || invalid_module {
         EXIT_COMPILER_BUG
+    } else if trap.is_some() || err.is::<GcHeapOutOfMemory<()>>() {
+        EXIT_TRAPPED
     } else {
-        1
+        EXIT_FAILED
     });
 }
 
