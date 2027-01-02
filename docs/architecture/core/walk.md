@@ -320,6 +320,11 @@ what they do. It also builds one program again and again in processes of their o
   Write the list's type.
 - A list filled both with a value and from another list that a later function fills takes the first one's type, so the
   order of the two functions can decide whether it is accepted.
+- A function with written types that an exported one without them hands out, or that a handed-out function gives in turn,
+  comes after the exported ones without written types: beside `add(_t) { xs.push(1.5) }`,
+  `maker(_t) { return (n: f32) => { xs.push(n) } }` makes `xs` hold an `f64`. Alone, its store is refused.
+- A list that nothing fills takes its type from a comparison in an exported function without written types, so two that
+  compare it with lists of different types are refused.
 - While a `let` of the module has no written type, a store in a function without written types has a say in every list:
   `xs.push(1.5)` makes one that else holds an `f32` hold an `f64`. Whether a helper stands above the function that calls
   it can matter then.
