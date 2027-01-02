@@ -21,8 +21,9 @@ static void say(const char *what, double a, double b) { if (isLoud) printf("  %s
 static Event *add(uint32_t type) { Event *e = &list[count++]; memset(e, 0, sizeof *e); PUT(e, uint32_t, 0, type); PUT(e, int64_t, 8, now_ + 5); return e; }
 
 const char *SDL_GetError(void) { return "the stand-in says no"; }
-bool SDL_SetHint(const char *name, const char *value) { return true; }
-bool SDL_InitSubSystem(uint32_t flags) { return true; }
+static int mfi; static void openPads_(void);
+bool SDL_SetHint(const char *name, const char *value) { if (!strcmp(name, "SDL_JOYSTICK_MFI")) { mfi = *value == '1'; say("Apple's pads", mfi, 0); } return true; }
+bool SDL_InitSubSystem(uint32_t flags) { if (flags == 0x2000) openPads_(); return true; }
 void SDL_QuitSubSystem(uint32_t flags) { say("quit", flags, 0); }
 uint64_t SDL_GetTicksNS(void) { return now_; }
 const char *SDL_GetBasePath(void) { return "/games/steps/"; }
@@ -105,7 +106,47 @@ bool SDL_PollEvent(Event *e) {
   return false;
 }
 
+// Pads: number 1 is a gamepad, and 2 one of six buttons and a hat. On the stand-in's Mac 3 is missing until Apple's interface is off.
+static int mfi = 1, changes_, hasPads;
+static uint16_t hid[2][64]; // vendor at byte 8, product at 10, usage page and usage at 48 and 50, the next one at 72
+const char *SDL_GetPlatform(void) { return strstr(title_, "Mac") ? "macOS" : "Linux"; }
+static void padHere(int id) { PUT(add(0x605), int, 16, id); }
+static void openPads_(void) { hasPads = 1; padHere(1); padHere(2); if (!mfi) padHere(3); }
+void SDL_free(void *p) {}
+bool SDL_IsGamepad(uint32_t id) { return id == 1; }
+void *SDL_OpenGamepad(uint32_t id) { say("open gamepad", id, 0); return (void *)0x5000; }
+void *SDL_GetGamepadFromID(uint32_t id) { return (void *)0x5000; }
+void SDL_CloseGamepad(void *p) { say("close gamepad", 0, 0); }
+void *SDL_OpenJoystick(uint32_t id) { say("open pad", id, 0); return (void *)0x6000; }
+void *SDL_GetJoystickFromID(uint32_t id) { return (void *)0x6000; }
+int SDL_GetNumJoystickButtons(void *p) { return 6; }
+void SDL_CloseJoystick(void *p) { say("close pad", 0, 0); }
+const char *SDL_GetJoystickNameForID(uint32_t id) { return id == 1 ? "Gamepad" : "Dance pad"; }
+uint16_t SDL_GetJoystickVendorForID(uint32_t id) { return 0x1000; }
+uint16_t SDL_GetJoystickProductForID(uint32_t id) { return id; }
+uint32_t *SDL_GetJoysticks(int *n) { static uint32_t ids[4]; ids[0] = 1; ids[1] = 2; ids[2] = mfi ? 0 : 3; return ids; }
+uint32_t SDL_hid_device_change_count(void) { return changes_; }
+void *SDL_hid_enumerate(uint16_t v, uint16_t p) {
+  for (int i = 0; i < 2; i++) { hid[i][4] = 0x1000; hid[i][5] = i ? 3 : 2; hid[i][24] = 1; hid[i][25] = i ? 5 : 4; }
+  *(void **)((char *)hid[0] + 72) = hid[1]; *(void **)((char *)hid[1] + 72) = NULL;
+  return hid[0];
+}
+void SDL_hid_free_enumeration(void *p) { say("list given back", 0, 0); }
+
 // For the test itself.
+void stand_pads(void) {
+  Event *e = add(0x651); PUT(e, int, 16, 1); PUT(e, uint8_t, 20, 11); // up on the gamepad, named and then not
+  e = add(0x603); PUT(e, int, 16, 1); PUT(e, uint8_t, 20, 7);
+  e = add(0x650); PUT(e, int, 16, 1); PUT(e, uint8_t, 20, 4); PUT(e, int16_t, 24, 32767);
+  e = add(0x600); PUT(e, int, 16, 2); PUT(e, uint8_t, 20, 1); PUT(e, int16_t, 24, -32768);
+  e = add(0x603); PUT(e, int, 16, 2); PUT(e, uint8_t, 20, 3);
+  e = add(0x602); PUT(e, int, 16, 2); PUT(e, uint8_t, 20, 0); PUT(e, uint8_t, 21, 3); // up and right
+  e = add(0x602); PUT(e, int, 16, 2); PUT(e, uint8_t, 20, 0); PUT(e, uint8_t, 21, 4); // down alone
+  e = add(0x604); PUT(e, int, 16, 2); PUT(e, uint8_t, 20, 3);
+  e = add(0x604); PUT(e, int, 16, 9); // a pad that isn't open
+  PUT(add(0x606), int, 16, 2); PUT(add(0x606), int, 16, 1);
+}
+void stand_wait(void) { now_ += 1000000000; }
 void stand_events(void) {
   Event *e = add(0x300); PUT(e, int, 24, 80); PUT(e, bool, 36, true);
   e = add(0x300); PUT(e, int, 24, 80); PUT(e, bool, 36, true); PUT(e, bool, 37, true);
