@@ -18,11 +18,10 @@ caller keeps: the checker finds both, and a reference read behind a call that th
 into an object. A new object lost because only an old one, or a frame that wasn't read, refers to it: such a frame can't run again without going through `Runtime.left`, which first moves the watch behind it, and a write of a reference that
 neither makes marks nor says that the object is new is a mistake (`putPart`). An old object lost because the last reference to it was overwritten unread: every such write is made by `putRef` or `writeSeveral`, though only a missing `putRef` is found (`putPart`). A raw access that reaches an object. A part read from an object that an earlier turn of a loop made: `melt.vl`
 holds only an object whose every use it knows and that is made above each. An element at an index or address worked out
-for another value of its variable: `indexes.vl` forgets a variable wherever a loop, an arm or a `tee` may write it, and
+for another value of its variable, or a variable read for a copy of what it held before: `indexes.vl` and `copies.vl` forget a variable wherever a loop, an arm or a `tee` may write it, and
 `arrays.vl:isNear` answers for every kind of step in one exhaustive `match`. Code tied to one address: a `Mem` always has a base register, and a label is a distance. A program that
 runs with a part left out: whatever has no code adds its name to `Asm.refused`, and a file is made only where that is
-empty. A call without the place
-of the statement being written. A byte of code whose function has two ways back to its caller, by where the code came
+empty. A call without the place of the statement being written. A byte of code whose function has two ways back to its caller, by where the code came
 from: `asm.vl:follow` works the way out from the same steps that the checker reads, over every branch, and a program with
 a place that has two is not made (`Asm.torn`). An operation that depends on the flags another one left, or shared code
 that knows the processor: flags are no part of `Machine`, and only the files of a processor import `x64.vl` or `arm64.vl`, which
@@ -103,6 +102,9 @@ made, or that a call of one of those made, is still open.
   sums wrapped, because the bounds were asked first: an index that isn't below 0 and a variable that is at most that far
   below it differ by the constant itself. A variable that the program didn't name is named only in the body that makes
   it, so that none is kept in a register for an arm that may not run.
+- **Copies and float constants.** `compiler/native/copies.vl:readCopied` has what reads a copy of a variable read the variable
+  itself, up to where a statement, an arm or a loop may write that one. `held_floats.vl:holdConstants` sets a loop's float
+  constants in variables before it; one that finds no register is read from the frame.
 - **Rare calls.** An `SRawOp` `call` is one that is seldom made: a list without room grows, an index stops the program.
   It saves the registers itself, so what surrounds it is written as if nothing were called. An `if` without `else` that
   begins with one has its arm behind the function, unless the arm goes to a label around it.
@@ -312,11 +314,8 @@ made, or that a call of one of those made, is still open.
   object shows only where nothing else refers to it.
   `layout.vl:layoutMistake` finds each part's place a second time, byte by byte. `tests/vl/native/x64.test.vl` reads
   every instruction back with GNU objdump, over all registers and forms of address. `tests/vl/native/program.vl`
-  and `numbers.vl` run programs of IR built by hand, `objects.vl` and `arrays.vl` do the same with objects
-  and arrays of every size,
-  `ends.vl` with constructs at random whose arms all end, `machine.test.vl` plants mistakes for the checker,
-  `macho.test.vl` reads the file for macOS back, `melt.vl` counts the objects left, and `indexes.vl` the
-  indexes that name another variable. `tests/vl/core/linked/native.vl` runs a fixed set of cases,
+  and `numbers.vl` run programs of IR built by hand, `objects.vl` and `arrays.vl` do the same with objects and arrays of every size, `ends.vl` with constructs at random whose arms all end, `machine.test.vl` plants mistakes for the checker,
+  `macho.test.vl` reads the file for macOS back, `melt.vl` counts the objects left, `copies.vl` the copies, and `indexes.vl` the indexes that name another variable. `tests/vl/core/linked/native.vl` runs a fixed set of cases,
   with every operation, on lists, texts, maps and sets also with every kind of element and key, that `tests/cases` reaches without an import, against their own `@log` and `@trap` lines, as
   built, and in the smallest and the largest sizes while objects move; one that is refused fails. `tests/vl/core/linked/native_host.vl` runs one text both natively and on the
   host of the test, and compares every line on files, links, trees, programs and clocks. `tests/vl-seed/vl_host_in_vl.test.vl` has the compiler
