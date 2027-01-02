@@ -11,14 +11,16 @@ import { Utf8Error, decodeUtf8 } from "std:utf8"
 
 // The system's calls by their numbers on x86-64, and what else is another number there than on other processors
 // (`system.vl:forProcessor`).
-const READ = 0
-const WRITE = 1
+export const READ = 0
+export const WRITE = 1
 const CLOSE = 3
 const FSTAT = 5
-const LSEEK = 8
+export const LSEEK = 8
+export const MMAP = 9
 const SIGACTION = 13
 const SIGPROCMASK = 14
 const IOCTL = 16
+export const PREAD = 17
 const GETPID = 39
 const SOCKET = 41
 const CONNECT = 42
@@ -29,6 +31,7 @@ const LISTEN = 50
 const GETSOCKNAME = 51
 const SETSOCKOPT = 54
 const GETSOCKOPT = 55
+export const CLONE = 56
 const WAIT4 = 61
 const KILL = 62
 const FCNTL = 72
@@ -43,7 +46,7 @@ const PRCTL = 157
 const GETDENTS64 = 217
 const SCHED_GETAFFINITY = 204
 const CLOCK_GETTIME = 228
-const EXIT_GROUP = 231
+export const EXIT_GROUP = 231
 const EPOLL_CTL = 233
 const OPENAT = 257
 const MKDIRAT = 258
@@ -57,12 +60,16 @@ const UTIMENSAT = 280
 const EPOLL_PWAIT = 281
 const ACCEPT4 = 288
 const EPOLL_CREATE1 = 291
+export const DUP3 = 292
 const PIPE2 = 293
 const PROCESS_VM_READV = 310
 const GETRANDOM = 318
 const MEMFD_CREATE = 319
 const EXECVEAT = 322
 const PIDFD_OPEN = 434
+
+// The processor's number in a program's file.
+export const PROCESSOR = 62
 
 // The folder that the paths of `...AT` begin in: the one this program runs in.
 const HERE: i64 = -100
@@ -124,7 +131,13 @@ let poll: i64 = -1
 const listeners: i64[] = []
 
 // System call `n`, made again where a signal ended it.
-function sys(n: i32, a: i64 = 0, b: i64 = 0, c: i64 = 0, d: i64 = 0): i64 {
+export function sys(
+  n: i32,
+  a: i64 = 0,
+  b: i64 = 0,
+  c: i64 = 0,
+  d: i64 = 0,
+): i64 {
   while true {
     const r = __system__(n, a, b, c, d, 0, 0)
     if r != -L_EINTR { return r }
@@ -152,7 +165,7 @@ function noBytes(code: i32): u8[] {
   return []
 }
 
-function zeros(n: i32): u8[] {
+export function zeros(n: i32): u8[] {
   const out: u8[] = __array_new_default__(n)
   return out
 }
@@ -163,23 +176,23 @@ function word(b: u8[], at: i32): i32 {
     | b[at + 2] as i32 << 16
     | b[at + 3] as i32 << 24
 }
-function long(b: u8[], at: i32): i64 {
+export function long(b: u8[], at: i32): i64 {
   return word(b, at) as i64 & 0xffffffff | word(b, at + 4) as i64 << 32
 }
-function putLong(b: u8[], at: i32, v: i64) {
+export function putLong(b: u8[], at: i32, v: i64) {
   for k in 0 until 8 { b[at + k] = (v >> (8 * k)) as% u8 }
 }
 
 // ── arguments and environment ────────────────────────────────────────────────
 
 // Eight bytes at address `at`.
-function longAt(at: i64): i64 {
+export function longAt(at: i64): i64 {
   let v: i64 = 0
   for k in 0 until 8 { v = v | __byte_at__(at + k as i64) as i64 << (8 * k) }
   return v
 }
 // The text at address `at`, up to its NUL.
-function textAt(at: i64): u8[] {
+export function textAt(at: i64): u8[] {
   const out: u8[] = []
   let p = at
   while true {
@@ -261,10 +274,12 @@ function onPath(n: i32, path: u8[], x: i64 = 0, y: i64 = 0): i64 {
   return if p == null { -L_EINVAL } else { sys(n, HERE, __bytes_address__(p), x, y) }
 }
 
-function openFile(path: u8[], how: i32): i64 {
+export function openFile(path: u8[], how: i32): i64 {
   return onPath(OPENAT, path, (how | O_CLOEXEC) as i64, 0o666)
 }
-function close(fd: i64) { const _ = __system__(CLOSE, fd, 0, 0, 0, 0, 0) }
+export function close(fd: i64) {
+  const _ = __system__(CLOSE, fd, 0, 0, 0, 0, 0)
+}
 
 // What the system says of a file (`struct stat`), in `into`: `how` is `OF_LINK` for a link itself.
 const STAT_BYTES = 144
@@ -1019,7 +1034,7 @@ function startBlock(files: u8[][], dir: u8[], argv: u8[][], env: u8[][]): u8[] {
 }
 
 // Two ends of a pipe, to read from and to write to, none of them a standard stream.
-function pipe(): i64[] | i64 {
+export function pipe(): i64[] | i64 {
   const two = zeros(8)
   const r = sys(PIPE2, __bytes_address__(two), O_CLOEXEC as i64)
   if r < 0 { return r }
@@ -1263,9 +1278,14 @@ export function sharedErrors(): i64 {
 }
 export function closeFile(fd: i64) { close(fd) }
 
+// An empty file in no folder, or the system's number for what is wrong.
+export function fileInMemory(): i64 {
+  return sys(MEMFD_CREATE, __bytes_address__(zeros(1)), 1)
+}
+
 // A file in no folder that holds `file`.
 function held(file: u8[]): i64 {
-  const fd = sys(MEMFD_CREATE, __bytes_address__(zeros(1)), 1)
+  const fd = fileInMemory()
   if fd < 0 { return fd }
   const r = writeAll(fd, file, 0, file.length)
   return if r < 0 { r } else { fd }
@@ -1320,11 +1340,15 @@ export function startHere(path: u8[], argv: u8[][]): i64 {
   return startOn(path, argv, [0, 1, 2])
 }
 
-function startOn(path: u8[], argv: u8[][], streams: i64[]): i64 {
-  __send_all__()
-  // Where this program was started to ignore the end of others, the system keeps no exit code.
+// Has the system keep the exit codes of what this program starts, which it doesn't where this one was started to ignore their end.
+export function keepExitCodes() {
   const usual = zeros(32)
   sys(SIGACTION, 17, __bytes_address__(usual), 0, 8)
+}
+
+function startOn(path: u8[], argv: u8[][], streams: i64[]): i64 {
+  __send_all__()
+  keepExitCodes()
   // One that has its number already is not copied, and would close as the program starts.
   for fd, i in streams {
     if fd == i as i64 { sys(FCNTL, fd, 2, 0) }
