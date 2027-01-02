@@ -1,0 +1,87 @@
+// WebSockets with TLS that this program opens, to a server of its own behind the relay of fetch.mjs, whose ports are the
+// arguments.
+
+import { programArgs } from "std:args"
+import { Request, close as closeServer, serve } from "std:http"
+import { exit } from "std:process"
+import { Utf8Error } from "std:utf8"
+import { Socket, close, connect, upgrade } from "std:websocket"
+
+const args = programArgs()
+if args is Utf8Error { exit(1) }
+const ports: string[] = args
+
+const server = serve(
+  (q: Request) => upgrade(
+    q,
+    (s) => ({
+      message: (m) => {
+        if m == "end" { s.close(4001, "enough") } else { s.send(m) }
+      },
+    }),
+  ),
+  port: 0,
+)
+
+const steps: (() => void)[] = []
+let done = 0
+function next() {
+  done += 1
+  if done <= steps.length {
+    const f = steps[done - 1]; f()
+  } else {
+    server.closeServer()
+  }
+}
+
+function shown(m: string | u8[]): string {
+  return if m is string { if m.length > 40 { "\{m.length} bytes of text" } else { m } } else { "\{m.length} bytes" }
+}
+
+// Opens `path` of port number `at` and sends `all` at once. Ends the socket when "last" comes back.
+function opens(name: string, url: string, all: (string | u8[])[]) {
+  steps.push(() => {
+    print(name)
+    const s: Socket = connect(
+      url,
+      (s) => ({
+        open: () => { print("  open") },
+        message: (m) => {
+          print("  " + shown(m))
+          if m == "last" { s.close(3000, "bye") }
+        },
+        close: (c) => { print("  \{c.code} \{c.reason}"); next() },
+      }),
+    )
+    for m in all { s.send(m) }
+  })
+}
+
+const relay = (i: i32) => "wss://localhost:\{ports[i]}/relay/\{server.port}"
+opens("echo", relay(2), ["a", "", [1, 2, 3], "\u{e9}".repeat(400000), "last"])
+opens(
+  "the server ends",
+  "WSS://127.0.0.1:\{ports[2]}/relay/\{server.port}",
+  ["end"],
+)
+opens("expired", relay(3), ["a"])
+opens("of an unknown issuer", relay(4), ["a"])
+opens("for another name", relay(5), ["a"])
+opens("TLS where there is none", "wss://localhost:\{ports[0]}/", ["a"])
+opens("none where there is TLS", "ws://localhost:\{ports[2]}/", ["a"])
+opens("no WebSocket", "wss://localhost:\{ports[2]}/plain", ["a"])
+opens("torn", "wss://localhost:\{ports[2]}/relay/1", ["a"])
+opens("without a goodbye", "wss://localhost:\{ports[2]}/leaves", [])
+steps.push(() => {
+  print("closed at once")
+  const s = connect(
+    relay(2),
+    (_) => ({
+      open: () => { print("never") },
+      close: (c) => { print("  \{c.code} \{c.reason}"); next() },
+    }),
+  )
+  s.close()
+})
+opens("nobody there", "wss://127.0.0.1:1/", ["a"])
+next()
