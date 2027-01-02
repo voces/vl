@@ -162,7 +162,7 @@ The rows of one prefix are all marked `native` or none is, since the loader tell
 
 - The `vl` binary's wasmtime host serves no row marked `loader`, so it refuses a program with timers, `connect` or `fetch`, and names `--engine=node`
   and the native build. A loop in the host that calls `__vl_turn__` would close it. `vl test` names `--engine=node` too, which it doesn't take.
-- The two bodies of `connect` can drift. Only the one over `std:net` sends pings, keeps to `messageBytes`, gives a server 20 seconds to
+- The two bodies of `connect` can drift. Only the one over `std:net` sends pings, keeps to `maxMessageBytes`, gives a server 20 seconds to
   agree, and ends a connection whose server takes too little of what waits, or leaves it open behind its own goodbye. Where a server never answers a goodbye, std tells the
   end after 2 to 3 seconds, but Node has no call that cuts the connection, so a Node process stays alive until the server does.
 - No test holds that std has a native way for each row marked `loader`. A program that reached one without would be refused by the row's name.
