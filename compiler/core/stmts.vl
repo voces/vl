@@ -46,6 +46,7 @@ import {
   isOpen,
   keptBy,
   ownerOf,
+  untell,
   walksSkipped,
 } from "./opens"
 import {
@@ -143,7 +144,16 @@ import {
   namedTree,
 } from "./consts"
 import { handToCell, knowHanded } from "./handed_facts"
-import { Answer, Event, Instance, bodiesOf, restOn, takenAt } from "./record"
+import {
+  Answer,
+  Event,
+  Grown,
+  Instance,
+  bodiesOf,
+  putBack,
+  restOn,
+  takenAt,
+} from "./record"
 import {
   BOOL,
   F64,
@@ -187,7 +197,9 @@ import { findsKept, findsTask, refuseDropped } from "./tasks"
 import { readsCall } from "./unused"
 import { keepsOpen } from "./open_values"
 import { namesOne } from "./annotations"
-import { isAssigned, lookedAtBy } from "./free_names"
+import { lookedAt } from "./build_lists"
+import { receiverAt, usesHanded } from "./receivers"
+import { isAssigned, leavesType } from "./free_names"
 import {
   bringAround,
   localFunction,
@@ -2078,10 +2090,12 @@ function holderIn(node: i32): i32 {
   return if n is Member { holderIn(n.memObj) } else { at }
 }
 
+// What loop `node` goes over.
 function iterated(w: Walk, n: ForIn, node: i32): Value {
   w.passing = holderIn(n.fiIter)
-  w.looks = lookedAtBy(node)
-  const v = asOne(w, expr(w, n.fiIter, -1))
+  const r = receiverAt(w, n.fiIter, -1, false)
+  if r.isLent || w.notes { w.lends[node] = r } else { w.lends.delete(node) }
+  const v = asOne(w, r.x)
   w.passing = -1
   return v
 }
@@ -2095,7 +2109,7 @@ function listLoop(w: Walk, n: ForIn, v: Value, node: i32) {
     return
   }
   if isKeyed(w, v.ty) || isMaps(w, v.ty) {
-    mapLoop(w, n, v, node)
+    mapLoop(w, n, lookedAt(w, v, -1), node)
     return
   }
   if isStr(w, v.ty) {
@@ -2383,6 +2397,12 @@ function endless(faults: Fault[]): Fault[] {
   return if all.length > 0 { all } else { faults }
 }
 
+// Takes back what walk `w` left for the next one, where `before` is what its instance had.
+function givenUp(w: Walk, before: Grown) {
+  putBack(w.i, before)
+  untell(w.opens)
+}
+
 // `declared` is what a name of the module says of `i`, whose types are written there.
 function walkRounds(run: Run, i: Instance, declared: Answer | null) {
   let rounds = 0
@@ -2395,7 +2415,8 @@ function walkRounds(run: Run, i: Instance, declared: Answer | null) {
       + i.narrow.length
       + i.shorts.length
       + i.opens.length
-      + i.turns.length) {
+      + i.turns.length
+      + i.takenOut.length) {
     rounds += 1
     i.askings = Map()
     if declared != null { restOn(i, declared) }
@@ -2414,14 +2435,21 @@ function walkRounds(run: Run, i: Instance, declared: Answer | null) {
     const d = if i.decl < 0 { null } else { nodeAt(i.decl) }
     if d is LetDecl && i.stands == null {
       cellBody(w, i, d)
+      usesHanded(w)
       remakes = w.opens.remakes
+      if w.before != null { givenUp(w, w.before) }
       if w.again || walksSkipped(w.opens) { continue }
       return
     }
     if i.decl < 0 { topLevel(w) }
     else if i.stands != null { standingBody(w, i) }
     else { functionBody(w, i) }
+    usesHanded(w)
     remakes = w.opens.remakes
+    if w.before != null {
+      givenUp(w, w.before)
+      continue
+    }
     if isUncallable(run.ts, i) {
       while w.b.at.length > 0 { w.b.at.pop() }
       w.b.ended = null
@@ -2706,6 +2734,8 @@ function functionBody(w: Walk, i: Instance) {
     i.bound = resultAtNode(w, d.fnRet)
   }
   const around = bringAround(w, i, count)
+  // What one with a written type uses of it is asked nowhere (`calls.vl:handsTo`).
+  w.notes = i.params.length > count || leavesType(i.decl)
   knowHanded(w, i, around)
   for b, k in own {
     // Every parameter has its place before the first variable of the body does.

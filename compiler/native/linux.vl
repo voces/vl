@@ -1,7 +1,10 @@
-// What a program without a host does in place of one, on Linux: the functions beneath `std:fs`, `std:process`,
+// What a program without a host does in place of one, on Linux and macOS: the functions beneath `std:fs`, `std:process`,
 // `std:env`, `std:args`, `std:io`, `std:time` and `std:random`. A native build adds this file to the program as module
 // `std:native/linux`, and a call of the host's `__fs_read__` becomes one of `fs_read` here. Each answers what
 // `scripts/vl-host/src/main.rs` does: a failure as WASI's number below 0, or as no bytes with the number in `errno`.
+//
+// What is another thing on each system stands at the end, for Linux, and in `mac.vl` for macOS, which takes its place in a
+// program for a Mac (`system.vl:moduleText`).
 //
 // `__bytes_address__` is good until the next new object, so it stands in the call that uses it, and what that call needs
 // besides is made before.
@@ -9,8 +12,8 @@
 import { reversed } from "std:array"
 import { Utf8Error, decodeUtf8 } from "std:utf8"
 
-// The system's calls by their numbers on x86-64, and what else is another number there than on other processors
-// (`system.vl:forProcessor`).
+// The system's calls by their numbers on x86-64, and what else is another number there than on other processors or on macOS
+// (`system.vl:moduleText`).
 export const READ = 0
 export const WRITE = 1
 const CLOSE = 3
@@ -18,9 +21,7 @@ const FSTAT = 5
 export const LSEEK = 8
 export const MMAP = 9
 const SIGACTION = 13
-const SIGPROCMASK = 14
 const IOCTL = 16
-export const PREAD = 17
 const GETPID = 39
 const SOCKET = 41
 const CONNECT = 42
@@ -31,23 +32,14 @@ const LISTEN = 50
 const GETSOCKNAME = 51
 const SETSOCKOPT = 54
 const GETSOCKOPT = 55
-export const CLONE = 56
 const WAIT4 = 61
 const KILL = 62
 const FCNTL = 72
-const GETCWD = 79
 const TRUNCATE = 76
 const GETUID = 102
-const PTRACE = 101
 const GETEUID = 107
-const GETPPID = 110
-const SIGTIMEDWAIT = 128
-const PRCTL = 157
-const GETDENTS64 = 217
-const SCHED_GETAFFINITY = 204
 const CLOCK_GETTIME = 228
 export const EXIT_GROUP = 231
-const EPOLL_CTL = 233
 const OPENAT = 257
 const MKDIRAT = 258
 const FSTATAT = 262
@@ -55,25 +47,11 @@ const UNLINKAT = 263
 const RENAMEAT = 264
 const READLINKAT = 267
 const FCHMODAT = 268
-const PPOLL = 271
 const UTIMENSAT = 280
-const EPOLL_PWAIT = 281
-const ACCEPT4 = 288
-const EPOLL_CREATE1 = 291
-export const DUP3 = 292
-const PIPE2 = 293
-const PROCESS_VM_READV = 310
-const GETRANDOM = 318
-const MEMFD_CREATE = 319
-const EXECVEAT = 322
-const PIDFD_OPEN = 434
-
-// The processor's number in a program's file.
-export const PROCESSOR = 62
 
 // The folder that the paths of `...AT` begin in: the one this program runs in.
-const HERE: i64 = -100
-const REMOVES_FOLDER: i64 = 512
+const HERE = -100
+const REMOVES_FOLDER = 512
 
 // How `OPENAT` opens: for writing, making the file, emptying it, at its end, only a directory, no link; and always so that
 // a program that is started doesn't get it.
@@ -98,6 +76,7 @@ const L_EINVAL = 22
 const L_EADDRINUSE = 98
 const L_ECONNREFUSED = 111
 const L_EINPROGRESS = 115
+const L_ELOOP = 40
 const EBADF = 8
 const EFAULT = 21
 const EFBIG = 22
@@ -109,15 +88,13 @@ const ENAMETOOLONG = 37
 const ENOENT = 44
 const ENOTDIR = 54
 const EPIPE = 32
-
-// Each number of the system for an error, and behind it WASI's.
-const wasi: readonly i32[] = [
-  1, 63, 2, 44, 3, 71, 4, 27, 9, 8, 11, 6, 12, 48, 13, 2, 14, 21, 16, 10, 17,
-  20, 18, 75, 20, 54, 21, 31, 22, 28, 23, 41, 24, 33, 26, 10, 27, 22, 28, 51,
-  29, 70, 30, 69, 31, 34, 32, 64, 36, 37, 38, 58, 39, 55, 40, 32, 84, 25, 95,
-  58, 97, 5, 98, 3, 99, 4, 101, 40, 103, 13, 104, 15, 105, 42, 110, 73, 111, 14,
-  113, 23, 122, 19,
-]
+// The signal that tells of another program's end, `fcntl`'s way to make a file's number larger than some, and `ioctl`'s
+// question that only a terminal answers.
+const SIGCHLD = 17
+const F_DUPFD_CLOEXEC = 1030
+const ASKS_TERMINAL = 0x5401
+// The clock that goes on evenly while the machine is awake.
+const STEADY = 1
 
 // What the last call that can fail left, and what the last program that was started did.
 let errno = 0
@@ -213,12 +190,12 @@ export function args_count(): i32 { return given() - 1 }
 export function args_get(i: i32): u8[] {
   if i < 0 || i >= args_count() { return noBytes(EINVAL) }
   errno = 0
-  return textAt(longAt(__start_address__() + 8 * (i as i64 + 2)))
+  return textAt(longAt(argumentsAt() + 8 * (i as i64 + 1)))
 }
 
 // Entry `i` of the environment, `NAME=VALUE`, or null behind the last.
 function entry(i: i32): u8[] | null {
-  const at = longAt(__start_address__() + 8 * (given() + 2 + i) as i64)
+  const at = longAt(variablesAt() + 8 * i as i64)
   return if at == 0 { null } else { textAt(at) }
 }
 
@@ -538,28 +515,6 @@ export function fs_rename(path: u8[], to: u8[]): i32 {
 
 // ── directories ──────────────────────────────────────────────────────────────
 
-// The names in the open directory `fd`, but for `.` and `..`.
-function namesIn(fd: i64): u8[][] | i64 {
-  const out: u8[][] = []
-  const buf = zeros(32768)
-  while true {
-    const r = sys(GETDENTS64, fd, __bytes_address__(buf), buf.length as i64)
-    if r < 0 { return r }
-    if r == 0 { return out }
-    let at = 0
-    while at < r as% i32 {
-      const size = buf[at + 16] as i32 | buf[at + 17] as i32 << 8
-      let end = at + 19
-      while buf[end] != 0 { end += 1 }
-      const name = buf.slice(at + 19, end)
-      const isDots = name[0] == '.'
-        && (name.length == 1 || name.length == 2 && name[1] == '.')
-      if !isDots { out.push(name) }
-      at += size
-    }
-  }
-}
-
 function openDir(path: u8[]): i64 { return openFile(path, O_DIRECTORY) }
 
 export function fs_list(path: u8[]): u8[] {
@@ -626,14 +581,6 @@ export function makeDirs(path: u8[], mode: i32): i32 {
   return answer(0)
 }
 
-// Where the program is.
-function workingDir(): u8[] | i64 {
-  const buf = zeros(4096)
-  const r = sys(GETCWD, __bytes_address__(buf), buf.length as i64)
-  // What it gives counts the NUL.
-  return if r < 0 { r } else { buf.slice(0, r as% i32 - 1) }
-}
-
 // The absolute path of what `path` names, with every link followed.
 function realPath(path: u8[]): u8[] | i64 {
   const r = kindOf(path)
@@ -667,7 +614,7 @@ function realPath(path: u8[]): u8[] | i64 {
     if n == -L_EINVAL { continue }
     if n < 0 { return n }
     links += 1
-    if links > 40 { return -40 }
+    if links > 40 { return -L_ELOOP }
     const to = buf.slice(0, n as% i32)
     if to.length > 0 && to[0] == '/' { out = [] } else { out.pop() }
     for x in partsOf(to).reversed() { left.push(x) }
@@ -690,38 +637,26 @@ function same(x: u8[], y: u8[]): boolean {
 function home(): u8[] | null {
   const own = valueOf("HOME".bytes())
   if own != null && own.length > 0 { return own }
-  const users = fs_read("/etc/passwd".bytes())
-  users.push('\n')
-  const id = sys(GETUID)
-  let fields: u8[][] = [[]]
-  for c in users {
-    if c == '\n' {
-      let n: i64 = 0
-      if fields.length > 5 {
-        for d in fields[2] { n = n * 10 + (d as i32 - '0') as i64 }
-        if fields[2].length > 0 && n == id { return fields[5] }
-      }
-      fields = [[]]
-    } else if c == ':' {
-      fields.push([])
-    } else {
-      fields[fields.length - 1].push(c)
-    }
-  }
-  return null
+  return homeOf(sys(GETUID))
 }
 
-// Whether directory `real` is never removed: the root, the user's home, or one that the program is in and deeper.
+// Whether directory `real` is never removed: the root, the user's home, or one that the program is in and deeper. It may have
+// other names, as where the system takes `a` and `A` for one, so the directories are compared and not their names.
 function isKept(real: u8[]): boolean {
-  if real.length == 1 { return true }
+  const own = zeros(STAT_BYTES)
+  const at = zeros(STAT_BYTES)
+  if stat(0, real, own) < 0 { return true }
+  const isIt = (path: u8[]) => stat(0, path, at) == 0
+    && word(at, 0) == word(own, 0)
+    && long(at, AT_INODE) == long(own, AT_INODE)
   const h = home()
-  const own = if h == null { null } else { realPath(h) }
-  if own is u8[] && same(own, real) { return true }
+  if isIt(['/']) || h != null && isIt(h) { return true }
   const cwd = realPath(['.'])
-  return cwd is u8[]
-    && cwd.length > real.length
-    && cwd[real.length] == '/'
-    && same(cwd.slice(0, real.length), real)
+  if cwd is i64 { return false }
+  for c, i in cwd {
+    if i > 0 && c == '/' && isIt(cwd.slice(0, i)) { return true }
+  }
+  return false
 }
 
 // Removes what is in the open directory `fd`, never by way of a link, and closes it.
@@ -740,7 +675,7 @@ function empty(fd: i64): i64 {
         if bad == 0 {
           bad = sys(UNLINKAT, fd, __bytes_address__(p), REMOVES_FOLDER)
         }
-      } else if sub == -L_ENOTDIR || sub == -40 {
+      } else if sub == -L_ENOTDIR || sub == -L_ELOOP {
         bad = sys(UNLINKAT, fd, __bytes_address__(p), 0)
       } else {
         bad = sub
@@ -785,7 +720,7 @@ export function fs_temp_dir(prefix: u8[]): u8[] {
   if !isUtf8(dir) { return noBytes(EILSEQ) }
   while true {
     const random = zeros(8)
-    if sys(GETRANDOM, __bytes_address__(random), 8) != 8 { return noBytes(EIO) }
+    if randomInto(random) < 0 { return noBytes(EIO) }
     const path = dir.slice(0, dir.length)
     if dir[dir.length - 1] != '/' { path.push('/') }
     for c in prefix { path.push(c) }
@@ -922,9 +857,9 @@ export function io_read(fd: i32, at: i32, cap: i32): i32 {
 
 export function io_terminal(fd: i32): i32 {
   if fd < 0 || fd > 2 { return 0 }
-  const about = zeros(64)
+  const about = zeros(72)
   const at = if fd == 2 { errorsAt() } else { fd as i64 }
-  return if sys(IOCTL, at, 0x5401, __bytes_address__(about)) == 0 { 1 } else { 0 }
+  return if sys(IOCTL, at, ASKS_TERMINAL, __bytes_address__(about)) == 0 { 1 } else { 0 }
 }
 
 // No helpers: all jobs of `std:thread` run in the call.
@@ -1012,7 +947,7 @@ function candidates(prog: u8[], env: u8[][]): u8[][] {
 // How a program belongs to this one: as any child does, ended by the system when this one ends, or in a session of its own.
 type Bond = "child" | "tied" | "apart"
 
-// What `__start_program__` reads: words of eight bytes, each how far into the block a text or a list of such words is.
+// What `startIn` reads: words of eight bytes, each how far into the block a text or a list of such words is.
 // The first is how many words there are, then the directory to be in, or 0, the arguments, the environment, two that are 0
 // or not, for a session of its own and for an end with this program, and the files to try. Each list ends with a 0. The
 // first word is where it leaves why no program was started.
@@ -1047,6 +982,16 @@ function startBlock(
   return block
 }
 
+// Makes an address of each word of `block` that says how far into it something is. They hold until the next new object.
+function place(block: u8[]) {
+  for k in 1 until long(block, 0) as% i32 {
+    const far = long(block, 8 * k)
+    if far != 0 && k != 4 && k != 5 {
+      putLong(block, 8 * k, __bytes_address__(block) + far)
+    }
+  }
+}
+
 // Starts the program that `argv` names with these standard streams: its process, or the system's number below 0.
 function startWith(
   dir: u8[],
@@ -1059,25 +1004,15 @@ function startWith(
   if args[0].length == 0 || has(dir, 0) { return -L_EINVAL }
   // Where this program was started to ignore the end of others, the system keeps no exit code.
   const usual = zeros(32)
-  sys(SIGACTION, 17, __bytes_address__(usual), 0, 8)
+  sys(SIGACTION, SIGCHLD, __bytes_address__(usual), 0, 8)
   const env = environment(edits)
-  const block = startBlock(candidates(args[0], env), dir, args, env, bond)
-  const pid = __start_program__(
-    block,
-    streams[0] as% i32,
-    streams[1] as% i32,
-    streams[2] as% i32,
-  )
-  if pid < 0 { return pid }
-  const bad = long(block, 0)
-  if bad < 0 { sys(WAIT4, pid) }
-  return if bad < 0 { bad } else { pid }
+  return startIn(candidates(args[0], env), dir, args, env, bond, streams)
 }
 
 // Two ends of a pipe, to read from and to write to, none of them a standard stream.
 export function pipe(): i64[] | i64 {
   const two = zeros(8)
-  const r = sys(PIPE2, __bytes_address__(two), O_CLOEXEC as i64)
+  const r = pipeInto(two)
   if r < 0 { return r }
   const out: i64[] = []
   for at in [0, 4] {
@@ -1087,7 +1022,7 @@ export function pipe(): i64[] | i64 {
       continue
     }
     // Behind the standard streams, closed too when a program starts.
-    const behind = sys(FCNTL, fd, 1030, 3)
+    const behind = sys(FCNTL, fd, F_DUPFD_CLOEXEC, 3)
     close(fd)
     if behind < 0 {
       for x in out { close(x) }
@@ -1137,7 +1072,7 @@ function begin(
     }
     pipes.push(p[0], p[1])
   }
-  const poll = sys(EPOLL_CREATE1, O_CLOEXEC)
+  const poll = newPoll()
   const pid = if poll < 0 { poll } else { startWith(dir, argv, edits, bond, [pipes[0], pipes[3], pipes[5]]) }
   if pid < 0 {
     closeAll()
@@ -1153,9 +1088,15 @@ function begin(
   }
   // An older system has none. Then the end is waited for once the pipes are closed. `step` watches it when only that is left,
   // since it can be read for as long as something else holds the pipes.
-  const ended = sys(PIDFD_OPEN, pid)
+  const ended = endOf(pid)
   for fd, i in open {
-    if fd >= 0 { watchIn(poll, 1, fd, if i == 0 { 4 } else { 1 }, 0) }
+    if fd < 0 { continue }
+    const bad = watchIn(poll, 1, fd, if i == 0 { 4 } else { 1 }, 0)
+    // It has closed its input already.
+    if bad < 0 && i == 0 {
+      close(fd)
+      open[0] = -1
+    }
   }
   beside[poll as% i32] = {
     poll,
@@ -1215,13 +1156,14 @@ function step(b: Beside): boolean | i64 {
     if fd >= 0 { close(fd) }
   }
   beside.delete(b.poll as% i32)
+  untie(b.pid)
   if r < 0 { return r }
   ranOut = b.got[0]
   ranErr = b.got[1]
   ranCode = exitCode(word(status, 0))
   ranCpu = (long(used, 0) + long(used, 16)) * 1000000
-    + long(used, 8)
-    + long(used, 24)
+    + (long(used, 8) & 0xffffffff)
+    + (long(used, 24) & 0xffffffff)
   return true
 }
 
@@ -1242,12 +1184,12 @@ export function proc_spawn(
   const n = begin(dir, argv, edits, input, "child")
   const b = beside[n as% i32]
   if b == null { return answerOf(n) }
-  const event = zeros(EVENT_BYTES)
+  const event = zeros(12)
   while true {
     const r = step(b)
     if r is i64 { return answerOf(r) }
     if r { return answer(0) + ranCode }
-    __system__(EPOLL_PWAIT, b.poll, __bytes_address__(event), 1, -1, 0, 0)
+    waitIn(b.poll, event, -1)
   }
 }
 
@@ -1282,27 +1224,6 @@ export function proc_end(n: i32, signal: i32): i32 {
   return 0
 }
 
-// What the system says of process `pid`: a letter for how it is, and the process that it belongs to.
-function standing(pid: i64): { state: u8, parent: i64 } | null {
-  const path: u8[] = [..."/proc/".bytes(), ...digitsOf(pid), ..."/stat".bytes()]
-  // The name in parentheses may hold any byte.
-  const s = fs_read(path)
-  let at = s.length - 1
-  while at >= 0 && s[at] != ')' { at -= 1 }
-  if at < 0 || at + 4 >= s.length { return null }
-  return { state: s[at + 2], parent: numberIn(s.slice(at + 4, s.length)) }
-}
-
-// The number that `text` begins with, or -1.
-function numberIn(text: u8[]): i64 {
-  let n: i64 = -1
-  for c in text {
-    if c < '0' || c > '9' { break }
-    n = (if n < 0 { 0 } else { n * 10 }) + (c - '0') as i64
-  }
-  return n
-}
-
 function digitsOf(n: i64): u8[] {
   const out: u8[] = []
   let left = n
@@ -1311,30 +1232,6 @@ function digitsOf(n: i64): u8[] {
     left = left ~/ 10
   }
   out.reverse()
-  return out
-}
-
-// Process `pid`, those that it started, those that they started, and so on, but for what has left them.
-function withAllBelow(pid: i64): i64[] {
-  const out = [pid]
-  const fd = openDir("/proc".bytes())
-  if fd < 0 { return out }
-  const names = namesIn(fd)
-  close(fd)
-  if names is i64 { return out }
-  const all: { pid: i64, parent: i64 }[] = []
-  for name in names {
-    const n = numberIn(name)
-    const s = if n < 0 { null } else { standing(n) }
-    if s != null { all.push({ pid: n, parent: s.parent }) }
-  }
-  let k = 0
-  while k < out.length {
-    for p in all {
-      if p.parent == out[k] { out.push(p.pid) }
-    }
-    k += 1
-  }
   return out
 }
 
@@ -1361,7 +1258,7 @@ export function proc_apart(
   const streams: i64[] = []
   let pid = if none < 0 { none } else if to < 0 { to } else { 0 }
   for fd in if pid < 0 { [] } else { [none, to] } {
-    const behind = sys(FCNTL, fd, 1030, 3)
+    const behind = sys(FCNTL, fd, F_DUPFD_CLOEXEC, 3)
     if behind < 0 { pid = behind } else { streams.push(behind) }
   }
   if pid == 0 {
@@ -1383,7 +1280,7 @@ export function proc_apart(
 export function proc_signal(pid: i32, signal: i32): i32 {
   askForEnded()
   // One that has ended takes signals until the program that started it asks for it.
-  if standing(pid as i64)?.state == 'Z' { return counted(-L_ESRCH) }
+  if isOver(pid as i64) { return counted(-L_ESRCH) }
   return counted(sys(KILL, pid as i64, signal as i64))
 }
 
@@ -1393,33 +1290,9 @@ const HEARD = [2, 15]
 // 0 before the program hears them, 1 until one of them came, and 2 from then on.
 let hearing = 0
 
-// The set of them.
-function ofHeard(): u8[] {
-  const set = zeros(8)
-  for n in HEARD { putLong(set, 0, long(set, 0) | (1 as i64) << (n - 1)) }
-  return set
-}
-
-// Which signal came, or 0. The code that the system calls for one leaves it to the system to know that
-// (`system.vl:writeSignalled`).
-function heard(): i32 {
-  const action = zeros(32)
-  for n in HEARD {
-    sys(SIGACTION, n as i64, 0, __bytes_address__(action), 8)
-    if long(action, 0) == 0 && long(action, 8) != 0 { return n }
-  }
-  return 0
-}
-
 export function proc_heard(): i32 {
   if hearing == 0 {
-    const action = zeros(32)
-    putLong(action, 0, __signal_address__())
-    // The system goes on with a call that the signal interrupts (`SA_RESTART`), and tells of the signal in a place that the code
-    // writes to (`SA_SIGINFO`). x86-64 asks for a way back (`SA_RESTORER`), which that code has itself.
-    putLong(action, 8, 0x14000004)
-    __array_copy__(action, 24, ofHeard(), 0, 8)
-    for n in HEARD { sys(SIGACTION, n as i64, __bytes_address__(action), 0, 8) }
+    hear()
     hearing = 1
     return 0
   }
@@ -1442,30 +1315,11 @@ function exitCode(how: i32): i32 {
 
 // The name that this program was started by, which `args` doesn't have.
 export function programName(): u8[] {
-  return if given() < 1 { [] } else { textAt(longAt(__start_address__() + 8)) }
+  return if given() < 1 { [] } else { textAt(longAt(argumentsAt())) }
 }
 
 // This program's variables, each `NAME=VALUE`.
 export function variables(): u8[][] { return environment([]) }
-
-// Has the system end this program when the one that started it ends. Where that is `starter` and has ended already, this
-// ends it.
-export function endWithStarter(starter: i64 = 0) {
-  sys(PRCTL, 1, 9)
-  if starter != 0 && sys(GETPPID) != starter { end(1) }
-}
-
-// How many processors this program may use.
-export function processors(): i32 {
-  const set = zeros(1024)
-  let n = 0
-  if sys(SCHED_GETAFFINITY, 0, set.length as i64, __bytes_address__(set)) > 0 {
-    for x in set {
-      for k in 0 until 8 { n += x as i32 >> k & 1 }
-    }
-  }
-  return if n < 1 { 1 } else { n }
-}
 
 // Lets the file at `path` be started as a program.
 export function letRun(path: u8[]): i64 { return onPath(FCHMODAT, path, 0o755) }
@@ -1485,7 +1339,7 @@ export function factsOf(path: u8[]): FileFacts | null {
   const s = zeros(STAT_BYTES)
   if stat(0, path, s) < 0 { return null }
   return {
-    device: long(s, 0),
+    device: long(s, 0) & 0xffffffff,
     inode: long(s, AT_INODE),
     mode: word(s, AT_MODE),
     owner: word(s, AT_OWNER),
@@ -1514,14 +1368,14 @@ export function setLength(path: u8[], n: i32): i32 {
 // Says that the file at `path` was changed now.
 export function touch(path: u8[]): i64 {
   const p = named(path)
-  return if p == null { -L_EINVAL } else { sys(UTIMENSAT, -100, __bytes_address__(p)) }
+  return if p == null { -L_EINVAL } else { sys(UTIMENSAT, HERE, __bytes_address__(p)) }
 }
 
 // The file at `path`, emptied, for a program that `startBeside` starts; it is none of the standard streams.
 export function newFile(path: u8[]): i64 {
   const fd = openFile(path, O_WRONLY | O_CREAT | O_TRUNC)
   if fd < 0 || fd > 2 { return fd }
-  const behind = sys(FCNTL, fd, 1030, 3)
+  const behind = sys(FCNTL, fd, F_DUPFD_CLOEXEC, 3)
   close(fd)
   return behind
 }
@@ -1537,45 +1391,6 @@ export function sharedErrors(): i64 {
   return dropped
 }
 export function closeFile(fd: i64) { close(fd) }
-
-// An empty file in no folder, or the system's number for what is wrong.
-export function fileInMemory(): i64 {
-  return sys(MEMFD_CREATE, __bytes_address__(zeros(1)), 1)
-}
-
-// A file in no folder that holds `file`.
-function held(file: u8[]): i64 {
-  const fd = fileInMemory()
-  if fd < 0 { return fd }
-  const r = writeAll(fd, file, 0, file.length)
-  return if r < 0 { r } else { fd }
-}
-
-// Has the program that `file` holds take the place of this one, which ends here, with its name and arguments in `argv`.
-// It needs no file in a folder. It gives an answer only where that fails.
-export function become(file: u8[], argv: u8[][]): i64 {
-  __send_all__()
-  const fd = held(file)
-  if fd < 0 { return fd }
-  const none = zeros(1)
-  const block = startBlock([], [], argv, environment([]))
-  const args = long(block, 16)
-  const env = long(block, 24)
-  // Each word is a distance, and the system wants addresses. Nothing here makes an object, so the block stays.
-  for k in args as% i32 ~/ 8 until long(block, 0) as% i32 {
-    const far = long(block, 8 * k)
-    if far != 0 { putLong(block, 8 * k, __bytes_address__(block) + far) }
-  }
-  return __system__(
-    EXECVEAT,
-    fd,
-    __bytes_address__(none),
-    __bytes_address__(block) + args,
-    __bytes_address__(block) + env,
-    0x1000,
-    0,
-  )
-}
 
 // Starts the program at `path` beside this one, with its name and arguments in `argv`: its process. It reads nothing,
 // and writes to the files `out` and `err`.
@@ -1603,7 +1418,7 @@ export function startHere(path: u8[], argv: u8[][]): i64 {
 // Has the system keep the exit codes of what this program starts, which it doesn't where this one was started to ignore their end.
 export function keepExitCodes() {
   const usual = zeros(32)
-  sys(SIGACTION, 17, __bytes_address__(usual), 0, 8)
+  sys(SIGACTION, SIGCHLD, __bytes_address__(usual), 0, 8)
 }
 
 function startOn(path: u8[], argv: u8[][], streams: i64[]): i64 {
@@ -1613,20 +1428,7 @@ function startOn(path: u8[], argv: u8[][], streams: i64[]): i64 {
   for fd, i in streams {
     if fd == i as i64 { sys(FCNTL, fd, 2, 0) }
   }
-  const block = startBlock([path], [], argv, environment([]))
-  const pid = __start_program__(
-    block,
-    streams[0] as% i32,
-    streams[1] as% i32,
-    streams[2] as% i32,
-  )
-  if pid < 0 { return pid }
-  const bad = long(block, 0)
-  if bad < 0 {
-    const _ = sys(WAIT4, pid)
-    return bad
-  }
-  return pid
+  return startIn([path], [], argv, environment([]), "child", streams)
 }
 
 // Ends the program of `process`, which `startBeside` started.
@@ -1650,13 +1452,403 @@ export function nextEnded(): { process: i64, code: i32 } {
 }
 
 const SIGSTOP = 19
+const SIGCONT = 18
 export const PAUSED = -1
 // Stops this program until the one that started it calls `goOn`, or anything else wakes it, as a shell's `fg` does.
 export function pause() {
   __send_all__()
   sys(KILL, sys(GETPID), SIGSTOP as i64)
 }
-export function goOn(process: i64) { sys(KILL, process, 18) }
+export function goOn(process: i64) { sys(KILL, process, SIGCONT) }
+
+// How `process` has ended or stopped, as the system says it, or -1 for neither; where `waits`, once it has.
+export function stateOf(process: i64, waits: boolean): i32 {
+  const status = zeros(4)
+  // Of a program that this one started in any way.
+  const how = 0x40000000 | (if waits { 0 } else { 1 })
+  const r = sys(WAIT4, process, __bytes_address__(status), how)
+  return if r > 0 { word(status, 0) } else { -1 }
+}
+export function codeOfState(how: i32): i32 { return exitCode(how) }
+
+// Puts a time in `time` as the system reads one: seconds, and nanoseconds besides.
+function putNanos(time: u8[], nanos: i64) {
+  putLong(time, 0, nanos ~/ 1000000000)
+  putLong(time, 8, nanos % 1000000000)
+}
+
+// Has Ctrl-C end only the programs that this one started.
+export function outliveInterrupt() {
+  const ignored = zeros(32)
+  ignored[0] = 1
+  sys(SIGACTION, 2, __bytes_address__(ignored), 0, 8)
+}
+
+// ── clocks and random numbers ────────────────────────────────────────────────
+
+// What clock `which` says, in nanoseconds.
+function clock(which: i32): i64 {
+  const at = zeros(16)
+  sys(CLOCK_GETTIME, which as i64, __bytes_address__(at))
+  return long(at, 0) * 1000000000 + long(at, 8)
+}
+
+export function nowMillis(): i64 { return clock(0) ~/ 1000000 }
+// By the clock that only counts on, as the system counts it.
+export function steadyNanos(): i64 { return clock(STEADY) }
+
+// Counted from the first call.
+export function monotonicNanos(): i64 {
+  const t = steadyNanos()
+  if clockStart < 0 { clockStart = t }
+  return t - clockStart
+}
+
+export function entropyU64(): i64 {
+  const b = zeros(8)
+  const r = randomInto(b)
+  if r < 0 { stop("vl: cannot read random bytes", r) }
+  return long(b, 0)
+}
+
+// ── sockets, and what waits for them and for timers ──────────────────────────
+
+const NO_SIGNAL = 0x4000
+// Kinds of address, the most bytes of a path in one, and the level and names of a socket's options.
+const INET = 2
+const INET6 = 10
+const MOST_PATH = 107
+const OF_SOCKETS = 1
+const SO_REUSEADDR = 2
+const SO_ERROR = 4
+
+// 0 or a count, or WASI's number below 0.
+function counted(r: i64): i32 {
+  return if r < 0 { -codeOf(r) } else { r as% i32 }
+}
+
+// The system's address for 4 or 16 bytes and a port, or with no port for the path `at`; or WASI's number.
+function socketAddress(at: u8[], port: i32): u8[] | i32 {
+  if port < 0 {
+    if at.length == 0 || has(at, 0) { return EINVAL }
+    return if at.length > MOST_PATH { ENAMETOOLONG } else { [...kindOfAddress(1, at.length + 3), ...at, 0] }
+  }
+  const p: u8[] = [(port >> 8) as% u8, port as% u8]
+  const some = zeros(8)
+  return if at.length == 4 { [...kindOfAddress(INET, 16), ...p, ...at, ...some] } else { [...kindOfAddress(INET6, 28), ...p, ...zeros(4), ...at, ...zeros(4)] }
+}
+
+function familyOf(at: u8[], port: i32): i32 {
+  return if port < 0 { 1 } else if at.length == 4 { INET } else { INET6 }
+}
+
+function turnOn(fd: i64, level: i64, option: i64) {
+  const one: u8[] = [1, 0, 0, 0]
+  const _ = __system__(
+    SETSOCKOPT,
+    fd,
+    level,
+    option,
+    __bytes_address__(one),
+    4,
+    0,
+  )
+}
+
+function withAddress(n: i32, fd: i64, a: u8[]): i64 {
+  return sys(n, fd, __bytes_address__(a), a.length as i64)
+}
+
+// Whether the path of `a` is a socket that no program has. Where one has it, this asks for a socket of another kind than
+// that, which is refused with another error, also while as many wait there as may.
+function isLeft(a: u8[]): boolean {
+  const s = zeros(STAT_BYTES)
+  const isSocket = stat(OF_LINK, a.slice(2, a.length - 1), s) == 0
+    && (word(s, AT_MODE) & 0o170000) == 0o140000
+  if !isSocket { return false }
+  const fd = newSocket(1, false)
+  if fd < 0 { return false }
+  const r = withAddress(CONNECT, fd, a)
+  close(fd)
+  return r == -L_ECONNREFUSED
+}
+
+export function net_listen(at: u8[], port: i32): i32 {
+  const a = socketAddress(at, port)
+  if a is i32 { return -a }
+  const fd = newSocket(familyOf(at, port), true)
+  if fd < 0 { return counted(fd) }
+  if port >= 0 { turnOn(fd, OF_SOCKETS, SO_REUSEADDR) }
+  let r = withAddress(BIND, fd, a)
+  if r == -L_EADDRINUSE && port < 0 && isLeft(a) {
+    onPath(UNLINKAT, at)
+    r = withAddress(BIND, fd, a)
+  }
+  if r == 0 { r = sys(LISTEN, fd, 4096) }
+  if r < 0 {
+    close(fd)
+    return counted(r)
+  }
+  if port < 0 { listeners.push(fd, inodeOf(at)) }
+  return fd as% i32
+}
+
+// The inode of what `path` names, or -1.
+function inodeOf(path: u8[]): i64 {
+  const s = zeros(STAT_BYTES)
+  return if stat(OF_LINK, path, s) < 0 { -1 } else { long(s, AT_INODE) }
+}
+
+export function net_port(fd: i32): i32 {
+  const a = zeros(28)
+  const n: u8[] = [28, 0, 0, 0]
+  sys(GETSOCKNAME, fd as i64, __bytes_address__(a), __bytes_address__(n))
+  return a[2] as i32 << 8 | a[3] as i32
+}
+
+export function net_accept(fd: i32): i32 {
+  const c = acceptAt(fd as i64)
+  // What is sent goes out at once.
+  if c >= 0 { turnOn(c, 6, 1) }
+  return counted(c)
+}
+
+export function net_connect(at: u8[], port: i32): i32 {
+  return reach(at, port, true)
+}
+
+export function net_datagrams(at: u8[], port: i32): i32 {
+  return reach(at, port, false)
+}
+
+function reach(at: u8[], port: i32, isStream: boolean): i32 {
+  const a = socketAddress(at, port)
+  if a is i32 { return -a }
+  const fd = newSocket(familyOf(at, port), isStream)
+  if fd < 0 { return counted(fd) }
+  if port >= 0 && isStream { turnOn(fd, 6, 1) }
+  const r = withAddress(CONNECT, fd, a)
+  if r < 0 && r != -L_EINPROGRESS {
+    close(fd)
+    return counted(r)
+  }
+  return fd as% i32
+}
+
+export function net_error(fd: i32): i32 {
+  const e = zeros(4)
+  const n: u8[] = [4, 0, 0, 0]
+  const _ = __system__(
+    GETSOCKOPT,
+    fd as i64,
+    OF_SOCKETS,
+    SO_ERROR,
+    __bytes_address__(e),
+    __bytes_address__(n),
+    0,
+  )
+  return counted(-word(e, 0) as i64)
+}
+
+export function net_read(fd: i32, into: u8[]): i32 {
+  return counted(
+    sys(READ, fd as i64, __bytes_address__(into), into.length as i64),
+  )
+}
+
+export function net_send(fd: i32, from: readonly u8[], at: i32): i32 {
+  if at < 0 || at > from.length { return -EINVAL }
+  return counted(
+    sys(
+      SENDTO,
+      fd as i64,
+      __bytes_address__(from) + at as i64,
+      (from.length - at) as i64,
+      NO_SIGNAL,
+    ),
+  )
+}
+
+export function net_finish(fd: i32): i32 {
+  return counted(sys(SHUTDOWN, fd as i64, 1))
+}
+
+export function net_close(fd: i32, path: u8[]): i32 {
+  const n = listeners.length - 2
+  for k in 0 to n {
+    if k % 2 == 1 || listeners[k] != fd as i64 { continue }
+    // Another file may have taken its place.
+    if inodeOf(path) == listeners[k + 1] { onPath(UNLINKAT, path) }
+    listeners[k] = listeners[n]
+    listeners[k + 1] = listeners[n + 1]
+    listeners.pop()
+    listeners.pop()
+    break
+  }
+  close(fd as i64)
+  return 0
+}
+
+// What tells of sockets, or the system's number below 0.
+function pollHere(): i64 {
+  if poll < 0 { poll = newPoll() }
+  return poll
+}
+
+export function net_watch(fd: i32, had: i32, asks: i32, tag: i64): i32 {
+  const how: i64 = if had == 0 { 1 } else if asks == 0 { 2 } else { 3 }
+  const p = pollHere()
+  if p < 0 { return counted(p) }
+  return counted(watchIn(p, how, fd as i64, asks, tag))
+}
+
+export function net_wait(into: u8[], millis: i64): i32 {
+  const p = pollHere()
+  if p < 0 { stop("vl: cannot wait for sockets or timers", p) }
+  const r = waitIn(p, into, millis, hearing == 1)
+  // A signal ends it early.
+  return if r == -L_EINTR { 0 } else { counted(r) }
+}
+
+// ── Linux alone ──────────────────────────────────────────────────────────────
+//
+// `mac.vl` has a function of the same name for each that the text above calls.
+
+// The calls that only Linux has.
+export const CLONE = 56
+const SIGPROCMASK = 14
+const GETCWD = 79
+const PTRACE = 101
+const GETPPID = 110
+const SIGTIMEDWAIT = 128
+const PRCTL = 157
+const GETDENTS64 = 217
+const SCHED_GETAFFINITY = 204
+const EPOLL_CTL = 233
+const PPOLL = 271
+const EPOLL_PWAIT = 281
+const ACCEPT4 = 288
+const EPOLL_CREATE1 = 291
+export const DUP3 = 292
+const PIPE2 = 293
+const PROCESS_VM_READV = 310
+const GETRANDOM = 318
+const MEMFD_CREATE = 319
+const EXECVEAT = 322
+const PIDFD_OPEN = 434
+export const PREAD = 17
+
+// Each number of the system for an error, and behind it WASI's.
+const wasi: readonly i32[] = [
+  1, 63, 2, 44, 3, 71, 4, 27, 9, 8, 11, 6, 12, 48, 13, 2, 14, 21, 16, 10, 17,
+  20, 18, 75, 20, 54, 21, 31, 22, 28, 23, 41, 24, 33, 26, 10, 27, 22, 28, 51,
+  29, 70, 30, 69, 31, 34, 32, 64, 36, 37, 38, 58, 39, 55, 40, 32, 84, 25, 95,
+  58, 97, 5, 98, 3, 99, 4, 101, 40, 103, 13, 104, 15, 105, 42, 110, 73, 111, 14,
+  113, 23, 122, 19,
+]
+
+// The names in the open directory `fd`, but for `.` and `..`.
+function namesIn(fd: i64): u8[][] | i64 {
+  const out: u8[][] = []
+  const buf = zeros(32768)
+  while true {
+    const r = sys(GETDENTS64, fd, __bytes_address__(buf), buf.length as i64)
+    if r < 0 { return r }
+    if r == 0 { return out }
+    let at = 0
+    while at < r as% i32 {
+      const size = buf[at + 16] as i32 | buf[at + 17] as i32 << 8
+      let end = at + 19
+      while buf[end] != 0 { end += 1 }
+      const name = buf.slice(at + 19, end)
+      const isDots = name[0] == '.'
+        && (name.length == 1 || name.length == 2 && name[1] == '.')
+      if !isDots { out.push(name) }
+      at += size
+    }
+  }
+}
+
+// Has the system end this program when the one that started it ends. Where that is `starter` and has ended already, this
+// ends it.
+export function endWithStarter(starter: i64 = 0) {
+  sys(PRCTL, 1, 9)
+  if starter != 0 && sys(GETPPID) != starter { end(1) }
+}
+
+// How many processors this program may use.
+export function processors(): i32 {
+  const set = zeros(1024)
+  let n = 0
+  if sys(SCHED_GETAFFINITY, 0, set.length as i64, __bytes_address__(set)) > 0 {
+    for x in set {
+      for k in 0 until 8 { n += x as i32 >> k & 1 }
+    }
+  }
+  return if n < 1 { 1 } else { n }
+}
+
+// What the system says of process `pid`: a letter for how it is, and the process that it belongs to.
+function standing(pid: i64): { state: u8, parent: i64 } | null {
+  const path: u8[] = [..."/proc/".bytes(), ...digitsOf(pid), ..."/stat".bytes()]
+  // The name in parentheses may hold any byte.
+  const s = fs_read(path)
+  let at = s.length - 1
+  while at >= 0 && s[at] != ')' { at -= 1 }
+  if at < 0 || at + 4 >= s.length { return null }
+  return { state: s[at + 2], parent: numberIn(s.slice(at + 4, s.length)) }
+}
+
+// Process `pid`, those that it started, those that they started, and so on, but for what has left them.
+function withAllBelow(pid: i64): i64[] {
+  const out = [pid]
+  const fd = openDir("/proc".bytes())
+  if fd < 0 { return out }
+  const names = namesIn(fd)
+  close(fd)
+  if names is i64 { return out }
+  const all: { pid: i64, parent: i64 }[] = []
+  for name in names {
+    const n = numberIn(name)
+    const s = if n < 0 { null } else { standing(n) }
+    if s != null { all.push({ pid: n, parent: s.parent }) }
+  }
+  let k = 0
+  while k < out.length {
+    for p in all {
+      if p.parent == out[k] { out.push(p.pid) }
+    }
+    k += 1
+  }
+  return out
+}
+
+// An empty file in no folder, or the system's number for what is wrong.
+export function fileInMemory(): i64 {
+  return sys(MEMFD_CREATE, __bytes_address__(zeros(1)), 1)
+}
+
+// A file in no folder that holds `file`.
+function held(file: u8[]): i64 {
+  const fd = fileInMemory()
+  if fd < 0 { return fd }
+  const r = writeAll(fd, file, 0, file.length)
+  return if r < 0 { r } else { fd }
+}
+
+// Has the program that `file` holds take the place of this one, which ends here, with its name and arguments in `argv`.
+// It needs no file in a folder. It gives an answer only where that fails.
+export function become(file: u8[], argv: u8[][]): i64 {
+  __send_all__()
+  const fd = held(file)
+  if fd < 0 { return fd }
+  const none = zeros(1)
+  const block = startBlock([], [], argv, environment([]))
+  place(block)
+  const args = long(block, 16)
+  const env = long(block, 24)
+  return __system__(EXECVEAT, fd, __bytes_address__(none), args, env, 0x1000, 0)
+}
 
 // Waits up to `millis`, or not where that is below 0, for the end of `process`, which `nextEnded` still tells of: above 0 where it has ended, 0 where it
 // runs on.
@@ -1672,6 +1864,35 @@ export function endsWithin(process: i64, millis: i64): i64 {
   const r = sys(PPOLL, __bytes_address__(about), 1, __bytes_address__(time))
   close(fd)
   return r
+}
+
+// The set of them.
+function ofHeard(): u8[] {
+  const set = zeros(8)
+  for n in HEARD { putLong(set, 0, long(set, 0) | (1 as i64) << (n - 1)) }
+  return set
+}
+
+// Which signal came, or 0. The code that the system calls for one leaves it to the system to know that
+// (`system.vl:writeSignalled`).
+function heard(): i32 {
+  const action = zeros(32)
+  for n in HEARD {
+    sys(SIGACTION, n as i64, 0, __bytes_address__(action), 8)
+    if long(action, 0) == 0 && long(action, 8) != 0 { return n }
+  }
+  return 0
+}
+
+// Has the system call the code for one when it comes.
+function hear() {
+  const action = zeros(32)
+  putLong(action, 0, __signal_address__())
+  // The system goes on with a call that the signal interrupts (`SA_RESTART`), and tells of the signal in a place that the code
+  // writes to (`SA_SIGINFO`). x86-64 asks for a way back (`SA_RESTORER`), which that code has itself.
+  putLong(action, 8, 0x14000004)
+  __array_copy__(action, 24, ofHeard(), 0, 8)
+  for n in HEARD { sys(SIGACTION, n as i64, __bytes_address__(action), 0, 8) }
 }
 
 // Waits for the end of `process`, which `nextEnded` still tells of. Meanwhile a SIGINT or SIGTERM doesn't end this program, but is the
@@ -1733,6 +1954,7 @@ export function startWatched(file: u8[], argv: u8[][]): i64 {
   sys(SIGPROCMASK, 0, __bytes_address__(ofChildren()), 0, 8)
   return process
 }
+
 // The set of the one signal that tells of a program's end or stop, SIGCHLD.
 function ofChildren(): u8[] {
   const set = zeros(8)
@@ -1749,6 +1971,7 @@ export function trace(
 ): i64 {
   return sys(PTRACE, request as i64, process, at, data)
 }
+
 // The registers of a stopped `process`, in the system's order, or none.
 export function registersOf(process: i64): i64[] {
   const b = zeros(27 * 8)
@@ -1757,6 +1980,7 @@ export function registersOf(process: i64): i64[] {
   for at in 0 until b.length step 8 { out.push(long(b, at)) }
   return out
 }
+
 // The `n * 8` bytes of the memory of `process` at address `at`, as whole numbers, or none.
 export function wordsOf(process: i64, at: i64, n: i32): i64[] {
   const b = zeros(n * 8)
@@ -1780,21 +2004,6 @@ export function wordsOf(process: i64, at: i64, n: i32): i64[] {
   for k in 0 until n { out.push(long(b, k * 8)) }
   return out
 }
-// How `process` has ended or stopped, as the system says it, or -1 for neither; where `waits`, once it has.
-export function stateOf(process: i64, waits: boolean): i32 {
-  const status = zeros(4)
-  // Of a program that this one started in any way.
-  const how = 0x40000000 | (if waits { 0 } else { 1 })
-  const r = sys(WAIT4, process, __bytes_address__(status), how)
-  return if r > 0 { word(status, 0) } else { -1 }
-}
-export function codeOfState(how: i32): i32 { return exitCode(how) }
-
-// Puts a time in `time` as the system reads one: seconds, and nanoseconds besides.
-function putNanos(time: u8[], nanos: i64) {
-  putLong(time, 0, nanos ~/ 1000000000)
-  putLong(time, 8, nanos % 1000000000)
-}
 
 // What `stateOf` says of a program of `startWatched` once it has ended or stopped, or -1 where `monotonicNanos` says
 // `until` before that.
@@ -1810,219 +2019,8 @@ export function stateBy(process: i64, until: i64): i32 {
   }
 }
 
-// Has Ctrl-C end only the programs that this one started.
-export function outliveInterrupt() {
-  const ignored = zeros(32)
-  ignored[0] = 1
-  sys(SIGACTION, 2, __bytes_address__(ignored), 0, 8)
-}
-
-// ── clocks and random numbers ────────────────────────────────────────────────
-
-// What clock `which` says, in nanoseconds.
-function clock(which: i32): i64 {
-  const at = zeros(16)
-  sys(CLOCK_GETTIME, which as i64, __bytes_address__(at))
-  return long(at, 0) * 1000000000 + long(at, 8)
-}
-
-export function nowMillis(): i64 { return clock(0) ~/ 1000000 }
-// By the clock that only counts on, as the system counts it.
-export function steadyNanos(): i64 { return clock(1) }
-
-// Counted from the first call.
-export function monotonicNanos(): i64 {
-  const t = steadyNanos()
-  if clockStart < 0 { clockStart = t }
-  return t - clockStart
-}
-
-export function entropyU64(): i64 {
-  const b = zeros(8)
-  const r = sys(GETRANDOM, __bytes_address__(b), 8)
-  if r != 8 { stop("vl: cannot read random bytes", if r < 0 { r } else { -5 }) }
-  return long(b, 0)
-}
-
-// ── sockets, and what waits for them and for timers ──────────────────────────
-
-const STREAM = 526337 // SOCK_STREAM, O_NONBLOCK and O_CLOEXEC
-const DATAGRAMS = 526338 // SOCK_DGRAM, and the same
-const NO_SIGNAL = 0x4000
-
-// 0 or a count, or WASI's number below 0.
-function counted(r: i64): i32 {
-  return if r < 0 { -codeOf(r) } else { r as% i32 }
-}
-
-// The system's address for 4 or 16 bytes and a port, or with no port for the path `at`; or WASI's number.
-function socketAddress(at: u8[], port: i32): u8[] | i32 {
-  if port < 0 {
-    if at.length == 0 || has(at, 0) { return EINVAL }
-    return if at.length > 107 { ENAMETOOLONG } else { [1, 0, ...at, 0] }
-  }
-  const p: u8[] = [(port >> 8) as% u8, port as% u8]
-  const some = zeros(8)
-  return if at.length == 4 { [2, 0, ...p, ...at, ...some] } else { [10, 0, ...p, ...zeros(4), ...at, ...zeros(4)] }
-}
-
-function turnOn(fd: i64, level: i64, option: i64) {
-  const one: u8[] = [1, 0, 0, 0]
-  const _ = __system__(
-    SETSOCKOPT,
-    fd,
-    level,
-    option,
-    __bytes_address__(one),
-    4,
-    0,
-  )
-}
-
-function withAddress(n: i32, fd: i64, a: u8[]): i64 {
-  return sys(n, fd, __bytes_address__(a), a.length as i64)
-}
-
-// Whether the path of `a` is a socket that no program listens at.
-function isLeft(a: u8[]): boolean {
-  const s = zeros(STAT_BYTES)
-  const isSocket = stat(OF_LINK, a.slice(2, a.length - 1), s) == 0
-    && (word(s, AT_MODE) & 0o170000) == 0o140000
-  if !isSocket { return false }
-  const fd = sys(SOCKET, 1, STREAM)
-  if fd < 0 { return false }
-  const r = withAddress(CONNECT, fd, a)
-  close(fd)
-  return r == -L_ECONNREFUSED
-}
-
-export function net_listen(at: u8[], port: i32): i32 {
-  const a = socketAddress(at, port)
-  if a is i32 { return -a }
-  const fd = sys(SOCKET, a[0] as i64, STREAM)
-  if fd < 0 { return counted(fd) }
-  if port >= 0 { turnOn(fd, 1, 2) }
-  let r = withAddress(BIND, fd, a)
-  if r == -L_EADDRINUSE && port < 0 && isLeft(a) {
-    onPath(UNLINKAT, at)
-    r = withAddress(BIND, fd, a)
-  }
-  if r == 0 { r = sys(LISTEN, fd, 4096) }
-  if r < 0 {
-    close(fd)
-    return counted(r)
-  }
-  if port < 0 { listeners.push(fd, inodeOf(at)) }
-  return fd as% i32
-}
-
-// The inode of what `path` names, or -1.
-function inodeOf(path: u8[]): i64 {
-  const s = zeros(STAT_BYTES)
-  return if stat(OF_LINK, path, s) < 0 { -1 } else { long(s, AT_INODE) }
-}
-
-export function net_port(fd: i32): i32 {
-  const a = zeros(28)
-  const n: u8[] = [28, 0, 0, 0]
-  sys(GETSOCKNAME, fd as i64, __bytes_address__(a), __bytes_address__(n))
-  return a[2] as i32 << 8 | a[3] as i32
-}
-
-export function net_accept(fd: i32): i32 {
-  const c = sys(ACCEPT4, fd as i64, 0, 0, O_NONBLOCK | O_CLOEXEC)
-  // What is sent goes out at once.
-  if c >= 0 { turnOn(c, 6, 1) }
-  return counted(c)
-}
-
-export function net_connect(at: u8[], port: i32): i32 {
-  return reach(at, port, STREAM)
-}
-
-export function net_datagrams(at: u8[], port: i32): i32 {
-  return reach(at, port, DATAGRAMS)
-}
-
-function reach(at: u8[], port: i32, kind: i64): i32 {
-  const a = socketAddress(at, port)
-  if a is i32 { return -a }
-  const fd = sys(SOCKET, a[0] as i64, kind)
-  if fd < 0 { return counted(fd) }
-  if port >= 0 && kind == STREAM { turnOn(fd, 6, 1) }
-  const r = withAddress(CONNECT, fd, a)
-  if r < 0 && r != -L_EINPROGRESS {
-    close(fd)
-    return counted(r)
-  }
-  return fd as% i32
-}
-
-export function net_error(fd: i32): i32 {
-  const e = zeros(4)
-  const n: u8[] = [4, 0, 0, 0]
-  const _ = __system__(
-    GETSOCKOPT,
-    fd as i64,
-    1,
-    4,
-    __bytes_address__(e),
-    __bytes_address__(n),
-    0,
-  )
-  return counted(-word(e, 0) as i64)
-}
-
-export function net_read(fd: i32, into: u8[]): i32 {
-  return counted(
-    sys(READ, fd as i64, __bytes_address__(into), into.length as i64),
-  )
-}
-
-export function net_send(fd: i32, from: readonly u8[], at: i32): i32 {
-  if at < 0 || at > from.length { return -EINVAL }
-  return counted(
-    sys(
-      SENDTO,
-      fd as i64,
-      __bytes_address__(from) + at as i64,
-      (from.length - at) as i64,
-      NO_SIGNAL,
-    ),
-  )
-}
-
-export function net_finish(fd: i32): i32 {
-  return counted(sys(SHUTDOWN, fd as i64, 1))
-}
-
-export function net_close(fd: i32, path: u8[]): i32 {
-  const n = listeners.length - 2
-  for k in 0 to n {
-    if k % 2 == 1 || listeners[k] != fd as i64 { continue }
-    // Another file may have taken its place.
-    if inodeOf(path) == listeners[k + 1] { onPath(UNLINKAT, path) }
-    listeners[k] = listeners[n]
-    listeners[k + 1] = listeners[n + 1]
-    listeners.pop()
-    listeners.pop()
-    break
-  }
-  close(fd as i64)
-  return 0
-}
-
-// What the system says of a socket: four bytes of what there is, and the tag.
-const EVENT_BYTES = 12
-const AT_TAG = 4
-
-// What tells of sockets, or the system's number below 0.
-function pollHere(): i64 {
-  if poll < 0 { poll = sys(EPOLL_CREATE1, O_CLOEXEC) }
-  return poll
-}
-
-// Changes what `poll` tells of `fd`: `how` is 1 to begin, 2 to end and 3 to ask for something else.
+// Changes what `poll` tells of `fd`: `how` is 1 to begin, 2 to end and 3 to ask for something else. `asks` is 1 for what
+// can be read and 4 for room to write.
 function watchIn(poll: i64, how: i64, fd: i64, asks: i32, tag: i64): i64 {
   const e = zeros(EVENT_BYTES)
   e[0] = asks as% u8
@@ -2030,19 +2028,130 @@ function watchIn(poll: i64, how: i64, fd: i64, asks: i32, tag: i64): i64 {
   return sys(EPOLL_CTL, poll, how, fd, __bytes_address__(e))
 }
 
-export function net_watch(fd: i32, had: i32, asks: i32, tag: i64): i32 {
-  const how: i64 = if had == 0 { 1 } else if asks == 0 { 2 } else { 3 }
-  const p = pollHere()
-  if p < 0 { return counted(p) }
-  return counted(watchIn(p, how, fd as i64, asks, tag))
+// The processor's number in a program's file.
+export const PROCESSOR = 62
+
+// Where the addresses of the arguments stand, this program's name first, and those of the variables.
+function argumentsAt(): i64 { return __start_address__() + 8 }
+function variablesAt(): i64 {
+  return __start_address__() + 8 * (given() + 2) as i64
 }
 
-export function net_wait(into: u8[], millis: i64): i32 {
-  const most = (into.length ~/ EVENT_BYTES) as i64
-  const p = pollHere()
-  if p < 0 { stop("vl: cannot wait for sockets or timers", p) }
+// Where the program is.
+function workingDir(): u8[] | i64 {
+  const buf = zeros(4096)
+  const r = sys(GETCWD, __bytes_address__(buf), buf.length as i64)
+  // What it gives counts the NUL.
+  return if r < 0 { r } else { buf.slice(0, r as% i32 - 1) }
+}
+
+// The home directory of user `id`, as the list of users says it.
+function homeOf(id: i64): u8[] | null {
+  const users = fs_read("/etc/passwd".bytes())
+  users.push('\n')
+  let fields: u8[][] = [[]]
+  for c in users {
+    if c == '\n' {
+      let n: i64 = 0
+      if fields.length > 5 {
+        for d in fields[2] { n = n * 10 + (d as i32 - '0') as i64 }
+        if fields[2].length > 0 && n == id { return fields[5] }
+      }
+      fields = [[]]
+    } else if c == ':' {
+      fields.push([])
+    } else {
+      fields[fields.length - 1].push(c)
+    }
+  }
+  return null
+}
+
+// Fills `b` with random bytes: below 0 where that fails.
+function randomInto(b: u8[]): i64 {
+  const r = sys(GETRANDOM, __bytes_address__(b), b.length as i64)
+  return if r < 0 || r == b.length as i64 { r } else { -5 }
+}
+
+// Puts the numbers of a new pipe's two ends in the eight bytes of `two`.
+function pipeInto(two: u8[]): i64 {
+  return sys(PIPE2, __bytes_address__(two), O_CLOEXEC as i64)
+}
+
+// Starts the first of `files` that is there, in directory `dir` unless that is empty, with these arguments, variables and standard streams: its
+// process, or the system's number below 0.
+function startIn(
+  files: u8[][],
+  dir: u8[],
+  args: u8[][],
+  env: u8[][],
+  bond: Bond,
+  streams: i64[],
+): i64 {
+  const block = startBlock(files, dir, args, env, bond)
+  const pid = __start_program__(
+    block,
+    streams[0] as% i32,
+    streams[1] as% i32,
+    streams[2] as% i32,
+  )
+  if pid < 0 { return pid }
+  const bad = long(block, 0)
+  if bad < 0 { sys(WAIT4, pid) }
+  return if bad < 0 { bad } else { pid }
+}
+// Does what is to do once a program of `startIn` has ended.
+function untie(_pid: i64) {}
+
+// A file that can be read once `pid` has ended, or below 0.
+function endOf(pid: i64): i64 { return sys(PIDFD_OPEN, pid) }
+
+// Whether `pid` has ended and the program that started it has not asked for it yet.
+function isOver(pid: i64): boolean { return standing(pid)?.state == 'Z' }
+
+// The number that `text` begins with, or -1.
+function numberIn(text: u8[]): i64 {
+  let n: i64 = -1
+  for c in text {
+    if c < '0' || c > '9' { break }
+    n = (if n < 0 { 0 } else { n * 10 }) + (c - '0') as i64
+  }
+  return n
+}
+
+// A socket that never waits.
+function newSocket(family: i32, isStream: boolean): i64 {
+  const kind = O_NONBLOCK | O_CLOEXEC | if isStream { 1 } else { 2 }
+  return sys(SOCKET, family as i64, kind as i64)
+}
+function acceptAt(fd: i64): i64 {
+  return sys(ACCEPT4, fd, 0, 0, O_NONBLOCK | O_CLOEXEC)
+}
+// What an address of `size` bytes begins with.
+function kindOfAddress(family: i32, _size: i32): u8[] {
+  return [family as% u8, 0]
+}
+
+// What the system says of a socket: four bytes of what there is, and the tag.
+const EVENT_BYTES = 12
+const AT_TAG = 4
+
+// What can be watched in place of many files.
+function newPoll(): i64 { return sys(EPOLL_CREATE1, O_CLOEXEC) }
+
+// Waits up to `millis`, or for ever below 0, until something that `poll` watches is ready, and puts twelve bytes for each in `into`: what there is, and its
+// tag. Gives how many. Where it `hears` the signals, one ends the wait.
+function waitIn(
+  poll: i64,
+  into: u8[],
+  millis: i64,
+  hears: boolean = false,
+): i64 {
+  const most = into.length ~/ 12
+  const size = EVENT_BYTES
+  const e = if size == 12 { into } else { zeros(most * size) }
   const before = zeros(8)
-  if hearing == 1 {
+  if hears {
     // Until the system waits, a signal is held back, since one that comes now would not end the wait.
     sys(
       SIGPROCMASK,
@@ -2052,22 +2161,19 @@ export function net_wait(into: u8[], millis: i64): i32 {
       8,
     )
   }
-  const r = if hearing == 1 && heard() != 0 { 0 } else { __system__(
+  const r = if hears && heard() != 0 { 0 } else { __system__(
     EPOLL_PWAIT,
-    p,
-    __bytes_address__(into),
-    most,
+    poll,
+    __bytes_address__(e),
+    most as i64,
     if millis > 0x7fffffff { 0x7fffffff } else { millis },
-    if hearing == 1 { __bytes_address__(before) } else { 0 },
+    if hears { __bytes_address__(before) } else { 0 },
     8,
   ) }
-  if hearing == 1 { sys(SIGPROCMASK, 2, __bytes_address__(before), 0, 8) }
-  // Std has the tag right behind the four bytes.
-  for k in 0 until (if EVENT_BYTES == 12 || r < 0 { 0 } else { r as% i32 }) {
-    const at = k * EVENT_BYTES
-    __array_copy__(into, 12 * k, into, at, 4)
-    __array_copy__(into, 12 * k + 4, into, at + AT_TAG, 8)
+  if hears { sys(SIGPROCMASK, 2, __bytes_address__(before), 0, 8) }
+  for k in 0 until (if size == 12 || r < 0 { 0 } else { r as% i32 }) {
+    __array_copy__(into, 12 * k, e, k * size, 4)
+    __array_copy__(into, 12 * k + 4, e, k * size + AT_TAG, 8)
   }
-  // A signal ends it early.
-  return if r == -L_EINTR { 0 } else { counted(r) }
+  return r
 }

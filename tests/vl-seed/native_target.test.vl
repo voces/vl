@@ -5,7 +5,7 @@
 import { expect, fail, it, toEqual } from "std:test"
 import { ensureDir, readFile, readTextFile, realPath, stat } from "std:fs"
 import { IoError, ProcessOutput } from "std:process"
-import { endsWith, includes, startsWith } from "std:str"
+import { endsWith, includes, replaceAll, startsWith } from "std:str"
 import { decodeUtf8Lossy } from "std:utf8"
 import {
   IS_NATIVE,
@@ -26,7 +26,8 @@ import { writeNativeEntry } from "../../scripts/lib/native_entry"
 const root = env("VL_STD").slice(0, env("VL_STD").length - 4)
 const TARGET = "--target=linux-x64"
 const dir = scratchDir("native-target")
-const compiler = dir + "/compiler.wasm"
+// Outside `dir`, which is emptied where a test fails: the tests after it start this file anew.
+const compiler = env("VL_TEST_TMP") + "/native-target.wasm"
 // The native `vl` holds that compiler itself.
 const WITH = if IS_NATIVE { [] } else { ["--compiler", compiler] }
 
@@ -119,7 +120,7 @@ it("a program that runs can be built again, and a device stays one", () => {
     "waits.vl",
     "import { readLine, stdin } from \"std:io\"\nprint(stdin.readLine() ?? \"\")\n",
   )
-  const with = if IS_NATIVE { "" } else { " --compiler compiler.wasm" }
+  const with = if IS_NATIVE { "" } else { " --compiler \{compiler}" }
   const build = "\"$0\" build waits.vl --target=linux-x64\{with} -o"
   const line = "\{build} waits; sleep 3 | ./waits & sleep 1; \{build} waits; wait; \{build} /dev/null; [ -c /dev/null ] && [ ! -x /dev/null ] && echo device"
   const said = text(runIn(dir, ["bash", "-c", line, env("VL_BIN")]))
@@ -180,7 +181,7 @@ it("what only a host can give is refused by name, and leaves no file", () => {
     "`std:wasm` runs modules on the engine of a host",
   )
   refuses("extern let __size: i32\nprint(__size)\n", "`__size` is `extern`")
-  for m in ["linux", "floats", "floats_colored", "tests", "tls"] {
+  for m in ["linux", "mac", "floats", "floats_colored", "tests", "tls", "mac_tls"] {
     for target in [TARGET, "--target=macos-arm64"] {
       refuses(
         "import { x } from \"std:native/\{m}\"\nprint(1)\n",
@@ -189,11 +190,6 @@ it("what only a host can give is refused by name, and leaves no file", () => {
       )
     }
   }
-  refuses(
-    "import { nowMillis } from \"std:time\"\nprint(nowMillis())\n",
-    "needs `nowMillis`, which native programs for macOS don't have yet",
-    "--target=macos-arm64",
-  )
   refuses("print(1", "expected `)`")
 })
 
@@ -209,6 +205,26 @@ function buildNet(name: string) {
   )
   if built.code != 0 { fail(text(built)) }
 }
+
+it("files, programs, timers and sockets have code for macOS", () => {
+  writeIn(dir, "uses.vl", USES)
+  for path in [
+    "uses",
+    "\{root}/tests/vl/support/processes/tied",
+    "\{root}/tests/vl-seed/net/http",
+  ] {
+    const built = ran(
+      [
+        "build",
+        "\{path}.vl",
+        "--target=macos-arm64",
+        "-o",
+        "for-mac",
+      ],
+    )
+    if built.code != 0 { fail(text(built)) }
+  }
+})
 
 // Builds `net/<name>.vl`, runs it in `dir`, and gives its exit code and what it wrote. One that never ends is stopped.
 function net(name: string): string {
@@ -325,7 +341,12 @@ it("a program asks servers as Node does, and checks their certificates", () => {
   )
   const want = readTextFile("\{root}/tests/vl-seed/net/fetch.out")
   if want is IoError { fail(want.msg) }
-  expect(text(r)).toEqual("0 " + want)
+  // What OpenSSL says of an answer that isn't TLS depends on its version.
+  const said = text(r).replaceAll(
+    "TLS failed: packet length too long",
+    "TLS failed: wrong version number",
+  )
+  expect(said).toEqual("0 " + want)
   // Without the system's loader there is no TLS, and all else goes on. Not every system lets a user have another root folder.
   if runIn(dir, ["unshare", "-r", "true"]).code != 0 { return }
   const bare = "unshare -r chroot bare /fetch 1 1 1 1 1 1 1 1"
@@ -382,9 +403,9 @@ it("a program keeps data in SQLite, and hears what goes wrong", () => {
   writeIn(
     dir,
     "libs.vl",
-    "import { SqlError, openDatabase } from \"std:sqlite\"\n"
+    "import { SqlError, openDatabaseSync } from \"std:sqlite\"\n"
       + "for l in [\"./old.so\", \"./crash.so\", \"libsqlite3.so.0\"] {\n"
-      + "  const db = openDatabase(\":memory:\", library: l)\n"
+      + "  const db = openDatabaseSync(\":memory:\", library: l)\n"
       + "  print(if db is SqlError { db.msg } else { \"opened\" })\n}\n",
   )
   expect(text(ran(["build", "libs.vl", TARGET, "-o", "libs"])).slice(0, 2)).toEqual(
@@ -400,8 +421,8 @@ it("a program keeps data in SQLite, and hears what goes wrong", () => {
   writeIn(
     dir,
     "waits.vl",
-    "import { Database, openDatabase, transaction } from \"std:sqlite\"\nimport { Task } from \"std:task\"\n"
-      + "export function f(db: Database, t: Task<i32>) { db.transaction(() => await t) }\n",
+    "import { DatabaseSync, openDatabaseSync, transaction } from \"std:sqlite\"\nimport { Task } from \"std:task\"\n"
+      + "export function f(db: DatabaseSync, t: Task<i32>) { db.transaction(() => await t) }\n",
   )
   const r = ran(["build", "waits.vl", TARGET])
   expect(r.code).toEqual(1)
@@ -411,7 +432,7 @@ it("a program keeps data in SQLite, and hears what goes wrong", () => {
   writeIn(
     dir,
     "elsewhere.vl",
-    "import { Database, openDatabase } from \"std:sqlite\"\nconst db = openDatabase(\"x.db\") as! Database\n",
+    "import { DatabaseSync, openDatabaseSync } from \"std:sqlite\"\nconst db = openDatabaseSync(\"x.db\") as! DatabaseSync\n",
   )
   expect(
     text(ran(["run", "elsewhere.vl"])).includes(

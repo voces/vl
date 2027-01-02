@@ -1,12 +1,13 @@
 // `std:sqlite` — databases in a file, by the system's SQLite. Only for native programs: `vl build --target=linux-x64`.
 //
-//     import { Database, all, openDatabase, run } from "std:sqlite"
+//     import { DatabaseSync, all, openDatabaseSync, run } from "std:sqlite"
 //     type Score = { player: string, points: i64 }
-//     const db = openDatabase("game.db") as! Database // an error ends the program here
+//     const db = openDatabaseSync("game.db") as! DatabaseSync // an error ends the program here
 //     const e = db.run("insert into score values (?, ?)", ["Ada", 120]) // the number of rows, or an `SqlError` to look at
 //     const best = db.all<Score>("select * from score order by points desc limit 10") // a `Score[] | SqlError`
 //
-// A call returns when SQLite is done, and the program does nothing else until then: `limit` and `lockWait` say how long that may be.
+// As `Sync` says, a call returns when SQLite is done, and the program does nothing else until then, for as long as `limit` and
+// `lockWait` allow.
 // NOT here: calls that run beside the program, rows one by one, and SQLite's functions for backups (see "files" below).
 
 import { Utf8Error, decodeUtf8 } from "std:utf8"
@@ -106,7 +107,7 @@ type Statement = {
 }
 
 // An open database. Use it by the functions below.
-export type Database = new {
+export type DatabaseSync = new {
   id: i32,
   kept: Map<string, Statement>,
   uses: i64,
@@ -118,14 +119,14 @@ export type Database = new {
 }
 
 // Opens the database in the file at `path`, as described above.
-export function openDatabase(
+export function openDatabaseSync(
   path: string,
   readOnly: boolean = false,
   wal: boolean = true,
   lockWait: i32 = 1000,
   limit: i32 | null = null,
   library: string = "libsqlite3.so.0",
-): Database | SqlError {
+): DatabaseSync | SqlError {
   if path == "" { return wrong("file", "this path is empty") }
   if hasZero(path) { return wrong("file", "this path has a 0 in it") }
   if hasZero(library) {
@@ -149,7 +150,7 @@ export function openDatabase(
     isInside: false,
     failed,
     isPart: false,
-  } as Database
+  } as DatabaseSync
   const wait = if limit != null && limit < lockWait { limit } else { lockWait }
   __sqlite_limits__(id, wait, limit ?? 0)
   const e = db.script(
@@ -163,14 +164,18 @@ export function openDatabase(
 }
 
 // SQLite ignores a pragma that it was built without.
-function checksKeys(self: Database): SqlError | null {
+function checksKeys(self: DatabaseSync): SqlError | null {
   const r = self.first<boolean>("pragma foreign_keys")
   if r is SqlError { return r }
   return if r ?? false { null } else { wrong("library", "this SQLite can't check foreign keys") }
 }
 
 // Has the file written by `mode`. SQLite keeps another one where it can't.
-function writesBy(self: Database, mode: string, path: string): SqlError | null {
+function writesBy(
+  self: DatabaseSync,
+  mode: string,
+  path: string,
+): SqlError | null {
   const r = self.first<string>("pragma journal_mode = \{mode}" as Sql)
   if r is SqlError { return r }
   if r == mode || path == ":memory:" { return null }
@@ -181,7 +186,7 @@ function writesBy(self: Database, mode: string, path: string): SqlError | null {
 }
 
 // Closes the database. Any later call gives an error, and closing it again does nothing.
-export function close(self: Database) {
+export function close(self: DatabaseSync) {
   if self.id < 0 { return }
   __sqlite_close__(self.id)
   self.id = -1
@@ -202,11 +207,11 @@ function at(self: SqlError, path: string): SqlError {
 // statement. Values stand apart:
 //
 // ```vl
-// import { Database, SqlError, all, run } from "std:sqlite"
+// import { DatabaseSync, SqlError, all, run } from "std:sqlite"
 //
 // type Score = { player: string, level: i32, points: i64 }
 //
-// function save(db: Database, s: Score): Score[] | SqlError {
+// function save(db: DatabaseSync, s: Score): Score[] | SqlError {
 //   const e = db.run("insert into score values (:player, :level, :points)", s) // a record for `:name`
 //   if e is SqlError { return e }
 //   return db.all<Score>(
@@ -239,7 +244,7 @@ export type Sql = new string
 
 // All rows that `sql` gives. A statement that writes and gives rows, with `returning`, is undone if a row doesn't fit `T`.
 export function all<T, P>(
-  self: Database,
+  self: DatabaseSync,
   sql: Sql,
   values: P = null,
 ): T[] | SqlError {
@@ -248,7 +253,7 @@ export function all<T, P>(
 
 // The first row that `sql` gives, or `null` if there is none. A `null` in the row itself looks the same for a single value.
 export function first<T, P>(
-  self: Database,
+  self: DatabaseSync,
   sql: Sql,
   values: P = null,
 ): T | null | SqlError {
@@ -258,7 +263,7 @@ export function first<T, P>(
 
 // Runs `sql`, and gives how many rows it inserted, updated or deleted. Any rows that it gives are left out.
 export function run<P>(
-  self: Database,
+  self: DatabaseSync,
   sql: Sql,
   values: P = null,
 ): i32 | SqlError {
@@ -277,7 +282,7 @@ export function run<P>(
 }
 
 // Runs all statements of `sql`, or none of them if one fails. What a `pragma` set stays set.
-export function runScript(self: Database, sql: Sql): SqlError | null {
+export function runScript(self: DatabaseSync, sql: Sql): SqlError | null {
   return self.asOne<SqlError | null>(
     () => self.transaction<SqlError | null>(() => self.script(sql as string, false)),
   )
@@ -287,7 +292,7 @@ export function runScript(self: Database, sql: Sql): SqlError | null {
 //
 // ```vl
 // import {
-//   Database,
+//   DatabaseSync,
 //   SqlError,
 //   first,
 //   rollback,
@@ -296,7 +301,7 @@ export function runScript(self: Database, sql: Sql): SqlError | null {
 // } from "std:sqlite"
 //
 // // Gives the coins that are left.
-// function buy(db: Database, player: string, price: i64): i64 | SqlError {
+// function buy(db: DatabaseSync, player: string, price: i64): i64 | SqlError {
 //   return db.transaction(() => {
 //     const had = db.first<i64>(
 //       "select coins from wallet where player = ?",
@@ -325,7 +330,7 @@ export function runScript(self: Database, sql: Sql): SqlError | null {
 
 // Runs `f`, and keeps all that it did to the database, or nothing. Gives what `f` gave, or why all is undone: the first
 // error, or the `SqlError` that `f` gave. Any other result of `f` keeps what it did.
-export function transaction<R>(self: Database, f: () => R): R | SqlError {
+export function transaction<R>(self: DatabaseSync, f: () => R): R | SqlError {
   noTask(f)
   if self.failed != null { return self.failed }
   if self.isInside {
@@ -355,7 +360,7 @@ export function transaction<R>(self: Database, f: () => R): R | SqlError {
 }
 
 // Undoes the transaction that runs, which then gives this error: of kind `undone`, with `why`.
-export function rollback(self: Database, why: string): SqlError {
+export function rollback(self: DatabaseSync, why: string): SqlError {
   if !self.isInside { return wrong("other", "no transaction to undo: \{why}") }
   return self.failed ?? self.fail(wrong("undone", why))
 }
@@ -364,7 +369,7 @@ export function rollback(self: Database, why: string): SqlError {
 // opens it: new steps go to the end, and one that has been released never changes. The file counts them in `pragma user_version`.
 // Foreign keys are only checked after the last step, and `on delete` does nothing, so a step can replace a table.
 export function migrate(
-  self: Database,
+  self: DatabaseSync,
   steps: readonly Sql[],
 ): SqlError | null {
   if self.isInside {
@@ -391,7 +396,7 @@ export function migrate(
 }
 
 // How many steps the file has had, which are no more than `most`.
-function stepsHad(self: Database, most: i32): i32 | SqlError {
+function stepsHad(self: DatabaseSync, most: i32): i32 | SqlError {
   const had = self.first<i32>("pragma user_version")
   if had is SqlError { return had }
   const n = had ?? 0
@@ -403,7 +408,7 @@ function stepsHad(self: Database, most: i32): i32 | SqlError {
 }
 
 function runSteps(
-  self: Database,
+  self: DatabaseSync,
   steps: readonly Sql[],
   isChecked: boolean,
 ): SqlError | null {
@@ -433,7 +438,7 @@ function runSteps(
 
 // Runs `f`, whose calls take their time out of that of one, which has begun already unless it `isNew`.
 function asOne<R>(
-  self: Database,
+  self: DatabaseSync,
   f: () => R,
   isNew: boolean = true,
 ): R | SqlError {
@@ -446,7 +451,7 @@ function asOne<R>(
 }
 
 // Begins the time of a call, or goes on with it in a part of one.
-function begins(self: Database): SqlError | null {
+function begins(self: DatabaseSync): SqlError | null {
   const isNew = if self.isPart { 0 } else { 1 }
   return if __sqlite_begin__(self.id, isNew) < 0 { told() } else { null }
 }
@@ -455,12 +460,12 @@ function begins(self: Database): SqlError | null {
 function noTask(_f: () => void) {}
 
 // In a transaction the first error is kept.
-function fail(self: Database, e: SqlError): SqlError {
+function fail(self: DatabaseSync, e: SqlError): SqlError {
   if self.isInside && self.failed == null { self.failed = e }
   return e
 }
 
-function isOutside(self: Database): boolean {
+function isOutside(self: DatabaseSync): boolean {
   return __sqlite_count__(self.id, IS_OUTSIDE) != 0
 }
 
@@ -484,7 +489,7 @@ function hasZero(text: string): boolean { return text.bytes().includes(0) }
 
 // Runs the statements of `sql`. Only where it `isOurs` may it begin or end a transaction.
 function script(
-  self: Database,
+  self: DatabaseSync,
   sql: string,
   isOurs: boolean = true,
 ): SqlError | null {
@@ -509,7 +514,7 @@ function unmade(r: i32): SqlError | null {
 }
 
 // The statement `sql`, made once and kept.
-function prepared(self: Database, sql: string): Statement | SqlError {
+function prepared(self: DatabaseSync, sql: string): Statement | SqlError {
   if self.id < 0 { return closed() }
   const late = self.begins()
   if late != null { return late }
@@ -731,7 +736,7 @@ function columnsFor<T>(s: Statement): i32[] | SqlError {
 
 // Reads at most `most` rows.
 function rows<T, P>(
-  self: Database,
+  self: DatabaseSync,
   sql: string,
   values: P,
   most: i32,

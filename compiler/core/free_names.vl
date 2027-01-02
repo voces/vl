@@ -1,6 +1,6 @@
 // The names that a function reads around it, and those that it assigns to.
 
-import { includes, some } from "std:array"
+import { concat, includes, some } from "std:array"
 import {
   BinExpr,
   Block,
@@ -18,6 +18,7 @@ import {
   Param,
   Spread,
   TPL_RENDER_LOCAL,
+  Unary,
 } from "../ast"
 import { nodeOr } from "./around"
 import {
@@ -69,13 +70,6 @@ export function methodsIn(run: Run, decl: i32): string[] {
   return out
 }
 
-// Whether function `decl` uses variable `name` of those around it: names it whole, for more than a look.
-export function usesWhole(decl: i32, name: string): boolean {
-  const out: string[] = []
-  addFree(decl, [], out, "uses")
-  return out.includes(name)
-}
-
 // The expression that `node` only reads a part of or calls a method of, or -1.
 export function objectOf(node: i32): i32 {
   const n = nodeAt(node)
@@ -83,6 +77,18 @@ export function objectOf(node: i32): i32 {
   if at is Member { return bare(at.memObj) }
   if at is OptMember { return bare(at.omObj) }
   return if at is Index && !(n is Call) { bare(at.idxArr) } else { -1 }
+}
+
+// What `x!` has before the `!`, or -1 for any other `node`. Code that only looks at the one only looks at the other.
+export function assertedIn(node: i32): i32 {
+  const n = if node < 0 { null } else { nodeAt(bare(node)) }
+  return if n is Unary && n.unOp == "p!" { bare(n.unArg) } else { -1 }
+}
+
+// The step of a `Path` that index or field `node` takes from its object, or "" for any other.
+export function stepOf(node: i32): string {
+  const n = nodeAt(bare(node))
+  return if n is Index { "[]" } else if n is Member { n.memProp } else if n is OptMember { n.omProp } else { "" }
 }
 
 // The expression that `node` only looks at, which gives an empty container no type (T6.1a), or -1.
@@ -135,7 +141,7 @@ export function declaresAround(node: i32, tok: i32, name: string): boolean {
 // Stands among the names that are declared around a node for the function that it is in.
 const INSIDE = "=>"
 
-type Which = "all" | "reads" | "uses" | "methods" | "typeof" | "assigns"
+type Which = "all" | "reads" | "methods" | "typeof" | "assigns"
 
 function addFree(node: i32, own: string[], out: string[], which: Which) {
   if node < 0 { return }
@@ -149,7 +155,7 @@ function addFree(node: i32, own: string[], out: string[], which: Which) {
       out.push(to.identName)
     }
   }
-  if (which == "reads" || which == "uses")
+  if which == "reads"
     && n is BinExpr
     && n.binOp == "="
     && nodeAt(bare(n.binLeft)) is Ident {
@@ -211,14 +217,10 @@ function addFree(node: i32, own: string[], out: string[], which: Which) {
     for k in [n.frFrom, n.frTo, n.frStep] { addFree(k, own, out, which) }
     return addFree(n.frBody, inner, out, which)
   } else if n is ForIn {
-    if which != "uses" || !(nodeAt(lookedAtBy(node)) is Ident) {
-      addFree(n.fiIter, own, out, which)
-    }
+    addFree(n.fiIter, own, out, which)
     return addFree(n.fiBody, inner, out, which)
   }
-  const looked = if which == "uses" { lookedAtBy(node) } else { -1 }
   for k in nodeChildren(node) {
-    if looked >= 0 && bare(k) == looked && nodeAt(looked) is Ident { continue }
     const arm = if n is MatchExpr { n.matchBodies.indexOf(k) } else { -1 }
     const names = if arm >= 0 && n is MatchExpr { boundIn(n, arm) } else { [] }
     addFree(
@@ -267,4 +269,24 @@ export function assignsIn(node: i32, name: string): boolean {
     if to is Ident && to.identName == name { return true }
   }
   return nodeChildren(node).some((k) => assignsIn(k, name))
+}
+
+// Whether parameter `k` of the function at `decl`, which has no type parameters, has a written type.
+export function isTypedAt(decl: i32, k: i32): boolean {
+  const d = nodeAt(decl)
+  if !(d is FuncDecl) || d.fnTyParams.length > 0 || k >= d.fnParams.length {
+    return false
+  }
+  const p = nodeAt(d.fnParams[k])
+  return p is Param && p.parType >= 0
+}
+
+// Whether function `decl` has a parameter that `isTypedAt` is false of.
+export function leavesType(decl: i32): boolean {
+  const d = nodeAt(decl)
+  if !(d is FuncDecl) { return false }
+  for k in 0 until d.fnParams.length {
+    if !isTypedAt(decl, k) { return true }
+  }
+  return false
 }

@@ -10,18 +10,29 @@ call, and what surrounds such a call sees nothing but what a system call does.
 ## Prevents by construction
 
 A program that a later macOS breaks: Apple keeps the functions of its library and not the numbers of its system calls. A
-value lost in a call of C: one routine makes them all and keeps every register that C may change but the one with the result
+value lost in a call of C: one routine makes them all, but for those of the code for a signal, which is itself a function of C, and keeps every register that C may change but the one with the result
 and two that `Machine.system` gives up on every system, so the collector has to know of no such call. An error missed: that routine turns C's
--1 and `errno` into the number below 0 that the shared code reads on Linux. So a function in `FUNCTIONS` says that it failed by -1 and
-`errno`, and has at most six arguments, all in registers, which Apple gives no argument behind a `...`.
+-1 and `errno` into the number below 0 that the shared code reads on Linux. A number of Linux in the code for macOS: what is
+written for Linux alone is taken out whole, and the values that differ are named in one list. A test fails for a constant of the shared code that is neither there nor
+listed as the same on both.
 
 ## Interface
 
 - **The machine.** `compiler/native/arm64_mac.vl:ARM64_MAC` is ARM's operations with macOS as their
   `System` (`arm64_machine.vl:armUnder`).
 - **Calls.** A number in `Machine.calls` is one of `arm64_mac.vl:FUNCTIONS`, with `SHORT` where the function gives an `int`,
-  whose upper 32 bits C leaves open. `Machine.system` calls the routine that `finish` writes, which takes the address from a table behind the code. The
+  whose upper 32 bits C leaves open, `REASON` where it gives the error itself, and `THIRD` where its first argument behind a `...` is
+  the third; that argument is on the stack too, where Apple's C looks for it. A function has at most six arguments. `Machine.system` calls the routine that `finish` writes, which takes the address from a table behind the code. The
   arguments are in C's registers already. Every register that vl code keeps over a call is one that C keeps.
+- **std's system module.** `compiler/native/linux.vl` is written for both systems. What stands below its heading "Linux alone" is
+  for Linux, and `compiler/native/mac.vl` has the same functions for macOS below its heading "macOS alone".
+  `system.vl:moduleText` puts the one in place of the other, and the machine's `constants` in place of Linux's numbers.
+- **Waiting** is by `kqueue`, which tells of reading and writing apart; `waitIn` makes one piece of news of both, in the form that
+  `epoll` has. The end of a program is a queue of its own, which stays ready.
+- **Other programs** start by `posix_spawn`. macOS can't end a program together with the one that started it, so for a "tied" one a
+  shell waits at a pipe that closes with this program, and then ends the other.
+- **Signals that the program hears** ([`host-floor`](host-floor.md)) come to a function of C, `arm64_mac.vl:onSignal`, which has the next one end the program.
+  Which one came is told by a `kqueue` that `mac.vl:hear` makes and that ends the loop's wait too, so no signal is held back.
 - **The library's stack** is the one that the system gave, by the processor's own stack pointer, which vl code
   never uses. The first code leaves itself 1 KB there, until the program has made its own (`checkProcessor`). x18, which belongs to
   macOS, is never used.
@@ -39,8 +50,13 @@ and the exit code of the x86-64 one, to compare on a Mac; with `--moves` every o
 
 ## Gaps
 
-- A program that imports a module of std for files, arguments, processes, `exit`, clocks, random numbers, streams, timers or
-  sockets is refused by the name of a function that the module needs, also where it calls nothing of it, since nothing
-  stands in place of `compiler/native/linux.vl` (`system.vl:servedFor`).
+- `https:` and `wss:` addresses fail with an error that says so (`compiler/native/mac_tls.vl`).
+- `openDatabaseSync` of `std:sqlite` fails with an error that says so (`compiler/native/mac_sqlite.vl`).
+- What `vl` itself needs of the system, to run tests and programs in its place, is for Linux alone.
+- A "tied" program lives on if the shell that waits for the end is ended first or can't be started.
+- A program's own file at the path `compiler/native/linux.vl` counts as ours (`check_intrinsics.vl:isSystemModule`) and keeps Linux's numbers.
+- macOS lets 128 connections wait at a listener, and refuses more at a Unix socket, where Linux has them wait.
+- Names of hosts are looked up as on Linux, by `/etc/hosts` and `/etc/resolv.conf`, so a name that macOS finds by other ways
+  (`.local`, some VPNs) is not found.
 - The file has no names and lines for debuggers. A trap names its source lines all the same.
 - CI runs no program on a Mac.
