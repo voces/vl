@@ -257,6 +257,8 @@ With another message:
 
 - A record literal in a variable can have another number type in a union than one written there: `const l = { v: 1, n: 2 }` at a
   `{ v: i32 } | { v: i64, n: i32 }` has an `i32` in `v`, the literal itself an `i64` ([T3.1a](../spec/types.md#t3-1a)).
+- So can one read out of a new record, `{ a: { v: 1, n: 2 } }.a` as an argument of a generic function, and one that a function
+  gives from an `if` with another: `f() == u` for `function f() { return if c { { v: 1, n: 2 } } else { { v: 2 } } }`.
 - `vl check` doesn't end on an exported value with a function in a record or list that makes the value again at a larger type:
   `export const s = mk(1)` for `function mk<T>(x: T) { return { f: () => mk([x]) } }`. The host's view of `s` has each function at a
   written type, whose result is a record with the next (`stands.vl:standsAt`). Without the `export`, or with the function alone, it ends.

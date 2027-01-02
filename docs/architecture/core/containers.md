@@ -298,7 +298,7 @@ directly. Random values of one type are compared, and used as keys, where the an
 - `has`, `add` and `delete` on one of several sets of records are refused as not built.
 - A record literal for a parameter with type parameters is made before its place is known, and keeps a field that its member
   lacks where `checkFields` can't see it: at a field left out, or at what a variable or a call gives. Making it later ends this.
-- So does a literal inside one that several members can be, where their types for the field differ, or in a lambda there.
+- So does one in one of several members that differ there, in a lambda there, read out of a new record, or a call's `if`.
 - A test of a record or a list that holds a container of a nominal type, as `{ m: N | B }` for `{ m: B }`, takes it for a
   `B`. A read of it can then trap, and a write put in what `N` does not hold.
 - A write to or `delete` on `Map<string, C> | Map<string, C | null>` out of a slot is refused, as not built or for a null
@@ -316,7 +316,7 @@ directly. Random values of one type are compared, and used as keys, where the an
   returned, and by the name of a choice or a list that it is in.
 - An empty `[]` as the argument leaves a type parameter open and not `never`: `g([])` for `g<A>(v: A[]): A[]` takes the
   type of the first value put in.
-- A read of a field of a slot with several layouts costs a test per layout, and a write a call as well.
+- A read of a field of a slot with several layouts costs a test per layout, and a write a call too.
 - Refused: a key with a `readonly` number that a view reads as another type, or a `new` union with a number beside a literal one.
 - The variable of a range is of a literal type only where it goes to one as it is: not by another name, in a lambda or beside another type.
 - A call not known to be calm (`compiler/ir_effect.vl:irIsCalm`) ends what is known of a list's length in any case.

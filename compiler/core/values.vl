@@ -163,6 +163,7 @@ import {
   areReadApart,
   functionsIn,
   holdsAny,
+  holdsChoice,
   holdsFunc,
   holdsUnsaid,
   isAny,
@@ -2400,19 +2401,21 @@ export function remade(w: Walk, v: Value, to: i32): boolean {
   if v.read == null
     && mayLack(w.ts, to, m.ty, Set())
     && hasFieldsOf(w.ts, to, m.ty, true, Map()) {
-    for k in m.at {
-      const h = holderOf(w, k)
-      const t = h.raised[k] ?? NEVER
-      if t != NEVER && mayTell(w, h) { givenInPlace(h, k, t) }
-    }
+    inPlace(w, m)
   }
   return true
 }
 
-// Notes that what `k` makes is given type `t` where it is written.
-function givenInPlace(h: Instance, k: i32, t: i32) {
-  if !(h.compared[besideFact(k)] ?? []).includes(t) {
-    noteCompared(h, besideFact(k), [NEVER, t])
+// Notes that what `m` was given is for where it is written.
+function inPlace(w: Walk, m: Made) {
+  for k in m.at {
+    const h = holderOf(w, k)
+    const t = h.raised[k] ?? NEVER
+    if t != NEVER
+      && mayTell(w, h)
+      && !(h.compared[besideFact(k)] ?? []).includes(t) {
+      noteCompared(h, besideFact(k), [NEVER, t])
+    }
   }
 }
 
@@ -2439,7 +2442,9 @@ function hasFieldsOf(
   if had != null { return had }
   // A type inside itself goes where its own pair does.
   seen[here] = true
-  const ks = membersOf(ts, to).map((k) => kindOf(ts, k))
+  const ks = membersOf(ts, to).map(
+    (k) => kindOf(ts, rootOf(ts, knownAs(ts, k))),
+  )
   const all = membersOf(ts, have).every((m) => {
     const n = kindOf(ts, m)
     if n.form == "list" {
@@ -2457,7 +2462,7 @@ function hasFieldsOf(
   return all
 }
 
-// The same of one record `n` for member `k`.
+// The same of one record `n` for member `k`, which has no other field that needs a value.
 function declares(
   ts: Types,
   k: TypeNode,
@@ -2471,7 +2476,9 @@ function declares(
       return false
     }
   }
-  return true
+  return !k.names
+    .mapIndexed((name, i) => n.names.includes(name) || mayBeNull(ts, k.kids[i]))
+    .includes(false)
 }
 
 // Whether a member of `to`, or of a type in it, lacks a field of a record in a `have` that may go there.
@@ -2479,7 +2486,9 @@ function mayLack(ts: Types, to: i32, have: i32, seen: Set<i64>): boolean {
   const here = pairKey(have, to)
   if same(ts, have, to) || seen.has(here) { return false }
   seen.add(here)
-  const ks = membersOf(ts, to).map((k) => kindOf(ts, k))
+  const ks = membersOf(ts, to).map(
+    (k) => kindOf(ts, rootOf(ts, knownAs(ts, k))),
+  )
   return membersOf(ts, have).some((m) => {
     const n = kindOf(ts, m)
     return ks.some(
@@ -2503,37 +2512,77 @@ function lacksOne(
   return false
 }
 
-// Whether `v`, a literal that no member of `place` with all of its fields takes as it is, is made for that place from the
-// next round on, as where the place is known from the start: at a member that declares them all.
-function madeWhole(w: Walk, v: Value, place: i32): boolean {
-  const m = v.made
-  if m == null
-    || v.read != null
-    || m.lists.length > 0
-    || !mayLack(w.ts, place, m.ty, Set())
-    || hasFieldsOf(w.ts, place, v.ty, false, Map())
-    || !hasFieldsOf(w.ts, place, m.ty, true, Map()) {
+// Whether a literal in `v`, which no member of `place` with all of its fields takes as it is, is made for that place from
+// the next round on, as where the place is known from the start: at a member that declares them all.
+export function madeWhole(w: Walk, v: Value, place: i32): boolean {
+  const arms = v.arms
+  if v.read != null
+    || arms == null && v.made == null
+    || same(w.ts, v.ty, place)
+    || !holdsChoice(w.ts, place) {
     return false
   }
-  const all = membersOf(w.ts, m.ty)
-  const ks = membersOf(w.ts, place).filter(
-    (k) => kindOf(w.ts, k).form != "record"
-      || all.some((t) => hasFieldsOf(w.ts, k, t, true, Map())),
-  )
-  const to = if ks.length == membersOf(w.ts, place).length { place } else { unionOf(w.ts, ks) }
+  const all = arms ?? (if v.made == null { [] } else { [v.made] })
+  // One of a member's own type, with no field less than what is written, is made there.
+  const isThere = (m: Made) => kindOf(w.ts, v.ty).names.length == kindOf(w.ts, m.ty).names.length
+    && membersOf(w.ts, place).some((k) => same(w.ts, k, v.ty))
+  if all.every((m) => m.lists.length == 0 && isThere(m))
+    || !all.some((m) => mayLack(w.ts, place, m.exact ?? m.ty, Set()))
+    || all.every((m) => hasFieldsOf(w.ts, v.ty, m.exact ?? m.ty, true, Map()))
+      && hasFieldsOf(w.ts, place, v.ty, false, Map()) {
+    return false
+  }
+  let isAgain = false
+  for m in all {
+    if wholeAt(w, m, if arms == null { v.ty } else { m.ty }, place) {
+      isAgain = true
+    }
+  }
+  return isAgain
+}
+
+// The same of one `m`, a `have` so far. Where it is one of several literals, each finds its own member.
+function wholeAt(w: Walk, m: Made, have: i32, place: i32): boolean {
+  const ts = w.ts
+  // One that a new list hands out is made with that.
+  if m.lists.length > 0 {
+    return m.at.length == 0
+      && m.lists
+      .map((l) => wholeAt(w, l.made, l.ty, withElement(ts, l.ty, place)))
+      .includes(true)
+  }
+  const own = m.exact ?? m.ty
+  if !mayLack(ts, place, own, Set())
+    || !hasFieldsOf(ts, place, own, true, Map()) {
+    return false
+  }
   const isFree = m.at.every((k) => {
     const h = holderOf(w, k)
     return canChange(w, h) && mayTell(w, h) && h.raised[k] == null
   })
   if !isFree { return false }
-  if remade(w, v, to) { return true }
-  for k in m.at {
-    const h = holderOf(w, k)
-    h.raised[k] = to
-    givenInPlace(h, k, to)
-    changed(w, h)
-    if h === w.i { w.opens.remakes = true }
+  const all = membersOf(ts, place)
+  // What a call gives back may be of a type that shows fewer fields than its literals have.
+  const takes = (k: i32) => membersOf(ts, own).some((t) => hasFieldsOf(ts, k, t, true, Map()))
+    && m.held.every((h) => staysAt(ts, h, k))
+  const ks = all.filter(
+    (k) => kindOf(ts, rootOf(ts, knownAs(ts, k))).form != "record" || takes(k),
+  )
+  if ks.length == 0 { return false }
+  const to = if ks.length == all.length { place } else { unionOf(ts, ks) }
+  // Where several may take it, what they say of it together decides, as for any other new value.
+  const isMade = ks.length > 1
+    && membersOf(ts, own).length == 1
+    && madeAgain(w, m, have, to)
+  if !isMade {
+    for k in m.at {
+      const h = holderOf(w, k)
+      h.raised[k] = to
+      changed(w, h)
+      if h === w.i { w.opens.remakes = true }
+    }
   }
+  inPlace(w, m)
   return m.at.length > 0
 }
 
