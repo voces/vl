@@ -22,7 +22,7 @@ import {
   tests,
 } from "./fits"
 import { bare, blind, layoutsIn, membersOf, same, shapeOf } from "./shapes"
-import { opened, slotType } from "./types"
+import { isOnlyRead, opened, slotType } from "./types"
 import {
   Broken,
   Layouts,
@@ -191,7 +191,8 @@ function logsOf(ts: Types, all: Instance[]): Layouts {
 
 // What write `w` breaks, one that module `near` puts before any other.
 function broken(ts: Types, ls: Layouts, w: Write, near: string): Broken | null {
-  if w.isRead {
+  if w.kind == "lent" { return lentFrom(ts, ls, w, near) }
+  if w.kind == "read" {
     const all = readTwice(ts, ls, w).filter(
       (b) => ls.stored.has(shapeOf(ts, b.own)),
     )
@@ -202,6 +203,31 @@ function broken(ts: Types, ls: Layouts, w: Write, near: string): Broken | null {
   const own = sortOf(ts, w.to) != "held"
   const first = if near == "" { null } else { brokenBy(ts, ls, x, w.name, w.value, near, own) }
   return first ?? brokenBy(ts, ls, x, w.name, w.value, "", own)
+}
+
+// The first record in a place of `w.to` whose own type has a `readonly` list, map or set where the code that `w` lends the
+// field to may write to one (T6.2). One that module `near` puts comes before any other.
+function lentFrom(
+  ts: Types,
+  ls: Layouts,
+  w: Write,
+  near: string,
+): Broken | null {
+  if sortOf(ts, w.to) != "held" { return null }
+  const slot = slotType(ts, w.to)
+  let least: Broken | null = null
+  for p in putsAt(ts, ls, slot) {
+    const f = fieldOf(ts, p.own, w.name)
+    if f < 0 || !isOnlyRead(ts, f, w.value, []) { continue }
+    const isNearer = least != null
+      && (p.trace.place.module == near)
+      != (least.place.module == near)
+    if least == null
+      || (if isNearer { p.trace.place.module == near } else { before(p.trace.place, least.place) }) {
+      least = { slot, own: p.own, place: p.trace.place }
+    }
+  }
+  return least
 }
 
 // The records of the program that read `w` finds to be a `w.value` and that come as another member of `w.to`, where the two
@@ -276,7 +302,7 @@ function faultIn(
   return faultAt(
     at,
     {
-      q: if w.isRead { if own { "fits both" } else if near { "fits both put" } else { "fits both import" } } else if own { "breaks" } else if near { "breaks put" } else { "breaks import" },
+      q: if w.kind == "lent" { if own { "lent" } else if near { "lent put" } else { "lent import" } } else if w.kind == "read" { if own { "fits both" } else if near { "fits both put" } else { "fits both import" } } else if own { "breaks" } else if near { "breaks put" } else { "breaks import" },
       from: w.value,
       slot: b.slot,
       own: b.own,
