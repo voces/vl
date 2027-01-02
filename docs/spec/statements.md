@@ -1508,7 +1508,7 @@ print(call(() => { return }) == null) // prints true
 
 **If the function has no return type**, a plain `return` also gives `null` if another `return` in the function has a
 value, and so does `return f()` if `f` returns nothing. If no `return` has a value, the function returns nothing, or a
-`Task<null>` if it has an `await`:
+`Task<null>` if it has an `await` ([§E18.2](expressions.md#e18-2)):
 
 ```vl
 function half(n: i32) { // gives an `i32 | null`

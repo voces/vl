@@ -54,9 +54,10 @@ it asked after (`Instance.relied`). Where writes alone grew in a round, `spread`
 ring is walked again only if a walk had relied on a name that a call turns out to write.
 
 **Returns of nothing.** What a `return` without a value gives in a function with no written result is one fact of the
-instance: null if another `return` names a value, and else nothing. `stmts.vl:givesNulls` decides it once at the end of each
-round. A value that no one knows yet counts, and so does one that the types of the call rule out, but not `return f(n)` where
-`f` has given no value so far. So neither the order of a ring nor a type argument changes it. The result of the round tells the next one.
+instance: null if another `return` names a value (`Instance.names`), and else nothing. `stmts.vl:givesNulls` decides it once at
+the end of each round, and the result tells the next one. A value whose type no one knows yet counts. A call of `f` whose
+type isn't known counts only if `f` names a value itself, and an `if` of such calls as they do. An arm that the types of the
+call rule out has no walk, so its text tells. So where a ring is entered doesn't change what a function gives.
 
 **Results that hold themselves.** The result type of a function is the same whichever function of its ring is asked
 first, and a type that closes over its own records is told by its shape. In `function chain(n) { … return { n, next:

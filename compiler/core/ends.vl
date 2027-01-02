@@ -43,13 +43,16 @@ import {
   WhileStmt,
   exprBodyOf,
 } from "../ast"
-import { some } from "std:array"
+import { every, some } from "std:array"
 import { plainly } from "./costs"
+import { funcAt } from "./fits"
+import { inner } from "./made"
+import { meaningsOf } from "./overloads"
 import { Binding, Owed, isInside } from "./record"
 import { shapeOf } from "./shapes"
 import { VOID, typeAt } from "./table"
 import { Walk, bare, bindingOf, finds } from "./values"
-import { nodeAt } from "./tree"
+import { nodeAt, nodeChildren } from "./tree"
 
 // Notes that a function with no result ends its body `at` in a value that only a `return` would give.
 export function findsTail(w: Walk, at: i32) {
@@ -178,6 +181,59 @@ export function leavesValues(w: Walk, at: i32): boolean {
     || n is IfStmt && leavesValues(w, n.ifThen) && leavesValues(w, n.ifElse)
     || n is MatchExpr && n.matchBodies.every((b) => leavesValues(w, b))
     || !(n is Block || n is IfStmt || n is MatchExpr) && leavesValue(w, at)
+}
+
+// Whether every path through the value at `at` ends in a call of `Walk.silent`.
+export function isSilent(w: Walk, at: i32): boolean {
+  if at < 0 { return false }
+  const n = nodeAt(bare(at))
+  return match n {
+    Block => isSilent(w, lastOf(at))
+    IfStmt => isSilent(w, n.ifThen) && isSilent(w, n.ifElse)
+    MatchExpr => n.matchBodies.every((b) => isSilent(w, b))
+    _ => w.silent.has(bare(at))
+  }
+}
+
+// Whether a `return` in `at`, a part of the function at hand, names a value that isn't nothing. So does one whose type no one
+// knows yet. A silent call names none: what it gives is what the others give.
+export function namesValue(w: Walk, at: i32): boolean {
+  if at < 0 { return false }
+  const n = nodeAt(at)
+  if n is RetStmt {
+    return n.retArg >= 0 && !(w.hollow[at] ?? callsNothing(w, n.retArg))
+  }
+  return !(n is FuncDecl) && nodeChildren(at).some((k) => namesValue(w, k))
+}
+
+// The same for the value at `at` in an arm that the types of this call rule out, which has no walk: whether it is a call
+// of a function whose text has no value to give.
+function callsNothing(w: Walk, at: i32): boolean {
+  const n = nodeAt(bare(at))
+  const f = if n is Call { nodeAt(bare(n.callFn)) } else { null }
+  if !(f is Ident) { return false }
+  const b = bindingOf(w, f.identName)
+  if b != null {
+    const t = funcAt(w.ts, b.ty)
+    return t != null && inner(t) == VOID
+  }
+  return meaningsOf(w, f.identName).every(
+    (a) => a.means == "function" && hasNoValue(a.node),
+  )
+}
+
+function hasNoValue(at: i32): boolean {
+  const d = nodeAt(at)
+  if !(d is FuncDecl) { return false }
+  const t = if d.fnRet < 0 { null } else { nodeAt(d.fnRet) }
+  return if t != null { t is TypeRef && t.tyName == "void" } else { exprBodyOf(at) < 0 && !hasValue(d.fnBody) }
+}
+
+function hasValue(at: i32): boolean {
+  if at < 0 { return false }
+  const n = nodeAt(at)
+  if n is RetStmt { return n.retArg >= 0 }
+  return !(n is FuncDecl) && nodeChildren(at).some(hasValue)
 }
 
 // Whether statement `at` is an `if` that does nothing where none of its tests of a type holds, and they
