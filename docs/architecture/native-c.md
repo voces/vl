@@ -14,7 +14,7 @@ and every register that the program counts on is as it was when C comes back.
 
 An object that moves while C reads it, and a program's stack that C overruns: only `system.vl:writeOutside` leaves for C, on a
 stack of its own, and no object is made before it comes back. `machine.vl:mistakeIn` refuses a function that makes one between
-`__bytes_address__` and the call, one that stores the address, and one that returns it or hands it to a function that makes an
+`__bytes_address__` and the call, one that stores the address, and one that returns it, alone or in a record, or hands it to a function that makes an
 object itself or by one that it calls (`Chain.makes`). A register that is kept in every function and lost in C: both follow the
 one list `homes.vl:SAVES`.
 

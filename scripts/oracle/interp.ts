@@ -2474,7 +2474,7 @@ export class Interp {
   deliver(v: Val, t: Ty | null, env: Env, what: string): Val {
     if (!t) return v instanceof Lit ? litDefault(v) : v;
     // T1.4: a function that returns nothing gives `null` where the result may be that.
-    if (v === VOID && this.resolve(t, env).k === "union") v = null;
+    if (v === VOID && ["union", "null"].includes(this.resolve(t, env).k)) v = null;
     v = this.convert(v, t, env);
     if (!this.fits(v, t, env)) throw new TypeFault(`${what}: ${show(v)} does not fit ${showTy(t)}`);
     if (v instanceof Rec && !mentionsParam(t, env) && this.resolve(t, env).k === "rec") {

@@ -352,7 +352,7 @@ std calls once the top-level code has ended, one call at a time.
 | `std:process` | running another program, and this program's id and exit |
 | `std:random` | a SplitMix64 generator that you can seed, and random bytes from the system |
 | `std:simd` | vectors of 128 bits: four f32, or 16 u8, 8 u16, 8 i16 or 4 i32; its methods depend on the fields of the value |
-| `std:sqlite` | databases in a file, by the system's SQLite |
+| `std:sqlite` | databases in a file or in memory, by the system's SQLite |
 | `std:stats` | median, percentiles and the like for a list of `f64` |
 | `std:str` | string operations that are not built in |
 | `std:task` | `Task`, work that runs already and gives its answer later; you import it only to write the type ([statements.md §S1.2a](statements.md#s1-2a)) |

@@ -64,6 +64,14 @@ say("none", db.run(" -- nothing"))
 say("items now", db.all<string>("select name from items"))
 say("begin", db.run("begin"))
 say("begin behind a comment", db.run("/* now */ -- and\n  BEGIN"))
+// SQLite skips these the same way.
+say("begin behind others", db.run(" ;/*/ x */ \u{FEFF}begin"))
+say("comment", db.first<i32>(" /*/ begin */ select 1"))
+say("rests on the first", db.run("create table k(x); insert into k values (1)"))
+say(
+  "script commit",
+  db.runScript("insert into items values ('b', 1); commit; selec"),
+)
 say(
   "script begin",
   db.runScript("begin; insert into items values ('b', 1); commit"),
@@ -226,6 +234,26 @@ say(
   }),
 )
 say("n", db.all<f64>("select distinct n from items"))
+const other = openDatabase(":memory:") as! Database
+say(
+  "error of another database",
+  db.transaction(() => {
+    db.run("insert into items values ('other', 1)")
+    return other.run("selec")
+  }),
+)
+say(
+  "  inside",
+  db.transaction(() => {
+    db.run("insert into items values ('other', 1)")
+    say("  inner", db.transaction(() => other.run("selec")))
+    return 1
+  }),
+)
+say(
+  "not kept",
+  db.first<i32>("select count(*) from items where name = 'other'"),
+)
 say("rollback alone", db.rollback("x"))
 say("unique", db.run("insert into items values ('ok', 1)"))
 
@@ -240,6 +268,21 @@ say("older program", db.migrate(steps.slice(0, 1)))
 say("broken", db.migrate([...steps, "create table k(x); oops" as Sql]))
 say("k", db.first<i64>("select count(*) from sqlite_master where name = 'k'"))
 say("version", db.first<i64>("pragma user_version"))
+
+say(
+  "parents",
+  other.runScript(
+    "create table p(id integer primary key); create table c(p references p on delete cascade); insert into p values (1); insert into c values (1)",
+  ),
+)
+const change: Sql = "create table q(id integer primary key, n); insert into q select id, 0 from p; drop table p; alter table q rename to p"
+say("new table for an old", other.migrate([change]))
+say("children", other.first<i32>("select count(*) from c"))
+say("checked again", other.run("insert into c values (2)"))
+say("lost parent", other.migrate([change, "delete from p"]))
+say("inside", other.transaction(() => other.migrate([change])))
+say("negative", other.run("pragma user_version = -1"))
+say("no such version", other.migrate([change]))
 
 print("-- kept statements")
 for i in 0 until 1000 { db.first<i64>("select \{i}" as Sql) }
@@ -261,6 +304,17 @@ say(
   ),
 )
 say("  in time", took(100, t))
+// The time of a call begins when it is made, also where SQLite has to read all tables anew for it.
+lim.transaction(() => {
+  for i in 0 until 400 { lim.run("create table many\{i}(a, b, c)" as Sql) }
+})
+lim.transaction(() => {
+  lim.run("create table gone(x)")
+  lim.rollback("")
+})
+t = monotonicNanos()
+while monotonicNanos() - t < 120000000 {}
+say("after a pause", lim.first<i64>("select count(*) from many7"))
 say("works on", lim.first<i64>("select 7"))
 say(
   "limit in a transaction",
@@ -304,6 +358,8 @@ say(
   }),
 )
 say("other library", openDatabase(path, library: "/x.so"))
+say("empty path", openDatabase(""))
+say("no database", openDatabase("/etc/passwd"))
 say("bad path", openDatabase("/none/x.db"))
 say("vacuum into", db.run("vacuum into ?", [path + ".copy"]))
 const copy = openDatabase(path + ".copy", readOnly: true) as! Database
@@ -311,6 +367,9 @@ say("copy", copy.first<i64>("select count(*) from items"))
 say("writes", copy.run("delete from items"))
 say("closed inside", copy.transaction(() => { copy.close(); return 1 }))
 copy.close()
+const plain = openDatabase(path + ".copy", wal: false) as! Database
+say("no wal", plain.first<string>("pragma journal_mode"))
+plain.close()
 lim.close()
 b.close()
 db.close()
