@@ -101,6 +101,7 @@ import { irIsCalm } from "../ir_effect"
 import { synthVariable } from "../gen_open"
 import {
   First,
+  FirstNull,
   NumKind,
   ProgramStart,
   Variable,
@@ -380,6 +381,8 @@ type Build = {
   unmade: Set<i32>,
   // The reps whose values are on any struct type.
   structs: Map<i32, boolean>,
+  // By rep: what `emptyOf` answers.
+  empties: Map<i32, First>,
   // By rep: the reps of a list's elements or a record's fields.
   kids: Map<i32, i32[]>,
   // What is still to be written of the types made so far, and the maps among them, each with the lists
@@ -774,6 +777,7 @@ export function buildProgram(
     nullable: Map(),
     nullOf: Map(),
     structs: Map(),
+    empties: Map(),
     several: Map(),
     unmade: Set(),
     kids: Map(),
@@ -1797,7 +1801,11 @@ function needsOf(
       said = said + ";" + g.key + " idle"
     }
     if v != null { said = said + ";" + g.key + "=" + intText(v as% i32) }
-    if p.fixed.has(g.key) { said = said + ";" + g.key + " fixed" }
+    if p.fixed.has(g.key) {
+      said = said + ";" + g.key + " fixed"
+    } else if v == null && !(emptyOf(p, repOf(p, g.ty)) is FirstNull) {
+      said = said + ";" + g.key + " empty"
+    }
     const l = p.lists[g.key]
     if l != null { said = said + ";" + g.key + "=" + l.map(opndText).join(" ") }
   }
@@ -2460,11 +2468,14 @@ function rhsOf(p: Build, f: IrFn, c: Code, r: Rhs): Rhs {
     // `chosenIn` drops the read of a fact.
     if isFact(g.key) { return { poOp: "add", poArgs: [] } }
     const rep = repOf(p, g.ty)
+    const isObject = !isMachine(f.reps, rep)
+      && shapeOf(p.ts, g.ty) != NULL
+      && !p.nullable.has(rep)
+    const ggHolds = isObject && !(emptyOf(p, rep) is FirstNull)
     return {
       ggSym: globalOf(p, g),
-      ggNonNull: !isMachine(f.reps, rep)
-        && shapeOf(p.ts, g.ty) != NULL
-        && !p.nullable.has(rep),
+      ggNonNull: isObject && !ggHolds,
+      ggHolds,
       ggNn: -1,
     }
   }
@@ -2615,6 +2626,44 @@ function objectOf(p: Build, x: Fixed): First | null {
   return if x.list { { flHeap: heap, flBack: repStoreBack(p.gen.reps, r), flElems: parts } } else { { rcHeap: heap, rcFields: parts } }
 }
 
+// The most parts of an object that `emptyOf` makes, which the file holds for each such variable.
+const EMPTY_PARTS = 24
+
+// What a variable of rep `r`, no number, holds until the program sets it: an object, so that no read has to ask for
+// null, where `r` is a list, a text or a record of such values and numbers, and otherwise null.
+function emptyOf(p: Build, r: i32): First {
+  const had = p.empties[r]
+  if had != null { return had }
+  let left = EMPTY_PARTS
+  const of = (r: i32): First | null => {
+    left = left - 1
+    const n = repNodeAt(p.gen.reps, r)
+    if left < 0 || p.several.has(r) || p.structs.has(r) { return null }
+    if n is RRaw { return if n.rwNull { { nuHeap: n.rwHeap } } else { null } }
+    if n is RPrim {
+      const zero = firstNum(numKind(n.rpK), 0)
+      const bytes = { zrHeap: sBackTy(p.gen), zrCount: 0 }
+      return if n.rpK == "str" { { rcHeap: sTy(p.gen), rcFields: [bytes, zero, zero, zero] } } else { zero }
+    }
+    const heap = repStoreHeap(p.gen.reps, r)
+    if p.nullable.has(r) { return { nuHeap: heap } }
+    if n is RList {
+      return { flHeap: heap, flBack: repStoreBack(p.gen.reps, r), flElems: [] }
+    }
+    if !(n is RRecord) { return null }
+    const rcFields: First[] = []
+    for k in n.rrFields {
+      const x = of(k)
+      if x == null { return null }
+      rcFields.push(x)
+    }
+    return { rcHeap: heap, rcFields }
+  }
+  const out = of(r) ?? { nuHeap: repStoreHeap(p.gen.reps, r) }
+  p.empties[r] = out
+  return out
+}
+
 function kindOf(p: Build, t: i32): NumKind {
   const n = repNodeAt(p.gen.reps, repOf(p, t))
   return numKind(if n is RPrim { n.rpK } else { null })
@@ -2644,7 +2693,7 @@ function variableOf(p: Build, w: Walked, g: Global): Variable {
   if isMachine(p.gen.reps, r) { return zeroVariable(kindOf(p, g.ty)) }
   const heap = repStoreHeap(p.gen.reps, r)
   if !isFunctionObject(p.ts, g) {
-    return { vrFirst: { nuHeap: heap }, vrFixed: false }
+    return { vrFirst: emptyOf(p, r), vrFixed: false }
   }
   const slot = p.slots[typeKey(p.ts, g.ty)] ?? 0
   return { vrFirst: { fuHeap: heap, fuNumber: slot }, vrFixed: true }
