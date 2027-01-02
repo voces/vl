@@ -155,8 +155,11 @@ function startIn(
     if bond == "apart" { OWN_SESSION } else { 0 },
     streams,
   )
-  if pid > 0 && bond == "tied" { tie(pid) }
-  return pid
+  const bad = if pid > 0 && bond == "tied" { tie(pid) } else { 0 }
+  if bad == 0 { return pid }
+  sys(KILL, pid, 9)
+  sys(WAIT4, pid)
+  return bad
 }
 
 function spawn(block: u8[], files: i32, asks: i32, streams: i64[]): i64 {
@@ -212,21 +215,27 @@ function spawn(block: u8[], files: i32, asks: i32, streams: i64[]): i64 {
 const L_EACCES = 13
 
 // Has `pid` end when this program ends, in any way: the system has nothing for that, so a shell waits at a pipe that closes then.
-function tie(pid: i64) {
+function tie(pid: i64): i64 {
+  const t = keep("read x; kill -9 $0", digitsOf(pid))
+  if t is i64 { return t }
+  ties[pid] = t
+  return 0
+}
+// Starts a shell with the program `line`, whose `$0` is `name`, in a session of its own. Its input is a pipe that ends with this program.
+function keep(line: string, name: u8[]): { keeper: i64, pipe: i64 } | i64 {
   const p = pipe()
-  if p is i64 { return }
+  if p is i64 { return p }
   const none = openFile("/dev/null".bytes(), O_RDWR)
-  const args = [
-    "sh".bytes(),
-    "-c".bytes(),
-    "read x; kill -9 $0".bytes(),
-    digitsOf(pid),
-  ]
+  const args = ["sh".bytes(), "-c".bytes(), line.bytes(), name]
   const block = startBlock(["/bin/sh".bytes()], [], args, [], "apart")
   const keeper = if none < 0 { none } else { spawn(block, 1, OWN_SESSION, [p[0], none, none]) }
   close(p[0])
   if none >= 0 { close(none) }
-  if keeper < 0 { close(p[1]) } else { ties[pid] = { keeper, pipe: p[1] } }
+  if keeper < 0 {
+    close(p[1])
+    return keeper
+  }
+  return { keeper, pipe: p[1] }
 }
 function untie(pid: i64) {
   const t = ties[pid]
@@ -429,42 +438,49 @@ export function processors(): i32 {
 export function become(file: u8[], argv: u8[][]): i64 {
   __send_all__()
   const dir = fs_temp_dir("vl-".bytes())
-  if errno != 0 { return -L_EACCES }
+  if errno != 0 {
+    const at = wasi.findIndex((n, i) => i % 2 == 1 && n == errno)
+    return if at < 0 { -L_EACCES } else { -wasi[at - 1] as i64 }
+  }
   const path: u8[] = [...dir, ..."/program".bytes()]
+  const gone = (why: i64) => {
+    onPath(UNLINKAT, path)
+    onPath(UNLINKAT, dir, REMOVES_FOLDER)
+    return why
+  }
   const fd = openFile(path, O_WRONLY | O_CREAT)
-  if fd < 0 { return fd }
+  if fd < 0 { return gone(fd) }
   const bad = writeAll(fd, file, 0, file.length)
   close(fd)
-  if bad < 0 { return bad }
+  if bad < 0 { return gone(bad) }
   const may = letRun(path)
-  if may < 0 { return may }
-  const p = pipe()
-  if p is i64 { return p }
-  const none = openFile("/dev/null".bytes(), O_RDWR)
-  const removes = [
-    "sh".bytes(),
-    "-c".bytes(),
-    "exec 3<&0; (read x <&3; rm -f \"$0/program\"; rmdir \"$0\") &".bytes(),
-    dir,
-  ]
-  const shell = spawn(
-    startBlock(["/bin/sh".bytes()], [], removes, [], "apart"),
-    1,
-    OWN_SESSION,
-    [p[0], none, none],
-  )
-  if shell > 0 { sys(WAIT4, shell) }
-  close(p[0])
-  if none >= 0 { close(none) }
+  if may < 0 { return gone(may) }
+  const removes = "exec 3<&0; (read x <&3; rm -f \"$0/program\"; rmdir \"$0\") &"
+  const keeper = keep(removes, dir)
+  if keeper is i64 { return gone(keeper) }
+  sys(WAIT4, keeper.keeper)
   const block = startBlock([path], [], argv, environment([]), "child")
   return spawn(block, 1, IN_PLACE, [])
+}
+
+// `waitIn`, which a signal doesn't end, for so long as `millis` says, or without end where it is below 0.
+function waitOut(queue: i64, events: u8[], millis: i64): i64 {
+  const until = monotonicNanos() + millis * 1000000
+  let left = millis
+  while true {
+    const r = waitIn(queue, events, left)
+    if r != -L_EINTR { return r }
+    if millis < 0 { continue }
+    left = (until - monotonicNanos()) ~/ 1000000
+    if left < 0 { left = 0 }
+  }
 }
 
 // Above 0 where it has ended, 0 where it runs on.
 export function endsWithin(process: i64, millis: i64): i64 {
   const queue = endOf(process)
   if queue < 0 { return queue }
-  const r = waitIn(queue, zeros(12), if millis < 0 { 0 } else { millis })
+  const r = waitOut(queue, zeros(12), if millis < 0 { 0 } else { millis })
   close(queue)
   return r
 }
@@ -486,7 +502,7 @@ export function passStops(process: i64, passed: u8[]): i32 {
   let second = 0
   let since: i64 = 0
   while r >= 0 && second == 0 {
-    r = waitIn(queue, events, -1)
+    r = waitOut(queue, events, -1)
     let isOver = false
     for k in 0 until r as% i32 {
       const n = long(events, 12 * k + 4) as% i32

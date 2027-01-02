@@ -55,7 +55,10 @@ and the exit code of the x86-64 one, to compare on a Mac; with `--moves` every o
 
 - `https:` and `wss:` addresses fail with an error that says so (`compiler/native/mac_tls.vl`).
 - `vl run --profile` is refused on macOS: it needs the registers and the memory of another program.
-- A "tied" program lives on if the shell that waits for the end is ended first or can't be started.
+- A "tied" program lives on if the shell that waits for the end is ended first, or this program in the moment before the shell starts. In
+  the moment between the program's end and that of its shell, the shell could end another one with the same number.
+- `vl` starts its copies from the file at its own path. Where that is another `vl` by then, as after a build in the middle of `vl test`,
+  the copies are that one.
 - A program's own file at the path `compiler/native/linux.vl` may make system calls (`check_intrinsics.vl:isSystemModule`), and one that
   declares `PROCESSOR` is taken for ours (`system.vl:textFor`).
 - macOS lets 128 connections wait at a listener, and refuses more at a Unix socket, where Linux has them wait.
