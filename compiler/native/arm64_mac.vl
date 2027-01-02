@@ -14,6 +14,7 @@ import {
   T1,
   T2,
   T3,
+  THREAD,
   bind,
   does,
   enter,
@@ -21,6 +22,7 @@ import {
   newLabel,
 } from "./asm"
 import { NONE } from "./machine"
+import { START_AT } from "./collect"
 import { armUnder } from "./arm64_machine"
 import {
   ADD,
@@ -33,12 +35,14 @@ import {
   CSEL,
   GO,
   LOAD_64,
+  LOAD_F64,
   LOAD_SX32,
   LOAD_V128,
   RET,
   SBFM,
   SP,
   STORE_64,
+  STORE_F64,
   STORE_V128,
   SUB,
   UBFM,
@@ -176,6 +180,57 @@ const FUNCTIONS: readonly FromLibrary[] = [
   call("DLOPEN", "dlopen", 0),
   call("DLSYM", "dlsym", 0),
   call("DLERROR", "dlerror", 0),
+  call("MUNMAP", "munmap"),
+  call(
+    "THREAD_MASK",
+    "pthread_sigmask",
+    SHORT | REASON,
+  ),
+  call(
+    "THREAD_JOIN",
+    "pthread_join",
+    SHORT | REASON,
+  ),
+  call(
+    "CLASS_OF_THIS",
+    "qos_class_self",
+  ),
+  call("TASK_SELF", "task_self_trap"),
+  call(
+    "PORT_FREE",
+    "mach_port_deallocate",
+  ),
+  call(
+    "SEMAPHORE_CREATE",
+    "semaphore_create",
+  ),
+  call(
+    "SEMAPHORE_SIGNAL",
+    "semaphore_signal",
+  ),
+  call(
+    "SEMAPHORE_WAIT",
+    "semaphore_wait",
+  ),
+  call("THREAD_STOP", "thread_suspend"),
+  call("THREAD_GO_ON", "thread_resume"),
+  call(
+    "THREAD_REGISTERS",
+    "thread_get_state",
+  ),
+  call("THREAD_SET", "thread_set_state"),
+  call(
+    "",
+    "pthread_create",
+    SHORT | REASON,
+  ),
+  call(
+    "",
+    "pthread_set_qos_class_self_np",
+    SHORT | REASON,
+  ),
+  call("", "mach_thread_self"),
+  call("", "pthread_self", 0),
 ]
 const ERROR = 0
 
@@ -298,6 +353,35 @@ function onSignal(a: Asm) {
   put(a, RET)
 }
 
+// The library calls the first code of a thread as a function of C, with the address of the thread's block, and the thread ends as that
+// function returns. So every register that C has its callers keep is put back, and the library's stack pointer, which the block keeps.
+// Above the registers are two words for the calls of a thread that has given back its own stack.
+const THREAD_ROOM = 176
+function eachOfCaller(a: Asm, integer: i32, float: i32) {
+  for r in 19 until 31 { put(a, atDisp(integer, r, SP, 8 * (r - 19))) }
+  for r in 8 until 16 { put(a, atDisp(float, V0 + r, SP, 96 + 8 * (r - 8))) }
+}
+function enterThread(a: Asm) {
+  put(a, withImm(SUB, true, SP, SP, THREAD_ROOM))
+  eachOfCaller(a, STORE_64, STORE_F64)
+  put(a, withImm(ADD, true, own(THREAD), 0, 0))
+  put(a, withImm(ADD, true, X, SP, 0))
+  put(a, atDisp(STORE_64, X, own(THREAD), START_AT))
+}
+function atBase(a: Asm) {
+  put(a, atDisp(LOAD_64, X, own(THREAD), START_AT))
+  put(a, withImm(ADD, true, SP, X, 0))
+}
+function lastStack(a: Asm) {
+  put(a, withImm(ADD, true, own(STACK), SP, THREAD_ROOM))
+}
+function leaveThread(a: Asm) {
+  eachOfCaller(a, LOAD_64, LOAD_F64)
+  put(a, withImm(ADD, true, SP, SP, THREAD_ROOM))
+  put(a, three(SUB, true, 0, 0, 0))
+  put(a, RET)
+}
+
 // The page for the addresses begins where the code's last one ends.
 function close(a: Asm) {
   while (MAC_CODE + a.code.length) % MAC_PAGE != 0 { a.code.push(0) }
@@ -322,13 +406,13 @@ function number(name: string): i32 {
 const calls = {
   write: number("write"),
   mmap: number("mmap"),
-  munmap: -1,
+  munmap: number("munmap"),
   sigprocmask: -1,
   endThread: -1,
   sigaction: number("sigaction"),
   exit: number("_exit"),
-  // `posix_spawn` starts programs here.
-  clone: -1,
+  // `posix_spawn` starts programs here, so this starts threads alone.
+  clone: number("pthread_create"),
   execve: -1,
   chdir: -1,
   setsid: -1,
@@ -385,6 +469,16 @@ export const ARM64_MAC = armUnder(
     // No code here starts a program by copying this one.
     sameFile: (_a) => __trap__(),
     onSignal,
+    threads: {
+      enter: enterThread,
+      atBase,
+      lastStack,
+      leave: leaveThread,
+      self: number("mach_thread_self"),
+      handle: number("pthread_self"),
+      setClass: number("pthread_set_qos_class_self_np"),
+      signal: number("semaphore_signal"),
+    },
     checkProcessor,
     isLate: (a) => {
       isLateBy(a, () => {
