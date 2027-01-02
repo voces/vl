@@ -1482,8 +1482,7 @@ it, and you would not hear that an arm is missing.
 
 ### <a id="s8-1"></a>**S8.1** `return`
 
-`return e` leaves the function with the value `e`. A plain `return` leaves a function that returns
-nothing.
+`return e` leaves the function with the value `e`. A plain `return` leaves it without one.
 
 **If the function has a return type**, other than `void`, it must return a value on every path:
 
@@ -1504,6 +1503,18 @@ The exception is a return type that allows `null`, or, for a function with an `a
 ```vl
 function call(f: () => i32 | null): i32 | null { return f() }
 print(call(() => { return }) == null) // prints true
+```
+
+**If the function has no return type**, a plain `return` also gives `null` if another path returns a value, and so
+does `return f()` if `f` returns nothing. If no path returns a value, the function returns nothing:
+
+```vl
+function half(n: i32) { // gives an `i32 | null`
+  if n % 2 != 0 { return }
+  return n ~/ 2
+}
+print(half(8)) // prints 4
+print(half(3)) // prints null
 ```
 
 In a body with braces, only `return` gives a value ([expressions.md §E13.1](expressions.md#e13-1)).
