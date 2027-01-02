@@ -2,6 +2,7 @@
 //
 // A number of a system call is that of a function of the library here, with what is special about it. The program calls it
 // on the stack that the system gave it, by the processor's own stack pointer, which its code doesn't use (`arm64_steps.vl`).
+import { mapIndexed } from "std:array"
 import {
   A0,
   A4,
@@ -27,6 +28,7 @@ import {
   CC_EQ,
   CC_NE,
   CSEL,
+  GO,
   LOAD_64,
   LOAD_SX32,
   LOAD_V128,
@@ -50,15 +52,111 @@ import {
 import { X, goOnly, labelTo, own, put, same, toLabel } from "./arm64_steps"
 import { MAC_CODE, MAC_PAGE, machoFile } from "./macho"
 
-// What a function of the library gives is a number of 32 bits, with anything above them.
+// What is special about a function of the library: it gives a number of 32 bits, with anything above them; its third argument
+// is the first behind a `...` in C, which stand on the stack, where that of any other is its fourth; and it gives the
+// error itself, or 0.
 const SHORT = 0x100
-// The functions that the program may call, by their numbers.
-const FUNCTIONS: readonly string[] = [
-  "__error",
-  "_exit",
-  "write",
-  "mmap",
-  "sigaction",
+const THIRD = 0x200
+const REASON = 0x400
+
+// The functions that the program may call, by their numbers, each with the constant that std's system module has for it, if any.
+type Call = { constant: string, name: string, how: i32 }
+function call(constant: string, name: string, how: i32 = SHORT): Call {
+  return { constant, name, how }
+}
+const FUNCTIONS: readonly Call[] = [
+  call("WHY", "__error", 0),
+  call("EXIT_GROUP", "_exit"),
+  call("WRITE", "write", 0),
+  call("MMAP", "mmap", 0),
+  call("SIGACTION", "sigaction"),
+  call("READ", "read", 0),
+  call("CLOSE", "close"),
+  call("FSTAT", "fstat"),
+  call("LSEEK", "lseek", 0),
+  call("IOCTL", "ioctl", SHORT | THIRD),
+  call("GETPID", "getpid"),
+  call("SOCKET", "socket"),
+  call("CONNECT", "connect"),
+  call("SENDTO", "sendto", 0),
+  call("SHUTDOWN", "shutdown"),
+  call("BIND", "bind"),
+  call("LISTEN", "listen"),
+  call("GETSOCKNAME", "getsockname"),
+  call("SETSOCKOPT", "setsockopt"),
+  call("GETSOCKOPT", "getsockopt"),
+  call("WAIT4", "wait4"),
+  call("KILL", "kill"),
+  call("FCNTL", "fcntl", SHORT | THIRD),
+  call("TRUNCATE", "truncate"),
+  call("GETUID", "getuid"),
+  call("GETEUID", "geteuid"),
+  call("CLOCK_GETTIME", "clock_gettime"),
+  call("OPENAT", "openat"),
+  call("MKDIRAT", "mkdirat"),
+  call("FSTATAT", "fstatat"),
+  call("UNLINKAT", "unlinkat"),
+  call("RENAMEAT", "renameat"),
+  call("READLINKAT", "readlinkat", 0),
+  call("FCHMODAT", "fchmodat"),
+  call("UTIMENSAT", "utimensat"),
+  call(
+    "READDIR_R",
+    "readdir_r",
+    SHORT | REASON,
+  ),
+  call("FDOPENDIR", "fdopendir", 0),
+  call("CLOSEDIR", "closedir"),
+  call("GETCWD", "getcwd", 0),
+  call("GETPWUID", "getpwuid", 0),
+  call("GETENTROPY", "getentropy"),
+  call("PIPE", "pipe"),
+  call("SPAWN", "posix_spawn", SHORT | REASON),
+  call(
+    "SPAWN_ATTR",
+    "posix_spawnattr_init",
+    SHORT | REASON,
+  ),
+  call(
+    "SPAWN_ATTR_END",
+    "posix_spawnattr_destroy",
+    SHORT | REASON,
+  ),
+  call(
+    "SPAWN_FLAGS",
+    "posix_spawnattr_setflags",
+    SHORT | REASON,
+  ),
+  call(
+    "SPAWN_USUAL",
+    "posix_spawnattr_setsigdefault",
+    SHORT | REASON,
+  ),
+  call(
+    "SPAWN_FILES",
+    "posix_spawn_file_actions_init",
+    SHORT | REASON,
+  ),
+  call(
+    "SPAWN_FILES_END",
+    "posix_spawn_file_actions_destroy",
+    SHORT | REASON,
+  ),
+  call(
+    "SPAWN_DUP2",
+    "posix_spawn_file_actions_adddup2",
+    SHORT | REASON,
+  ),
+  call(
+    "SPAWN_CHDIR",
+    "posix_spawn_file_actions_addchdir_np",
+    SHORT | REASON,
+  ),
+  call("KQUEUE", "kqueue"),
+  call("KEVENT", "kevent"),
+  call("ACCEPT", "accept"),
+  call("CHILDREN_OF", "proc_listchildpids"),
+  call("ABOUT_PROCESS", "proc_pidinfo"),
 ]
 const ERROR = 0
 
@@ -81,29 +179,41 @@ function system(a: Asm) {
 // The registers that a system call leaves alone and a function of C may change: the arguments, and the floats, whole.
 const KEPT = [A0, 6, T2, A4, 8, 9]
 const FLOATS = 16
-const ROOM = 16 + 48 + 16 * FLOATS
+const ROOM = 32 + 48 + 16 * FLOATS
+// Where the arguments behind a `...` begin, and the call's number.
+const MORE = 0
+const NUMBER = 16
 
 // Calls the function whose number is in `T0`. Where it fails, as -1 says, this gives the system's number for the error,
 // below 0, as Linux does.
 function finish(a: Asm) {
   const fine = newLabel(a)
+  const usual = newLabel(a)
   const number = own(T0)
   enter(a, label(a, CROSSING), "__system_call__")
   put(a, withImm(SUB, true, SP, SP, ROOM))
   const each = (integer: i32, float: i32) => {
-    for r, i in KEPT { put(a, atDisp(integer, own(r), SP, 16 + 8 * i)) }
-    for i in 0 until FLOATS { put(a, atDisp(float, V0 + i, SP, 64 + 16 * i)) }
+    for r, i in KEPT { put(a, atDisp(integer, own(r), SP, 32 + 8 * i)) }
+    for i in 0 until FLOATS { put(a, atDisp(float, V0 + i, SP, 80 + 16 * i)) }
   }
   each(STORE_64, STORE_V128)
-  put(a, atDisp(STORE_64, number, SP, 0))
+  put(a, atDisp(STORE_64, number, SP, NUMBER))
+  put(a, withImm(ANDS, true, ZR, number, THIRD as i64))
+  put(a, choose(CSEL, true, X, own(A4), own(T2), CC_EQ))
+  put(a, atDisp(STORE_64, X, SP, MORE))
   labelTo(a, X, label(a, ADDRESSES))
   put(a, bits(UBFM, true, number, number, 0, 7))
   put(a, atIndex(LOAD_64, X, X, number, UXTX, true))
   put(a, byReg(CALL_AT, X))
-  put(a, atDisp(LOAD_64, X, SP, 0))
+  put(a, atDisp(LOAD_64, X, SP, NUMBER))
   put(a, bits(SBFM, true, number, 0, 0, 31))
   put(a, withImm(ANDS, true, ZR, X, SHORT as i64))
   put(a, choose(CSEL, true, number, 0, number, CC_EQ))
+  put(a, withImm(ANDS, true, ZR, X, REASON as i64))
+  goOnly(a, CC_EQ, usual)
+  put(a, three(SUB, true, number, ZR, number))
+  toLabel(a, GO, fine)
+  bind(a, usual)
   put(a, withImm(ADDS, true, ZR, number, 1))
   goOnly(a, CC_NE, fine)
   labelTo(a, X, label(a, ADDRESSES))
@@ -133,12 +243,15 @@ function checkProcessor(a: Asm, _bad: i32) {
   for r in 0 until 3 { put(a, atDisp(STORE_64, r, own(STACK), 8 * r)) }
 }
 
-function number(name: string): i32 { return FUNCTIONS.indexOf(name) }
+function number(name: string): i32 {
+  const at = FUNCTIONS.findIndex((f) => f.name == name)
+  return at | FUNCTIONS[at].how
+}
 
 const calls = {
   write: number("write"),
   mmap: number("mmap"),
-  sigaction: number("sigaction") | SHORT,
+  sigaction: number("sigaction"),
   exit: number("_exit"),
   // `posix_spawn` starts programs here.
   clone: -1,
@@ -153,13 +266,48 @@ const calls = {
 export const ARM64_MAC = armUnder(
   {
     calls,
-    linux: null,
+    isMac: true,
+    constants: [
+      ...FUNCTIONS.mapIndexed((f, i) => ({ name: f.constant, value: i | f.how })),
+      { name: "HERE", value: -2 },
+      { name: "REMOVES_FOLDER", value: 128 },
+      { name: "O_CREAT", value: 512 },
+      { name: "O_TRUNC", value: 1024 },
+      { name: "O_APPEND", value: 8 },
+      { name: "O_NONBLOCK", value: 4 },
+      { name: "O_DIRECTORY", value: 1048576 },
+      { name: "O_NOFOLLOW", value: 256 },
+      { name: "O_CLOEXEC", value: 16777216 },
+      { name: "L_EAGAIN", value: 35 },
+      { name: "L_EADDRINUSE", value: 48 },
+      { name: "L_ECONNREFUSED", value: 61 },
+      { name: "L_EINPROGRESS", value: 36 },
+      { name: "L_ELOOP", value: 62 },
+      { name: "SIGCHLD", value: 20 },
+      { name: "SIGSTOP", value: 17 },
+      { name: "SIGCONT", value: 19 },
+      { name: "F_DUPFD_CLOEXEC", value: 67 },
+      { name: "ASKS_TERMINAL", value: 1078490131 },
+      { name: "STEADY", value: 8 },
+      { name: "AT_MODE", value: 4 },
+      { name: "AT_OWNER", value: 16 },
+      { name: "AT_SIZE", value: 96 },
+      { name: "AT_MODIFIED", value: 48 },
+      { name: "AT_CHANGED", value: 64 },
+      { name: "OF_LINK", value: 32 },
+      { name: "NO_SIGNAL", value: 524288 },
+      { name: "INET6", value: 30 },
+      { name: "MOST_PATH", value: 103 },
+      { name: "OF_SOCKETS", value: 65535 },
+      { name: "SO_REUSEADDR", value: 4 },
+      { name: "SO_ERROR", value: 4103 },
+    ],
     system,
     // No code here starts a program by copying this one.
     sameFile: (_a) => __trap__(),
     checkProcessor,
     finish,
     close,
-    file: (code, start, _tools) => machoFile(code, start, FUNCTIONS),
+    file: (code, start, _tools) => machoFile(code, start, FUNCTIONS.map((f) => f.name)),
   },
 )

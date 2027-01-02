@@ -31,7 +31,6 @@ import {
   srcReset,
   vcDiagMsg,
 } from "../compiler/driver"
-import { SYSTEM_MODULE } from "../compiler/check_intrinsics"
 import { FLOATS_MODULE } from "../compiler/core/served"
 import { closedProgram, keepClosed } from "../compiler/core_build"
 import { Shape, shapeOf } from "../compiler/native/collect"
@@ -39,7 +38,7 @@ import { SMALL_SIZES } from "../compiler/native/layout"
 import { Native, nativeFile } from "../compiler/native/program"
 import { ARM64 } from "../compiler/native/arm64_machine"
 import { ARM64_MAC } from "../compiler/native/arm64_mac"
-import { forProcessor, servedFor } from "../compiler/native/system"
+import { SERVED, moduleText } from "../compiler/native/system"
 import { X64 } from "../compiler/native/x64_machine"
 import { die, vlFilesIn } from "./lib/common"
 import { makeTempDir } from "./lib/corpus"
@@ -54,30 +53,36 @@ let by: string[] = []
 
 const VL = "scripts/vl-host/target/release/vl"
 
+function nativeText(name: string): string {
+  const text = readTextFile("compiler/native/\{name}.vl")
+  return if text is string { text } else { die("native: " + text.msg, 2) }
+}
+
 // The program in `file` for Linux, or null where the compiler refuses it; with names and lines for tools where `folder` says
 // where that file is.
 function compiled(file: string, folder: string | null = null): Native | null {
   srcReset()
   modReset()
-  const commit = (key: string, path: string) => {
-    const src = readTextFile(path)
+  const commit = (key: string, src: string | IoError) => {
     if src is string {
-      modCommitStr(
-        key,
-        if key == SYSTEM_MODULE { forProcessor(machine, src) } else { src },
-        1,
-      )
+      modCommitStr(key, src, 1)
     } else {
       modCommitStr(key, "", 0)
     }
   }
-  commit(file, file)
+  commit(file, readTextFile(file))
   while modPendingCount() > 0 {
     const key = modPendingKeyAt(0)
-    commit(
-      key,
-      if key.startsWith("std:native/") { "compiler/" + key.slice(4, key.length) + ".vl" } else if key.startsWith("std:") { "std/" + key.slice(4, key.length) + ".vl" } else { key },
-    )
+    if key.startsWith("std:native/") {
+      commit(key, moduleText(machine, key, nativeText))
+    } else {
+      commit(
+        key,
+        readTextFile(
+          if key.startsWith("std:") { "std/" + key.slice(4, key.length) + ".vl" } else { key },
+        ),
+      )
+    }
   }
   if compileSrc() != 0 { return null }
   const p = closedProgram()
@@ -280,7 +285,7 @@ if args.length > 1 && args[0] == "--sizes" {
 }
 setOptimized(1)
 keepClosed()
-setHostModules(servedFor(machine))
+setHostModules([...SERVED])
 if args.length == 3 && args[0] == "build" {
   const n = compiled(args[1], folderOf(args[1]))
   if n == null {
