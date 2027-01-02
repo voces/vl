@@ -18,6 +18,8 @@ import {
   isOneOf,
   isOtherNumber,
   ownOf,
+  plainOf,
+  readAt,
   readTwoWays,
   tests,
 } from "./fits"
@@ -205,20 +207,30 @@ function broken(ts: Types, ls: Layouts, w: Write, near: string): Broken | null {
   return first ?? brokenBy(ts, ls, x, w.name, w.value, "", own)
 }
 
-// The first record in a place of `w.to` whose own type has a `readonly` list, map or set where the code that `w` lends the
-// field to may write to one (T6.2). One that module `near` puts comes before any other.
+// The first record that code may have as a `w.to` whose own type has a `readonly` list, map or set where the code that `w`
+// lends the field to may write to one (T6.2). One that module `near` puts comes before any other. Code that knows a record
+// of one type as another has only what the program makes of that type, or puts in a place of it.
 function lentFrom(
   ts: Types,
   ls: Layouts,
   w: Write,
   near: string,
 ): Broken | null {
-  if sortOf(ts, w.to) != "held" { return null }
-  const slot = slotType(ts, w.to)
+  const sort = sortOf(ts, w.to)
+  const isKnown = sort == "seen" || sort == "proved"
+  if !isKnown && sort != "held" { return null }
+  const own = plainOf(ts, w.to)
+  const slot = if isKnown { readAt(ts, w.to).find((k) => fieldOf(ts, k, w.name) >= 0) ?? own } else { own }
+  const isOnly = (t: i32) => {
+    const f = fieldOf(ts, t, w.name)
+    return f >= 0 && isOnlyRead(ts, f, w.value, [])
+  }
+  if isKnown && ls.stored.has(shapeOf(ts, own)) && isOnly(own) {
+    return { slot, own, place: NO_PUT }
+  }
   let least: Broken | null = null
-  for p in putsAt(ts, ls, slot) {
-    const f = fieldOf(ts, p.own, w.name)
-    if f < 0 || !isOnlyRead(ts, f, w.value, []) { continue }
+  for p in putsAt(ts, ls, own) {
+    if !isOnly(p.own) { continue }
     const isNearer = least != null
       && (p.trace.place.module == near)
       != (least.place.module == near)
@@ -229,6 +241,9 @@ function lentFrom(
   }
   return least
 }
+
+// Where no put says it: the code has the record by its own type.
+const NO_PUT: Place = { module: "", at: -1 }
 
 // The records of the program that read `w` finds to be a `w.value` and that come as another member of `w.to`, where the two
 // read the field as numbers of two types, each with its place, the first place first (T4.9).
@@ -302,7 +317,7 @@ function faultIn(
   return faultAt(
     at,
     {
-      q: if w.kind == "lent" { if own { "lent" } else if near { "lent put" } else { "lent import" } } else if w.kind == "read" { if own { "fits both" } else if near { "fits both put" } else { "fits both import" } } else if own { "breaks" } else if near { "breaks put" } else { "breaks import" },
+      q: if w.kind == "lent" { if b.place.at < 0 { if own { "lent known" } else { "lent known import" } } else if own { "lent" } else if near { "lent put" } else { "lent import" } } else if w.kind == "read" { if own { "fits both" } else if near { "fits both put" } else { "fits both import" } } else if own { "breaks" } else if near { "breaks put" } else { "breaks import" },
       from: w.value,
       slot: b.slot,
       own: b.own,
