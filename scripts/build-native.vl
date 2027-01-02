@@ -9,7 +9,7 @@
 //     vl run --compiler build/vl-compiler.wasm scripts/build-native.vl [-- [--fresh] [--arm64]]
 //
 //   --fresh   by the seed in any case
-//   --arm64   `build/vl-native-arm64` for 64-bit ARM, always by the seed; where this machine can't run it, it isn't tried
+//   --arm64   `build/vl-native-arm64`, for Linux on 64-bit ARM; where this machine can't run it, it isn't tried
 //
 // `VL_NATIVE=build/vl-native bash scripts/vl-test.sh` runs the tests with it.
 
@@ -72,9 +72,10 @@ function sources(): string {
 const args = programArgs()
 if !(args is string[]) { die("build-native: " + args.msg, 2) }
 const isArm = hasFlag(args, "--arm64")
-// `vl build` would leave the numbers of x86-64's system calls in it (`scripts/native.vl:compiled`).
-const isFresh = isArm || hasFlag(args, "--fresh")
-const OUT = if isArm { "build/vl-native-arm64" } else { "build/vl-native" }
+const isFresh = hasFlag(args, "--fresh")
+// What builds it, if it is there.
+const OWN = "build/vl-native"
+const OUT = if isArm { "build/vl-native-arm64" } else { OWN }
 
 must(host, ["run", "--compiler", seed, "scripts/gen-std.vl"])
 // A build belongs to its sources where the file beside it has both digests.
@@ -83,9 +84,7 @@ function keyOf(path: string): string {
   const bytes = readFile(path)
   return if bytes is IoError { "" } else { "\{made} \{sha256(bytes).encodeHex()}\n" }
 }
-if (isArm || !isFresh)
-  && exists(OUT)
-  && readTextFile(OUT + ".key") == keyOf(OUT) {
+if !isFresh && exists(OUT) && readTextFile(OUT + ".key") == keyOf(OUT) {
   print("build-native: \{OUT} is of these sources")
   exit(0)
 }
@@ -93,12 +92,16 @@ const next = OUT + ".next"
 const ownBuild = [
   "build",
   MAIN,
-  "--target=linux-x64",
+  if isArm { "--target=linux-arm64" } else { "--target=linux-x64" },
   "--gc=throughput",
   "-o",
   next,
 ]
-const byItself = !isFresh && exists(OUT) && ran(OUT, ownBuild).code == 0
+// For another processor it is done by the one of these sources or not at all.
+const byItself = !isFresh
+  && exists(OWN)
+  && (!isArm || readTextFile(OWN + ".key") == keyOf(OWN))
+  && ran(OWN, ownBuild).code == 0
 if !byItself {
   must(
     host,
@@ -128,5 +131,5 @@ removeFile(OUT + ".key")
 const bad = rename(next, OUT) ?? writeTextFile(OUT + ".key", keyOf(OUT))
 if bad != null { die("build-native: " + bad.msg, 2) }
 print(
-  "build-native: made \{OUT} by \{if byItself { "itself" } else { "the seed" }}",
+  "build-native: made \{OUT} by \{if byItself { "the native one" } else { "the seed" }}",
 )

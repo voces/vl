@@ -15,7 +15,6 @@ import {
 } from "../../compiler/native/collect"
 import { PAGE, STEP } from "../../compiler/native/layout"
 import {
-  PROCESSOR,
   codeOfState,
   monotonicNanos,
   outliveInterrupt,
@@ -25,11 +24,14 @@ import {
   trace,
   wordsOf,
 } from "../../compiler/native/linux"
-import { ARM_64 } from "../../compiler/native/elf"
 import { CodeMap, lastFrom } from "../../compiler/native/map"
-import { BY_FRAME, NO_CALLER } from "../../compiler/native/asm"
+import {
+  BY_FRAME,
+  NO_CALLER,
+  StoppedRegisters,
+} from "../../compiler/native/asm"
 
-// The requests of `ptrace`, what it says of a stop, and the numbers of the registers it needs.
+// The requests of `ptrace`, and what it says of a stop.
 const CONT = 7
 const SEIZE = 0x4206
 const INTERRUPT = 0x4207
@@ -39,11 +41,6 @@ const OPTIONS: i64 = 0x100040
 const EVENT_EXIT = 6
 const EVENT_STOP = 128
 const SIGTRAP = 5
-
-// The places among the processor's registers of those that hold the thread's block, the frame, the next instruction, the
-// stack, and the way back in a function that has not saved it yet, which x86-64 puts on the stack.
-type Registers = { thread: i32, frame: i32, code: i32, stack: i32, back: i32 }
-const AT: Registers = if PROCESSOR == ARM_64 { { thread: 27, frame: 29, code: 32, stack: 26, back: 30 } } else { { thread: 0, frame: 4, code: 16, stack: 19, back: 0 } }
 
 const MILLISECOND: i64 = 1000000
 const ENDED = "the run ended before `vl` could look"
@@ -59,6 +56,8 @@ type Stack = { frame: i32, up: i32 }
 
 export type Profile = {
   map: CodeMap,
+  // Where the processor's registers stand.
+  at: StoppedRegisters,
   // Whether the program's functions come from several files, so that a name says which.
   several: boolean,
   frames: Frame[],
@@ -77,10 +76,11 @@ export type Profile = {
   unseen: string,
 }
 
-export function newProfile(map: CodeMap): Profile {
+export function newProfile(map: CodeMap, at: StoppedRegisters): Profile {
   const file = map.spots.find((p) => p.declFile != "")?.declFile ?? ""
   return {
     map,
+    at,
     several: map.spots.some((p) => p.declFile != "" && p.declFile != file),
     frames: [],
     known: Map(),
@@ -145,9 +145,9 @@ export function watch(p: Profile, process: i64): i32 {
 
 // How often the stopped `process` has collected, and how much it had left at most.
 function heapOf(p: Profile, process: i64) {
-  const block = registersOf(process)
+  const block = registersOf(process, p.at.count)
   if block.length == 0 { return }
-  const wordAt = (at: i32) => wordsOf(process, block[AT.thread] + at as i64, 1)[0] ?? 0
+  const wordAt = (at: i32) => wordsOf(process, block[p.at.thread] + at as i64, 1)[0] ?? 0
   p.collections = wordAt(DONE_AT)
   p.most = wordAt(MOST_AT) * (PAGE * STEP) as i64
 }
@@ -180,11 +180,11 @@ function codeBase(m: CodeMap, process: i64): i64 {
 // The stack of the stopped `process`, or -1 where it is not in the program's code.
 function stackOf(p: Profile, process: i64, base: i64): i32 {
   const m = p.map
-  const regs = registersOf(process)
+  const regs = registersOf(process, p.at.count)
   if regs.length == 0 || base < 0 { return -1 }
-  let stackAt = regs[AT.stack]
-  let frameAt = regs[AT.frame]
-  let at = regs[AT.code] - base
+  let stackAt = regs[p.at.stack]
+  let frameAt = regs[p.at.frame]
+  let at = regs[p.at.code] - base
   // What the program's memory holds, by the part of a page that was read last.
   let from: i64 = -1
   let words: i64[] = []
@@ -197,7 +197,7 @@ function stackOf(p: Profile, process: i64, base: i64): i32 {
     }
     return words[((a - from) ~/ 8) as% i32]
   }
-  const blockWord = (at: i32) => wordsOf(process, regs[AT.thread] + at as i64, 1)[0] ?? 0
+  const blockWord = (at: i32) => wordsOf(process, regs[p.at.thread] + at as i64, 1)[0] ?? 0
   // Read once, as each costs a call of the system and a stack may have a thousand frames.
   const watch = blockWord(WATCH_AT)
   const own = blockWord(BACK_AT)
@@ -217,7 +217,7 @@ function stackOf(p: Profile, process: i64, base: i64): i32 {
       stackAt = frameAt + 16
       frameAt = wordAt(frameAt)
     } else if rule == 0 {
-      back = regs[AT.back]
+      back = regs[p.at.back]
     } else {
       back = wordAt(stackAt + rule as i64 - 8)
       stackAt += rule as i64

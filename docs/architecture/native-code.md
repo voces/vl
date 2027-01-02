@@ -28,7 +28,8 @@ a place that has two is not made (`Asm.torn`). An operation that depends on the 
 that knows the processor: flags are no part of `Machine`, and only the files of a processor import `x64.vl` or `arm64.vl`, which
 `tests/vl/native/x64.test.vl` checks. A way on behind a construct whose arms
 all end, as only the assembler is asked for one (`asm.vl:isOver`), and an arm written later goes to no label around it
-(`code.vl:branchesOut`). A native test reported as passed while a timer or socket that its body
+(`code.vl:branchesOut`). A system call by another processor's number: a build reads every module by
+`system.vl:textFor`, which gives `linux.vl` the numbers of its processor by either name, the program's or the compiler's own. A native test reported as passed while a timer or socket that its body
 made, or that a call of one of those made, is still open.
 
 ## Interface
@@ -291,7 +292,7 @@ made, or that a call of one of those made, is still open.
 - **Functions of a host.** A program gets only those of `served.vl:SERVED_EXTERNS`. What else `linux.vl` exports is no
   function that it can declare.
 - **What `vl` itself does.** The last functions of `linux.vl` start a program in place of this one or beside it. They
-  serve `tools/vl/native.vl` and no name of `std`.
+  serve `tools/vl/native.vl`, which makes code for its own processor (`native.vl:machine`), and no name of `std`.
 - **System calls.** `linux.vl` is written on the few functions of `machine_sigs.vl:SYSTEM_CALLS`, which no other module
   has and `compiler/native/system.vl` writes. The address of an object's bytes is good until the next new object, so it
   is asked for in the call that uses it. A program is started by code of its own, since the child runs on this
@@ -328,8 +329,8 @@ made, or that a call of one of those made, is still open.
 
 ## Status and gaps
 
-Programs are made for Linux on x86-64 and on 64-bit ARM, and for macOS on 64-bit ARM ([`native-macos`](native-macos.md)). `system.vl:forProcessor` gives `linux.vl` the numbers of its
-processor (`Machine.linux`). `vl run --profile` reads x86-64 alone (`tools/vl/profile.vl`).
+Programs are made for Linux on x86-64 and on 64-bit ARM, and for macOS on 64-bit ARM ([`native-macos`](native-macos.md)). `system.vl:textFor` gives `linux.vl` the numbers of its
+processor (`Machine.linux`).
 
 It compiles numbers, vectors, booleans, control flow, calls between known functions, module variables, records, boxes, values of
 several types, function values, lists, texts, maps, sets, raw memory, atomic operations, prints, and what std asks of a host. A program has one thread. It
