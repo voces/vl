@@ -2393,8 +2393,148 @@ export function remade(w: Walk, v: Value, to: i32): boolean {
     return true
   }
   // Only a literal where it is written may leave a field out (T4.4).
-  return !(v.read != null && leavesOut(w.ts, m.ty, split(w.ts, to, NULL).no))
-    && madeAgain(w, m, v.ty, to)
+  if v.read != null && leavesOut(w.ts, m.ty, split(w.ts, to, NULL).no)
+    || !madeAgain(w, m, v.ty, to) {
+    return false
+  }
+  if v.read == null
+    && mayLack(w.ts, to, m.ty, Set())
+    && hasFieldsOf(w.ts, to, m.ty, true, Map()) {
+    for k in m.at {
+      const h = holderOf(w, k)
+      const t = h.raised[k] ?? NEVER
+      if t != NEVER && mayTell(w, h) { givenInPlace(h, k, t) }
+    }
+  }
+  return true
+}
+
+// Notes that what `k` makes is given type `t` where it is written.
+function givenInPlace(h: Instance, k: i32, t: i32) {
+  if !(h.compared[besideFact(k)] ?? []).includes(t) {
+    noteCompared(h, besideFact(k), [NEVER, t])
+  }
+}
+
+// Whether the literal at `node` was given its type where it is written, by `==` or by its place, and not by uses of a
+// variable. Each record in it goes to a member with all of its fields then (T4.4).
+export function isGivenInPlace(w: Walk, node: i32): boolean {
+  const t = w.i.raised[factAt(w, node)]
+  return t != null
+    && (w.i.compared[besideFact(factAt(w, node))] ?? []).includes(t)
+}
+
+// Whether each record in a `have` has a member of `to` that declares all of its fields and takes them as they are, or for
+// `isNew` as those of a literal. `seen` has the answers so far.
+function hasFieldsOf(
+  ts: Types,
+  to: i32,
+  have: i32,
+  isNew: boolean,
+  seen: Map<i64, boolean>,
+): boolean {
+  if same(ts, have, to) { return true }
+  const here = pairKey(have, to)
+  const had = seen[here]
+  if had != null { return had }
+  // A type inside itself goes where its own pair does.
+  seen[here] = true
+  const ks = membersOf(ts, to).map((k) => kindOf(ts, k))
+  const all = membersOf(ts, have).every((m) => {
+    const n = kindOf(ts, m)
+    if n.form == "list" {
+      return ks.some(
+        (k) => k.form == "list" && hasFieldsOf(ts, k.kids[0], n.kids[0], isNew, seen),
+      )
+    }
+    if n.form != "record" {
+      const how = deliver(ts, m, to, isNew).how
+      return how == "asIs" || isNew && how != "refused"
+    }
+    return ks.some((k) => k.form == "record" && declares(ts, k, n, isNew, seen))
+  })
+  seen[here] = all
+  return all
+}
+
+// The same of one record `n` for member `k`.
+function declares(
+  ts: Types,
+  k: TypeNode,
+  n: TypeNode,
+  isNew: boolean,
+  seen: Map<i64, boolean>,
+): boolean {
+  for name, i in n.names {
+    const at = k.names.indexOf(name)
+    if at < 0 || !hasFieldsOf(ts, k.kids[at], n.kids[i], isNew, seen) {
+      return false
+    }
+  }
+  return true
+}
+
+// Whether a member of `to`, or of a type in it, lacks a field of a record in a `have` that may go there.
+function mayLack(ts: Types, to: i32, have: i32, seen: Set<i64>): boolean {
+  const here = pairKey(have, to)
+  if same(ts, have, to) || seen.has(here) { return false }
+  seen.add(here)
+  const ks = membersOf(ts, to).map((k) => kindOf(ts, k))
+  return membersOf(ts, have).some((m) => {
+    const n = kindOf(ts, m)
+    return ks.some(
+      (k) => k.form == n.form
+        && (n.form == "list" && mayLack(ts, k.kids[0], n.kids[0], seen)
+        || n.form == "record" && lacksOne(ts, k, n, seen)),
+    )
+  })
+}
+
+function lacksOne(
+  ts: Types,
+  k: TypeNode,
+  n: TypeNode,
+  seen: Set<i64>,
+): boolean {
+  for name, i in n.names {
+    const at = k.names.indexOf(name)
+    if at < 0 || mayLack(ts, k.kids[at], n.kids[i], seen) { return true }
+  }
+  return false
+}
+
+// Whether `v`, a literal that no member of `place` with all of its fields takes as it is, is made for that place from the
+// next round on, as where the place is known from the start: at a member that declares them all.
+function madeWhole(w: Walk, v: Value, place: i32): boolean {
+  const m = v.made
+  if m == null
+    || v.read != null
+    || m.lists.length > 0
+    || !mayLack(w.ts, place, m.ty, Set())
+    || hasFieldsOf(w.ts, place, v.ty, false, Map())
+    || !hasFieldsOf(w.ts, place, m.ty, true, Map()) {
+    return false
+  }
+  const all = membersOf(w.ts, m.ty)
+  const ks = membersOf(w.ts, place).filter(
+    (k) => kindOf(w.ts, k).form != "record"
+      || all.some((t) => hasFieldsOf(w.ts, k, t, true, Map())),
+  )
+  const to = if ks.length == membersOf(w.ts, place).length { place } else { unionOf(w.ts, ks) }
+  const isFree = m.at.every((k) => {
+    const h = holderOf(w, k)
+    return canChange(w, h) && mayTell(w, h) && h.raised[k] == null
+  })
+  if !isFree { return false }
+  if remade(w, v, to) { return true }
+  for k in m.at {
+    const h = holderOf(w, k)
+    h.raised[k] = to
+    givenInPlace(h, k, to)
+    changed(w, h)
+    if h === w.i { w.opens.remakes = true }
+  }
+  return m.at.length > 0
 }
 
 // Whether `node` only names or calls for `v`, which is made elsewhere.
@@ -3023,6 +3163,7 @@ function deliveredNow(
     fault(w, node, torn)
     return v.op
   }
+  if madeWhole(w, v, to) { return v.op }
   const isElse = v.made != null && v.made.parts == null
   const d = arrive(
     w.ts,
