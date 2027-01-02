@@ -42,8 +42,21 @@ export function functionsOf(
     stack = newStack()
     if stack == 0 { return "\{l.user} needs more memory than there is" }
   }
+  const library = libraryOf(l)
+  if library is string { return library }
+  const out: i64[] = []
+  for n in l.functions {
+    const f = functionOf(library, n.bytes())
+    if f == 0 { return "the system's \{l.name} has no `\{n}`" }
+    out.push(f)
+  }
+  return out
+}
+
+// Opens `l`, or says why that can't be.
+export function libraryOf(l: Library): i64 | string {
   let library: i64 = 0
-  // Of a file that is there and can't be used, why.
+  // Of a file that is there and can't be used, or needs one that isn't, why.
   let said: string | null = null
   for file in l.files {
     const b: u8[] = [...file.bytes(), 0]
@@ -51,20 +64,31 @@ export function functionsOf(
     if library != 0 { break }
     const t = sys(DLERROR)
     const text = if t == 0 { "no reason given" } else { decodeUtf8Lossy(textAt(t)) }
-    if !text.includes("no such file") { said = said ?? text }
+    // It names each place that it looked in, with what was wrong there in brackets.
+    const isAbsent = text.includes("no such file")
+      && !text.includes("Library not loaded")
+      && text
+      .split("' (")
+      .slice(1)
+      .every((s) => s.startsWith("no such file"))
+    if !isAbsent { said = said ?? text }
   }
   if library == 0 {
     return if said == null { "\{l.user} needs the system's \{l.name}, which isn't there: \{l.hint}" } else { "the system's \{l.name} can't be loaded: \{said}" }
   }
-  const out: i64[] = []
-  for n in l.functions {
-    const b: u8[] = [...n.bytes(), 0]
-    const f = sys(DLSYM, library, __bytes_address__(b))
-    if f == 0 { return "the system's \{l.name} has no `\{n}`" }
-    out.push(f)
-  }
-  return out
+  return library
 }
+
+// The address of function `name` of `library`, or 0.
+export function functionOf(library: i64, name: readonly u8[]): i64 {
+  const b: u8[] = [...name, 0]
+  return sys(DLSYM, library, __bytes_address__(b))
+}
+
+// The folders where people keep libraries. `dlopen` looks for a name alone in none of them but the last.
+export const PLACES: readonly string[] = [
+  "/opt/homebrew/lib/", "/usr/local/lib/", "/usr/lib/",
+]
 
 // From below: the page for the way back to the program, the guard, and the stack.
 function newStack(): i64 {
@@ -99,6 +123,9 @@ export function call(
 ): i64 {
   return __call_c__(f, a, b, c, d, e, stack)
 }
+
+// Where the stack for C begins.
+export function stackForC(): i64 { return stack }
 
 // The bits of the `f64` that the last call gave.
 export function floatGiven(): i64 { return longAt(stack - __way_back__() + 8) }

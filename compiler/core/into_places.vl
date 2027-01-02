@@ -19,6 +19,7 @@ import {
   Binding,
   Lent,
   OpenBy,
+  Out,
   SETTLED,
   Write,
   isAside,
@@ -80,6 +81,7 @@ import {
   madeKind,
   namesFunc,
   ownOf,
+  plainOf,
   readAt,
 } from "./fits"
 import {
@@ -1673,13 +1675,62 @@ export function readsBy(w: Walk, t: i32, name: string, one: i32, node: i32) {
   )
 }
 
+// Notes that read `node` of field `name` of a record of type `t` gives what the record's own type has there as a `value`, where
+// the code knows the record as another than that.
+export function comesOut(w: Walk, t: i32, name: string, value: i32, node: i32) {
+  const owns: i32[] = []
+  for m in membersOf(w.ts, t) {
+    const sort = sortOf(w.ts, m)
+    if sort != "seen" && sort != "proved" { continue }
+    const own = fieldOf(w.ts, plainOf(w.ts, m), name)
+    if own >= 0 && !same(w.ts, own, value) { owns.push(heldAt(w.ts, own)) }
+  }
+  if owns.length == 0 { return }
+  const o: Out = { owns, value, node, isRead: false, by: null }
+  w.outs.push(o)
+  if node < 0 { return }
+  const had = w.outAt[bare(node)]
+  // One read asks each type that the record may have.
+  if had != null && had.value == value && !had.isRead && had.by == null {
+    w.outs.pop()
+    had.owns.push(...owns)
+  } else {
+    w.outAt[bare(node)] = o
+  }
+}
+
+// What `node` takes an element out of, also one of an element, or `node` itself.
+function takenFrom(node: i32): i32 {
+  const n = nodeAt(bare(node))
+  return if n is Index { takenFrom(n.idxArr) } else { bare(node) }
+}
+
+// Read `node` of a field gives a `value` of what `comesOut` noted for the record it is read from.
+export function readOut(w: Walk, node: i32, value: i32) {
+  if w.outAt.length == 0 || node < 0 { return }
+  const n = nodeAt(bare(node))
+  if !(n is Member) { return }
+  const o = w.outAt[takenFrom(n.memObj)]
+  if o == null { return }
+  o.isRead = shapeMembers(w.ts, value).every((m) => {
+    const { form } = typeAt(w.ts, structure(w.ts, m))
+    return form == "prim"
+      || form == "strLit"
+      || form == "intLit"
+      || form == "boolLit"
+  })
+  o.by = w.lentAt[bare(node)]
+}
+
 // Logs that read `node` of field `name` of a value of type `t` gives code a `value` that it may write to. Only a record that
-// is read from a place may come from elsewhere. `useLent` says what the code does.
+// is read from a place may come from elsewhere, and one that a function takes at its own type may be known as another.
+// `useLent` says what the code does.
 export function lends(w: Walk, t: i32, name: string, value: i32, node: i32) {
   const asks: Write[] = []
   for m in membersOf(w.ts, t) {
     const to = given(w.opens, m)
-    if sortOf(w.ts, to) != "held" { continue }
+    const sort = sortOf(w.ts, to)
+    if sort != "held" && sort != "seen" && sort != "proved" { continue }
     asks.push({ to, name, value: given(w.opens, value), node, kind: "lent" })
   }
   if asks.length == 0 { return }
@@ -1722,8 +1773,31 @@ export function useLent(w: Walk, node: i32, to: i32, isPart: boolean) {
   }
 }
 
-// What the walk wrote, with each read that a use may write through and each whose use nothing tells.
+// What the walk wrote, with each read that a use may write through and each whose use nothing tells. Logs what fields gave that
+// the walk does more with than read it.
 export function writesOfWalk(w: Walk): Write[] {
+  for o in w.outs {
+    const isRead = o.isRead || o.by != null && o.by.reads && !o.by.writes
+    if isRead { continue }
+    for own in o.owns {
+      const ms = membersOf(w.ts, own)
+      if ms.length > 1
+        && ms.some((m) => same(w.ts, plainOf(w.ts, m), plainOf(w.ts, o.value))) {
+        // The test mostly found the member that it names, so a write isn't judged by the others.
+        for m in ms {
+          foundAs(
+            w.ts,
+            w.puts,
+            given(w.opens, m),
+            given(w.opens, o.value),
+            o.node,
+          )
+        }
+      } else {
+        puts(w, own, o.value, o.node)
+      }
+    }
+  }
   const out = w.writes.slice(0)
   for l in w.lentReads {
     if l.writes || !l.reads { out.push(...l.asks) }
