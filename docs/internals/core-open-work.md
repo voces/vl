@@ -7,7 +7,7 @@ it could. Each entry names a program that shows it. A case is under `tests/cases
 
 ### Silent wrong answers
 
-26 rows: 3 in ordinary code and 23 in rare code. The kind goes by the
+27 rows: 3 in ordinary code and 24 in rare code. The kind goes by the
 program that one has to write to meet the fault. The order is the order of repair. Those of hexadecimal numbers and of literals
 in a join are in the last table of this page.
 
@@ -39,6 +39,7 @@ in a join are in the last table of this page.
 | rare | of two `new` values whose type argument a call left open, one takes the type that an arm wrote, not the one of the use outside it that comes before ([T6.1a](../spec/records.md#t6-1a)) | `const c = mk()`, `if c is M<f64> { c.v.push(2.5) }`, `c.v.push(5)` and the same for `const d = mk()`, where `mk` gives a `type M<T> = new { v: T[] }`: `c is M<i32>` is false | `const c: M<i32> = mk()` |
 | rare | a use past an arm that returns, or in its `else`, gives no type to an undecided list in one of several records, so the arm runs though the use says another type, and a place in the arm that asks for the list at that type is refused ([T6.1a](../spec/records.md#t6-1a)) | `if b is { v: i32[] } { print(7); return }` and then `take(b)`, for `take(x: { v: string[] } \| { k: string })` and `const b = if q { { v: [] } } else { { k: "s" } }`, prints 7; `if b is { v: (string \| null)[] } { take(b) } else { take(b) }` is refused | write the type of `b` |
 | rare | what a loop reads of a list that a test showed has no name of a `new` type once a choice, a `let` or a new record holds it, nor has a choice of a tested value and one of another type once a `const` or a parameter holds it ([E3.1a](../spec/expressions.md#e3-1a)) | `y == m` for `for x in a { const y = if c { x } else { x } }`, an `a: N[]` past `is i32[]` and an `m: M` past `is i32`, with `N` and `M` each a `new (i32 \| string)`, is answered and not refused | `const y = x`, or compare `x` itself |
+| rare | a type test of a record is false though each of its fields passes, where a field holds one of three records that hold each other and are stored alike but for a field that one lacks ([T6.1](../spec/records.md#t6-1)) | `w.l = v`, `u.l = z`, `v.l = y`, then `x is D` is false in a call with `w`, for `type A = { l: D \| C \| null }`, `type B = { kind: "b", l: D \| B \| null }`, `type C = { kind: "c", v: i32, l: D \| null, r: D \| null }`, `type D = { kind: "c", v: i32 \| string, l: B \| C \| null, r: A \| null }`, `w`, `y: D`, `v: B`, `u: A`, `z: C` and a parameter `x: A \| B \| C \| D` | a literal in each record that no other has |
 
 ### Crashes of the program or the compiler
 
@@ -52,7 +53,6 @@ in a join are in the last table of this page.
 | a check passes, and the build stops with a fault of its own, where a map found to be a `readonly Map<string, B>` is walked and its records are read as a `B` ([T4.9](../spec/records.md#t4-9)) | `if l is readonly Map<string, B> { for y in l.values() { k(y) } }` for `l: readonly Map<string, A \| B>`, given a `Map<string, A>`, `type A = { readonly n: i64, a: i32 }` and `type B = { readonly n: f64, b: i32 }` | test each record |
 | a field read by a name kept past a test for both records of a union that the value fits stops the compiler with a fault of its own, where a write by another name may put a number there that only one of them takes ([N2.2a](../spec/narrowing.md#n2-2a)) | `const r = x`, `w.f = 2.5`, `r.f` past `if x is { f: boolean, b: i32 }` for an `x: { f: f64 \| boolean, a: i32 } \| { readonly f: boolean \| i32 \| null, b: i32 }` | test the record again after the write |
 | a function whose arm decides an undecided list doesn't settle where it also writes a function that holds the list into a `let` ([T6.1a](../spec/records.md#t6-1a)) | `const f = () => { if s is i32[] { s.push(1) }; hold = () => s.length }` and `f()`, for `const s = []` and `let hold = () => 0`: "compiler bug: the types of '' do not settle" | a type on the `const` |
-| the program runs out of stack at a type test of a record that holds itself through a list, where two records of its union differ in that list: the test looks into the list, and so into the record again: `known/D21182` | `if x is R0 { … }` for an `x: All`, `type R0 = { kind: "k0", f0: All[] }`, `type R1 = { kind: "k1", f0: R0[] }`, `type All = R0 \| R1` and a record that is in its own `f0` | `if x.kind == "k0" { … }` |
 
 ### Refusals of ordinary programs
 
