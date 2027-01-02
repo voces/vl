@@ -23,7 +23,7 @@ import {
   putParcel,
 } from "std:parcel"
 import { Task, finish, newTask } from "std:work"
-import { asNow, callSoon, eachTurn, release, stay } from "std:loop"
+import { asOwner, callSoon, eachTurn, release, stay } from "std:loop"
 import { panic } from "std:panic"
 
 // ── a loop over several threads ────────────────────────────────────────────
@@ -503,8 +503,8 @@ function store<T, R>(self: T[], i: i32, r: R) {
 // - A chain of many thousand records, each in the one before, may stop the program where no helper runs the job, as in `clone`.
 //
 // Where no helper can run the job, it runs on the program's own thread once other code has ended, one job a turn. The result
-// is the same, but a web page stands still meanwhile. That is so in a native program
-// for macOS and in `vl run --engine=node`, and everywhere for:
+// is the same, but a web page stands still meanwhile. That is so in a native
+// program for macOS and in `vl run --engine=node`, and everywhere for:
 //
 // - a job that reads a constant whose making does more than calculate from other constants: one made from a `let`, a clock, a
 //   file or an `Rng` of the top level, or by `parallel`. Or one with a list, map or set that is exported or handed on, if
@@ -525,7 +525,8 @@ export function background<I, R>(job: (input: I) => R, input: I): Task<R> {
   return started(job, input, out)
 }
 
-// A job that waits for its turn on this thread, what calls for whom it is, and the one after it. A cancelled one has no `run`.
+// A job that waits for its turn on this thread, and the one after it. `by` calls a function as the owner of the code that began the
+// job. A cancelled one has no `run`.
 type Waiting = {
   by: (f: () => void) => void,
   run: (() => void) | null,
@@ -545,7 +546,7 @@ function started<I, R>(job: (input: I) => R, input: I, out: R[]): Task<R> {
 
 // Runs the job on this thread, once other code has ended. Nobody else has `input`.
 function here<I, R>(job: (input: I) => R, input: I, out: R[]): Task<R> {
-  const w: Waiting = { by: asNow(), run: null, next: null }
+  const w: Waiting = { by: asOwner(), run: null, next: null }
   const task = newTask<R>(() => { w.run = null })
   w.run = () => { finish(task, resultOf(job, input, out)) }
   wait(w)
@@ -604,10 +605,10 @@ function given<I, R>(
     - 1
   if id < 0 { return here(job, input.clone(), out) }
   takeEachTurn()
-  // The loop goes on until the job is over.
+  // A native program goes on until the job is over.
   const open = stay()
   // What runs the job here, if its helper brings nothing.
-  const w: Waiting = { by: asNow(), run: null, next: null }
+  const w: Waiting = { by: asOwner(), run: null, next: null }
   const task = newTask<R>(() => {
     w.run = null
     open.release()
