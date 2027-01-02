@@ -51,12 +51,12 @@ What refused the `i64` may itself have its type from the walk at an `i32` that c
 `null`, or a new record or list that went into an empty one. So the module begins anew with that number at an `i64` from
 its first round on (`Run.longs`), and no walk at an `i32` comes first. Once the places have their types, it is asked for
 as any other. One that is refused then too, or that nothing needs as an `i64` any more, is an `i32`, and the module
-begins anew without what it gave, never again with that number at an `i64`. All numbers of a round are judged in it, so
+begins anew without what it gave. No round begins with that number at an `i64` again. All numbers of a round are judged in it, so
 that is two new beginnings for all of them, and more only where one waits for another.
 
 Each round knows a number by where it is written, by the function around the call (`calls.vl:callerName`), and by the one
 called with the types that it captured, since one call may run several. A type whose own name changes from round to round
-is left out of that (`calls.vl:LEFT_OUT`), so two functions may share a name. What one of them refused is then asked of
+is left out of that (`calls.vl:LEFT_OUT`), so two functions, called or around the call, may share a name. What one of them refused is then asked of
 the other all the same.
 
 What is wrong at an `i64` may come from another number, of the same call or of another call in the ring: in a function
