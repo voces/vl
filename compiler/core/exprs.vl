@@ -468,6 +468,7 @@ import {
   leaves,
 } from "./paths"
 import { bothLists, listLiteral, lookedAt } from "./build_lists"
+import { besideOpen, fieldRead } from "./tested_fields"
 import {
   funcOf,
   heldAt,
@@ -480,11 +481,18 @@ import {
   varies,
 } from "./types"
 import { atTypeArgs, calledTok, functionValue, isUsable } from "./closures"
-import { isConcrete, isGeneric } from "./known_funcs"
+import { isConcrete, isGeneric, knowsTaken } from "./known_funcs"
 import { holdsOther } from "./closed_params"
-import { calledLocal, lambdaHere, passedTo, usesTyped } from "./functions"
+import {
+  calledLocal,
+  lambdaHere,
+  localFunction,
+  passedTo,
+  usesTyped,
+} from "./functions"
+import { walkAlone } from "./uncalled"
 import { tagRead } from "./tags"
-import { readField, recordLiteral, recordNode, writeField } from "./records"
+import { recordLiteral, recordNode, writeField } from "./records"
 import { halfBuilt, isFinished, underWay } from "./building"
 import {
   finished,
@@ -509,17 +517,41 @@ import {
   literalText,
 } from "./strings"
 import { nodeOr } from "./around"
-import { lookedAtBy, objectOf } from "./free_names"
-import { callHasTyArgs, nodeAt, nodeChildren, nodeTokOf } from "./tree"
+import { ITSELF, NOWHERE, receiverAt, usesOut, usesTurn } from "./receivers"
+import { assertedIn, lookedAtBy, objectOf, stepOf } from "./free_names"
+import { DISCARD, callHasTyArgs, nodeAt, nodeChildren, nodeTokOf } from "./tree"
 
 // The value of expression `node`. `want` is the type of the place it goes to, or -1: only a join
 // reads it, for its arms.
 export function expr(w: Walk, node: i32, want: i32): Value {
   // What only a part is read of may be of several types that no test tells apart: the part is asked.
   const isPassed = node == w.passed
-  const isLooked = isPassed || bare(node) == w.passed || bare(node) == w.looks
+  const at = bare(node)
+  const isSeen = at == w.looks
+  const isLooked = isPassed || at == w.passed || isSeen
+  const isCall = nodeAt(node) is Call
+  const isOpenNear = w.opens.all.length > 0 || w.notes
+  const { waysOut, lent, looked } = w
+  w.waysOut = if isOpenNear && at == w.drawn { w.drawnAt } else { NOWHERE }
   const object = objectOf(node)
-  if object >= 0 { w.passed = object }
+  const inner = if isLooked { assertedIn(at) } else { -1 }
+  if object >= 0 {
+    if isOpenNear && !isCall {
+      // What is used of this is used of its object.
+      const step = stepOf(at)
+      w.drawn = object
+      w.drawnAt = if isSeen || w.waysOut.length > 0 { w.waysOut.map((way) => [step].concat(way)) } else { [[step]] }
+    }
+    w.passed = object
+    // A method may write to what it is called on.
+    if !isCall { w.looks = object }
+  } else if inner >= 0 {
+    w.passed = inner
+    w.looks = inner
+    w.drawn = inner
+    w.drawnAt = w.waysOut
+  }
+  w.looked = if isSeen { at } else { -1 }
   const outer = w.cut
   const cut = cutAt(w, node)
   if cut != null { w.cut = cut }
@@ -533,6 +565,15 @@ export function expr(w: Walk, node: i32, want: i32): Value {
   // What nothing is known of may give a value here, whatever the operation makes of it.
   const v = if own.ty == NEVER && w.live && w.gone == UNKNOWN { goneBy([UNKNOWN]) } else { own }
   w.gone = if v.ty == NEVER || around == NEVER { NEVER } else if v.ty == UNKNOWN { UNKNOWN } else { around }
+  if w.lends.length > 0 || w.notes { lendsOn(w, at, isSeen) }
+  w.looked = looked
+  w.waysOut = waysOut
+  // A part is good for no more than what it is taken out of. What is beside it, as an index, says nothing of that.
+  if isSeen
+    && (object >= 0 && w.lent == object && !isCall || inner >= 0 && w.lent == inner) {
+    w.lent = at
+  }
+  if !isSeen || w.lent != at { w.lent = lent }
   const c = w.cut
   if c != null { seesCut(w, node, c, v) }
   w.cut = outer
@@ -552,6 +593,18 @@ export function expr(w: Walk, node: i32, want: i32): Value {
     if v.ty == NEVER { hearRefused(w, h, node) }
   }
   return v
+}
+
+// Has what gave `node`, a variable of a loop or the receiver of `?.` that is evaluated already, be used as the code around
+// `node` does, which only looks at it where `isSeen`.
+function lendsOn(w: Walk, node: i32, isSeen: boolean) {
+  const n = nodeAt(node)
+  const b = if n is Ident { bindingOf(w, n.identName) } else { null }
+  const ways = if isSeen { w.waysOut } else { ITSELF }
+  const guarded = if n is ForIn { null } else { w.lends[node] }
+  if guarded != null { usesOut(w, guarded, ways) }
+  const isLent = if guarded != null { guarded.isLent } else { b != null && usesTurn(w, b, ways) }
+  if isLent && isSeen { w.lent = node }
 }
 
 // What `build` gives of literal `node` for a place of type `want`: a new list, record or function is made as one of the types that
@@ -668,7 +721,13 @@ function lambda(w: Walk, node: i32, want: i32): Value {
     return unbuilt(w, node, ONE_OF)
   }
   const a = lambdaHere(w, node, to)
-  return if a == null { noValue() } else { functionValue(w, a, node, null) }
+  if a == null { return noValue() }
+  const v = functionValue(w, a, node, null)
+  // The next round makes the function at the type that another arm gave, and none at what this one's test says.
+  if w.i.opens.length > 0 && knowsTaken(w, v.ty) {
+    walkAlone(w, localFunction(w, DISCARD, node), node)
+  }
+  return v
 }
 
 // Whether the lambda at `node` goes to a place that has type `to` by what the same lambda gives for another caller of its
@@ -1251,6 +1310,7 @@ function assignment(
       joinWith,
       note,
       (t) => isUnwritable(w, t, field.memProp, n.binLeft),
+      (x) => besideOpen(w, x, field.memProp, n.binLeft),
     ) }
     wroteField(w, at, field.memProp, put[0], put[1])
     logStore(w, field.memProp, put[1])
@@ -1481,7 +1541,7 @@ function partOf(w: Walk, x: Value, name: string, of: i32, node: i32): Value {
   } else if isKeyed(w, v.ty) || isMaps(w, v.ty) {
     return mapField(w, v, name, node)
   } else {
-    return readField(w, v, name, node)
+    return fieldRead(w, v, name, of, node)
   }
   return noValue()
 }
@@ -1891,8 +1951,13 @@ function guardOf(node: i32): OptMember | null {
 function stepsOf(w: Walk, of: i32, x: Value, node: i32, want: i32): Value {
   w.ready[of] = x
   w.passed = node
+  // The code around the chain only looks at it where it did so before.
+  w.looks = w.looked
+  w.drawn = w.looked
+  w.drawnAt = w.waysOut
   const v = expr(w, node, want)
   w.ready.delete(of)
+  w.lends.delete(bare(of))
   return v
 }
 
@@ -1902,7 +1967,9 @@ function optional(w: Walk, guard: OptMember, node: i32, want: i32): Value {
   const of = guard.omObj
   w.asks = bare(of)
   w.passed = bare(of)
-  const own = expr(w, of, -1)
+  const r = receiverAt(w, of, -1, true)
+  const own = r.x
+  if r.isLent || w.notes { w.lends[bare(of)] = r }
   if mayBeAny(w, own) { return unbuilt(w, of, ANY_TEST) }
   const v = withInner(w, own, of)
   const m = v.maybe
@@ -3836,6 +3903,7 @@ function isNothing(w: Walk, n: BinExpr, at: i32, node: i32): Value {
   const op = n.binOp
   w.asks = bare(at)
   w.passed = lookedAtBy(node)
+  w.looks = w.passed
   const own = expr(w, at, -1)
   const v = if mayBeAny(w, own) { own } else { withInner(w, own, at) }
   // `===` asks nothing else of null than `==`, but only of what has an identity.
@@ -4710,6 +4778,7 @@ function severalOf(w: Walk, a: Value, b: Value): i32 {
   const alone = (v: Value) => if v.tree == null { v.ty } else { settle(w.ts, own(v)) }
   const both = unionOf(w.ts, [alone(a), alone(b)])
   const all = if whole { met } else { each }
-  const t = if awaitsType(w.opens, both) && same(w.ts, all, both) { both } else { all }
+  const named = (m: i32) => membersOf(w.ts, both).find((k) => same(w.ts, k, m)) ?? m
+  const t = if !awaitsType(w.opens, both) { all } else if same(w.ts, all, both) { both } else { unionOf(w.ts, membersOf(w.ts, all).map(named)) }
   return if isBox(w.ts, t) { heldAt(w.ts, t) } else { t }
 }

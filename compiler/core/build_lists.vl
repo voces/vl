@@ -4,7 +4,7 @@
 
 import { checkFields, declaring, loosen, placed } from "./records"
 import { deliver } from "./deliver"
-import { elementOf, withLeft } from "./joins"
+import { atOdds, elementOf, withLeft } from "./joins"
 import { ArrayLit, Ident, NullLit, NumLit, Param, Spread } from "../ast"
 import { Opnd, ovOf, sIf } from "../ir"
 import { every, some } from "std:array"
@@ -13,6 +13,7 @@ import {
   binary,
   closeBody,
   imm,
+  isOver,
   let_,
   local,
   loop,
@@ -22,7 +23,8 @@ import {
   storedAsNew,
   when,
 } from "./code"
-import { holdsFunc, kindOf, knownAs, ownOf, widens } from "./fits"
+import { ALL_OUT } from "./receivers"
+import { holdsFunc, knownAs, madeKind, ownOf, widens } from "./fits"
 import {
   asRead,
   builtAt,
@@ -73,14 +75,16 @@ import {
   NEVER,
   NOTHING,
   NULL,
+  Types,
   UNKNOWN,
   VOID,
+  isContainer,
   isNumber,
   typeAt,
 } from "./table"
-import { listOf } from "./types"
+import { listOf, provedAs, seenAs } from "./types"
+import { asTaken, eachWay, literalOf } from "./unions"
 import { numbersOfList } from "./written_numbers"
-import { asTaken, literalOf } from "./unions"
 import {
   Numbers,
   Room,
@@ -280,7 +284,8 @@ function numbersOf(w: Walk, vs: Value[]): i32[] {
 
 // A list with nothing in it, which takes the elements of `room` before it grows.
 function emptyList(w: Walk, ty: i32, room: Room | null): Opnd {
-  if room == null { return made(w, ty, []) }
+  // Code that stops before it leaves nothing to take back.
+  if room == null || isOver(w.b) { return made(w, ty, []) }
   const l = local(w.b, ty)
   assign(
     w.b,
@@ -296,6 +301,12 @@ function made(w: Walk, ty: i32, elems: Opnd[]): Opnd {
   return let_(w.b, ty, { mlElems: elems, mlIter: false })
 }
 
+// Type `t` with what a test showed of `own`.
+function showsAs(ts: Types, t: i32, own: i32): i32 {
+  const n = typeAt(ts, own)
+  return if n.form == "proved" { provedAs(ts, t, n.kids[1]) } else if n.form == "seen" { seenAs(ts, t, n.kids[1]) } else { t }
+}
+
 // `v` for code at `node` that only looks into it. That fixes no type (T6.1), so where nothing gave a list, map or set one,
 // the code gets another that is as empty: of the type that a test shows, or else, but for a `node` of -1, of whatever
 // type the code asks for.
@@ -305,21 +316,68 @@ export function lookedAt(w: Walk, v: Value, node: i32): Value {
   if !isOpen(w.opens, v.ty) || !isTested && node < 0 { return v }
   const now = given(w.opens, v.ty)
   // One that holds an open list has something in it.
-  const isBare = kindOf(w.ts, now).kids.some((k) => w.opens.all.has(k))
+  const isBare = isUnsaid(w, now)
   // What is read may get another function, which joins those that the open part has.
   if (isOpen(w.opens, now) || holdsFunc(w.ts, now)) && !isBare { return v }
   if isBare {
     const to = if isTested { t.kids[1] } else { apartFrom(w.opens, now, "look " + placeName(w, node)) }
     if isTested && isOpen(w.opens, to) { return v }
-    const form = kindOf(w.ts, to).form
-    return if form == "list" { plain(to, made(w, to, [])) } else if form == "map" || form == "set" { plain(to, let_(w.b, to, { mnEmpty: true })) } else { v }
+    return if isContainer(madeKind(w.ts, to)) { plain(to, emptyOf(w, to)) } else { v }
   }
-  const out = plain(now, v.op)
+  // The test shows the same of it where it has a type.
+  const ms = membersOf(w.ts, v.ty).map(
+    (m) => showsAs(w.ts, given(w.opens, m), m),
+  )
+  const ty = unionOf(w.ts, ms)
+  // Another arm gave it that type in this round. What is read is still used in this one, by what the test shows here.
+  if atOdds(
+      w.ts,
+      elementOf(w.ts, ownOf(w.ts, ty)),
+      elementOf(w.ts, knownAs(w.ts, ty)),
+    )
+    >= 0 {
+    return v
+  }
+  const out = plain(ty, v.op)
   out.read = v.read
   out.writes = v.writes
   out.end = v.end
   out.tick = v.tick
   return out
+}
+
+// `v`, which may be an empty container of no type or one of another type, as that type alone: what holds nothing is
+// another empty one. Else `v`.
+export function oneContainer(w: Walk, v: Value): Value {
+  const all = membersOf(w.ts, v.ty)
+  const has = all.filter((m) => !isUnsaid(w, given(w.opens, m)))
+  if has.length != 1
+    || all.length < 2
+    || isOpen(w.opens, has[0])
+    || !isContainer(madeKind(w.ts, has[0])) {
+    return v
+  }
+  const to = has[0]
+  return plain(
+    to,
+    eachWay(
+      w,
+      v,
+      to,
+      (x) => if isUnsaid(w, given(w.opens, x.ty)) { emptyOf(w, to) } else { x.op },
+    ),
+  )
+}
+
+// A new list, map or set of type `ty` that holds nothing.
+export function emptyOf(w: Walk, ty: i32): Opnd {
+  return if madeKind(w.ts, ty).form == "list" { made(w, ty, []) } else { let_(w.b, ty, { mnEmpty: true }) }
+}
+
+// Whether `t` is a type of containers, and nothing said what one holds, so that it is empty.
+export function isUnsaid(w: Walk, t: i32): boolean {
+  const n = madeKind(w.ts, t)
+  return isContainer(n) && n.kids.some((k) => w.opens.all.has(k))
 }
 
 // The new list of `vs` that literal `node`, or the call with rest list `restAt`, makes, whose elements are stored at `slot`.
@@ -412,8 +470,17 @@ export function partsOf(w: Walk, nodes: i32[], to: i32): Parts | null {
   let known = true
   for e in nodes {
     const n = nodeAt(e)
-    if n is Spread { w.looks = lookedAtBy(e) }
+    if n is Spread {
+      w.looks = lookedAtBy(e)
+      w.drawn = w.looks
+      // A new list hands out what its parts hold.
+      w.drawnAt = if w.looked < 0 { ALL_OUT } else { w.waysOut.map((way) => if way.length == 0 { ["[]"] } else { way }) }
+    }
     const given = if n is Spread { w.run.expr(w, n.spdArg, if float && !isNumbers(n.spdArg) { -1 } else { to }) } else { armValue(w, e, read) }
+    // The new list is good for no more than what it is made of.
+    if n is Spread && w.looked >= 0 && w.lent == lookedAtBy(e) {
+      w.lent = w.looked
+    }
     const v = if n is Spread { asRead(w, lookedAt(w, given, -1)) } else { given }
     if v.ty == VOID { fault(w, e, { q: "novalue" }) }
     if v.ty == VOID || isGone(v.ty) {

@@ -28,7 +28,20 @@ import {
 import { copied } from "./build_lists"
 import { exactly } from "./casts"
 import { deliver } from "./deliver"
-import { WALK_KEY, assign, binary, imm, let_, local, stmt } from "./code"
+import {
+  WALK_COUNT,
+  WALK_KEY,
+  WALK_LIVE,
+  assign,
+  binary,
+  imm,
+  let_,
+  local,
+  loop,
+  stepOn,
+  stmt,
+  when,
+} from "./code"
 import {
   comparesFunc,
   holdsAnyValue,
@@ -104,6 +117,7 @@ import {
   isAsked,
   isGone,
   isNum,
+  isWriter,
   lasting,
   noValue,
   operand,
@@ -702,11 +716,7 @@ export function mapMethod(
     return noValue()
   }
   if !takes(w, n, node, name, many, many) { return noValue() }
-  const writes = name == "set"
-    || name == "add"
-    || name == "delete"
-    || name == "clear"
-  if writes {
+  if isWriter(name) {
     goesOn(w, v, node)
     asDeclared(w, v)
     if !mapWritable(w, v, node, "`." + name + "()`") { return noValue() }
@@ -785,6 +795,12 @@ export function mapMethod(
 
 const SEVERAL = "this part of several types of map"
 
+// Whether the keys of every map or set that type `t` names are of one type.
+export function isKeyedAlike(w: Walk, t: i32): boolean {
+  const ks = membersOf(w.ts, t).map((m) => keyRead(w, m))
+  return ks.every((k) => same(w.ts, k, ks[0]))
+}
+
 // The call `n` of method `name` on `v`, one of several types of map or set whose keys are of one, as each of them in
 // an arm of its own, or null where no map has the method.
 export function severalMethod(
@@ -811,9 +827,15 @@ export function severalMethod(
   }
   const lists = name == "keys" || name == "values"
   const keyed = name == "has" || name == "delete"
+  if isWriter(name)
+    && !ms.every(
+      (m) => mapWritable(w, plain(ownOf(w.ts, m), v.op), node, "`." + name + "()`"),
+    ) {
+    return noValue()
+  }
   if !isBox(w.ts, v.ty)
     || !lists && !keyed && name != "clear"
-    || keyed && ms.some((m) => !same(w.ts, keyRead(w, m), keyRead(w, ms[0]))) {
+    || keyed && !isKeyedAlike(w, v.ty) {
     const known = lists
       || keyed
       || ["clear", "get", "set", "add"].includes(name)
@@ -827,11 +849,6 @@ export function severalMethod(
       if keyed { 1 } else { 0 },
       if keyed { 1 } else { 0 },
     ) {
-    return noValue()
-  }
-  const writes = name == "clear" || name == "delete"
-  if writes
-    && !ms.every((m) => mapWritable(w, plain(m, v.op), node, "`." + name + "()`")) {
     return noValue()
   }
   const all = named(w, v)
@@ -900,6 +917,28 @@ export function severalMethod(
       ),
     ),
   )
+}
+
+// A new map of type `ty` with the keys of `m`, which is in a variable, and what `give` makes of each value.
+export function copiedMap(
+  w: Walk,
+  m: Value,
+  ty: i32,
+  give: (e: Value) => Opnd,
+): Opnd {
+  const out = lasting(w, let_(w.b, ty, { mnEmpty: true }))
+  const k = local(w.b, I32)
+  assign(w.b, k, imm(I32, 0))
+  const isLeft = () => binary(w.b, BOOL, "lt", ovOf(k), walked(w, I32, WALK_COUNT, m.op, []))
+  loop(w.b, isLeft, (_again, _out) => {
+    when(w.b, walked(w, BOOL, WALK_LIVE, m.op, [ovOf(k)]), () => {
+      const key = lasting(w, keyAt(w, m.ty, m.op, ovOf(k)).op)
+      const e = give(valueAt(w, m.ty, m.op, ovOf(k), 0))
+      stmt(w.b, { efRhs: { msLoc: out, msShape: -1, msKey: key, msVal: e } })
+    })
+    stepOn(w.b, k, imm(I32, 1))
+  })
+  return out
 }
 
 // The new list of the keys of `m`, or of its values.

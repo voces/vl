@@ -14,6 +14,7 @@ import { Outline } from "../lexer"
 import { some } from "std:array"
 import { startsWith } from "std:str"
 import { Code, Global, newCode } from "./code"
+import { Path } from "./around"
 import { OImm, OStr, Opnd } from "../ir"
 import { Fault, Said } from "./asked"
 import { Tree } from "./consts"
@@ -81,9 +82,10 @@ export type OpenType = {
   owner: string,
   // Whether that one `isAside`.
   near: boolean,
-  // The test in whose arm a use gave it a type, as a node, and the type that this one asks for. -1 where no arm did, and
-  // `CALLED` where only the arms of a called function did.
+  // The test in whose arm a use gave it a type, as a node, what that test says it is, and the type there of what holds it.
+  // -1 where no arm did. It may stand in a called function.
   arm: i32,
+  armSays: i32,
   armTy: i32,
   // A use in the arm of a test for another type, which T6.1 refuses, unless one `outside` every such arm
   // gives it a type.
@@ -99,8 +101,15 @@ export type OpenType = {
 
 // "skips": such an arm is there. "anew": a use gave the part a type, so this round walks those arms, which may give it a
 // wider one. "waits": a round skipped such an arm and no use gave the part a type. "late": one gave it in this round, before
-// the test, so that the arm is walked at once, and "anew" follows.
-export type OpenTest = "no" | "skips" | "waits" | "late" | "anew" | "done"
+// the test, so that the arm is walked at once, and "anew" follows. "said": a round that is given up calls that function
+// (`untell`).
+export type OpenTest = "no"
+  | "skips"
+  | "waits"
+  | "late"
+  | "said"
+  | "anew"
+  | "done"
 
 // Whether a record may say an open part by the member that is nearest (`records.vl:onlyOne`, `opens.vl:pairedWith`), and
 // whether one in this round would. It is on only for a module that is refused without.
@@ -169,9 +178,6 @@ export type OffBy = { node: i32, isBeside: boolean }
 
 // That the test at a node doesn't tell records apart by field `name`, because of `by`.
 export type BarredTag = { name: string, by: OffBy }
-
-// What `OpenType.arm` is where the arms that gave a type are those of a called function.
-export const CALLED = -2
 
 // Two arms that need one empty list, map or set at different types, `has` and `needs`: their tests, and what is
 // wrong with it, the second arm's use or the call that hands it to the function with the arms, whose parameter
@@ -375,6 +381,9 @@ export type Walked = {
   ends: string[],
   // By name of a call through a function type: the names of the parts that its walk took to stand over one.
   relies: Map<string, Set<string>>,
+  // By parameter, also of what it gets from around it: the ways to what the body uses of it for
+  // more than a look (`receivers.vl:usesTurn`).
+  usedOf: Map<i32, Path[]>,
   // Where it gives no value: what a `return` of each of its ends would give, or null where one has nothing to give.
   owes: Owed | null,
   // The copies that its walks over fields made (T9.12), one per field: what the uses in a copy say of
@@ -474,6 +483,9 @@ type Walking = {
   doubts: Set<i32>,
   // By loop, as a node, what the calls in it write of what is known before it. It only grows.
   turns: Map<i32, string[]>,
+  // By node, what a walk found to be used of an expression that it took for one only looked at (`receivers.vl:usesOut`). It
+  // only grows.
+  takenOut: Map<i32, Path[]>,
   // By the declaration of a variable without a type: what the text says of all the values that it gets
   // (`says.vl:alsoSays`), where that is not what it begins with.
   varies: Map<i32, i32>,
@@ -493,6 +505,54 @@ type Walking = {
 }
 
 export type Instance = Walked & Walking
+
+// What a walk of an instance leaves there for the next walk of it, beside what its uses say of open parts.
+export type Grown = {
+  uses: Use[],
+  raised: Map<i32, i32>,
+  compared: Map<i32, i32[]>,
+  joins: Map<i32, i32[]>,
+  narrow: Map<i32, boolean>,
+  shorts: Set<string>,
+  turns: Map<i32, string[]>,
+  varies: Map<i32, i32>,
+}
+
+// A copy of what `i` has of that, which no walk changes.
+export function grownIn(i: Instance): Grown {
+  const g: Grown = {
+    uses: i.uses.map(
+      (u) => ({ first: u.first, wide: u.wide, least: u.least }),
+    ),
+    raised: Map(),
+    compared: if i.compared.length == 0 { NO_COMPARED } else { Map() },
+    joins: Map(),
+    narrow: Map(),
+    shorts: Set(),
+    turns: Map(),
+    varies: Map(),
+  }
+  for at, t in i.raised { g.raised[at] = t }
+  for at, all in i.compared { g.compared[at] = all.slice(0) }
+  for at, all in i.joins { g.joins[at] = all.slice(0) }
+  for at, x in i.narrow { g.narrow[at] = x }
+  for x in i.shorts { g.shorts.add(x) }
+  for at, names in i.turns { g.turns[at] = names.slice(0) }
+  for at, t in i.varies { g.varies[at] = t }
+  return g
+}
+
+// Has `i` have `g` again in place of what came since.
+export function putBack(i: Instance, g: Grown) {
+  i.uses = g.uses
+  i.raised = g.raised
+  i.compared = g.compared
+  i.joins = g.joins
+  i.narrow = g.narrow
+  i.shorts = g.shorts
+  i.turns = g.turns
+  i.varies = g.varies
+}
 
 // What is read at `node` and used after the wait at `wait`. `calls` are the functions that read it, or none where the code reads it
 // by itself. `hands`: it comes from, or they get, an object or a variable that others may write. `over`: the same of the
@@ -669,6 +729,9 @@ export type Local = {
   says: i32[],
   sig: Signature | null,
   called: boolean,
+  // The variables around it, by their nodes, of which a test showed something to those who reach it, and not yet where it is
+  // declared.
+  before: i32[],
   // Holds the one object that it is as a value, once made, where several reads of its name may ask for that.
   object: Binding | null,
 }
@@ -1317,6 +1380,8 @@ export function newInstance(
     owes: null,
     copies: [],
     turns: Map(),
+    takenOut: Map(),
+    usedOf: Map(),
     raised: Map(),
     compared: NO_COMPARED,
     varies: Map(),
@@ -1388,6 +1453,7 @@ export function takeWalked(i: Instance, o: Walked) {
   i.stores = o.stores
   i.trusts = o.trusts
   i.relies = o.relies
+  i.usedOf = o.usedOf
   i.owes = o.owes
   i.faults = o.faults
   i.said = o.said
