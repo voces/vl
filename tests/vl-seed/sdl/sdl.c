@@ -34,6 +34,7 @@ void *SDL_CreateWindow(const char *title, int w, int h, uint64_t flags) {
   if (strstr(title, "queue")) queue = 1;
   if (strstr(title, "untold")) tells = 0;
   if (strstr(title, "60 Hz")) refresh = 16683350;
+  if (strstr(title, "60.06 Hz")) refresh = 16650017;
   if (strstr(title, "stubborn")) needs = 6000000; // takes a picture only long before the screen shows it
   say("window", w, h); say("flags", flags, 0);
   return (void *)0x1000;

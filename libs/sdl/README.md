@@ -22,5 +22,6 @@ Without it `openWindow` gives a `WindowError` that says what is missing. SDL's l
 ## Limits
 
 - On macOS the picture stands still while the player resizes the window.
-- Pads and sound are not here yet.
+- Pads and sound are not here.
+- On Linux with X11, a screen that got another size in the mode `fullscreen` keeps it if the program is killed; `borderless` changes nothing.
 - A slow frame holds back input, timers and sockets, which share one thread with it.

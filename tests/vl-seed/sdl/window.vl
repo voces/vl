@@ -3,11 +3,12 @@ import { openLibrary } from "std:c"
 import { JsonError, toJson } from "std:json"
 import { after } from "std:timer"
 import {
-  Event,
   KEY,
-  Mode,
   Window,
   WindowError,
+  WindowEvent,
+  WindowMode,
+  gameFolder,
   openWindow,
 } from "../../../libs/sdl/window"
 
@@ -16,7 +17,11 @@ type Stand = {
 }
 const stand = openLibrary<Stand>(["libSDL3.so.0", "SDL3.framework"]) as! Stand
 
-function tell(events: Event[]) {
+function said(e: WindowError | null) {
+  print(if e == null { "yes" } else { e.msg })
+}
+
+function tell(events: WindowEvent[]) {
   for e in events {
     const text = toJson(e)
     print(if text is JsonError { text.msg } else { text })
@@ -30,7 +35,7 @@ const w = openWindow(
   "loud 240 Hz",
   640,
   360,
-  isResizable: true,
+  resizable: true,
   mode: "borderless",
 ) as! Window
 print("\{w.width} x \{w.height}")
@@ -40,24 +45,24 @@ tell(w.events())
 stand.stand_events()
 tell(w.events())
 print(KEY.left)
-const modes: Mode[] = ["fullscreen", "fullscreen", "window"]
+const modes: WindowMode[] = ["fullscreen", "fullscreen", "window"]
 for m in modes { w.setMode(m); tell(w.events()) }
 w.setMode("fullscreen", 1920, 1080)
 tell(w.events())
-w.setMode("fullscreen", 99999, 1)
+said(w.setMode("fullscreen", 99999, 1))
 w.setMode("window")
 tell(w.events())
-w.lockMouse(true)
-w.lockMouse(false)
-tell(w.events())
+said(w.lockMouse())
+said(w.freeMouse())
+print(w.isMouseLocked)
 w.setSize(800, 600)
 tell(w.events())
-w.setTitle("naïve")
-print(w.gameFolder())
+w.setTitle("naïve\0!")
+print(gameFolder())
 w.clear(1, 2, 300)
 w.fill(1.0, 2.0, 3.0, 4.0, 5, 6, 7, alpha: -8)
-w.write("score 7", 32.0, 64.0)
-const p = w.newPicture(2, 1, [1, 2, 3, 4, 5, 6, 7, 8], isSmooth: false)
+w.write("score\0 7", 32.0, 64.0)
+const p = w.newPicture(2, 1, [1, 2, 3, 4, 5, 6, 7, 8], smooth: false)
 if p is WindowError {
   print(p.msg)
 } else {
@@ -77,7 +82,7 @@ if p is WindowError {
 }
 const wrong = w.newPicture(2, 2, [1, 2, 3, 4])
 print(if wrong is WindowError { wrong.msg } else { "made" })
-for path in ["a.png", "b.png"] {
+for path in ["a.png", "b.png", "a\0.png"] {
   const q = w.readPicture(path)
   print(if q is WindowError { q.msg } else { "\{q.width} x \{q.height}" })
 }
@@ -85,31 +90,45 @@ const before = w.now()
 w.close()
 w.close()
 w.clear(1, 2, 3)
-w.setMode("window")
+said(w.setMode("window"))
+said(w.setVsync(true))
 tell(w.events())
-print("\{w.isOpen} \{w.isHidden()} \{w.setVsync(true)} \{before > 0}")
+print("\{w.isOpen} \{w.isHidden()} \{before > 0}")
 
-// Draws for `work` microseconds in each frame, for half a second of the screen's time after `settles`, in which the frames find
+// Draws for `work` microseconds in each frame, for `lasts` nanoseconds of the screen's time after `settles`, in which the frames find
 // their rhythm.
 function trial(
   name: string,
-  work: f32,
+  work: f64,
   done: () => void,
   fps: i32 | null = null,
   vsync: boolean = true,
   settles: i64 = 200000000,
+  slow: boolean = false,
+  lasts: i64 = 500000000,
 ) {
   const w = openWindow(name, 640, 360, fps: fps, vsync: vsync) as! Window
   const from = w.now()
   let frames = 0
+  let all = 0
   let shown: i64 = 0
   w.run(event: (_) => {}, frame: (at) => {
     if at - from > settles {
       if frames == 0 { shown = stand.stand_shown() }
       frames += 1
     }
-    w.fill(0.0, 0.0, work, 1.0, 1, 2, 3)
-    if at - from > settles + 500000000 {
+    all += 1
+    // A game that loads something in its first frames.
+    w.fill(
+      0.0,
+      0.0,
+      if slow && all == 5 { 2000000.0 } else { work },
+      1.0,
+      1,
+      2,
+      3,
+    )
+    if at - from > settles + lasts {
       print(
         "\{name}, \{work / 1000.0} ms of drawing: \{frames - 1} frames, \{stand.stand_shown() - shown} refreshes",
       )
@@ -128,22 +147,48 @@ trial("240 Hz", 500.0, () => {
             trial("60 Hz", 2000.0, () => {
               trial("untold 240 Hz", 500.0, () => {
                 trial("stubborn 60 Hz", 500.0, settles: 600000000, done: () => {
-                  trial("240 Hz", 500.0, fps: 60, done: () => {
-                    trial("240 Hz", 500.0, fps: 500, vsync: false, done: () => {
-                      // A hidden window gets no frames, and the rest goes on.
-                      const w = openWindow("240 Hz", 640, 360) as! Window
-                      let frames = 0
-                      w.run(event: (_) => {}, frame: (_) => {
-                        frames += 1
-                        if frames == 3 { stand.stand_hide(true) }
-                        if frames > 3 { print("seen again"); w.close() }
-                      })
-                      after(100, (_) => {
-                        print("\{frames} frames before it is hidden")
-                        stand.stand_hide(false)
-                      })
-                    })
-                  })
+                  trial(
+                    "60.06 Hz",
+                    2000.0,
+                    fps: 60,
+                    lasts: 10000000000,
+                    done: () => {
+                      trial(
+                        "untold 240 Hz",
+                        500.0,
+                        slow: true,
+                        settles: 2500000000,
+                        done: () => {
+                          trial("240 Hz", 500.0, fps: 60, done: () => {
+                            trial(
+                              "240 Hz",
+                              500.0,
+                              fps: 500,
+                              vsync: false,
+                              done: () => {
+                                // A hidden window gets no frames, and the rest goes on.
+                                const w = openWindow("240 Hz", 640, 360) as! Window
+                                let frames = 0
+                                w.run(event: (_) => {}, frame: (_) => {
+                                  frames += 1
+                                  if frames == 3 { stand.stand_hide(true) }
+                                  if frames == 4 {
+                                    w.run(event: (_) => {}, frame: (_) => {
+                                      print("the second run"); w.close()
+                                    })
+                                  }
+                                })
+                                after(100, (_) => {
+                                  print("\{frames} frames before it is hidden")
+                                  stand.stand_hide(false)
+                                })
+                              },
+                            )
+                          })
+                        },
+                      )
+                    },
+                  )
                 })
               })
             })

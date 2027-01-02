@@ -4,17 +4,13 @@
 //     const window = openWindow("Steps", 1280, 720)
 //     if window is WindowError { print(window.msg) } else {
 //       window.run(
-//         event: (e) => { if e.kind == "closed" { window.close() } },
+//         event: (e) => { if e.kind == "closeRequested" { window.close() } },
 //         frame: (_) => { window.clear(16, 16, 24) },
 //       )
 //     }
 //
-// - **SDL3** is a file of its own, which the game brings along or the system has: `README.md` says where it is looked for.
-// - **Places and sizes** are in pixels of the screen, from the window's upper left corner. Where a screen has several
-//   pixels to a point, the window has more of them than `openWindow` asked for: `width` and `height` say how many.
-// - **Times** are nanoseconds on one clock, which `now` reads: `e.at` is when a key was pressed, not when the game hears of it.
-// - **After `close`** every function here does nothing.
-// NOT here: several windows at once, typing text, the clipboard and the choice of a screen.
+// Times are nanoseconds on one clock, which `now` reads. `README.md` says where SDL3 comes from.
+// NOT here: several windows at once, typing text, the clipboard, the choice of a screen, a hidden pointer that isn't locked.
 
 import {
   Buf,
@@ -70,34 +66,40 @@ import {
   WINDOW_UNSEEN,
 } from "./layout"
 
+// Places and sizes are in pixels of the screen, from the window's upper left corner. Where a screen has several pixels to a
+// point, the window has more of them than `openWindow` asked for: `width` and `height` say how many.
+//
+// After `close` nothing is drawn or changed any more, and what gives a `WindowError` gives one.
+
+// Why something can't be had, for people: SDL3 is missing, there is no screen, or SDL's own reason.
 export type WindowError = new { msg: string }
 
 // `borderless` fills the screen and leaves it as it is; `fullscreen` may give the screen another size.
-export type Mode = "window" | "borderless" | "fullscreen"
+export type WindowMode = "window" | "borderless" | "fullscreen"
 
 // What can happen to a window.
-// - `closed`: the player wants to close it. It stays open until `close`.
+// - `closeRequested`: the player wants to close it. It stays open until `close`.
 // - `key`: `key` is the key's place on the keyboard, one of `KEY`, whatever letter stands there. `isRepeat` is true for the
 //   presses that the system makes up while a key is held.
 // - `mouse`: the pointer is at `x`, `y` and came by `dx`, `dy`, which also count while the mouse is locked.
-// - `button`: 1 is the left button, 2 the middle one and 3 the right one.
-// - `wheel`: `dy` is positive away from the player, and `dx` to the right.
+// - `button`: `button` is one of `BUTTON`, or a higher number for another one.
+// - `wheel`: `dy` is positive upwards and `dx` to the right, as the player's settings turn them.
 // - `resized`: the window has other pixels now.
 // - `focus`: without it no keys come, and what was held has to count as let go.
-// - `mode` and `mouseLock`: what came of `setMode` and `lockMouse`, or what the player did by the system's own ways.
-export type Event = { kind: "closed" }
+// - `mode`: what came of `setMode`, or what the player did by the system's own ways. `at` is when it happened on the clock of `now`, so a key's
+//   is when it was pressed, not when the game hears of it.
+export type WindowEvent = { kind: "closeRequested" }
   | {
     kind: "key", key: i32, isDown: boolean, isRepeat: boolean, at: i64,
   }
-  | { kind: "mouse", x: f32, y: f32, dx: f32, dy: f32, at: i64 }
+  | { kind: "mouse", x: f64, y: f64, dx: f64, dy: f64, at: i64 }
   | {
-    kind: "button", button: i32, isDown: boolean, x: f32, y: f32, at: i64,
+    kind: "button", button: i32, isDown: boolean, x: f64, y: f64, at: i64,
   }
-  | { kind: "wheel", dx: f32, dy: f32, at: i64 }
+  | { kind: "wheel", dx: f64, dy: f64, at: i64 }
   | { kind: "resized", width: i32, height: i32 }
   | { kind: "focus", hasFocus: boolean }
-  | { kind: "mode", mode: Mode }
-  | { kind: "mouseLock", isLocked: boolean }
+  | { kind: "mode", mode: WindowMode }
 
 // Keys by their place, with the names that a US keyboard has there. Every other place has its number of the USB standard too.
 export const KEY = {
@@ -142,6 +144,18 @@ export const KEY = {
   backspace: 42,
   tab: 43,
   space: 44,
+  minus: 45,
+  equals: 46,
+  leftBracket: 47,
+  rightBracket: 48,
+  backslash: 49,
+  semicolon: 51,
+  quote: 52,
+  backquote: 53,
+  comma: 54,
+  period: 55,
+  slash: 56,
+  capsLock: 57,
   f1: 58,
   f2: 59,
   f3: 60,
@@ -154,10 +168,32 @@ export const KEY = {
   f10: 67,
   f11: 68,
   f12: 69,
+  insert: 73,
+  home: 74,
+  pageUp: 75,
+  delete: 76,
+  end: 77,
+  pageDown: 78,
   right: 79,
   left: 80,
   down: 81,
   up: 82,
+  numpadDivide: 84,
+  numpadTimes: 85,
+  numpadMinus: 86,
+  numpadPlus: 87,
+  numpadEnter: 88,
+  numpad1: 89,
+  numpad2: 90,
+  numpad3: 91,
+  numpad4: 92,
+  numpad5: 93,
+  numpad6: 94,
+  numpad7: 95,
+  numpad8: 96,
+  numpad9: 97,
+  numpad0: 98,
+  numpadPoint: 99,
   leftControl: 224,
   leftShift: 225,
   leftAlt: 226,
@@ -166,7 +202,9 @@ export const KEY = {
   rightAlt: 230,
 }
 
-// An open window. Read `width` and `height`, in pixels, and `isOpen`; the rest is for the functions below.
+export const BUTTON = { left: 1, middle: 2, right: 3 }
+
+// An open window. Read `width` and `height`, in pixels, `mode`, `isOpen` and `isMouseLocked`; the rest is for the functions below.
 export type Window = new {
   sdl: Sdl,
   at: WindowAt,
@@ -176,16 +214,19 @@ export type Window = new {
   put: Buf,
   number: i32,
   isOpen: boolean,
+  isMouseLocked: boolean,
   width: i32,
   height: i32,
   // Pixels to a point, in which SDL counts the mouse.
   density: f32,
-  mode: Mode,
+  mode: WindowMode,
   // What it was asked for last.
-  wanted: Mode,
+  wanted: WindowMode,
   // Events that SDL doesn't send.
-  own: Event[],
+  own: WindowEvent[],
   pace: Pace,
+  // How often `run` was called: the last one counts.
+  runs: i32,
 }
 
 // A picture that one window can draw, `width` times `height` pixels large. It is gone once that window is closed.
@@ -207,14 +248,20 @@ function failed(c: Sdl, what: string): WindowError {
   return { msg: "\{what}: \{c.SDL_GetError().textAt()}" } as WindowError
 }
 
-// Opens a window of `width` times `height` points. `fps` is the most frames a second that `run` draws, and null stands for
-// as many as the screen shows. Without `vsync` a picture doesn't wait for the screen: it is there sooner, and may be torn.
+// C's texts end at a 0.
+function forC(self: string): string {
+  return if self.includes("\0") { self.split("\0").join(" ") } else { self }
+}
+
+// Opens a window of `width` times `height` points. In the modes `borderless` and `fullscreen` it fills the screen as it is, and that is
+// the size for a later `window`. `fps` is the most frames a second that `run` draws, and null stands for as many as the screen shows.
+// Without `vsync` a picture doesn't wait for the screen: it is there sooner, and may be torn.
 export function openWindow(
   title: string,
   width: i32,
   height: i32,
-  isResizable: boolean = false,
-  mode: Mode = "window",
+  resizable: boolean = false,
+  mode: WindowMode = "window",
   fps: i32 | null = null,
   vsync: boolean = true,
 ): Window | WindowError {
@@ -231,8 +278,8 @@ export function openWindow(
     return failed(c, "there is no screen to use")
   }
   const flags = WINDOW_HIGH_PIXEL_DENSITY
-    | (if isResizable { WINDOW_RESIZABLE } else { 0 })
-  const at = c.SDL_CreateWindow(title, width, height, flags as! u64)
+    | (if resizable { WINDOW_RESIZABLE } else { 0 })
+  const at = c.SDL_CreateWindow(title.forC(), width, height, flags as! u64)
   if at == null {
     const e = failed(c, "the window can't be opened")
     c.SDL_QuitSubSystem(INIT_VIDEO as u32)
@@ -255,8 +302,8 @@ export function openWindow(
     vsync && c.SDL_SetRenderVSync(renderer, 1),
     name != null && name.textAt() == "metal",
   )
-  const own: Event[] = []
-  const start: Mode = "window"
+  const own: WindowEvent[] = []
+  const start: WindowMode = "window"
   const w = {
     sdl: c,
     at,
@@ -265,6 +312,7 @@ export function openWindow(
     put: b.put,
     number: opened,
     isOpen: true,
+    isMouseLocked: false,
     width,
     height,
     density: 1.0 as f32,
@@ -272,6 +320,7 @@ export function openWindow(
     wanted: start,
     own,
     pace,
+    runs: 0,
   } as Window
   w.measure()
   pace.refresh = w.askRefresh()
@@ -315,8 +364,9 @@ export function isHidden(self: Window): boolean {
     || (self.sdl.SDL_GetWindowFlags(self.at) & (WINDOW_UNSEEN as u64)) != 0
 }
 
+// Changes the text that the system shows as the name of the window.
 export function setTitle(self: Window, title: string) {
-  if self.isOpen { self.sdl.SDL_SetWindowTitle(self.at, title) }
+  if self.isOpen { self.sdl.SDL_SetWindowTitle(self.at, title.forC()) }
 }
 
 // Asks for another size in points. A `resized` event tells what came of it: some desktops decide for themselves.
@@ -324,15 +374,15 @@ export function setSize(self: Window, width: i32, height: i32) {
   if self.isOpen { self.sdl.SDL_SetWindowSize(self.at, width, height) }
 }
 
-// Asks for another mode; a `mode` event tells what came of it. For `fullscreen` the screen gets the size that is nearest to
-// `width` times `height`, or stays as large as it is without them.
+// Asks for another mode, and gives the reason if that can't be; otherwise a `mode` event comes once it is so. For `fullscreen` the
+// screen gets the smallest of its sizes that holds `width` times `height`, or stays as large as it is without them.
 export function setMode(
   self: Window,
-  mode: Mode,
+  mode: WindowMode,
   width: i32 | null = null,
   height: i32 | null = null,
-) {
-  if !self.isOpen { return }
+): WindowError | null {
+  if !self.isOpen { return closed() }
   const c = self.sdl
   const was = self.mode
   let isDone = true
@@ -340,46 +390,62 @@ export function setMode(
     const screen = c.SDL_GetDisplayForWindow(self.at)
     const at = c.SDL_GetDesktopDisplayMode(screen)
     const usual = if at == null { null } else { at.readAt<DisplayMode>() }
-    isDone = c.SDL_GetClosestFullscreenDisplayMode(
-      screen,
-      width ?? usual?.w ?? self.width,
-      height ?? usual?.h ?? self.height,
-      0.0,
-      true,
-      self.put,
-    )
-      && c.SDL_SetWindowFullscreenMode(self.at, self.put)
+    const w = width ?? usual?.w ?? self.width
+    const h = height ?? usual?.h ?? self.height
+    if !c.SDL_GetClosestFullscreenDisplayMode(screen, w, h, 0.0, true, self.put) {
+      return failed(c, "the screen has no size that holds \{w} x \{h}")
+    }
+    isDone = c.SDL_SetWindowFullscreenMode(self.at, self.put)
   } else if mode == "borderless" {
     isDone = c.SDL_SetWindowFullscreenMode(self.at, null)
   }
-  isDone = isDone && c.SDL_SetWindowFullscreen(self.at, mode != "window")
-  if isDone { self.wanted = mode }
-  // SDL tells only when the window begins or ends to fill the screen.
-  if !isDone || (was == "window") == (mode == "window") {
-    if isDone { self.mode = mode }
-    self.own.push({ kind: "mode", mode: self.mode })
+  if !isDone || !c.SDL_SetWindowFullscreen(self.at, mode != "window") {
+    return failed(c, "the mode can't be \{mode}")
   }
+  self.wanted = mode
+  // SDL tells only when the window begins or ends to fill the screen.
+  if (was == "window") == (mode == "window") {
+    self.mode = mode
+    self.own.push({ kind: "mode", mode })
+  }
+  return null
 }
 
-// Hides the pointer and keeps it in the window, or lets it go. Meanwhile `dx` and `dy` of `mouse` events go on without an edge.
-export function lockMouse(self: Window, isLocked: boolean) {
-  if !self.isOpen { return }
-  const isDone = self.sdl.SDL_SetWindowRelativeMouseMode(self.at, isLocked)
-  self.own.push(
-    { kind: "mouseLock", isLocked: if isDone { isLocked } else { !isLocked } },
-  )
+// Hides the pointer and keeps it in the window. Meanwhile `dx` and `dy` of `mouse` events go on without an edge.
+export function lockMouse(self: Window): WindowError | null {
+  return self.holdMouse(true)
 }
 
-// The folder that the program's file is in, with a `/` at its end: a game that is started by a click doesn't run there.
-export function gameFolder(self: Window): string {
-  const at = self.sdl.SDL_GetBasePath()
+// Lets the pointer go again.
+export function freeMouse(self: Window): WindowError | null {
+  return self.holdMouse(false)
+}
+
+function holdMouse(self: Window, isLocked: boolean): WindowError | null {
+  if !self.isOpen { return closed() }
+  if !self.sdl.SDL_SetWindowRelativeMouseMode(self.at, isLocked) {
+    return failed(
+      self.sdl,
+      if isLocked { "the mouse can't be locked" } else { "the mouse can't be let go" },
+    )
+  }
+  self.isMouseLocked = isLocked
+  return null
+}
+
+// The folder of the game's own files, with a `/` at its end: that of the program, or `Resources` in the `.app` of a Mac. A game that is
+// started by a click has another working directory.
+export function gameFolder(): string {
+  const c = sdl()
+  if c is CError { return "./" }
+  const at = c.SDL_GetBasePath()
   return if at == null { "./" } else { at.textAt() }
 }
 
 // ── events ─────────────────────────────────────────────────────────────────
 
 // What happened since the last call. `run` asks for it itself: this is for tests and for a loop without `run`.
-export function events(self: Window): Event[] {
+export function events(self: Window): WindowEvent[] {
   const out = self.own
   self.own = []
   while self.isOpen && self.sdl.SDL_PollEvent(self.event) {
@@ -390,12 +456,12 @@ export function events(self: Window): Event[] {
 }
 
 // The event that SDL wrote last, or null if it is of no use here.
-function told(self: Window): Event | null {
+function told(self: Window): WindowEvent | null {
   const b = self.event
   const at = b.loadI64(EVENT_TIME)
   const kind = b.loadI32(EVENT_KIND)
   return match kind {
-    QUIT => { kind: "closed" }
+    QUIT => { kind: "closeRequested" }
     KEY_DOWN | KEY_UP => {
       kind: "key",
       key: b.loadI32(KEY_CODE),
@@ -430,12 +496,12 @@ function told(self: Window): Event | null {
   }
 }
 
-function resized(self: Window): Event {
+function resized(self: Window): WindowEvent {
   self.measure()
   return { kind: "resized", width: self.width, height: self.height }
 }
 
-function entered(self: Window, isFull: boolean): Event {
+function entered(self: Window, isFull: boolean): WindowEvent {
   const wanted = self.wanted
   self.mode = if !isFull { "window" } else if wanted == "window" { "borderless" } else { wanted }
   return { kind: "mode", mode: self.mode }
@@ -475,10 +541,10 @@ export function clear(self: Window, red: i32, green: i32, blue: i32) {
 // Fills an area with one color.
 export function fill(
   self: Window,
-  x: f32,
-  y: f32,
-  width: f32,
-  height: f32,
+  x: f64,
+  y: f64,
+  width: f64,
+  height: f64,
   red: i32,
   green: i32,
   blue: i32,
@@ -490,20 +556,20 @@ export function fill(
   self.sdl.SDL_RenderFillRect(self.renderer, self.put)
 }
 
-function area(self: Window, at: i32, x: f32, y: f32, width: f32, height: f32) {
-  self.put.storeF32(at, x)
-  self.put.storeF32(at + 4, y)
-  self.put.storeF32(at + 8, width)
-  self.put.storeF32(at + 12, height)
+function area(self: Window, at: i32, x: f64, y: f64, width: f64, height: f64) {
+  self.put.storeF32(at, x as f32)
+  self.put.storeF32(at + 4, y as f32)
+  self.put.storeF32(at + 8, width as f32)
+  self.put.storeF32(at + 12, height as f32)
 }
 
 // Writes in plain letters of `size` times `size` pixels, for numbers and notes while a game is made. Only ASCII has letters.
 export function write(
   self: Window,
   text: string,
-  x: f32,
-  y: f32,
-  size: f32 = 16.0,
+  x: f64,
+  y: f64,
+  size: f64 = 16.0,
   red: i32 = 255,
   green: i32 = 255,
   blue: i32 = 255,
@@ -511,21 +577,26 @@ export function write(
 ) {
   if !self.isOpen || size <= 0.0 { return }
   const c = self.sdl
-  const scale = size / 8.0
+  const scale = (size / 8.0) as f32
   self.color(red, green, blue, alpha)
   c.SDL_SetRenderScale(self.renderer, scale, scale)
-  c.SDL_RenderDebugText(self.renderer, x / scale, y / scale, text)
+  c.SDL_RenderDebugText(
+    self.renderer,
+    x as f32 / scale,
+    y as f32 / scale,
+    text.forC(),
+  )
   c.SDL_SetRenderScale(self.renderer, 1.0, 1.0)
 }
 
-// A picture of four bytes for each pixel (red, green, blue, alpha), row by row from above. `isSmooth` is how it looks when it
+// A picture of four bytes for each pixel (red, green, blue, alpha), row by row from above. `smooth` is how it looks when it
 // is drawn larger or smaller: soft, or in squares.
 export function newPicture(
   self: Window,
   width: i32,
   height: i32,
   pixels: readonly u8[],
-  isSmooth: boolean = true,
+  smooth: boolean = true,
 ): Picture | WindowError {
   if !self.isOpen { return closed() }
   if width <= 0
@@ -549,20 +620,23 @@ export function newPicture(
     c.SDL_DestroyTexture(t)
     return e
   }
-  return self.ready(t, width, height, isSmooth)
+  return self.ready(t, width, height, smooth)
 }
 
 // The picture in the file at `path`, a `.png` or a `.bmp`.
 export function readPicture(
   self: Window,
   path: string,
-  isSmooth: boolean = true,
+  smooth: boolean = true,
 ): Picture | WindowError {
   if !self.isOpen { return closed() }
   const c = self.sdl
   const load = c.SDL_LoadSurface
   if load == null {
     return { msg: "\{path}: only SDL 3.4 and later read pictures from files" } as WindowError
+  }
+  if path.includes("\0") {
+    return { msg: "a path can't have a character 0" } as WindowError
   }
   const s = load(path)
   if s == null { return failed(c, path) }
@@ -573,7 +647,7 @@ export function readPicture(
   c.SDL_GetTextureSize(t, self.put.addressOf(), self.put.addressOf(at: 4))
   const width = trunc(self.put.loadF32(0)) as! i32
   const height = trunc(self.put.loadF32(4)) as! i32
-  return self.ready(t, width, height, isSmooth)
+  return self.ready(t, width, height, smooth)
 }
 
 function closed(): WindowError {
@@ -612,18 +686,18 @@ function has(self: Window, p: Picture): boolean {
 export function draw(
   self: Window,
   picture: Picture,
-  x: f32,
-  y: f32,
-  width: f32 | null = null,
-  height: f32 | null = null,
-  part: { x: f32, y: f32, width: f32, height: f32 } | null = null,
+  x: f64,
+  y: f64,
+  width: f64 | null = null,
+  height: f64 | null = null,
+  part: { x: f64, y: f64, width: f64, height: f64 } | null = null,
   angle: f64 = 0.0,
   alpha: i32 = 255,
 ) {
   if !self.has(picture) { return }
   const c = self.sdl
-  const w = width ?? part?.width ?? picture.width as f32
-  const h = height ?? part?.height ?? picture.height as f32
+  const w = width ?? part?.width ?? picture.width as f64
+  const h = height ?? part?.height ?? picture.height as f64
   self.area(0, x, y, w, h)
   if part != null { self.area(16, part.x, part.y, part.width, part.height) }
   c.SDL_SetTextureAlphaMod(picture.texture, byte(alpha))
@@ -655,8 +729,8 @@ const SECOND: i64 = 1000000000
 const SLACK: i64 = 1200000
 // A picture that took longer to show than this had to wait.
 const WAITED: i64 = 200000
-// For a screen that doesn't tell its rate: so many pictures, one right after the other, show it.
-const MEASURED = 10
+// For a screen that doesn't tell its rate: the middle one of so many times between two pictures shows it.
+const MEASURED = 11
 // After so many late frames that were quick to draw, the rule doesn't suit what draws: each frame then follows the last at once.
 const MOST_LATE = 10
 
@@ -672,8 +746,7 @@ type Pace = {
   last: i64,
   late: i32,
   isPlain: boolean,
-  seen: i32,
-  first: i64,
+  gaps: i64[],
 }
 
 function newPace(limit: i32 | null, waits: boolean, isMetal: boolean): Pace {
@@ -687,8 +760,7 @@ function newPace(limit: i32 | null, waits: boolean, isMetal: boolean): Pace {
     last: 0,
     late: 0,
     isPlain: false,
-    seen: 0,
-    first: 0,
+    gaps: [],
   }
 }
 
@@ -696,7 +768,8 @@ function restart(self: Pace, refresh: i64) {
   self.refresh = refresh
   self.late = 0
   self.isPlain = false
-  self.seen = 0
+  self.gaps = []
+  self.due = 0
 }
 
 // Nanoseconds from one picture of the window's screen to the next, or 0 if the system doesn't tell.
@@ -738,66 +811,81 @@ function note(
     return
   }
   if self.refresh == 0 {
-    if self.seen == 0 { self.first = shown }
-    self.seen += 1
     self.due = shown
-    if self.seen > MEASURED {
-      const each = (shown - self.first) ~/ (MEASURED as i64)
-      self.refresh = if room != null && each > 1000000 { each } else { SECOND ~/ 60 }
+    if last > 0 { self.gaps.push(shown - last) }
+    if self.gaps.length == MEASURED {
+      self.gaps.sort((a, b) => a < b)
+      const each = self.gaps[MEASURED ~/ 2]
+      self.refresh = if room != null && each > SECOND ~/ 1000 && each < SECOND ~/ 20 { each } else { SECOND ~/ 60 }
     }
     return
   }
   const refresh = self.refresh
+  // A limit that comes near to each, each second, … picture of the screen means just those: a clock beside the screen's would miss some.
+  const near = (step + refresh ~/ 2) ~/ refresh
+  const off = step - near * refresh
+  const pictures = if near > 0 && (if off < 0 { -off } else { off }) * 50 < step { near } else { 0 }
   const need = drawn - began + SLACK
   self.early = if need > self.early { need } else { self.early - (self.early - need) ~/ 256 }
   if self.early > refresh { self.early = refresh }
   // Late though it was quick to draw: whoever shows the pictures has another rhythm.
-  const isLate = step <= refresh
+  const isLate = pictures <= 1
+    && step <= refresh
     && last > 0
     && shown - last > refresh * 3 ~/ 2
     && need < refresh
   self.late = if isLate { self.late + 1 } else if self.late > 0 { self.late - 1 } else { 0 }
   if self.late >= MOST_LATE { self.isPlain = true }
-  let next = if self.isPlain { shown } else if room != null { room + refresh - self.early } else { was + refresh - refresh ~/ 1024 }
-  if was + step > next { next = was + step }
+  let next = if self.isPlain { shown } else if room != null { room + (if pictures > 1 { pictures } else { 1 }) * refresh - self.early } else { was + refresh - refresh ~/ 1024 }
+  if pictures != 1 && !(pictures > 1 && room != null) && was + step > next {
+    next = was + step
+  }
   self.due = if next < shown { shown } else { next }
 }
 
-// The most frames a second from now on, or null for as many as the screen shows.
+// The most frames a second that `run` draws from now on, or null for as many as the screen shows.
 export function setFps(self: Window, fps: i32 | null) {
   self.pace.limit = fps
   self.pace.restart(self.pace.refresh)
 }
 
-// Whether a picture waits for the screen from now on. Gives false where the system doesn't allow the change.
-export function setVsync(self: Window, isOn: boolean): boolean {
-  if !self.isOpen { return false }
+// Whether a picture waits for the screen from now on. Gives the reason where the system doesn't allow the change.
+export function setVsync(self: Window, isOn: boolean): WindowError | null {
+  if !self.isOpen { return closed() }
   if !self.sdl.SDL_SetRenderVSync(self.renderer, if isOn { 1 } else { 0 }) {
-    return false
+    return failed(
+      self.sdl,
+      "pictures can't change how they wait for the screen",
+    )
   }
   self.pace.waits = isOn
   self.pace.restart(self.pace.refresh)
-  return true
+  return null
 }
 
 // Calls `event` for each thing that happens, and `frame` for each picture of the screen, with the time at which it begins,
 // until the window is closed. It begins once the program's top-level code has ended, and other timers and sockets go on beside it.
-// A window that nobody can see gets no frames.
+// A window that nobody can see gets no frames, so the time between two can be long. Called again, it goes on with the new functions in
+// place of the old ones, for a menu that begins the game.
 export function run(
   self: Window,
-  event: (e: Event) => void,
+  event: (e: WindowEvent) => void,
   frame: (at: i64) => void,
 ) {
+  self.runs += 1
+  const mine = self.runs
+  const isMine = () => self.isOpen && self.runs == mine
   const ask = () => {
     for e in self.events() {
-      if self.isOpen { event(e) }
+      // What the last function didn't hear is for the next one.
+      if isMine() { event(e) } else if self.isOpen { self.own.push(e) }
     }
   }
   const pace = self.pace
   pace.due = self.now()
   every(1, (t) => {
-    ask()
-    if !self.isOpen { t.cancel(); return }
+    if isMine() { ask() }
+    if !isMine() { t.cancel(); return }
     let began = self.now()
     if began < pace.due { return }
     if self.isHidden() { pace.last = 0; return }
@@ -809,7 +897,7 @@ export function run(
       if got - began > WAITED { room = got }
       began = got
       ask()
-      if !self.isOpen { return }
+      if !isMine() { return }
     }
     frame(began)
     if !self.isOpen { return }
@@ -818,6 +906,6 @@ export function run(
     const shown = self.now()
     if shown - drawn > WAITED && !pace.isMetal { room = shown }
     pace.note(began, drawn, shown, room)
-    ask() // what came while the picture waited
+    if isMine() { ask() } // what came while the picture waited
   })
 }
