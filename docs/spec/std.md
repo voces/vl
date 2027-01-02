@@ -275,9 +275,9 @@ Some std modules need something from the host, such as files.
 
 | host | provides |
 | --- | --- |
-| `vl run`, `vl test` | every std module but `std:net`, `std:signature`, `std:sqlite`, `std:timer`, `startProgram` and `onStop` of `std:process`, `await`, `onDone`, `serve` and `fetch` of `std:http`, `connect` of `std:websocket` and `background` of `std:thread` |
+| `vl run`, `vl test` | every std module but `std:c`, `std:net`, `std:signature`, `std:sqlite`, `std:timer`, `startProgram` and `onStop` of `std:process`, `await`, `onDone`, `serve` and `fetch` of `std:http`, `connect` of `std:websocket` and `background` of `std:thread` |
 | `vl run --engine=node`, `bun`, `deno` or `js` | those of `vl run`, `std:timer`, `startProgram` and `onStop` of `std:process`, `await`, `onDone`, `fetch` of `std:http`, `connect` of `std:websocket` and `background` of `std:thread` |
-| the JavaScript loader | `std:io`, `std:time`, `std:random`, `std:timer`, `std:task`, `fetch` of `std:http`, `connect` of `std:websocket` and `background` of `std:thread`, but not `std:fs`, `std:process`, `std:env`, `std:args`, `std:net`, `std:signature`, `std:sqlite` or `serve` of `std:http` |
+| the JavaScript loader | `std:io`, `std:time`, `std:random`, `std:timer`, `std:task`, `fetch` of `std:http`, `connect` of `std:websocket` and `background` of `std:thread`, but not `std:c`, `std:fs`, `std:process`, `std:env`, `std:args`, `std:net`, `std:signature`, `std:sqlite` or `serve` of `std:http` |
 | a program from `vl build --target=linux-x64` | every one; `fetch` of `std:http` needs the system's OpenSSL for `https:`, and so does `connect` of `std:websocket` for `wss:`, and `std:signature`; `std:sqlite` needs its SQLite |
 
 Every other std module works on any host.
@@ -331,6 +331,7 @@ std calls once the top-level code has ended, one call at a time.
 | `std:base64` | base64 as in RFC 4648, with the standard alphabet and padding, and decoding of the alphabet for URLs |
 | `std:buffer` | byte buffers, and records as rows of bytes in one |
 | `std:bytes` | a `u8[]` of zeros, reading integers from one, hex text, and bytes as text |
+| `std:c` | calling C libraries, whose functions and types the program declares. What C does is outside this spec: a wrong declaration may end the program or change any of its memory |
 | `std:compress` | compressing bytes and back: gzip, zlib and bare DEFLATE |
 | `std:copy` | copies of a value, as it is or with changes, and changes written into a record ([STD3.15](#std3-15)) |
 | `std:date` | points in time, durations and calendar dates, conversion to and from UTC, and ISO 8601 text |
