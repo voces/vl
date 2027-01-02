@@ -52,7 +52,8 @@ reads it.
   never proves that a writable one stores its type: the layout does. So a failed test that asks to write a `readonly`
   field says nothing of any field (`nulls.vl:onlyField`).
 - **Lists, maps and sets.** A test may find a record to have a list to write where its own type only reads it. So every read
-  of such a field is logged as lent to code that writes (`values.vl:lends`), and each use of its value is noted (`useLent`).
+  of such a field of a record from a place, which may hold one of another type, is logged as lent to code that writes
+  (`values.vl:lends`), and each use of its value is noted (`useLent`).
   When the walk ends, `writesOfWalk` drops a read only where a use is known to only read it and no use may write: one value may
   go to several places, as where either of two functions runs. A use is a delivery (`deliveredNow`), which has the type of
   the place or of the function's parameter, or an index, a loop, a spread, a comparison, an `is`, a `length` or a built-in
@@ -119,7 +120,7 @@ reads it.
   are still read as `f64`.
 - Refused, though nothing is written, where a test finds a record whose list is `readonly`: `const l = u.l`; a function
   without a type or with a parameter of type `T` (`self: T`), or a record for a generic one (`put({ v: u.l })` for
-  `{ v: readonly T[] }`), that gets `u.l`; `match u.l`; `(u.l ?? []).length`, and the same with an `if`; `z = u.l` as a value;
+  `{ v: readonly T[] }`), that gets `u.l`; `match u.l`; `(u.l ?? []).length`, `u?.l ?? []`, and the same with an `if`; `z = u.l` as a value;
   and a loop, an index or a method that takes lists out of a list of lists. The list as `readonly` in the tested type works.
 - `match` on a `readonly` field read as a union, of a record that stores one member, says that it is no union; `is` works.
 - A getter meets a bound's `readonly` field, but a test for a record with that field doesn't take the getter as one.

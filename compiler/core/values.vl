@@ -2641,7 +2641,8 @@ function usedAt(w: Walk, t: i32, with_: i32, node: i32, hears: boolean) {
   )
 }
 
-// Whether the built-in method `name` of a list, a map or a set writes to it.
+// Whether the built-in method `name` of a list, a map or a set writes to it. One that does and isn't here could change a
+// `readonly` list that a test found (`useLent`).
 export function isWriter(name: string): boolean {
   return ["push", "pop", "clear", "set", "add", "delete"].includes(name)
 }
@@ -3740,6 +3741,18 @@ export function lends(w: Walk, t: i32, name: string, value: i32, node: i32) {
   w.lentAt[bare(node)] = l
 }
 
+// Makes one of the reads at `node` that are logged after the first `had`: one for each type that the record may have.
+export function lendsOnce(w: Walk, node: i32, had: i32) {
+  if w.lentReads.length <= had + 1 { return }
+  const all = w.lentReads.slice(had, w.lentReads.length)
+  const asks: Write[] = []
+  for l in all { asks.push(...l.asks) }
+  const one: Lent = { asks, reads: false, writes: false }
+  w.lentReads = w.lentReads.slice(0, had)
+  w.lentReads.push(one)
+  w.lentAt[bare(node)] = one
+}
+
 // A use of what read `node` gives, which goes to a place of type `to`, or that the code only reads where that is -1. `isPart`:
 // it gets what is inside.
 export function useLent(w: Walk, node: i32, to: i32, isPart: boolean) {
@@ -3747,7 +3760,7 @@ export function useLent(w: Walk, node: i32, to: i32, isPart: boolean) {
   const at = bare(node)
   const l = w.lentAt[at]
   if l == null {
-    const n = nodeAt(at)
+    const n = nodeAt(bare(node))
     // An element is part of what it is taken out of.
     if !isPart && n is Index { useLent(w, n.idxArr, to, false) }
     return
@@ -3757,7 +3770,9 @@ export function useLent(w: Walk, node: i32, to: i32, isPart: boolean) {
     return
   }
   // What may be written in turn, the use of the part tells.
-  if !isPart || !mayFill(w.ts, l.asks[0].value, true, []) { l.reads = true }
+  if !isPart || !l.asks.some((x) => mayFill(w.ts, x.value, true, [])) {
+    l.reads = true
+  }
 }
 
 // What the walk wrote, with each read that a use may write through and each whose use nothing tells.
