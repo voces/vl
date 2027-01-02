@@ -10,8 +10,8 @@ call, and what surrounds such a call sees nothing but what a system call does.
 ## Prevents by construction
 
 A program that a later macOS breaks: Apple keeps the functions of its library and not the numbers of its system calls. A
-value lost in a call of C: one routine makes them all, but for those of the code for a signal, which is itself a function of C, and keeps every register that C may change but the one with the result
-and two that `Machine.system` gives up on every system, so the collector has to know of no such call. An error missed: that routine turns C's
+value lost in a call of C: one routine makes all those of `libSystem`, but for those of the code for a signal, which is itself a function of C, and keeps every register that C may change but the one with the result
+and two that `Machine.system` gives up on every system, so the collector has to know of no such call. Other libraries are called by `system.vl:writeOutside`, as on Linux. An error missed: that routine turns C's
 -1 and `errno` into the number below 0 that the shared code reads on Linux. A number of Linux in the code for macOS: what is
 written for Linux alone is taken out whole, and the values that differ are named in one list. A test fails for a constant of the shared code that is neither there nor
 listed as the same on both.
@@ -37,6 +37,9 @@ listed as the same on both.
 - **`vl` itself** is the same program as on Linux (`tools/vl/native.vl`), which asks the system module's `IS_MAC` what it makes. A
   program of `vl run` takes its place by `posix_spawn` with `POSIX_SPAWN_SETEXEC`, which keeps the process. macOS starts nothing from memory,
   so the program is a file in the temporary folder for a moment, and a shell removes it as soon as the program stands in the place of `vl` (`mac.vl:become`).
+- **Other libraries** ([`native-c`](native-c.md)): `compiler/native/mac_c.vl` stands in for `c.vl`. Every program has `dlopen` there, which
+  says what is wrong with a library in place of ending the program, so none is tried in a copy first. C runs on a stack of 1 MiB with a guard,
+  as on Linux, and the processor's stack pointer is the system's again when it comes back. `tls.vl` is the same file for both, and calls `/usr/lib/libssl.48.dylib` or its successor.
 - **The library's stack** is the one that the system gave, by the processor's own stack pointer, which vl code
   never uses. The first code leaves itself 1 KB there, until the program has made its own (`checkProcessor`). x18, which belongs to
   macOS, is never used.
@@ -54,13 +57,17 @@ and the exit code of the x86-64 one, to compare on a Mac; with `--moves` every o
 
 ## Gaps
 
-- `https:` and `wss:` addresses fail with an error that says so (`compiler/native/mac_tls.vl`).
-- `openDatabaseSync` of `std:sqlite` fails with an error that says so (`compiler/native/mac_sqlite.vl`).
+- `https:` and `wss:` addresses check certificates against the issuers of `/etc/ssl/cert.pem`, not against what the keychain trusts.
+  LibreSSL also takes certificates with keys of 1,024 bits or signed with SHA-1, which newer versions of OpenSSL refuse. A server with TLS 1.2 may ask to
+  agree anew in the middle of a connection, which LibreSSL can't refuse: what the program sends before both have ends the connection. macOS 11 has a
+  LibreSSL that is too old, and opening an address there fails with an error.
+- Apple promises nothing for its LibreSSL: a later macOS may bring only one with another number, which `tls.vl` then has to name.
 - `vl run --profile` is refused on macOS: it needs the registers and the memory of another program.
 - A "tied" program lives on if the shell that waits for the end is ended first, or this program in the moment before the shell starts. In
   the moment between the program's end and that of its shell, the shell could end another one with the same number.
 - `vl` starts its copies from the file at its own path. Where that is another `vl` by then, as after a build in the middle of `vl test`,
   the copies are that one.
+- `openDatabaseSync` of `std:sqlite` fails with an error that says so (`compiler/native/mac_sqlite.vl`).
 - A program's own file at the path `compiler/native/linux.vl` may make system calls (`check_intrinsics.vl:isSystemModule`), and one that
   declares `PROCESSOR` is taken for ours (`system.vl:textFor`).
 - A server drops a client that reads too slowly later than on Linux, since macOS goes on taking bytes for it.

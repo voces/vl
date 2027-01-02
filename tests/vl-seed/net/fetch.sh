@@ -1,8 +1,7 @@
-# Runs fetch.vl in the new directory $1, built with the `vl` $2 and the compiler $3, or its own where that is empty: natively, and then under Node, with the
-# server fetch.mjs and certificates of an issuer that is made here.
+# Runs fetch.vl in the new directory $1, built for $4 with the `vl` $2 and the compiler $3, or its own where that is empty: natively, and then under Node,
+# with the server fetch.mjs and certificates of an issuer that is made here.
 set -e
 here=$PWD
-if [ "$(uname -m)" = aarch64 ]; then target=linux-arm64; else target=linux-x64; fi
 mkdir -p "$1"
 cd "$1"
 {
@@ -28,7 +27,7 @@ cd "$1"
   mkfifo in
   node "$here/tests/vl-seed/net/fetch.mjs" . < in &
   exec 9> in
-  (cd "$here" && "$2" build tests/vl-seed/net/fetch.vl --target=$target -o "$1/fetch" ${3:+--compiler "$3"})
+  (cd "$here" && "$2" build tests/vl-seed/net/fetch.vl "$4" -o "$1/fetch" ${3:+--compiler "$3"})
   for _ in $(seq 200); do [ -s ports ] || sleep 0.05; done
 } > log 2>&1
 read -r one two rest < ports
@@ -36,10 +35,11 @@ read -r one two rest < ports
 SSL_CERT_FILE=ca.pem timeout 60 bash -c 'trap "" CHLD; exec ./fetch "$@"' - $one $two $rest | tee native
 cd "$here"
 echo "WebSockets with TLS:"
-"$2" build tests/vl-seed/net/wss.vl --target=$target -o "$1/wss" ${3:+--compiler "$3"} > "$1/log2" 2>&1
+"$2" build tests/vl-seed/net/wss.vl "$4" -o "$1/wss" ${3:+--compiler "$3"} > "$1/log2" 2>&1
 (cd "$1" && SSL_CERT_FILE=ca.pem timeout 60 ./wss $one $two $rest)
 "$2" run --engine=node tests/vl-seed/net/fetch.vl ${3:+--compiler "$3"} -- $one $two > "$1/node" 2>&1
 echo "what differs under Node:"
 sed -E "/^secure, the first/,\$d; s/: (22|28|29|73) .*/: \1/" "$1/native" | diff - "$1/node"
+[ "$4" != --target=macos-arm64 ] || exit 0
 echo "where the loader only reports:"
 timeout 60 env LD_TRACE_LOADED_OBJECTS=1 "$1/fetch" $one $two $rest | grep "^secure, the first" | sed 's#`[^`]*/ld-linux[^`]*`#the loader#'
