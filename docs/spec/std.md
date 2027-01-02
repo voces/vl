@@ -317,7 +317,7 @@ std calls once the top-level code has ended, one call at a time.
 
 > Status: partial: `std:time` and `std:random` need their host functions as soon as anything is imported from them,
 > also if it is not used, in a build without `-O`. A build for a target names the start of the file, not the `export`,
-> where a program only exports a function of std again.
+> where a program only exports a function of std again. On Windows, `isRunning` and `sendSignal` of `std:process` stop a program under `vl run`.
 
 ## <a id="std3"></a>STD3. The modules
 
