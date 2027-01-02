@@ -88,8 +88,13 @@ the system tells of the signal, since C may have the stack's register just then 
 itself keeps which came, and `compiler/native/linux.vl:heard` asks for it. While the loop looks and begins to wait, `net_wait` holds both signals back, so
 that none comes unseen between the two. The shim has Node's events. A `vl run` that started an engine passes on what another process sends
 it, and waits for the engine (`js_engine.rs:run_through`, `compiler/native/linux.vl:passStops`); Ctrl-C reaches both by itself. If the signal ends the engine, `vl`
-ends by it too, so that a shell stops a loop around it. What stops a whole group of programs sends the engine the signal twice, as `timeout` does to
-any program, so a native program drops the same signal for 10 ms after the first, and the shim for 50 ms.
+ends by it too, so that a shell stops a loop around it.
+
+What stops a whole group of programs sends a program the signal twice within microseconds, as `timeout` does, so the same one counts
+once: for 10 ms in a native program, and for 50 ms in `vl` and the shim. An engine gets what goes to a group from the sender and from `vl`,
+however far apart. So `vl`, which gets each signal once, counts them, and ends the engine at a second one, and it leaves the
+file `passed` before it passes one on, by which the shim knows that one copy is to come. A copy that ends the engine on its way out
+changes nothing, since the shim has left the exit code in `ended`.
 
 **How a program ends.** A trap and a full memory give 134 (`compiler/native/start.vl:TRAP_CODE`, `main.rs:EXIT_TRAPPED`, `engine_shim.mjs:reportTrap`, and `tools/vl/native.vl:runModule` for an engine that it
 starts); output that can't be written gives 1 on each.

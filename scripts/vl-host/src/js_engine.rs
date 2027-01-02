@@ -335,7 +335,9 @@ pub(crate) fn launch(engine: &JsEngine, bytes: &[u8], capture: bool) -> Result<L
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut own_dir, 0o700);
     own_dir.recursive(true).create(&dir)?;
-    let _ = std::fs::remove_file(dir.join("trap.txt"));
+    for left in ["trap.txt", "passed", "ended"] {
+        let _ = std::fs::remove_file(dir.join(left));
+    }
     let scratch = kept.is_none().then(|| Scratch(dir.clone()));
     std::fs::write(dir.join("program.wasm"), bytes)?;
     std::fs::write(dir.join("shim.mjs"), SHIM)?;
@@ -356,9 +358,10 @@ pub(crate) fn launch(engine: &JsEngine, bytes: &[u8], capture: bool) -> Result<L
     std::fs::write(
         dir.join("config.json"),
         format!(
-            "{{\"engine\":\"{name}\",\"denoFlagsOverridden\":{},\
+            "{{\"engine\":\"{name}\",\"denoFlagsOverridden\":{},\"hears\":{},\
              \"args\":[{}],\"rawEnv\":[{}],\"externs\":[{}]}}\n",
             deno_override.is_some(),
+            !capture,
             args.join(","),
             raw_env.join(","),
             externs.join(",")
@@ -409,28 +412,17 @@ pub(crate) fn launch(engine: &JsEngine, bytes: &[u8], capture: bool) -> Result<L
             engine.bin.display()
         ))
     };
-    let (status, stdout, stderr) = if capture {
+    let (code, stdout, stderr) = if capture {
         cmd.stdin(std::process::Stdio::null());
         let out = cmd.output().map_err(started)?;
-        (out.status, out.stdout, out.stderr)
+        (code_of(out.status), out.stdout, out.stderr)
     } else {
-        (run_through(&mut cmd).map_err(started)?, Vec::new(), Vec::new())
+        (run_through(&mut cmd, &dir).map_err(started)?, Vec::new(), Vec::new())
     };
     let trap = std::fs::read_to_string(dir.join("trap.txt"))
         .ok()
         .map(|t| render_trap(name, bytes, &t));
     drop(scratch);
-    let code = status.code().unwrap_or_else(|| {
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::ExitStatusExt;
-            128 + status.signal().unwrap_or(0)
-        }
-        #[cfg(not(unix))]
-        {
-            1
-        }
-    });
     Ok(Launched {
         code,
         stdout,
@@ -439,24 +431,52 @@ pub(crate) fn launch(engine: &JsEngine, bytes: &[u8], capture: bool) -> Result<L
     })
 }
 
-/// The engine that runs now, or 0, and the signal that came before it did.
+/// The engine that runs now, or 0, and the signal that it is to get once it does.
 #[cfg(unix)]
 static ENGINE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 #[cfg(unix)]
 static EARLY: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+/// The first signal that came, with when, as `32 * milliseconds + signal`, and the second one, or 0.
+#[cfg(unix)]
+static FIRST: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+#[cfg(unix)]
+static SECOND: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+/// The file that tells the shim of a signal passed on.
+#[cfg(unix)]
+static PASSED: std::sync::OnceLock<std::ffi::CString> = std::sync::OnceLock::new();
 
 /// From here on a SIGINT or SIGTERM doesn't end this process, but is the engine's, whose program may hear it: what a terminal sends
-/// reaches the engine too, and what another process sends goes on to it.
+/// reaches the engine too, and what another process sends goes on to it. A second one ends the engine, also where that is busy. The same
+/// one within 50 ms is the first, since `timeout` sends it twice.
 #[cfg(unix)]
 fn pass_stops() {
     use std::sync::atomic::Ordering::SeqCst;
+    fn send(signal: i32) {
+        match ENGINE.load(SeqCst) {
+            0 => EARLY.store(signal, SeqCst),
+            engine => {
+                unsafe { libc::kill(engine, signal) };
+            }
+        }
+    }
     extern "C" fn pass(signal: i32, info: *mut libc::siginfo_t, _: *mut libc::c_void) {
-        let engine = ENGINE.load(SeqCst);
-        if engine == 0 {
-            EARLY.store(signal, SeqCst);
-        } else if unsafe { (*info).si_code } <= 0 {
+        let mut at = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut at) };
+        let now = at.tv_sec as i64 * 1000 + at.tv_nsec as i64 / 1_000_000;
+        match FIRST.compare_exchange(0, now * 32 + signal as i64, SeqCst, SeqCst) {
             // Above 0 it is the system's own.
-            unsafe { libc::kill(engine, signal) };
+            Ok(_) if unsafe { (*info).si_code } <= 0 || ENGINE.load(SeqCst) == 0 => {
+                if let Some(file) = PASSED.get() {
+                    unsafe { libc::close(libc::open(file.as_ptr(), libc::O_CREAT | libc::O_WRONLY, 0o600)) };
+                }
+                send(signal);
+            }
+            Ok(_) => {}
+            Err(had) if had % 32 == signal as i64 && now - had / 32 < 50 => {}
+            Err(_) => {
+                SECOND.store(signal, SeqCst);
+                send(libc::SIGKILL);
+            }
         }
     }
     let handler: extern "C" fn(i32, *mut libc::siginfo_t, *mut libc::c_void) = pass;
@@ -470,13 +490,20 @@ fn pass_stops() {
     }
 }
 
-/// Waits for `cmd`, which gets the signals meanwhile.
-fn run_through(cmd: &mut std::process::Command) -> std::io::Result<std::process::ExitStatus> {
+/// Waits for `cmd`, whose files are in `dir` and which gets the signals meanwhile: its exit code.
+fn run_through(cmd: &mut std::process::Command, dir: &std::path::Path) -> std::io::Result<i32> {
     #[cfg(not(unix))]
-    return cmd.status();
+    {
+        let _ = dir;
+        return cmd.status().map(code_of);
+    }
     #[cfg(unix)]
     {
+        use std::os::unix::{ffi::OsStrExt, process::ExitStatusExt};
         use std::sync::atomic::Ordering::SeqCst;
+        if let Ok(file) = std::ffi::CString::new(dir.join("passed").as_os_str().as_bytes()) {
+            let _ = PASSED.set(file);
+        }
         pass_stops();
         let mut child = cmd.spawn()?;
         ENGINE.store(child.id() as i32, SeqCst);
@@ -486,8 +513,29 @@ fn run_through(cmd: &mut std::process::Command) -> std::io::Result<std::process:
         }
         let status = child.wait();
         ENGINE.store(0, SeqCst);
-        status
+        let status = status?;
+        let second = SECOND.load(SeqCst);
+        if second != 0 {
+            return Ok(128 + second);
+        }
+        // A copy of the signal that it has heard can end it on its way out.
+        let ended = std::fs::read_to_string(dir.join("ended")).ok().and_then(|t| t.parse().ok());
+        Ok(match (status.signal(), ended) {
+            (Some(libc::SIGINT | libc::SIGTERM), Some(code)) => code,
+            _ => code_of(status),
+        })
     }
+}
+
+/// The exit code of an engine that ended as `status` says.
+fn code_of(status: std::process::ExitStatus) -> i32 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
+    }
+    #[cfg(not(unix))]
+    status.code().unwrap_or(1)
 }
 
 /// Ends this process as `code` says a signal ended the engine, so that a shell sees what it was and stops a loop around `vl run`.

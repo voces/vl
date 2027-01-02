@@ -251,8 +251,8 @@ onStop(() => {
 
 - **The program then goes on**, and ends as ever, with the exit code 0, when nothing is left to wait for. So end your servers, timers and open
   WebSockets there. What is forgotten keeps the program until a second signal.
-- **A second signal ends it at once**, but the same one within a few milliseconds is still the first. In Node, Bun and Deno signals wait while the
-  program is busy: the same one again then counts as one, and the other one ends the program once your functions have run.
+- **A second signal ends it at once**, but the same one within a few milliseconds is still the first. In Node, Bun and Deno one that
+  is sent to `processId()` waits while the program is busy; Ctrl-C, and one that is sent to `vl`, doesn't.
 - **Several functions** run in the order in which you added them. If one crashes, the program ends there, with 134, so add the one that
   saves first.
 - **Your functions run between two others.** A slow request or `runProgram` holds them up.

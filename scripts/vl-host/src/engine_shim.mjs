@@ -330,25 +330,25 @@ function sendTo(pid, signal) {
     // It has ended, or isn't this user's.
   }
 }
-// The signals that the program hears once it has asked. Node calls for one between two other calls only. With no listener
-// left, the next one ends the process. But what sends a signal to a program often sends it to a whole group too, so for a moment
-// the same one is dropped.
+// The signals that the program hears once it has asked. Node calls for one between two other calls only. `vl` counts those that
+// it gets, and ends this process at a second one. What goes to a whole group of programs comes here too, and once more
+// from `vl`, however late, which leaves the file `passed` first. So that one is dropped, and any other ends the program.
 let hears = false;
 let came = 0;
 let first = "";
+let copies = 0;
 let until = 0;
 function onStop(name) {
-  if (name === first) return;
-  const hearNoMore = () => {
-    for (const n of [2, 15]) process.off(SIGNALS[n], onStop);
-  };
   if (first !== "") {
+    copies += 1;
+    const isCopy = name === first &&
+      (performance.now() < until || (copies === 1 && fs.existsSync(path.join(dir, "passed"))));
     // Deno lets a program signal itself only if it may run others, so this is the code that a shell gives for the signal.
-    process.exit(name === "SIGINT" ? 130 : 143);
+    if (!isCopy) process.exit(name === "SIGINT" ? 130 : 143);
+    return;
   }
   first = name;
   until = performance.now() + 50;
-  setTimeout(hearNoMore, 50).unref();
   came = name === "SIGINT" ? 2 : 15;
   // Has the program called, which goes on only if something else keeps it.
   vlh.waitFor(() => {})();
@@ -374,10 +374,9 @@ function tie(p) {
   guard.stdin?.unref?.();
   p.on("exit", () => guard.kill("SIGKILL"));
 }
-process.on("exit", () => {
-  // The same signal can still come, and would end the process in place of this.
-  const left = until - performance.now();
-  if (left > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, left);
+process.on("exit", (code) => {
+  // The copy can still come, and end the process in place of this.
+  if (first !== "") fs.writeFileSync(path.join(dir, "ended"), String(code));
   for (const p of beside.values()) if (isOurs(p)) sendTo(p.child.pid, 9);
 });
 
@@ -695,7 +694,8 @@ const floor = {
     return -errno;
   },
   __proc_heard__: () => {
-    if (!hears) {
+    // In a batch nothing passes one on.
+    if (!hears && cfg.hears) {
       hears = true;
       for (const n of [2, 15]) process.on(SIGNALS[n], onStop);
     }

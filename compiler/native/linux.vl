@@ -1672,13 +1672,17 @@ export function endsWithin(process: i64, millis: i64): i64 {
 }
 
 // Waits for the end of `process`, which `nextEnded` still tells of. Meanwhile a SIGINT or SIGTERM doesn't end this program, but is the
-// other's: what a terminal sends has reached it too, and what another process sends goes on to it.
-export function passStops(process: i64) {
+// other's: what a terminal sends has reached it too, and what another process sends goes on to it, once the file `passed` is there.
+// A second one ends the other, and is the answer, which is 0 without one. The same one within 50 ms is the first.
+export function passStops(process: i64, passed: u8[]): i32 {
   const set = ofHeard()
   putLong(set, 0, long(set, 0) | long(ofChildren(), 0))
   const before = zeros(8)
   sys(SIGPROCMASK, 0, __bytes_address__(set), __bytes_address__(before), 8)
   const about = zeros(128)
+  let first = 0
+  let second = 0
+  let since: i64 = 0
   while endsWithin(process, 0) == 0 {
     const n = sys(
       SIGTIMEDWAIT,
@@ -1686,13 +1690,25 @@ export function passStops(process: i64) {
       __bytes_address__(about),
       0,
       8,
-    )
-    // Above 0 it is the system's own.
-    if HEARD.includes(n as% i32) && word(about, 8) <= 0 {
-      sys(KILL, process, n)
+    ) as% i32
+    if !HEARD.includes(n) { continue }
+    const now = clock(1) ~/ 1000000
+    if first == 0 {
+      first = n
+      since = now
+      // Above 0 it is the system's own.
+      if word(about, 8) <= 0 {
+        const fd = openFile(passed, O_WRONLY | O_CREAT)
+        if fd >= 0 { close(fd) }
+        sys(KILL, process, n as i64)
+      }
+    } else if n != first || now - since >= 50 {
+      second = n
+      sys(KILL, process, 9)
     }
   }
   sys(SIGPROCMASK, 2, __bytes_address__(before), 0, 8)
+  return second
 }
 
 // Ends this program as a signal that it doesn't hear would.
